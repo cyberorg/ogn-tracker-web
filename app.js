@@ -681,6 +681,16 @@ const AGL_DEM_TILE_SIZE = 256;
 const AGL_DEM_ERROR_TTL_MS = 60000;
 const AGL_DEM_TILE_LIMIT = 400;
 const aglDemTiles = new Map(); // z/x/y -> { status, data, at, promise }
+// Stationary aircraft report 0 AGL. Live speed 0 plus no movement beyond GPS
+// jitter is enough; when speed is absent, recent track fixes supply the proof.
+const AGL_STATIONARY_JITTER_M = 30;
+const AGL_STATIONARY_MAX_SPEED_KMH = 1;
+const AGL_STATIONARY_WINDOW_S = 900;
+const AGL_STATIONARY_MIN_POINTS = 3;
+const AGL_STATIONARY_MIN_SPAN_S = 60;
+const AGL_STATIONARY_CACHE_TTL_MS = 60000;
+const lastAglPosCache = new Map();  // address -> { lat, lon, at }
+const aglStationaryCache = new Map(); // address -> { stationary, at, promise }
 // One shared base-layer choice drives both maps: the Leaflet layer in 2D and
 // the MapLibre style in 3D.
 const BASE_TO_3D = { osm: 'liberty', terrain: 'topo', satellite: 'satellite' };
@@ -1097,11 +1107,76 @@ function aglGroundElevation(lng, lat) {
   return null;
 }
 
+function aglStationaryFromPoints(points) {
+  if (!Array.isArray(points)) return false;
+  const valid = points
+    .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+    .slice()
+    .sort((a, b) => a[3] - b[3]);
+  if (valid.length < AGL_STATIONARY_MIN_POINTS) return false;
+  const newest = valid[valid.length - 1];
+  const recent = valid.filter(p => newest[3] - p[3] <= AGL_STATIONARY_WINDOW_S);
+  if (recent.length < AGL_STATIONARY_MIN_POINTS) return false;
+  if (newest[3] - recent[0][3] < AGL_STATIONARY_MIN_SPAN_S) return false;
+  const base = recent[recent.length - 1];
+  for (const p of recent) {
+    if (distMeters(p[0], p[1], base[0], base[1]) > AGL_STATIONARY_JITTER_M) return false;
+  }
+  return true;
+}
+
+function aglEnsureStationary(a) {
+  if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  const speed = a.speed;
+  if (Number.isFinite(speed) && speed > AGL_STATIONARY_MAX_SPEED_KMH) return false;
+  const now = serverNow();
+  const cached = aglStationaryCache.get(a.address);
+  if (cached && now - cached.at < AGL_STATIONARY_CACHE_TTL_MS) {
+    if (cached.promise) return cached.stationary === true;
+    return cached.stationary === true;
+  }
+  if (cached?.promise) return cached.stationary === true;
+
+  const entry = { stationary: false, at: now, promise: null };
+  aglStationaryCache.set(a.address, entry);
+  const url = `ogn-proxy.php?track=1&id=${encodeURIComponent(a.address)}&window=${AGL_STATIONARY_WINDOW_S}`;
+  entry.promise = fetch(url, { cache: 'no-store' })
+    .then(res => res.ok ? res.json() : null)
+    .then(data => {
+      const points = Array.isArray(data?.points) ? data.points : [];
+      const selectedPoints = selectedTracks.get(a.address)?.points;
+      const knownPoints = Array.isArray(selectedPoints) && selectedPoints.length ? selectedPoints : points;
+      entry.stationary = aglStationaryFromPoints(knownPoints);
+      entry.at = serverNow();
+      entry.promise = null;
+      refreshAglPopupsForAddress(a.address);
+      return entry.stationary;
+    })
+    .catch(() => {
+      entry.promise = null;
+      entry.at = serverNow();
+      return false;
+    });
+  return false;
+}
+
 function approximateAglFor(a) {
   if (!a || getResolvedType(a) === 15) return null;
-  if (!Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  if (!Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  if (a.__aglStationaryLive === true) return 0;
+  const speed = a.speed;
+  if (!Number.isFinite(speed) || speed <= AGL_STATIONARY_MAX_SPEED_KMH) {
+    if (aglEnsureStationary(a)) return 0;
+  }
+  if (!Number.isFinite(a.altitude)) return null;
   const ground = aglGroundElevation(a.lon, a.lat);
-  return Number.isFinite(ground) ? a.altitude - ground : null;
+  return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
+}
+
+function refreshAglPopupsForAddress(address) {
+  if (!address) return;
+  refreshOpenPopupForAddress(address);
+  refresh3DPopupForAddress(address);
 }
 
 function refreshAglPopupsForTile(tileKey) {
@@ -1111,8 +1186,7 @@ function refreshAglPopupsForTile(tileKey) {
     const c = aglTileCoord(a.lon, a.lat);
     if (!c || c.key !== tileKey) continue;
     changed = true;
-    refreshOpenPopupForAddress(a.address);
-    refresh3DPopupForAddress(a.address);
+    refreshAglPopupsForAddress(a.address);
   }
   return changed;
 }
@@ -6620,6 +6694,15 @@ function rebuildAircraftArray() {
     if (a.climb != null) lastClimbCache.set(a.address, a.climb);
     else if (lastClimbCache.has(a.address)) a.climb = lastClimbCache.get(a.address);
 
+    if (Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
+      const prevAglPos = lastAglPosCache.get(a.address);
+      const movedAglM = prevAglPos ? distMeters(prevAglPos.lat, prevAglPos.lon, a.lat, a.lon) : null;
+      a.__aglStationaryLive = Number.isFinite(a.speed) &&
+        a.speed <= AGL_STATIONARY_MAX_SPEED_KMH &&
+        movedAglM != null && movedAglM <= AGL_STATIONARY_JITTER_M;
+      lastAglPosCache.set(a.address, { lat: a.lat, lon: a.lon, at: now });
+    }
+
     applyCachedAircraftMeta(a);
 
     if (getResolvedType(a) === 15) {
@@ -6657,7 +6740,7 @@ function rebuildAircraftArray() {
     aircraft.push(a);
   }
 
-  for (const cache of [lastAltCache, lastClimbCache]) {
+  for (const cache of [lastAltCache, lastClimbCache, lastAglPosCache, aglStationaryCache]) {
     for (const id of cache.keys()) {
       if (!activeCacheIds.has(id)) cache.delete(id);
     }
