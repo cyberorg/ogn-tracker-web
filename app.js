@@ -1158,6 +1158,7 @@ function aglEnsureStationary(a) {
       entry.at = serverNow();
       entry.promise = null;
       refreshAglPopupsForAddress(a.address);
+      scheduleRender();
       return entry.stationary;
     })
     .catch(() => {
@@ -1281,6 +1282,7 @@ function refreshAglPopupsForTile(tileKey) {
     changed = true;
     refreshAglPopupsForAddress(a.address);
   }
+  if (changed) scheduleRender();
   return changed;
 }
 
@@ -7679,11 +7681,12 @@ function rowSignature(a) {
   const track = selectedTracks.get(a.address);
   const rType = getResolvedType(a);
   const statusText = getDisplayStatus(a);
+  const inferredText = getInferredStatus(a);
   const rxStats = rType === 15 ? getStationReceptionStats(a) : null;
   return [
     a.address, displayName(a), displayRegistration(a), displayModel(a), typeName(a),
     rType, isEmergency(a) ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
-    statusText, statusColor(a, statusText),
+    statusText, statusColor(a, statusText), inferredText,
     track ? track.color : '', pinnedAircraft.has(a.address) ? 1 : 0,
     buddies.has(a.address) ? 1 : 0,
     followedAddress === a.address ? 1 : 0,
@@ -7706,6 +7709,7 @@ function buildRowHtml(a, now) {
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const rType = getResolvedType(a);
   const statusText = getDisplayStatus(a);
+  const inferredText = getInferredStatus(a);
   const statusColorValue = statusColor(a, statusText);
   const stripeColor = typeStripeColor(a);
   const nameText = esc(displayName(a));
@@ -7717,6 +7721,7 @@ function buildRowHtml(a, now) {
   const wxListHtml = wxCompactHtml ? `<span class="wx-line">💨 ${wxCompactHtml}</span>` : '';
   const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
   const statusHtml = statusText ? `<br><span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
+  const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
   const trackDotHtml = trackEntry ? `<span class="track-dot" style="background:${trackEntry.color}" title="Track shown"></span>` : '';
   const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Buddies" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Buddies" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>`;
 
@@ -7733,10 +7738,10 @@ function buildRowHtml(a, now) {
     rightColHtml += `<button type="button" class="follow-btn${isFollowed ? ' active' : ''}" data-follow="${esc(a.address)}" title="${isFollowed ? 'Unfollow' : 'Follow'} ${nameText}" aria-pressed="${isFollowed}">${isFollowed ? '◎ Unfollow' : '◎ Follow'}</button>`;
   }
 
-  const label = `${displayName(a)} ${statusText ? '- ' + statusText : ''}`.trim();
+  const label = `${displayName(a)} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
     <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
-    <div class="meta">${esc([displayRegistration(a), displayModel(a), typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}</div></div>
+    <div class="meta">${esc([displayRegistration(a), displayModel(a), typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}${inferredHtml}</div></div>
     <div class="${altClass}">${rightColHtml}</div>
   </div>`;
 }
