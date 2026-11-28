@@ -673,6 +673,14 @@ raisePopupPane();
 /* Additive MapLibre 3D view. Leaflet remains the source of truth for aircraft,
    tracks, replay state, and UI; the MapLibre canvas mirrors it when enabled. */
 const MAP3D_DEM_URL = 'https://s3.amazonaws.com/elevation-tiles-prod/terrarium/{z}/{x}/{y}.png';
+// Approximate AGL uses the same Terrarium tiles in both 2D and 3D. A fixed
+// mid zoom keeps the tile count small while still sampling terrain near the
+// aircraft rather than the whole map viewport.
+const AGL_DEM_ZOOM = 12;
+const AGL_DEM_TILE_SIZE = 256;
+const AGL_DEM_ERROR_TTL_MS = 60000;
+const AGL_DEM_TILE_LIMIT = 400;
+const aglDemTiles = new Map(); // z/x/y -> { status, data, at, promise }
 // One shared base-layer choice drives both maps: the Leaflet layer in 2D and
 // the MapLibre style in 3D.
 const BASE_TO_3D = { osm: 'liberty', terrain: 'topo', satellite: 'satellite' };
@@ -1000,6 +1008,113 @@ function s3dQueryTerrainElevation(lng, lat) {
 
 function s3dWrapLon(lon) {
   return ((lon + 180) % 360 + 360) % 360 - 180;
+}
+
+// Approximate AGL helpers. These decode the same Terrarium PNG tiles MapLibre
+// uses for 3D terrain, so the 2D popup gets a terrain sample without a server
+// endpoint or a second DEM source.
+function aglTileCoord(lng, lat, zoom = AGL_DEM_ZOOM) {
+  if (!Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+  const n = 2 ** zoom;
+  const clampedLat = Math.max(-85.05112878, Math.min(85.05112878, lat));
+  const latRad = clampedLat * Math.PI / 180;
+  const xFloat = ((lng + 180) / 360) * n;
+  const yFloat = ((1 - Math.log(Math.tan(latRad) + 1 / Math.cos(latRad)) / Math.PI) / 2) * n;
+  const x = Math.max(0, Math.min(n - 1, Math.floor(xFloat)));
+  const y = Math.max(0, Math.min(n - 1, Math.floor(yFloat)));
+  const px = Math.max(0, Math.min(AGL_DEM_TILE_SIZE - 1, Math.floor((xFloat - x) * AGL_DEM_TILE_SIZE)));
+  const py = Math.max(0, Math.min(AGL_DEM_TILE_SIZE - 1, Math.floor((yFloat - y) * AGL_DEM_TILE_SIZE)));
+  return { x, y, px, py, zoom, key: `${zoom}/${x}/${y}` };
+}
+
+function aglTerrariumHeight(data, px, py) {
+  const i = (py * AGL_DEM_TILE_SIZE + px) * 4;
+  return data[i] * 256 + data[i + 1] + data[i + 2] / 256 - 32768;
+}
+
+function aglPruneTileCache() {
+  if (aglDemTiles.size <= AGL_DEM_TILE_LIMIT) return;
+  for (const [key, entry] of aglDemTiles) {
+    if (entry.promise) continue;
+    aglDemTiles.delete(key);
+    if (aglDemTiles.size <= AGL_DEM_TILE_LIMIT) break;
+  }
+}
+
+function aglLoadTile(x, y, zoom, key) {
+  const now = Date.now();
+  const cached = aglDemTiles.get(key);
+  if (cached?.status === 'ok' && cached.data) return cached.data;
+  if (cached?.status === 'loading') return null;
+  if (cached?.status === 'error' && now - cached.at < AGL_DEM_ERROR_TTL_MS) return null;
+
+  const entry = { status: 'loading', data: null, at: now, promise: null };
+  aglDemTiles.set(key, entry);
+  aglPruneTileCache();
+  const url = MAP3D_DEM_URL
+    .replace('{z}', String(zoom))
+    .replace('{x}', String(x))
+    .replace('{y}', String(y));
+  entry.promise = fetch(url, { mode: 'cors' })
+    .then(res => {
+      if (!res.ok) throw new Error(`Terrarium tile ${res.status}`);
+      return res.blob();
+    })
+    .then(blob => createImageBitmap(blob))
+    .then(bitmap => {
+      const canvas = document.createElement('canvas');
+      canvas.width = AGL_DEM_TILE_SIZE;
+      canvas.height = AGL_DEM_TILE_SIZE;
+      const ctx = canvas.getContext('2d', { willReadFrequently: true });
+      ctx.drawImage(bitmap, 0, 0);
+      bitmap.close?.();
+      entry.data = ctx.getImageData(0, 0, AGL_DEM_TILE_SIZE, AGL_DEM_TILE_SIZE).data;
+      entry.status = 'ok';
+      entry.at = Date.now();
+      entry.promise = null;
+      refreshAglPopupsForTile(key);
+      return entry.data;
+    })
+    .catch(() => {
+      entry.data = null;
+      entry.status = 'error';
+      entry.at = Date.now();
+      entry.promise = null;
+      return null;
+    });
+  return null;
+}
+
+function aglGroundElevation(lng, lat) {
+  const c = aglTileCoord(lng, lat);
+  if (!c) return null;
+  const tile = aglLoadTile(c.x, c.y, c.zoom, c.key);
+  if (tile) return aglTerrariumHeight(tile, c.px, c.py);
+  if (map3dActive && map3dReady) {
+    const queried = s3dQueryTerrainElevation(lng, lat);
+    if (Number.isFinite(queried)) return queried;
+  }
+  return null;
+}
+
+function approximateAglFor(a) {
+  if (!a || getResolvedType(a) === 15) return null;
+  if (!Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  const ground = aglGroundElevation(a.lon, a.lat);
+  return Number.isFinite(ground) ? a.altitude - ground : null;
+}
+
+function refreshAglPopupsForTile(tileKey) {
+  let changed = false;
+  for (const a of aircraft) {
+    if (!a.address || getResolvedType(a) === 15) continue;
+    const c = aglTileCoord(a.lon, a.lat);
+    if (!c || c.key !== tileKey) continue;
+    changed = true;
+    refreshOpenPopupForAddress(a.address);
+    refresh3DPopupForAddress(a.address);
+  }
+  return changed;
 }
 
 // Half-zoom buckets keep the sampled footprint stable enough to cache while
@@ -7009,6 +7124,7 @@ function popup(a) {
     : null;
 
   const isStation = getResolvedType(a) === 15;
+  const aglM = isStation ? null : approximateAglFor(a);
   const stationRows = [];
   if (isStation) {
     const rxStats = getStationReceptionStats(a);
@@ -7046,6 +7162,7 @@ function popup(a) {
 
   const telemetryRows = [
     positionRow,
+    ...(isStation ? [] : [popupRow('~AGL', aglM == null ? 'N/A' : fmtAltValue(aglM))]),
     popupRow('Climb', a.climb != null ? fmtClimb(a.climb) : null),
     popupRow('Ground speed', a.speed != null ? fmtWindSpeed(a.speed) : null),
     popupRowHtml('Track Direction', courseValue),
