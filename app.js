@@ -689,7 +689,15 @@ const AGL_STATIONARY_WINDOW_S = 900;
 const AGL_STATIONARY_MIN_POINTS = 3;
 const AGL_STATIONARY_MIN_SPAN_S = 60;
 const AGL_STATIONARY_CACHE_TTL_MS = 60000;
-const lastAglPosCache = new Map();  // address -> { lat, lon, at }
+const AGL_WALK_MAX_SPEED_KMH = 12;
+const AGL_WALK_MAX_AGL_M = 25;
+const AGL_WALK_MAX_CLIMB_MPS = 0.5;
+const AGL_WALK_ALT_SPREAD_M = 20;
+const AGL_AIRBORNE_MIN_SPEED_KMH = 15;
+const AGL_AIRBORNE_MIN_AGL_M = 50;
+const AGL_AIRBORNE_MIN_CLIMB_MPS = 0.5;
+const AGL_AIRBORNE_MIN_ALT_SPREAD_M = 30;
+const lastAglPosCache = new Map();  // address -> [{ lat, lon, alt, speed, climb, at }]
 const aglStationaryCache = new Map(); // address -> { stationary, at, promise }
 // One shared base-layer choice drives both maps: the Leaflet layer in 2D and
 // the MapLibre style in 3D.
@@ -1160,6 +1168,89 @@ function aglEnsureStationary(a) {
   return false;
 }
 
+function aglMedian(values) {
+  const nums = values.filter(v => Number.isFinite(v)).slice().sort((a, b) => a - b);
+  if (!nums.length) return null;
+  const mid = Math.floor(nums.length / 2);
+  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
+}
+
+function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
+  if (!Array.isArray(samples)) return '';
+  const valid = samples
+    .filter(s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.atMs))
+    .slice()
+    .sort((a, b) => a.atMs - b.atMs);
+  if (valid.length < AGL_STATIONARY_MIN_POINTS) return '';
+  const newest = valid[valid.length - 1];
+  if (nowMs - newest.atMs > AGL_STATIONARY_WINDOW_S * 1000) return '';
+  const recent = valid.filter(s => newest.atMs - s.atMs <= AGL_STATIONARY_WINDOW_S * 1000);
+  if (recent.length < AGL_STATIONARY_MIN_POINTS) return '';
+  if (newest.atMs - recent[0].atMs < AGL_STATIONARY_MIN_SPAN_S * 1000) return '';
+
+  let maxOffsetM = 0;
+  for (const s of recent) maxOffsetM = Math.max(maxOffsetM, distMeters(s.lat, s.lon, newest.lat, newest.lon));
+  if (maxOffsetM <= AGL_STATIONARY_JITTER_M) return 'Stationary';
+
+  const segmentSpeeds = [];
+  for (let i = 1; i < recent.length; i++) {
+    const prev = recent[i - 1], cur = recent[i];
+    const dt = (cur.atMs - prev.atMs) / 1000;
+    if (!(dt > 0) || dt > AGL_STATIONARY_WINDOW_S) continue;
+    const meters = distMeters(prev.lat, prev.lon, cur.lat, cur.lon);
+    if (Number.isFinite(meters)) segmentSpeeds.push(meters / dt * 3.6);
+  }
+  const reportedSpeeds = recent.map(s => s.speed).filter(v => Number.isFinite(v));
+  const speedKmh = aglMedian(reportedSpeeds.length >= 2 ? reportedSpeeds : segmentSpeeds);
+  const climbMps = aglMedian(recent.map(s => s.climb));
+  const alts = recent.map(s => s.alt).filter(v => Number.isFinite(v));
+  const altSpreadM = alts.length ? Math.max(...alts) - Math.min(...alts) : null;
+
+  if (speedKmh != null && speedKmh > AGL_STATIONARY_MAX_SPEED_KMH &&
+      speedKmh <= AGL_WALK_MAX_SPEED_KMH &&
+      Number.isFinite(groundM) && groundM < AGL_WALK_MAX_AGL_M &&
+      (climbMps == null || Math.abs(climbMps) <= AGL_WALK_MAX_CLIMB_MPS) &&
+      (altSpreadM == null || altSpreadM <= AGL_WALK_ALT_SPREAD_M)) return 'Walking';
+
+  const airborneBySpeed = speedKmh != null && speedKmh >= AGL_AIRBORNE_MIN_SPEED_KMH;
+  const airborneByAltitude = Number.isFinite(groundM) && groundM > AGL_AIRBORNE_MIN_AGL_M &&
+    ((climbMps != null && Math.abs(climbMps) >= AGL_AIRBORNE_MIN_CLIMB_MPS) ||
+      (altSpreadM != null && altSpreadM >= AGL_AIRBORNE_MIN_ALT_SPREAD_M));
+  return airborneBySpeed || airborneByAltitude ? 'Airborne' : '';
+}
+
+function rawAglFor(a) {
+  if (!a || !Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  const ground = aglGroundElevation(a.lon, a.lat);
+  return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
+}
+
+function aglActivityFromLiveHistory(a) {
+  if (!a?.address) return '';
+  return aglActivityFromSamples(lastAglPosCache.get(a.address), rawAglFor(a), serverNow());
+}
+
+function aglActivityFromSelectedTrack(a) {
+  const points = selectedTracks.get(a?.address)?.points;
+  if (!Array.isArray(points) || !points.length) return '';
+  const samples = points.map(p => ({
+    lat: p[0], lon: p[1],
+    alt: Number.isFinite(p[2]) ? p[2] : null,
+    speed: null, climb: null,
+    atMs: Number.isFinite(p[3]) ? p[3] * 1000 : null
+  }));
+  return aglActivityFromSamples(samples, rawAglFor(a), serverNow());
+}
+
+function inferActivityFor(a) {
+  if (!a || getResolvedType(a) === 15) return '';
+  if (aircraftIsStationary(a)) return 'Stationary';
+  const liveActivity = aglActivityFromLiveHistory(a);
+  if (liveActivity && liveActivity !== 'Stationary') return liveActivity;
+  const trackActivity = aglActivityFromSelectedTrack(a);
+  return trackActivity && trackActivity !== 'Stationary' ? trackActivity : '';
+}
+
 function aircraftIsStationary(a) {
   if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
   const speed = a.speed;
@@ -1172,9 +1263,7 @@ function approximateAglFor(a) {
   if (!a || getResolvedType(a) === 15) return null;
   if (!Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
   if (aircraftIsStationary(a)) return 0;
-  if (!Number.isFinite(a.altitude)) return null;
-  const ground = aglGroundElevation(a.lon, a.lat);
-  return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
+  return rawAglFor(a);
 }
 
 function refreshAglPopupsForAddress(address) {
@@ -6277,8 +6366,7 @@ function statusColor(a, status) {
   return 'var(--accent)';
 }
 function getInferredStatus(a) {
-  if (!a || getResolvedType(a) === 15) return '';
-  return aircraftIsStationary(a) ? 'Stationary' : '';
+  return inferActivityFor(a);
 }
 function typeStripeColor(a) {
   if (isEmergency(a)) return 'var(--red)';
@@ -6703,12 +6791,22 @@ function rebuildAircraftArray() {
     else if (lastClimbCache.has(a.address)) a.climb = lastClimbCache.get(a.address);
 
     if (Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
-      const prevAglPos = lastAglPosCache.get(a.address);
+      const aglSamples = lastAglPosCache.get(a.address) || [];
+      const prevAglPos = aglSamples.length ? aglSamples[aglSamples.length - 1] : null;
       const movedAglM = prevAglPos ? distMeters(prevAglPos.lat, prevAglPos.lon, a.lat, a.lon) : null;
       a.__aglStationaryLive = Number.isFinite(a.speed) &&
         a.speed <= AGL_STATIONARY_MAX_SPEED_KMH &&
         movedAglM != null && movedAglM <= AGL_STATIONARY_JITTER_M;
-      lastAglPosCache.set(a.address, { lat: a.lat, lon: a.lon, at: now });
+      aglSamples.push({
+        lat: a.lat, lon: a.lon,
+        alt: Number.isFinite(a.altitude) ? a.altitude : null,
+        speed: Number.isFinite(a.speed) ? a.speed : null,
+        climb: Number.isFinite(a.climb) ? a.climb : null,
+        at: now
+      });
+      while (aglSamples.length > 2 && now - aglSamples[0].at > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
+      if (aglSamples.length > 24) aglSamples.shift();
+      lastAglPosCache.set(a.address, aglSamples);
     }
 
     applyCachedAircraftMeta(a);
@@ -7272,7 +7370,7 @@ function popup(a) {
       </div>`
     : '';
 
-  return `<div class="popup-title"><span class="popup-name">${esc(displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${statusColor(a, statusText)}" title="${esc(statusText)}">${esc(statusText)}</span>` : ''}${inferredText ? `<span class="popup-status inferred" title="Inferred from recent position and speed">${esc(inferredText)}</span>` : ''}</div>
+  return `<div class="popup-title"><span class="popup-name">${esc(displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${statusColor(a, statusText)}" title="${esc(statusText)}">${esc(statusText)}</span>` : ''}${inferredText ? `<span class="popup-status inferred" title="Inferred from recent fixes, speed, and terrain">${esc(inferredText)}</span>` : ''}</div>
     <div class="popup-actions">${actionButtons}</div>
     <div class="popup-grid">${telemetryRows}</div>
     ${baroBlock}
