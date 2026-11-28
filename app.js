@@ -1160,14 +1160,18 @@ function aglEnsureStationary(a) {
   return false;
 }
 
+function aircraftIsStationary(a) {
+  if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  const speed = a.speed;
+  if (Number.isFinite(speed) && speed > AGL_STATIONARY_MAX_SPEED_KMH) return false;
+  if (a.__aglStationaryLive === true) return true;
+  return aglEnsureStationary(a) === true;
+}
+
 function approximateAglFor(a) {
   if (!a || getResolvedType(a) === 15) return null;
   if (!Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
-  if (a.__aglStationaryLive === true) return 0;
-  const speed = a.speed;
-  if (!Number.isFinite(speed) || speed <= AGL_STATIONARY_MAX_SPEED_KMH) {
-    if (aglEnsureStationary(a)) return 0;
-  }
+  if (aircraftIsStationary(a)) return 0;
   if (!Number.isFinite(a.altitude)) return null;
   const ground = aglGroundElevation(a.lon, a.lat);
   return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
@@ -6272,6 +6276,10 @@ function statusColor(a, status) {
   if (status === 'Need technical support') return 'var(--yellow)';
   return 'var(--accent)';
 }
+function getInferredStatus(a) {
+  if (!a || getResolvedType(a) === 15) return '';
+  return aircraftIsStationary(a) ? 'Stationary' : '';
+}
 function typeStripeColor(a) {
   if (isEmergency(a)) return 'var(--red)';
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
@@ -7189,6 +7197,7 @@ function popup(a) {
   const posText = [latStr, lonStr, a.altitude != null ? fmtAltCompact(a.altitude) : ''].filter(Boolean).join(', ');
   const positionRow = `<div class="popup-value popup-full"><span>Position</span><br><a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline">${esc(posText)}</a></div>`;
   const statusText = getDisplayStatus(a);
+  const inferredText = getInferredStatus(a);
   const wxText = formatWeatherHtml(a.weather, false);
   const weatherRow = wxText
     ? `<div class="popup-value popup-full"><span>Weather</span><br><b>${wxText}</b></div>`
@@ -7263,7 +7272,7 @@ function popup(a) {
       </div>`
     : '';
 
-  return `<div class="popup-title"><span class="popup-name">${esc(displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${statusColor(a, statusText)}" title="${esc(statusText)}">${esc(statusText)}</span>` : ''}</div>
+  return `<div class="popup-title"><span class="popup-name">${esc(displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${statusColor(a, statusText)}" title="${esc(statusText)}">${esc(statusText)}</span>` : ''}${inferredText ? `<span class="popup-status inferred" title="Inferred from recent position and speed">${esc(inferredText)}</span>` : ''}</div>
     <div class="popup-actions">${actionButtons}</div>
     <div class="popup-grid">${telemetryRows}</div>
     ${baroBlock}
