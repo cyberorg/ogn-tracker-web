@@ -22,6 +22,7 @@ const PURETRACK_LABELS_URL = 'https://puretrack.io/api/labels.json';
 const MAX_RX_RANGE_KM      = 500.0; // Reject impossible RF glitch distances
 const POS_JUMP_TOLERANCE_KM = 2.0;  // Allow small GPS jitter between closely spaced fixes
 const ALT_JUMP_TOLERANCE_M  = 300.0; // Allow barometric/GPS altitude noise between fixes
+const TRACK_ALT_REUSE_MAX_DISTANCE_M = 30.0; // Reuse last stored tracks.alt when /A= is missing but the aircraft stayed put
 // Thermal heatmap gate: towed gliders climb fast and straight, which otherwise
 // looks exactly like a thermal. Fast climbs are kept only when the aircraft is
 // visibly circling.
@@ -1126,11 +1127,19 @@ $lastThermalPoint = [];
 $lastKnownPos   = [];
 $lastValidPos   = [];
 $lastValidAlt   = [];
+$lastTrackAlt   = [];
 
 // Seed continuity tracking from recent last-known positions so the jump guards also
 // cover the first packet of each 1-minute collector run.
 $seedStmt = $pdo->prepare('SELECT id, lat, lon, timestamp, raw FROM aircraft WHERE timestamp >= :cutoff');
 $seedStmt->execute([':cutoff' => time() - POS_SEED_MAX_AGE]);
+$seedTrackAltStmt = $pdo->prepare('
+    SELECT lat, lon, alt
+    FROM tracks
+    WHERE id = :id AND alt IS NOT NULL
+    ORDER BY ts DESC
+    LIMIT 1
+');
 while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
     $id = (string)$r['id'];
     $lastValidPos[$id] = [
@@ -1143,6 +1152,15 @@ while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
         if ($seedAlt >= -500.0 && $seedAlt <= 18000.0) {
             $lastValidAlt[$id] = ['alt' => $seedAlt, 'ts' => (int)$r['timestamp']];
         }
+    }
+    $seedTrackAltStmt->execute([':id' => $id]);
+    $seedTrack = $seedTrackAltStmt->fetch(PDO::FETCH_ASSOC);
+    if ($seedTrack !== false && $seedTrack['alt'] !== null) {
+        $lastTrackAlt[$id] = [
+            'lat' => (float)$seedTrack['lat'],
+            'lon' => (float)$seedTrack['lon'],
+            'alt' => (float)$seedTrack['alt'],
+        ];
     }
 }
 
@@ -1240,6 +1258,16 @@ while (microtime(true) < $deadline && !feof($socket)) {
                 $alt = null;
                 if (preg_match('/\/A=(-?\d{6})/', $remainder, $am)) {
                     $alt = round((int)$am[1] * 0.3048, 1);
+                }
+                // Some FANET/relay packets stop carrying /A= while the device sits
+                // still. Reuse the last altitude actually written to tracks.alt when
+                // the new fix is within TRACK_ALT_REUSE_MAX_DISTANCE_M of that point.
+                if ($alt === null && isset($lastTrackAlt[$id])) {
+                    $prevTrackAlt = $lastTrackAlt[$id];
+                    $reuseDistM = haversine_km($prevTrackAlt['lat'], $prevTrackAlt['lon'], $lat, $lon) * 1000.0;
+                    if ($reuseDistM <= TRACK_ALT_REUSE_MAX_DISTANCE_M) {
+                        $alt = $prevTrackAlt['alt'];
+                    }
                 }
 
                 if ($alt !== null && ($alt < -500.0 || ($type !== 11 && $alt > 18000.0))) {
@@ -1369,6 +1397,9 @@ while (microtime(true) < $deadline && !feof($socket)) {
                             'lon' => $lon,
                             'alt' => $alt,
                         ];
+                        if ($alt !== null) {
+                            $lastTrackAlt[$id] = ['lat' => $lat, 'lon' => $lon, 'alt' => $alt];
+                        }
                         $lastTrackPoint[$id] = ['lat' => $lat, 'lon' => $lon, 'ts' => $now];
                     }
 
