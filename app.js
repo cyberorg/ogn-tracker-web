@@ -4616,7 +4616,8 @@ function updateUrlHash() {
   const c = map.getCenter();
   const sel = activeTrackAddress ? `,${encodeURIComponent(activeTrackAddress)}` : '';
   const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()}${sel}`;
-  if (location.hash !== hash) history.replaceState(null, '', hash);
+  // Preserve any list-mode history marker when the map hash changes.
+  if (location.hash !== hash) history.replaceState(history.state, '', hash);
 }
 
 function getShareUrl() {
@@ -10237,6 +10238,7 @@ applyMenuDefaults();
 const scrollListTopBtn = $('scrollListTopBtn');
 const listForTopBtn = $('aircraftList');
 const LIST_TOP_SHOW_PX = 140;
+let listMode = false;
 
 function aircraftListDocTop() {
   if (!listForTopBtn) return 0;
@@ -10246,9 +10248,11 @@ function aircraftListDocTop() {
 function syncScrollListTopBtn() {
   if (!scrollListTopBtn || !listForTopBtn) return;
   const listScrolled = listForTopBtn.scrollTop > LIST_TOP_SHOW_PX;
-  const pageScrolled = compactMenuQuery.matches
-    && (window.scrollY || window.pageYOffset || 0) > aircraftListDocTop() + LIST_TOP_SHOW_PX;
-  scrollListTopBtn.hidden = !(listScrolled || pageScrolled);
+  // On mobile the up-arrow belongs only to the full-height list sheet; while
+  // the map is still on screen it must stay hidden even if the page has been
+  // scrolled towards the sidebar. On desktop the sidebar is always the list.
+  const listVisible = !compactMenuQuery.matches || listMode;
+  scrollListTopBtn.hidden = !listVisible || !listScrolled;
 }
 
 function scrollAircraftListToTop() {
@@ -10273,11 +10277,41 @@ syncScrollListTopBtn();
 // head visible; returning to the map is possible only from a downward swipe
 // that starts on the pinned header/chrome.
 const rootEl = document.documentElement;
-let listMode = false;
 let listModeDocTop = 0;
 let listModeExitGuard = false;
 const LIST_ANIM_MS = 240;
 let listModeAnimTimer = null;
+
+// Opening the list adds a history entry. The device/browser back button then
+// consumes that entry and closes the sheet instead of leaving the page.
+const LIST_HISTORY_STATE_KEY = 'ognTrackerList';
+let listHistoryActive = false;
+let listHistoryIgnorePop = false;
+
+function pushListHistoryEntry() {
+  if (listHistoryActive || typeof history === 'undefined' || typeof history.pushState !== 'function') return;
+  const state = history.state && typeof history.state === 'object' ? history.state : {};
+  history.pushState({ ...state, [LIST_HISTORY_STATE_KEY]: true }, '', location.href);
+  listHistoryActive = true;
+}
+
+function retireListHistoryEntry() {
+  if (!listHistoryActive || typeof history === 'undefined' || typeof history.back !== 'function') return;
+  listHistoryActive = false;
+  listHistoryIgnorePop = true;
+  history.back();
+}
+
+window.addEventListener('popstate', event => {
+  if (listHistoryIgnorePop) {
+    listHistoryIgnorePop = false;
+    return;
+  }
+  const wasListEntry = listHistoryActive || !!(event.state && event.state[LIST_HISTORY_STATE_KEY]);
+  if (!wasListEntry) return;
+  listHistoryActive = false;
+  if (listMode) exitListMode(true);
+});
 
 function clearListModeAnimTimer() {
   if (listModeAnimTimer !== null) {
@@ -10294,6 +10328,7 @@ function enterListMode() {
   const scrollTop = window.scrollY || window.pageYOffset || 0;
   listModeDocTop = sidebar.getBoundingClientRect().top + scrollTop;
   listMode = true;
+  pushListHistoryEntry();
   // Leave the document where it is: the fixed sheet slides over the map that
   // is already on screen, instead of jumping down to the list's flow position.
   rootEl.classList.remove('list-exit', 'list-snap');
@@ -10313,8 +10348,10 @@ function enterListMode() {
 }
 
 function exitListMode(returnToMap) {
+  retireListHistoryEntry();
   if (!listMode) return;
   listMode = false;
+  syncScrollListTopBtn();
   rootEl.classList.remove('list-enter');
   rootEl.classList.add('list-exit');
   clearListModeAnimTimer();
