@@ -499,6 +499,10 @@ html.list-mode .list-back-to-map-row{display:flex;justify-content:center;flex:0 
   .sidebar{border-left:0;border-top:1px solid var(--line);height:auto}
   .filters{grid-template-columns:1fr auto}
   .filters input,.filters select{font-size:16px}
+  /* iOS Safari auto-zooms the viewport when a focused editable field is under
+     16px. Keep every text entry and selector at 16px on compact screens. */
+  input[type="text"],input[type="search"],textarea,
+  .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px}
   .aircraft-list{display:grid;grid-template-columns:1fr 1fr;align-content:start;overflow:visible}
   .aircraft{padding:9px}.pin-btn{opacity:.85}
   /* Floating card: compact controls on row 1, time slider on row 2. */
@@ -511,6 +515,11 @@ html.list-mode .list-back-to-map-row{display:flex;justify-content:center;flex:0 
   #replayTime{font-size:11px}
 }
 @media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}}
+/* iOS Safari also zooms focused fields under 16px at tablet/desktop widths. */
+@supports (-webkit-touch-callout: none){
+  input[type="text"],input[type="search"],textarea,
+  .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px!important}
+}
 /* Container button rules must not alter the shared close-icon style. */
 .emerg-banner .icon-close,.replay-bar .icon-close,.bookmark-save-row .icon-close{min-width:0;min-height:0}
 /* Every enabled map button uses the same accent hover colour. Close icons stay
