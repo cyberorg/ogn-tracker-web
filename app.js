@@ -7501,8 +7501,8 @@ function syncRaisedPopupPane() {
 
 function visibleBottomBarEl() {
   const replay = $('replayBar');
-  // A collapsed replay strip sits at the right edge and does not reserve or
-  // obscure bottom map space.
+  // A collapsed replay pill floats above the down-arrow button and does not
+  // reserve or obscure bottom map space.
   if (replay?.classList.contains('show') && !replay.classList.contains('collapsed')) return replay;
   return null;
 }
@@ -9873,7 +9873,7 @@ function syncReplayCollapseButton() {
   const bar = $('replayBar');
   if (!btn || !bar) return;
   btn.hidden = !replayActive;
-  btn.textContent = replayBarCollapsed ? '<' : '>';
+  btn.textContent = replayBarCollapsed ? '↑' : '↓';
   btn.setAttribute('aria-expanded', String(!replayBarCollapsed));
   const title = replayBarCollapsed ? 'Expand replay bar' : 'Collapse replay bar';
   btn.title = title;
@@ -10154,27 +10154,8 @@ function focusHudHtml(text) {
   return `<div class="replay-hud focus-hud"><div class="hud-line">${esc(text || '—')}</div></div>`;
 }
 
-function replayFocusMetrics(pos) {
-  const speed = (pos && pos.speed != null && Number.isFinite(pos.speed))
-    ? fmtWindSpeed(pos.speed * 3.6) : '';
-  const climb = (pos && pos.climb != null && Number.isFinite(pos.climb))
-    ? fmtClimb(pos.climb) : '';
-  const alt = (pos && pos.alt != null && Number.isFinite(pos.alt))
-    ? fmtAltCompact(pos.alt) : '';
-  const ts = pos && Number.isFinite(pos.ts) ? Math.floor(pos.ts) : 0;
-  const time = ts ? formatReplayClock(ts, compactReplayUi(), replayTimeZone()) : '';
-  return { speed, climb, alt, time };
-}
-
 function replayFocusMetricsText(pos) {
-  const metrics = replayFocusMetrics(pos);
-  const { start, end } = replayWindow();
-  const tz = replayTimeZone();
-  const windowText = `${formatReplayClock(Math.floor(start / 1000), true, tz)}–` +
-    `${formatReplayClock(Math.floor(end / 1000), true, tz)}`;
-  return [metrics.time, replayFocusHudText(pos), `window ${windowText}`]
-    .filter(Boolean)
-    .join(' · ');
+  return replayFocusHudText(pos);
 }
 
 function applyReplayHud(marker, text) {
