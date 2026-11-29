@@ -3424,13 +3424,22 @@ function ensure3DMap() {
     positionMeasure3D();
   });
   map3d.on('dragstart', () => { pauseFollowCentering(); });
-  // User input must win over follow centering. Stop the 3D alignment loop in
-  // the capture phase, before MapLibre starts its own drag/zoom handlers;
-  // otherwise a queued panBy() can cancel the pointer and the map feels dead.
+  map3d.on('dragend', () => { endReplayManualPan(); });
+  // User input must win over follow easing. Stop the 3D alignment loop in the
+  // capture phase, before MapLibre starts its own drag/zoom handlers; otherwise
+  // a queued panBy() can cancel the pointer and the map feels dead.
   const pause3DFollow = () => { pauseFollowCentering(); };
+  const wheel3DFollow = () => { pauseFollowCentering(); scheduleReplayPanEnd(); };
+  const end3DFollowPan = () => { endReplayManualPan(); };
   const map3dContainer = map3d.getContainer();
-  for (const type of ['pointerdown', 'touchstart', 'wheel']) {
+  for (const type of ['pointerdown', 'touchstart']) {
     map3dContainer.addEventListener(type, pause3DFollow, { capture: true, passive: true });
+  }
+  map3dContainer.addEventListener('wheel', wheel3DFollow, { capture: true, passive: true });
+  // Pointer/touch release commits the manual offset; wheel has no end event,
+  // so scheduleReplayPanEnd() supplies one after the last wheel tick.
+  for (const type of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) {
+    window.addEventListener(type, end3DFollowPan, { passive: true });
   }
   return true;
 }
@@ -5063,6 +5072,82 @@ function focusAltitude() {
 const REPLAY_LEAD_FRACTION = 0.28;
 const REPLAY_CHASE_PITCH = 72;
 let replayLeadCenter = null;
+// Manual replay pans become a persistent camera offset from the followed lead
+// point. Follow keeps tracking the aircraft, but the user's framing is kept
+// until Recenter clears the offset.
+let replayFollowOffset = null;
+let replayPanGestureActive = false;
+let replayPanStartTarget = null;
+let replayPanEndTimer = null;
+
+function replayCameraCenterNow() {
+  if (map3dReady && map3dActive && !map3dPaused) {
+    const c = map3d?.getCenter?.();
+    if (c) {
+      const lng = Array.isArray(c) ? c[0] : c.lng;
+      const lat = Array.isArray(c) ? c[1] : c.lat;
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        return L.latLng(lat, s3dWrapLon(lng));
+      }
+    }
+  }
+  return map.getCenter?.() || null;
+}
+
+function clearReplayFollowOffset() {
+  if (replayPanEndTimer !== null) {
+    clearTimeout(replayPanEndTimer);
+    replayPanEndTimer = null;
+  }
+  replayPanGestureActive = false;
+  replayPanStartTarget = null;
+  replayFollowOffset = null;
+}
+
+function beginReplayManualPan() {
+  if (!replayActive || !activeFollowAddress()) return false;
+  // A new pointer gesture supersedes a pending wheel timeout; otherwise the
+  // timer could commit the offset in the middle of a drag.
+  if (replayPanEndTimer !== null) {
+    clearTimeout(replayPanEndTimer);
+    replayPanEndTimer = null;
+  }
+  if (!replayPanGestureActive) {
+    replayPanStartTarget = replayLeadCenter || replayCameraCenterNow();
+    replayPanGestureActive = true;
+  }
+  stop3DFollowAlign();
+  syncRecenterButton();
+  return true;
+}
+
+function endReplayManualPan() {
+  if (!replayPanGestureActive) return false;
+  const actual = replayCameraCenterNow();
+  if (actual && replayPanStartTarget) {
+    replayFollowOffset = L.latLng(
+      actual.lat - replayPanStartTarget.lat,
+      s3dWrapLon(actual.lng - replayPanStartTarget.lng)
+    );
+  }
+  replayPanGestureActive = false;
+  replayPanStartTarget = null;
+  if (replayPanEndTimer !== null) {
+    clearTimeout(replayPanEndTimer);
+    replayPanEndTimer = null;
+  }
+  syncRecenterButton();
+  return true;
+}
+
+function scheduleReplayPanEnd() {
+  if (!replayActive) return;
+  if (replayPanEndTimer !== null) clearTimeout(replayPanEndTimer);
+  replayPanEndTimer = setTimeout(() => {
+    replayPanEndTimer = null;
+    endReplayManualPan();
+  }, 260);
+}
 
 function replayFocusCourse() {
   if (!replayActive) return null;
@@ -5199,12 +5284,8 @@ function syncRecenterButton() {
 function pauseFollowCentering() {
   if (!activeFollowAddress()) return;
   if (replayActive) {
-    // Manual replay pans are look-arounds, not a follow pause. Drop stale lead
-    // smoothing and terrain micro-align, then let the next playback tick ease
-    // back to the current lead point.
-    replayLeadCenter = null;
-    stop3DFollowAlign();
-    syncRecenterButton();
+    // A manual replay pan offsets the followed camera instead of pausing it.
+    beginReplayManualPan();
     return;
   }
   if (followCenteringPaused) return;
@@ -5351,7 +5432,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
 
   // Live follow keeps the original edge dead zone. Replay follows smoothly all
-  // the time and a manual pan never pauses it; it eases toward a lead point.
+  // the time; a manual pan only suspends easing until the gesture ends, then
+  // the user's offset is carried forward with the aircraft.
+  if (replayActive && !force && replayPanGestureActive) return false;
   if (!replayActive && !force && !pointOutsideFollowBand(lat, lon, alt)) {
     if (followCenteringPaused) stop3DFollowAlign();
     syncRecenterButton();
@@ -5359,13 +5442,16 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   }
   followCenteringPaused = false;
   syncRecenterButton();
+  if (force) {
+    clearReplayFollowOffset();
+    replayLeadCenter = null;
+  }
   const use3D = map3dReady && map3dActive;
   if (use3D && force) {
     s3dReplayCenterSig = '';
     s3dReplayCenterRatio = null;
     s3dReplaySmoothSig = '';
     s3dReplaySmoothAlt = null;
-    replayLeadCenter = null;
   }
   const ground = L.latLng(lat, lon);
   let dest = use3D
@@ -5376,6 +5462,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (replayActive) {
     const leadTarget = replayLeadCameraCenter(dest, replayFocusCourse());
     dest = replaySmoothedLeadCenter(leadTarget || dest) || dest;
+    if (replayFollowOffset) {
+      dest = L.latLng(
+        dest.lat + replayFollowOffset.lat,
+        s3dWrapLon(dest.lng + replayFollowOffset.lng)
+      );
+    }
   }
   if (use3D) {
     // Leaflet is hidden in 3D mode. Move its state instantly and tag both
@@ -6339,6 +6431,7 @@ map.on('click', e => {
 });
 
 map.on('dragstart', () => { pauseFollowCentering(); });
+map.on('dragend', () => { endReplayManualPan(); });
 map.on('move zoom resize', () => { syncRecenterButton(); });
 $('recenterBtn').addEventListener('click', () => { centerOnFollowed(true); });
 $('unselectAllBtn')?.addEventListener('click', () => { clearAllTracks(); render(); });
@@ -9520,6 +9613,7 @@ function jumpToReplayTrack(delta) {
   lastReplaySliceMinute = null;
   followCenteringPaused = false;
   replayLeadCenter = null;
+  clearReplayFollowOffset();
   syncRecenterButton();
   centerOnFollowed(true);
   syncReplayTrackUi();
@@ -9584,6 +9678,7 @@ function setReplayChase(on) {
   if (replayChaseActive) {
     followCenteringPaused = false;
     replayLeadCenter = null;
+    clearReplayFollowOffset();
     syncRecenterButton();
     centerOnFollowed(true, true, 0.35, true);
   }
@@ -10331,6 +10426,7 @@ function focusReplayAircraft(address, opts = {}) {
   closeReplayPopups();
   clear3DReplayFollowMarkers();
   replayLeadCenter = null;
+  clearReplayFollowOffset();
   replayDirection = 1;
   followCenteringPaused = false;
   syncReplayDirectionButton();
@@ -10418,6 +10514,7 @@ function setReplayMode(on, opts = {}) {
     clear3DReplayFollowMarkers();
     disableReplayChase({ noCamera: true });
     replayLeadCenter = null;
+    clearReplayFollowOffset();
     syncReplayChaseButton();
     replayPoints = [];
     replayOnlyFocus = false;
