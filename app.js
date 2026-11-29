@@ -696,13 +696,15 @@ function syncClearTracksButton() {
 }
 
 function addTrackLayerIfVisible(entry) {
-  if (entry?.layer && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
+  if (entry?.layer && !replayActive && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
 }
 
 function syncTrackLayersOnMap() {
+  // Replay replaces live tracks with its own time-window line. Selected live
+  // tracks stay in memory and return to the map when replay exits.
   for (const entry of selectedTracks.values()) {
     if (!entry.layer) continue;
-    if (tracksVisible) {
+    if (!replayActive && tracksVisible) {
       if (!map.hasLayer(entry.layer)) entry.layer.addTo(map);
     } else if (map.hasLayer(entry.layer)) {
       map.removeLayer(entry.layer);
@@ -3537,6 +3539,12 @@ function sync3DLive(aircraftList) {
 function sync3DTracks() {
   if (map3dPaused || !map3dReady) return;
   s3dSyncThreeLines();
+  if (replayActive) {
+    // Replay draws only its own window line; live selected tracks stay hidden.
+    s3dSetData(S3D_TRACKS, S3D_EMPTY_FC);
+    s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
+    return;
+  }
   if (!tracksVisible) {
     s3dSetData(S3D_TRACKS, S3D_EMPTY_FC);
     s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
@@ -10338,15 +10346,32 @@ function thinReplayPoints(points, max = 1500) {
   return out;
 }
 
+/** Only fixes inside the active replay window are drawn behind the aircraft. */
+function replayWindowTrackPoints() {
+  if (!replayActive || !replayTrackPoints.length) return [];
+  const { start, end } = replayWindow();
+  return replayTrackPoints.filter(p =>
+    Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
+    p[3] * 1000 >= start && p[3] * 1000 <= end);
+}
+
+function syncReplayRenderWindow() {
+  replayRenderSegments = computeReplayRenderSegments(replayWindowTrackPoints());
+}
+
 function replayTrackLineSignature() {
+  syncReplayRenderWindow();
   const color = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-  const pts = replayTrackPoints;
+  const pts = replayWindowTrackPoints();
   const first = pts.length ? pts[0][3] : '';
   const last = pts.length ? pts[pts.length - 1][3] : '';
+  const { start, end } = replayWindow();
+  const winStart = Math.floor(start / 1000);
+  const winEnd = Math.floor(end / 1000);
   const zoom = typeof map !== 'undefined' && map && typeof map.getZoom === 'function' ?
     Math.round(map.getZoom() * 2) / 2 : 12;
   return `${varioTrackMode ? 1 : 0}|${color}|${pts.length}|${replayTrackSegments.length}|` +
-    `${replayRenderSegments.length}|${zoom}|${first}|${last}`;
+    `${replayRenderSegments.length}|${zoom}|${first}|${last}|${winStart}|${winEnd}`;
 }
 
 function clearReplayTrackLayers() {
@@ -10361,6 +10386,7 @@ function clearReplayTrackLayers() {
 }
 
 function rebuildReplayTrackBase() {
+  syncReplayRenderWindow();
   replayTrackBaseGroup.clearLayers();
   replayProgressGroup.clearLayers();
   replayProgressCutoff = -1;
@@ -10407,11 +10433,13 @@ function updateReplayProgressLine(wallNow, force = false) {
   replayTrackLineAtMs = wallNow;
   const segments = replayRenderSegments;
   const focus = interpolateReplayFocusPosition(replayTsMs);
+  const { start, end } = replayWindow();
   let cutoffTotal = 0;
   const perSegment = [];
   for (const seg of segments) {
     const valid = (seg.points || []).filter(p =>
-      Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]));
+      Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
+      p[3] * 1000 >= start && p[3] * 1000 <= end);
     let lo = 0, hi = valid.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
@@ -10605,6 +10633,11 @@ function setReplayMode(on, opts = {}) {
   if (on) bringToFront($('replayBar'));
   syncBottomBarOffset();
   if (on) {
+    // Keep one stable window anchor so the drawn window does not drift with
+    // server time between progress updates.
+    if (!Number.isFinite(replayWindowStartMs)) replayWindowStartMs = serverNow() - replaySpanMs();
+    // Live selected tracks are cleared; replay draws only its own window line.
+    syncTrackLayersOnMap();
     // Replay owns the info surface; close live popups before taking over.
     closeReplayPopups();
     // Start each replay session at the currently selected Active window.
@@ -10666,6 +10699,8 @@ function setReplayMode(on, opts = {}) {
     map.removeLayer(replayGroup); replayGroup.clearLayers();
     map.removeLayer(replayFocusGroup); replayFocusGroup.clearLayers(); replayFocusMarker = null;
     map.removeLayer(replayTrackGroup);
+    // Restore live selected tracks now that replay is no longer active.
+    syncTrackLayersOnMap();
     replayTrackPoints = [];
     replayTrackSegments = [];
     replayRenderSegments = [];
