@@ -5161,6 +5161,10 @@ function scheduleReplayPanEnd() {
 
 function replayFocusCourse() {
   if (!replayActive) return null;
+  // Chase keeps the camera bearing fixed: turning the map to follow the
+  // aircraft's heading is disorienting. With no course, lead framing falls
+  // back to a centred aircraft, which is always inside the allowed viewport.
+  if (typeof replayChaseActive !== 'undefined' && replayChaseActive) return null;
   const p = replayPoints.find(x => x.id === replayFollowAddress);
   const course = Number(p?.course);
   if (!Number.isFinite(course) || p?.noFix) return null;
@@ -5398,7 +5402,8 @@ function align3DFollowedMarker(address) {
   }
   // Replay only corrects terrain projection during an edge-triggered pan. Once
   // the aircraft is back inside the band, stop instead of following it again.
-  // Chase is the exception: it keeps aligning so the aircraft never leaves view.
+  // Chase is the exception: it keeps aligning at a fixed bearing so the
+  // aircraft never leaves view.
   if (replayActive && !replayChaseActive && !focusNearMapEdge()) {
     stop3DFollowAlign();
     syncLeafletFrom3D();
@@ -5521,9 +5526,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
 
   // Live and replay without chase keep the map fixed inside the central 60%:
   // panning resumes only after the aircraft enters the outer 20% band. Chase
-  // instead re-frames on every update so the aircraft can never leave view.
-  // A manual gesture suspends camera updates until it ends; chase discards the
-  // gesture's offset so follow resumes from the lead point.
+  // instead re-frames on every update so the aircraft can never leave view,
+  // without rotating the bearing toward its course. A manual gesture suspends
+  // camera updates until it ends; chase discards the gesture's offset so
+  // follow resumes from a centred frame.
   if (replayActive && !force && replayPanGestureActive) return false;
   const use3D = map3dReady && map3dActive;
   if (use3D && force) {
