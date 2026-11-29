@@ -5360,9 +5360,12 @@ function syncRecenterButton() {
 function pauseFollowCentering() {
   if (!activeFollowAddress()) return;
   if (replayActive && replayChaseActive) {
-    // Only CC keeps the replay-specific look-around offset; with CC off,
-    // replay manual panning uses the normal live-view pause/Recenter rule.
-    beginReplayManualPan();
+    // Chase keeps the aircraft in frame, so a gesture cannot leave a permanent
+    // look-around offset. Suppress camera updates only while the gesture runs.
+    clearReplayFollowOffset();
+    replayPanGestureActive = true;
+    replayPanStartTarget = null;
+    stop3DFollowAlign();
     return;
   }
   if (followCenteringPaused) return;
@@ -5395,7 +5398,8 @@ function align3DFollowedMarker(address) {
   }
   // Replay only corrects terrain projection during an edge-triggered pan. Once
   // the aircraft is back inside the band, stop instead of following it again.
-  if (replayActive && !focusNearMapEdge()) {
+  // Chase is the exception: it keeps aligning so the aircraft never leaves view.
+  if (replayActive && !replayChaseActive && !focusNearMapEdge()) {
     stop3DFollowAlign();
     syncLeafletFrom3D();
     return;
@@ -5515,10 +5519,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   }
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
 
-  // Both live and replay keep the map fixed inside the central 60%. Replay
-  // used to ease toward a lead point on every update; now it pans smoothly
-  // only after the aircraft enters the outer 20% band. A manual pan suspends
-  // easing until the gesture ends and keeps the user's offset.
+  // Live and replay without chase keep the map fixed inside the central 60%:
+  // panning resumes only after the aircraft enters the outer 20% band. Chase
+  // instead re-frames on every update so the aircraft can never leave view.
+  // A manual gesture suspends camera updates until it ends; chase discards the
+  // gesture's offset so follow resumes from the lead point.
   if (replayActive && !force && replayPanGestureActive) return false;
   const use3D = map3dReady && map3dActive;
   if (use3D && force) {
@@ -5537,7 +5542,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         ? s3dReplayCameraCenter(lon, lat, alt)
         : s3dCameraCenterForPoint(lon, lat, alt)) || ground)
     : ground;
-  if (!force && !pointOutsideFollowBand(lat, lon, alt)) {
+  if (!force && !replayChaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
     // A ridge can appear while the replay map is intentionally fixed; update
     // only the pitch so the camera lifts over it without starting a pan.
     if (chasePitch != null && typeof map3d.easeTo === 'function') {
@@ -9756,13 +9761,13 @@ function syncReplayChaseButton() {
   const available = replayActive && map3dReady && map3dActive && !map3dPaused;
   btn.hidden = !replayActive;
   btn.disabled = !available;
-  btn.textContent = 'CC';
+  btn.textContent = 'C';
   btn.classList.toggle('active', replayChaseActive);
   btn.setAttribute('aria-pressed', String(replayChaseActive));
-  const title = !replayActive ? 'CC is available during replay'
-    : !available ? 'CC requires the 3D terrain view'
-    : replayChaseActive ? 'CC active — tap to deactivate'
-    : 'CC inactive — tap to activate';
+  const title = !replayActive ? 'Chase is available during replay'
+    : !available ? 'Chase requires the 3D terrain view'
+    : replayChaseActive ? 'Chase active — tap to deactivate'
+    : 'Chase inactive — tap to activate';
   btn.title = title;
   btn.setAttribute('aria-label', title);
 }
@@ -10285,9 +10290,9 @@ function startReplayPlayback() {
     maybeUpdateReplayTrackLine(wallNow);
     updateReplayFocusMarker();
     syncRecenterButton();
-    // The map stays fixed until the aircraft crosses the outer 20% band; those
-    // short animated pans are smooth at any zoom, and the 200ms throttle
-    // avoids a moveend storm on every animation frame.
+    // Without chase the map stays fixed until the aircraft crosses the outer
+    // 20% band; chase re-frames on each throttled tick so the aircraft stays in
+    // view. The 200ms throttle avoids a moveend storm on every animation frame.
     if (wallNow - replayLastPanAtMs >= 200) {
       // Replay updates the focus marker every frame. Re-running the terrain
       // alignment loop on every throttled camera update makes the view jitter,
