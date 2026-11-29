@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261128zzux80">
+<link rel="stylesheet" href="style.css?v=20261128zzux81">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -81,7 +81,7 @@
         </div>
 
         <details class="menu-section collapsible-section">
-          <summary class="group-label"><span class="saved-location-heading">Saved Locations<span class="saved-location-inline-icon" id="savedLocationInlineIcon" aria-hidden="true" title="Cycle saved locations"><svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1a7 7 0 0 0-7 7c0 5.4 7 15 7 15s7-9.6 7-15a7 7 0 0 0-7-7Z"/></svg><span class="saved-location-inline-count" id="savedLocationInlineCount">0</span></span></span></summary>
+          <summary class="group-label"><span class="saved-location-heading">Locations<span class="saved-location-inline-icon" id="savedLocationInlineIcon" aria-hidden="true" title="Cycle saved locations"><svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1a7 7 0 0 0-7 7c0 5.4 7 15 7 15s7-9.6 7-15a7 7 0 0 0-7-7Z"/></svg><span class="saved-location-inline-count" id="savedLocationInlineCount">0</span></span></span></summary>
           <div id="bookmarkList" class="bookmark-list" aria-label="Saved map locations"></div>
           <div id="bookmarkSaveRow" class="bookmark-save-row" hidden>
             <input id="bookmarkName" type="text" maxlength="24" placeholder="Site name" aria-label="Bookmark name">
@@ -92,8 +92,10 @@
         </details>
 
         <details class="menu-section collapsible-section">
-          <summary class="group-label"><span class="saved-airspace-heading">Saved Airspaces</span></summary>
-          <div id="savedAirspaceList" class="bookmark-list saved-airspace-list" aria-label="Saved airspaces"></div>
+          <summary class="group-label"><span class="saved-airspace-heading">Airspaces <span class="airspaces-icon" aria-hidden="true">🗺</span></span></summary>
+          <div id="savedAirspaceList" class="bookmark-list saved-airspace-list" aria-label="Airspaces"></div>
+          <button type="button" class="menu-compact-btn" id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">+ Add airspace</button>
+          <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
         </details>
 
         <div class="menu-section">
@@ -117,7 +119,6 @@
       <div id="toolbarMenuPanel" class="toolbar-menu-panel" role="group" aria-label="Toolbar tools" hidden>
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
-        <button id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">🗺 Airspace</button>
         <button id="btnSounding" type="button" title="Live wind aloft & thermal ceiling from aircraft drift" aria-pressed="false">🌬 Wind Aloft</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <div class="shortcuts-control" id="shortcutsControl">
@@ -137,7 +138,6 @@
             </dl>
           </div>
         </div>
-        <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
       </div>
     </div>
     <div id="soundingPanel" class="sounding-panel" role="region" aria-label="Live wind aloft profile" hidden>
@@ -264,7 +264,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261128zzux80"></script>
-<script src="app.js?v=20261128zzux80"></script>
+<script src="tz-lookup.js?v=20261128zzux81"></script>
+<script src="app.js?v=20261128zzux81"></script>
 </body>
 </html>
