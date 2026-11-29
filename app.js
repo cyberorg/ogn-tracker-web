@@ -118,6 +118,7 @@ let lastStatusText = 'Connecting…';
 let hashLookupMessageUntilMs = 0;
 let hashMessagePopup = null;
 let bookmarks = [];
+let savedLocationCycleIndex = -1;
 let listHintExpanded = false;
 let measureMode = false;
 let tracksVisible = true;
@@ -10630,6 +10631,23 @@ function bookmarkItems() {
   ];
 }
 
+function updateSavedLocationCycleButton() {
+  const btn = $('btnCycleSavedLocation');
+  if (!btn) return;
+  const items = bookmarkItems();
+  const count = items.length;
+  if (savedLocationCycleIndex >= count) savedLocationCycleIndex = count - 1;
+  const countEl = $('savedLocationCount');
+  if (countEl) countEl.textContent = String(count);
+  btn.hidden = count === 0;
+  const next = items[(savedLocationCycleIndex + 1) % count];
+  const label = next
+    ? `Cycle saved locations (${count}) — next: ${next.name}`
+    : 'No saved locations';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+
 function renderBookmarks() {
   const list = $('bookmarkList');
   if (!list) return;
@@ -10637,10 +10655,10 @@ function renderBookmarks() {
     `<span class="bookmark-item">` +
     `<button type="button" class="bookmark-pill" data-bookmark="${esc(b.id)}" title="Go to ${esc(b.name)}">${esc(b.name)}</button>` +
     (b.builtin ? '' :
-      `<button type="button" class="bookmark-update" data-bookmark-update="${esc(b.id)}" title="Update ${esc(b.name)} to current view" aria-label="Update ${esc(b.name)} to current view">↻</button>` +
       `<button type="button" class="bookmark-delete icon-close" data-bookmark-delete="${esc(b.id)}" title="Delete ${esc(b.name)}" aria-label="Delete ${esc(b.name)}">×</button>`) +
     `</span>`
   ).join('');
+  updateSavedLocationCycleButton();
 }
 
 $('bookmarkList').addEventListener('click', e => {
@@ -10650,20 +10668,6 @@ $('bookmarkList').addEventListener('click', e => {
     bookmarks = bookmarks.filter(b => b.id !== del.dataset.bookmarkDelete);
     saveBookmarks();
     renderBookmarks();
-    return;
-  }
-  const update = e.target.closest('[data-bookmark-update]');
-  if (update) {
-    e.stopPropagation();
-    const b = bookmarks.find(x => x.id === update.dataset.bookmarkUpdate);
-    if (!b) return;
-    const center = map.getCenter();
-    b.lat = center.lat;
-    b.lon = center.lng;
-    b.zoom = map.getZoom();
-    saveBookmarks();
-    renderBookmarks();
-    showToast(`Updated "${b.name}"`);
     return;
   }
   const pill = e.target.closest('[data-bookmark]');
@@ -10710,6 +10714,31 @@ $('bookmarkSaveConfirm').addEventListener('click', () => {
   input.value = '';
   $('bookmarkSaveRow').hidden = true;
   showToast(`Saved "${name}"`);
+});
+
+function flyToSavedLocation(b) {
+  if (!b) return;
+  const zoom3d = Math.max(2, Math.min(16, b.zoom + 1));
+  if (map3dReady && map3dActive) {
+    // Leaflet is hidden in 3D: land it instantly and tag both ending cameras so
+    // the moveend sync guards do not snap the visible MapLibre animation.
+    armLeafletCameraStop(b.lat, b.lon, b.zoom);
+    arm3DCameraStop(b.lon, b.lat, zoom3d);
+    map.setView([b.lat, b.lon], b.zoom, { animate: false });
+    map3d.flyTo({ center: [b.lon, b.lat], zoom: zoom3d, duration: 1100, essential: true });
+    return;
+  }
+  armLeafletCameraStop(b.lat, b.lon, b.zoom);
+  map.flyTo([b.lat, b.lon], b.zoom, { animate: true, duration: 1.1, easeLinearity: 0.25 });
+}
+
+$('btnCycleSavedLocation').addEventListener('click', event => {
+  event.stopPropagation();
+  const items = bookmarkItems();
+  if (!items.length) return;
+  savedLocationCycleIndex = (savedLocationCycleIndex + 1) % items.length;
+  flyToSavedLocation(items[savedLocationCycleIndex]);
+  updateSavedLocationCycleButton();
 });
 
 document.addEventListener('click', e => {
