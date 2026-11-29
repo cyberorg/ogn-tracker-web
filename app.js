@@ -5476,6 +5476,7 @@ async function downloadIgc(address) {
 
 const ALERT_FOCUS_ZOOM = 12;
 const SELECT_FOCUS_ZOOM = 12;
+const SELECT_FOCUS_ZOOM_3D = 11;
 
 // Jumping from an alert opens a centered popup, not a single-aircraft focus
 // mode. Reuse an already selected track, zoom to the alerted aircraft, then
@@ -5566,7 +5567,7 @@ function showSearchResultPopup(a, center = null, zoom = null) {
 // Open a centered popup for a one-off map action (alert jump, hash link). It
 // does not create a selected-aircraft focus mode; track and HUD state stay in
 // selectedTracks so several aircraft can have them at once.
-function openAircraftOnMap(address, fallbackAircraft = null) {
+function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null) {
   if (!address) return false;
   if (followedAddress && followedAddress !== address) {
     // Stop live follow so it cannot fight this popup's camera move.
@@ -5582,9 +5583,12 @@ function openAircraftOnMap(address, fallbackAircraft = null) {
   const centerAndOpen = () => {
     let dest = ground;
     if (use3D) {
-      // Match MapLibre to the 2D zoom before computing the altitude correction,
-      // then center on the rendered aircraft rather than its ground shadow.
-      const zoom3D = Math.max(2, Math.min(16, map.getZoom() + 1));
+      // Use the requested 3D focus zoom, or follow the 2D zoom +1 by default,
+      // before computing the altitude correction and centering on the rendered
+      // aircraft rather than its ground shadow.
+      const zoom3D = Number.isFinite(zoom3DOverride)
+        ? Math.max(2, Math.min(16, zoom3DOverride))
+        : Math.max(2, Math.min(16, map.getZoom() + 1));
       const before = map3d.getCenter();
       // The zoom-only jump is a separate moveend; tag it so it does not look
       // like user input before the final centred camera lands.
@@ -5645,7 +5649,7 @@ function focusSelectedAircraftOnMap(address) {
   const a = findAircraftByAddress(address);
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
   map.setView([a.lat, a.lon], Math.max(map.getZoom(), SELECT_FOCUS_ZOOM), { animate: false });
-  openAircraftOnMap(address, a);
+  openAircraftOnMap(address, a, SELECT_FOCUS_ZOOM_3D);
   return true;
 }
 
