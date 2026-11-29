@@ -335,6 +335,10 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .saved-location-cycle svg{display:block;width:24px;height:24px}
 .saved-location-count{position:absolute;top:4px;left:0;right:0;height:14px;font:800 10px/14px system-ui,sans-serif;text-align:center;color:var(--control-bg);pointer-events:none}
 .saved-location-cycle[hidden]{display:none}
+/* The cycle button sits below Preferences, but the panel must still open in
+   its original spot directly under the Preferences gear. */
+.map-filter-control::before{top:30px}
+.map-filter-panel{top:36px}
 .saved-location-heading{display:inline-flex;align-items:center;gap:5px;white-space:nowrap}
 .saved-location-inline-icon{position:relative;display:inline-grid;place-items:center;width:14px;height:14px;color:currentColor;flex:none}
 .saved-location-inline-icon svg{display:block;width:12px;height:12px}
