@@ -5067,14 +5067,16 @@ function focusAltitude() {
   return Number.isFinite(a?.altitude) ? a.altitude : null;
 }
 
-// Replay follow keeps the aircraft behind the camera centre so the direction
-// of travel stays open on screen. Live follow keeps the original edge rule.
+// Replay keeps the map fixed while the aircraft is inside the central 60%.
+// Only an outer 20% edge crossing triggers a smooth pan that puts the aircraft
+// behind the camera centre, so the direction of travel stays open on screen.
+// Live follow keeps the same edge rule.
 const REPLAY_LEAD_FRACTION = 0.28;
 const REPLAY_CHASE_PITCH = 72;
 let replayLeadCenter = null;
-// Manual replay pans become a persistent camera offset from the followed lead
-// point. Follow keeps tracking the aircraft, but the user's framing is kept
-// until Recenter clears the offset.
+// Manual replay pans become a persistent camera offset from the lead point.
+// The fixed camera stays put until the aircraft reaches the edge band, then
+// the user's framing is carried forward until Recenter clears the offset.
 let replayFollowOffset = null;
 let replayPanGestureActive = false;
 let replayPanStartTarget = null;
@@ -5261,8 +5263,8 @@ function focusNearMapEdge() {
 }
 
 // Live follow resumes only after the aircraft reaches the outer 20% band.
-// Replay follow never pauses on a manual pan; Recenter appears only when the
-// aircraft enters that band or leaves the viewport.
+// Replay stays fixed until that same band crossing; a manual pan does not
+// pause it. Recenter appears only at the band or when the focus is offscreen.
 function syncRecenterButton() {
   const btn = $('recenterBtn');
   if (!btn) return;
@@ -5314,6 +5316,13 @@ function align3DFollowedMarker(address) {
   follow3DAlignTimer = null;
   if (map3dPaused || !map3dReady || !map3dActive || activeFollowAddress() !== address || followCenteringPaused) {
     if (follow3DAlignAddress === address) stop3DFollowAlign();
+    return;
+  }
+  // Replay only corrects terrain projection during an edge-triggered pan. Once
+  // the aircraft is back inside the band, stop instead of following it again.
+  if (replayActive && !focusNearMapEdge()) {
+    stop3DFollowAlign();
+    syncLeafletFrom3D();
     return;
   }
   const key = replayActive ? 'rfocus:active' : `live:${address}`;
@@ -5431,12 +5440,29 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   }
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
 
-  // Live follow keeps the original edge dead zone. Replay follows smoothly all
-  // the time; a manual pan only suspends easing until the gesture ends, then
-  // the user's offset is carried forward with the aircraft.
+  // Both live and replay keep the map fixed inside the central 60%. Replay
+  // used to ease toward a lead point on every update; now it pans smoothly
+  // only after the aircraft enters the outer 20% band. A manual pan suspends
+  // easing until the gesture ends and keeps the user's offset.
   if (replayActive && !force && replayPanGestureActive) return false;
-  if (!replayActive && !force && !pointOutsideFollowBand(lat, lon, alt)) {
-    if (followCenteringPaused) stop3DFollowAlign();
+  const use3D = map3dReady && map3dActive;
+  if (use3D && force) {
+    s3dReplayCenterSig = '';
+    s3dReplayCenterRatio = null;
+    s3dReplaySmoothSig = '';
+    s3dReplaySmoothAlt = null;
+  }
+  const ground = L.latLng(lat, lon);
+  const baseCenter = use3D
+    ? ((replayActive && !force
+        ? s3dReplayCameraCenter(lon, lat, alt)
+        : s3dCameraCenterForPoint(lon, lat, alt)) || ground)
+    : ground;
+  if (!force && !pointOutsideFollowBand(lat, lon, alt)) {
+    // Replay keeps the lead reference from its last actual pan; that anchor is
+    // what makes manual offsets stay with the user's framing when the next
+    // edge crossing finally pans the camera again.
+    if (!replayActive && followCenteringPaused) stop3DFollowAlign();
     syncRecenterButton();
     return false;
   }
@@ -5446,19 +5472,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     clearReplayFollowOffset();
     replayLeadCenter = null;
   }
-  const use3D = map3dReady && map3dActive;
-  if (use3D && force) {
-    s3dReplayCenterSig = '';
-    s3dReplayCenterRatio = null;
-    s3dReplaySmoothSig = '';
-    s3dReplaySmoothAlt = null;
-  }
-  const ground = L.latLng(lat, lon);
-  let dest = use3D
-    ? ((replayActive && !force
-        ? s3dReplayCameraCenter(lon, lat, alt)
-        : s3dCameraCenterForPoint(lon, lat, alt)) || ground)
-    : ground;
+  let dest = baseCenter;
   if (replayActive) {
     const leadTarget = replayLeadCameraCenter(dest, replayFocusCourse());
     dest = replaySmoothedLeadCenter(leadTarget || dest) || dest;
@@ -10174,8 +10188,9 @@ function startReplayPlayback() {
     maybeUpdateReplayTrackLine(wallNow);
     updateReplayFocusMarker();
     syncRecenterButton();
-    // Short animated pans keep edge-triggered follow smooth at any zoom; the
-    // 200ms throttle avoids a moveend storm on every animation frame.
+    // The map stays fixed until the aircraft crosses the outer 20% band; those
+    // short animated pans are smooth at any zoom, and the 200ms throttle
+    // avoids a moveend storm on every animation frame.
     if (wallNow - replayLastPanAtMs >= 200) {
       // Replay updates the focus marker every frame. Re-running the terrain
       // alignment loop on every throttled camera update makes the view jitter,
