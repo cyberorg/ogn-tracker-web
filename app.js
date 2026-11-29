@@ -697,7 +697,7 @@ const AGL_AIRBORNE_MIN_SPEED_KMH = 15;
 const AGL_AIRBORNE_MIN_AGL_M = 50;
 const AGL_AIRBORNE_MIN_CLIMB_MPS = 0.5;
 const AGL_AIRBORNE_MIN_ALT_SPREAD_M = 30;
-const lastAglPosCache = new Map();  // address -> [{ lat, lon, alt, speed, climb, at }]
+const lastAglPosCache = new Map();  // address -> [{ lat, lon, alt, speed, climb, atMs }]
 const aglStationaryCache = new Map(); // address -> { stationary, at, promise }
 // One shared base-layer choice drives both maps: the Leaflet layer in 2D and
 // the MapLibre style in 3D.
@@ -6860,9 +6860,9 @@ function rebuildAircraftArray() {
         alt: Number.isFinite(a.altitude) ? a.altitude : null,
         speed: Number.isFinite(a.speed) ? a.speed : null,
         climb: Number.isFinite(a.climb) ? a.climb : null,
-        at: now
+        atMs: now
       });
-      while (aglSamples.length > 2 && now - aglSamples[0].at > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
+      while (aglSamples.length > 2 && now - aglSamples[0].atMs > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
       if (aglSamples.length > 24) aglSamples.shift();
       lastAglPosCache.set(a.address, aglSamples);
     }
