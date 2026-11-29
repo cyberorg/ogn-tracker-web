@@ -5475,7 +5475,7 @@ async function downloadIgc(address) {
 }
 
 const ALERT_FOCUS_ZOOM = 12;
-const SELECT_FOCUS_ZOOM = 12;
+const SELECT_FOCUS_ZOOM = 11;
 const SELECT_FOCUS_ZOOM_3D = 11;
 
 // Jumping from an alert opens a centered popup, not a single-aircraft focus
