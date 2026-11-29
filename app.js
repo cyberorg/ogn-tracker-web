@@ -154,7 +154,7 @@ try {
   if (typeof prefs.baseLayer === 'string' && prefs.baseLayer) savedBaseLayer = prefs.baseLayer;
   if (typeof prefs.view3d === 'boolean') savedView3d = prefs.view3d;
   if (Array.isArray(prefs.overlays)) savedOverlays = prefs.overlays.filter(v => typeof v === 'string');
-  if (['name', 'type', 'climb', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
+  if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
 } catch (e) {}
 
@@ -8041,6 +8041,21 @@ function renderAircraftList(listVisible, now) {
   $('listCount').textContent = listVisible.length;
   const byName = (a, b) =>
     displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base', numeric: true });
+  const statusSortCache = new WeakMap();
+  const statusSortInfo = x => {
+    const cached = statusSortCache.get(x);
+    if (cached) return cached;
+    const fanet = getDisplayStatus(x);
+    let info;
+    if (fanet) {
+      info = { rank: 0, text: fanet };
+    } else {
+      const inferred = getInferredStatus(x);
+      info = inferred ? { rank: 1, text: inferred } : { rank: 2, text: '' };
+    }
+    statusSortCache.set(x, info);
+    return info;
+  };
   const sorted = listVisible.slice().sort((a, b) => {
     // Emergency rows stay first. The followed aircraft comes next, followed by
     // every aircraft with an active track; pinned rows and the selected sort
@@ -8068,6 +8083,25 @@ function renderAircraftList(listVisible, now) {
       if (ca === null && cb !== null) return 1;
       if (cb === null && ca !== null) return -1;
       if (ca !== null && cb !== null && ca !== cb) return cb - ca;
+      return byName(a, b);
+    }
+    if (listSort === 'speed') {
+      const speedValue = x => {
+        if (x.speed == null) return null;
+        const v = Number(x.speed);
+        return Number.isFinite(v) ? v : null;
+      };
+      const sa = speedValue(a), sb = speedValue(b);
+      if (sa === null && sb !== null) return 1;
+      if (sb === null && sa !== null) return -1;
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      return byName(a, b);
+    }
+    if (listSort === 'status') {
+      const sa = statusSortInfo(a), sb = statusSortInfo(b);
+      if (sa.rank !== sb.rank) return sa.rank - sb.rank;
+      const statusCmp = sa.text.localeCompare(sb.text, undefined, { sensitivity: 'base', numeric: true });
+      if (statusCmp) return statusCmp;
       return byName(a, b);
     }
     if (listSort === 'latest') {
