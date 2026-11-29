@@ -332,9 +332,8 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .map-filter-toggle.has-badge::after{content:"";position:absolute;top:4px;right:4px;width:7px;height:7px;border-radius:50%;background:var(--yellow);box-shadow:0 0 6px #f5c451aa}
 .saved-location-cycle{position:relative;width:30px;height:30px;margin-top:6px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--line);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);cursor:pointer}
 .saved-location-cycle:hover,.saved-location-cycle:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
-.saved-location-cycle svg{display:block;width:20px;height:20px}
-.saved-location-count{position:absolute;top:5px;left:0;right:0;height:12px;font:800 9px/12px system-ui,sans-serif;text-align:center;color:var(--text);pointer-events:none}
-.saved-location-cycle:hover .saved-location-count{color:var(--accent)}
+.saved-location-cycle svg{display:block;width:24px;height:24px}
+.saved-location-count{position:absolute;top:4px;left:0;right:0;height:14px;font:800 10px/14px system-ui,sans-serif;text-align:center;color:var(--control-bg);pointer-events:none}
 .saved-location-cycle[hidden]{display:none}
 .vario-legend{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:500;display:flex;align-items:center;gap:6px;padding:4px 9px;border-radius:999px;background:var(--control-bg);border:1px solid var(--line);box-shadow:0 2px 10px #0009;pointer-events:none}
 .vario-legend[hidden]{display:none}
