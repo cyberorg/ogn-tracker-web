@@ -10431,6 +10431,10 @@ function toggleFollowFromList(address) {
   if (!wasFollowing) revealMapForListAction();
 }
 
+function isEditableTarget(el) {
+  return !!el && (el.matches('input, textarea, select') || el.isContentEditable === true);
+}
+
 function syncListMode() {
   if (!compactMenuQuery.matches) {
     if (listMode) exitListMode(false);
@@ -10443,6 +10447,9 @@ function syncListMode() {
     return;
   }
   if (listMode) return;
+  // Focusing a form field can make iOS scroll the document. That must not be
+  // mistaken for the user scrolling down to the aircraft list.
+  if (isEditableTarget(document.activeElement)) return;
   const sidebar = $('aircraftSidebar');
   if (!sidebar) return;
   const sidebarTop = sidebar.getBoundingClientRect().top + scrollTop;
@@ -10488,6 +10495,10 @@ document.addEventListener('touchstart', (e) => {
   const t = e.touches[0];
   const el = t.target instanceof Element ? t.target : null;
   if (!el || el.closest('#map') || el.closest('#map3d') || el.closest('#mapAttribution')) return;
+  // Touches on form fields and open overlay panels are for editing/using those
+  // controls, not for the swipe-up gesture that opens the aircraft list.
+  if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
+      el.closest('#shortcutsModal') || el.closest('#soundingPanel')) return;
   // In list mode the document is locked and only the list scrolls. Before
   // that, stop arming once the sidebar top is reached (8px tolerance).
   if (listMode) return;
