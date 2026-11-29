@@ -695,16 +695,18 @@ function syncClearTracksButton() {
   }
 }
 
-function addTrackLayerIfVisible(entry) {
-  if (entry?.layer && !replayActive && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
+function addTrackLayerIfVisible(address, entry) {
+  // Only the replay aircraft's live track is cleared in replay; other selected
+  // tracks keep their normal visibility.
+  const hideForReplay = replayActive && address === replayFollowAddress;
+  if (entry?.layer && !hideForReplay && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
 }
 
 function syncTrackLayersOnMap() {
-  // Replay replaces live tracks with its own time-window line. Selected live
-  // tracks stay in memory and return to the map when replay exits.
-  for (const entry of selectedTracks.values()) {
+  for (const [address, entry] of selectedTracks.entries()) {
     if (!entry.layer) continue;
-    if (!replayActive && tracksVisible) {
+    const hideForReplay = replayActive && address === replayFollowAddress;
+    if (!hideForReplay && tracksVisible) {
       if (!map.hasLayer(entry.layer)) entry.layer.addTo(map);
     } else if (map.hasLayer(entry.layer)) {
       map.removeLayer(entry.layer);
@@ -2365,7 +2367,15 @@ function s3dSyncThreeLines() {
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.progress, []);
   } else {
-    s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, []);
+    const otherTracks = [];
+    for (const [address, entry] of selectedTracks.entries()) {
+      // Only the replay aircraft's live track is replaced by the replay line.
+      if (address === replayFollowAddress) continue;
+      for (const points of splitTrackSegments(entry.points)) {
+        otherTracks.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
+      }
+    }
+    s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, otherTracks);
     const color = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay,
       (replayRenderSegments || []).map(seg => ({
@@ -3540,8 +3550,16 @@ function sync3DTracks() {
   if (map3dPaused || !map3dReady) return;
   s3dSyncThreeLines();
   if (replayActive) {
-    // Replay draws only its own window line; live selected tracks stay hidden.
-    s3dSetData(S3D_TRACKS, S3D_EMPTY_FC);
+    // Only the replay aircraft's live track is replaced by the replay line;
+    // other selected tracks keep their normal 3D visibility.
+    const features = [];
+    if (!s3dArrowLayer) {
+      for (const [address, entry] of selectedTracks.entries()) {
+        if (address === replayFollowAddress) continue;
+        features.push(...s3dTrackLineFeatures(entry.points, entry.color));
+      }
+    }
+    s3dSetData(S3D_TRACKS, s3dFeatureCollection(features));
     s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
     return;
   }
@@ -4942,7 +4960,7 @@ function redrawAllTracks() {
   for (const [addr, entry] of selectedTracks.entries()) {
     if (entry.layer) map.removeLayer(entry.layer);
     entry.layer = buildTrackLayer(entry.points, entry.color);
-    addTrackLayerIfVisible(entry);
+    addTrackLayerIfVisible(addr, entry);
   }
   updateReplayTrackLine();
   sync3DTracks();
@@ -5080,7 +5098,9 @@ function focusAltitude() {
 // behind the camera centre, so the direction of travel stays open on screen.
 // Live follow keeps the same edge rule.
 const REPLAY_LEAD_FRACTION = 0.28;
-const REPLAY_CHASE_PITCH = 72;
+// Chase opens behind the aircraft at a wide view and a steep look-down angle.
+const REPLAY_CHASE_START_ZOOM = 11; // MapLibre zoom; the hidden Leaflet mirror is -1.
+const REPLAY_CHASE_PITCH = 70;
 // MapLibre pitch 0 looks straight down; lowering the chase angle lifts the
 // virtual camera so it clears a ridge between the camera and the aircraft.
 const REPLAY_CHASE_OVER_TERRAIN_PITCH = 42;
@@ -5600,8 +5620,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     map.setView(dest, map.getZoom(), { animate: use3D ? false : animate, duration: panDuration });
   }
   if (use3D) {
-    // Edge corrections now ease exactly like explicit recenters; replay keeps a
-    // shorter duration so the animation lands before the next 200 ms update.
+    // Edge corrections now ease exactly like explicit recenters; non-chase
+    // replay keeps a shorter duration so the animation lands before its next
+    // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     const ease3D = animate;
     const duration3D = force ? Math.round(panDuration * 1000) : Math.round(panDuration * 600);
     const orientation = {};
@@ -5780,7 +5801,7 @@ async function loadTrack(address) {
 
     current.points = Array.isArray(data.points) ? data.points : [];
     current.layer = buildTrackLayer(current.points, current.color);
-    addTrackLayerIfVisible(current);
+    addTrackLayerIfVisible(address, current);
     sync3DTracks();
     syncVarioLegend();
     refreshMarkerPopup(address);
@@ -8451,7 +8472,7 @@ function syncLiveMarkers(visible, keep, now) {
           }
           if (trackEntry.layer) map.removeLayer(trackEntry.layer);
           trackEntry.layer = buildTrackLayer(trackEntry.points, trackEntry.color);
-          addTrackLayerIfVisible(trackEntry);
+          addTrackLayerIfVisible(key, trackEntry);
           tracksChanged = true;
         }
       }
@@ -9786,6 +9807,14 @@ function syncReplayChaseButton() {
   btn.setAttribute('aria-label', title);
 }
 
+/** Bearing when chase opens, so the camera starts directly behind the aircraft. */
+function replayChaseStartBearing() {
+  const pos = interpolateReplayFocusPosition(replayTsMs);
+  const course = Number(pos?.course);
+  if (!Number.isFinite(course) || pos?.noFix) return null;
+  return ((course % 360) + 360) % 360;
+}
+
 /** Leave CC; reset-camera calls this with noCamera to avoid two eases. */
 function disableReplayChase(opts = {}) {
   if (!replayChaseActive) return false;
@@ -9818,6 +9847,22 @@ function setReplayChase(on) {
   replayLeadCenter = null;
   clearReplayFollowOffset();
   syncRecenterButton();
+  if (map3dReady && map3dActive) {
+    const zoom = REPLAY_CHASE_START_ZOOM;
+    const bearing = replayChaseStartBearing();
+    const before3D = map3d.getCenter?.() || map.getCenter();
+    arm3DCameraStop(before3D.lng, before3D.lat, zoom);
+    // Set the behind-the-aircraft bearing only on entry. Turns keep this
+    // bearing, so the view never swings with the course during playback.
+    map3d.jumpTo({
+      zoom,
+      pitch: REPLAY_CHASE_PITCH,
+      bearing: Number.isFinite(bearing) ? bearing : (Number(map3d.getBearing?.()) || 0)
+    });
+    const before2D = map.getCenter();
+    armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
+    map.setZoom(zoom - 1, { animate: false });
+  }
   centerOnFollowed(true, true, 0.35, true);
   return true;
 }
@@ -10304,13 +10349,18 @@ function startReplayPlayback() {
     maybeUpdateReplayTrackLine(wallNow);
     updateReplayFocusMarker();
     syncRecenterButton();
-    // Without chase the map stays fixed until the aircraft crosses the outer
-    // 20% band; chase re-frames on each throttled tick so the aircraft stays in
-    // view. The 200ms throttle avoids a moveend storm on every animation frame.
-    if (wallNow - replayLastPanAtMs >= 200) {
+    // Chase re-frames on a short cadence with overlapping eases so the map
+    // slides smoothly. Without chase the map stays fixed until the aircraft
+    // crosses the outer 20% band, using the slower 200ms throttle.
+    if (replayChaseActive) {
       // Replay updates the focus marker every frame. Re-running the terrain
-      // alignment loop on every throttled camera update makes the view jitter,
-      // so automated replay pans use the already-corrected camera center only.
+      // alignment loop on every camera update makes the view jitter, so
+      // automated chase pans use the already-corrected camera center only.
+      if (wallNow - replayLastPanAtMs >= 50) {
+        centerOnFollowed(false, true, 0.4, false);
+        replayLastPanAtMs = wallNow;
+      }
+    } else if (wallNow - replayLastPanAtMs >= 200) {
       centerOnFollowed(false, true, 0.2, false);
       replayLastPanAtMs = wallNow;
     }
@@ -10589,6 +10639,9 @@ function focusReplayAircraft(address, opts = {}) {
   if (!addr) return false;
   const wasPlaying = replayRafId !== null;
   replayFollowAddress = addr;
+  // Restore the previous replay aircraft's live track and hide the new one.
+  syncTrackLayersOnMap();
+  sync3DTracks();
   closeReplayPopups();
   clear3DReplayFollowMarkers();
   replayLeadCenter = null;
@@ -10636,7 +10689,7 @@ function setReplayMode(on, opts = {}) {
     // Keep one stable window anchor so the drawn window does not drift with
     // server time between progress updates.
     if (!Number.isFinite(replayWindowStartMs)) replayWindowStartMs = serverNow() - replaySpanMs();
-    // Live selected tracks are cleared; replay draws only its own window line.
+    // Hide only the replay aircraft's live track; other selections stay as-is.
     syncTrackLayersOnMap();
     // Replay owns the info surface; close live popups before taking over.
     closeReplayPopups();
@@ -10699,7 +10752,7 @@ function setReplayMode(on, opts = {}) {
     map.removeLayer(replayGroup); replayGroup.clearLayers();
     map.removeLayer(replayFocusGroup); replayFocusGroup.clearLayers(); replayFocusMarker = null;
     map.removeLayer(replayTrackGroup);
-    // Restore live selected tracks now that replay is no longer active.
+    // Restore the replay aircraft's live track now that replay has exited.
     syncTrackLayersOnMap();
     replayTrackPoints = [];
     replayTrackSegments = [];
