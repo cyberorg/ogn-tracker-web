@@ -2981,11 +2981,13 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     item = {
       el, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
       popupData, onClick: opts.onClick, s3dShowName: false,
+      replaySig: opts.replaySig || '',
       haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
     map3dDomMarkers.set(key, item);
   } else {
     item.popupData = popupData;
+    if (opts.replaySig != null) item.replaySig = opts.replaySig;
     // The callback captures the address/payload from the upsert that created the
     // marker. Refresh it on every update so a reused key cannot act on stale data.
     item.onClick = opts.onClick;
@@ -3543,11 +3545,17 @@ function sync3DThermals(points) {
 function sync3DReplayPoints() {
   if (map3dPaused || !map3d || !map3dActive || !replayActive) return;
   const seen = new Set();
+  let changed = false;
   for (const p of replayPoints || []) {
     if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     if (replayFollowAddress && p.id === replayFollowAddress) continue;
     const key = `rpts:${p.id}`;
     seen.add(key);
+    const iconSig = `${p.id}|${p.label ?? ''}`;
+    const replaySig = [p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? ''].join('|');
+    const existing = map3dDomMarkers.get(key);
+    if (existing && existing.replaySig === replaySig) continue;
+    changed = true;
     const name = esc(p.label);
     const iconHtml = `<div class="glider-wrap" style="${markerColorStyle(THEME.yellow)}"><div class="glider-label" title="${name}">${name}</div></div>`;
     const popupObj = {
@@ -3569,6 +3577,8 @@ function sync3DReplayPoints() {
       receivedAtMs: (Number(p.ts) || 0) * 1000
     };
     s3dUpsertDomMarker(key, p.lat, p.lon, p.alt, iconHtml, popupObj, {
+      iconSig,
+      replaySig,
       onClick: () => {
         if (!selectedTracks.has(popupObj.address)) toggleSelection(popupObj.address, false);
       }
@@ -3578,9 +3588,10 @@ function sync3DReplayPoints() {
     if (key.startsWith('rpts:') && !seen.has(key)) {
       item.el.remove();
       map3dDomMarkers.delete(key);
+      changed = true;
     }
   }
-  s3dScheduleLabelUpdate();
+  if (changed) s3dScheduleLabelUpdate();
 }
 
 function sync3DReplayFocus(pos) {
@@ -4271,7 +4282,10 @@ let replayProgressKey = '';
 let replayTrackLineAtMs = 0;
 let replaySliceSeq = 0;
 let replayTrackSeq = 0;
-let replayScrubbing = false;
+let replaySliceAbort = null;
+let replayTrackAbort = null;
+let lastReplaySliceFetchAtMs = 0;
+const REPLAY_SLICE_MIN_INTERVAL_MS = 700;
 let lastReplaySliceMinute = null;
 let lastReplayScrubValue = null;
 
@@ -9327,10 +9341,7 @@ function syncReplayTrackUi() {
     }
   }
   syncReplayTrackMarks();
-  if (replayActive) {
-    updateReplayTimeReadout();
-    syncBottomBarOffset();
-  }
+  if (replayActive) updateReplayTimeReadout();
 }
 
 /** Move to an adjacent track's first fix, wrapping at either end. */
@@ -9725,9 +9736,21 @@ function stopReplayPlayback() {
   $('replayPlay').setAttribute('aria-label', 'Play replay');
 }
 
+/**
+ * Replay slices are minute-indexed, but at high speed the playhead can cross
+ * that boundary faster than the network can usefully refresh. Gate automatic
+ * refreshes by wall time as well; explicit slider/range actions still call
+ * loadReplaySlice() directly.
+ */
+function maybeLoadReplaySlice(wallNow) {
+  if (wallNow - lastReplaySliceFetchAtMs < REPLAY_SLICE_MIN_INTERVAL_MS) return;
+  const minute = Math.floor(replayTsMs / 60000);
+  if (minute === lastReplaySliceMinute) return;
+  loadReplaySlice();
+}
+
 function startReplayPlayback() {
   if (replayRafId !== null) return;
-  replayScrubbing = false;
   if (!replayTsMs) replayTsMs = replayTsFromSlider();
   replayLastTickMs = performance.now();
   $('replayPlay').textContent = '⏸';
@@ -9756,8 +9779,7 @@ function startReplayPlayback() {
       replayLastPanAtMs = wallNow;
     }
     syncReplayTrackUi();
-    const minute = Math.floor(replayTsMs / 60000);
-    if (minute !== lastReplaySliceMinute) loadReplaySlice();
+    maybeLoadReplaySlice(wallNow);
     replayRafId = requestAnimationFrame(step);
   };
   replayRafId = requestAnimationFrame(step);
@@ -9910,11 +9932,15 @@ async function loadReplayTrack() {
   // of the replay window selected with the range button.
   const since = Math.floor(serverNow() / 1000) - 86400;
   const params = new URLSearchParams({ track: '1', id: replayFollowAddress, since: String(since), full: '1' });
+  if (replayTrackAbort) replayTrackAbort.abort();
+  replayTrackAbort = new AbortController();
+  const signal = replayTrackAbort.signal;
   const seq = ++replayTrackSeq;
   try {
-    const res = await fetch(`ogn-proxy.php?${params}`);
-    if (!res.ok || seq !== replayTrackSeq) return;
+    const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+    if (!res.ok || seq !== replayTrackSeq || !replayActive) return;
     const data = await res.json();
+    if (seq !== replayTrackSeq || !replayActive) return;
     if (seq !== replayTrackSeq) return;
     const fixes = (Array.isArray(data.points) ? data.points : [])
       .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
@@ -9925,10 +9951,12 @@ async function loadReplayTrack() {
     replayRenderSegments = computeReplayTrackSegments(thinReplayPoints(replayTrackPoints));
     updateReplayTrackLine();
     syncReplayTrackUi();
+    if (seq === replayTrackSeq) replayTrackAbort = null;
   } catch (e) {}
 }
 
 async function loadReplaySlice() {
+  if (!replayActive) return;
   const ts = replayTsMs
     ? Math.floor(replayTsMs / 1000)
     : Math.floor(replayTsFromSlider() / 1000);
@@ -9948,8 +9976,12 @@ async function loadReplaySlice() {
     west: b.getWest().toFixed(1), east: b.getEast().toFixed(1)
   });
   if (filtering) params.set('id', replayFollowAddress);
+  if (replaySliceAbort) replaySliceAbort.abort();
+  replaySliceAbort = new AbortController();
+  const signal = replaySliceAbort.signal;
+  lastReplaySliceFetchAtMs = performance.now();
   try {
-    const res = await fetch(`ogn-proxy.php?${params}`);
+    const res = await fetch(`ogn-proxy.php?${params}`, { signal });
     if (!res.ok || seq !== replaySliceSeq || !replayActive) return;
     const data = await res.json();
     if (seq !== replaySliceSeq || !replayActive) return;
@@ -9975,6 +10007,7 @@ async function loadReplaySlice() {
     updateReplayFocusMarker();
     sync3DReplayPoints();
     if (hasFocus) centerOnFollowed(false, true, 0.2, false);
+    if (seq === replaySliceSeq) replaySliceAbort = null;
   } catch (e) {}
 }
 
@@ -10019,6 +10052,11 @@ function setReplayMode(on, opts = {}) {
     }
   } else {
     stopReplayPlayback();
+    if (replaySliceAbort) { replaySliceAbort.abort(); replaySliceAbort = null; }
+    if (replayTrackAbort) { replayTrackAbort.abort(); replayTrackAbort = null; }
+    replaySliceSeq++;
+    replayTrackSeq++;
+    lastReplaySliceFetchAtMs = 0;
     replayTsMs = 0;
     replayWindowStartMs = null;
     lastReplaySliceMinute = null;
@@ -11137,16 +11175,10 @@ function handleReplayScrub() {
   loadReplaySlice();
 }
 $('replaySlider').addEventListener('input', handleReplayScrub);
-$('replaySlider').addEventListener('change', () => {
-  replayScrubbing = false;
-  handleReplayScrub();
-});
+$('replaySlider').addEventListener('change', handleReplayScrub);
 // A drag is a user taking control; stop playback so the clock cannot fight it.
 for (const evt of ['pointerdown', 'touchstart']) {
-  $('replaySlider').addEventListener(evt, () => {
-    replayScrubbing = true;
-    stopReplayPlayback();
-  }, { passive: true });
+  $('replaySlider').addEventListener(evt, stopReplayPlayback, { passive: true });
 }
 $('replayPlay').addEventListener('click', () => {
   if (replayRafId !== null) stopReplayPlayback();
@@ -11223,7 +11255,7 @@ $('replayRange').addEventListener('click', () => {
   updateReplaySliderFromTs();
   lastReplaySliceMinute = null;
   syncReplayTrackUi();
-  if (replayActive) { loadReplaySlice(); replayTrackPromise = loadReplayTrack(); }
+  if (replayActive) loadReplaySlice();
 });
 $('replayTrackCycle').addEventListener('click', () => jumpToReplayTrack(1));
 $('replayClearFollow').addEventListener('click', () => {
