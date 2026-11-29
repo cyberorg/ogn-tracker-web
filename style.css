@@ -39,7 +39,9 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .shortcuts-list dt{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:10px;font-weight:700;color:var(--yellow);text-align:right}
 .shortcuts-list dd{margin:0;color:var(--muted-light);line-height:1.35}
 .status{display:flex;align-items:center;gap:7px;color:var(--muted);white-space:nowrap;font-size:12px;flex-wrap:wrap;justify-content:flex-start}
-.sidebar>.status,.sidebar-chrome>.status{margin-left:0;padding:4px 12px 0;font-size:11px}
+.sidebar>.status,.sidebar-chrome>.status,.status-row>.status{margin-left:0;padding:4px 12px 0;font-size:11px}
+.status-row{display:flex;align-items:center;gap:8px;min-width:0;padding:4px 12px 0}
+.status-row>.status{padding:0;flex:1;min-width:0}
 .status-updated{color:var(--muted-dim);font-size:11px}
 .feed-status-banner{margin:8px 10px 0;padding:7px 9px;border:1px solid #6d5626;border-radius:8px;background:#2a2418;color:#ffe7b1;display:flex;align-items:flex-start;gap:7px;flex-wrap:wrap;font-size:11px;line-height:1.3}
 .feed-status-banner[hidden]{display:none}
@@ -93,16 +95,18 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .replay-bar .replay-time-toggle:disabled{opacity:.45;cursor:not-allowed}
 .replay-bar .replay-time-toggle:disabled:hover{background:var(--control-bg);border-color:transparent;color:inherit}
 .sidebar{position:relative;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;transition:transform 240ms cubic-bezier(.22,.61,.36,1)}
-.filters{display:grid;grid-template-columns:1fr auto;gap:7px;padding:10px 12px;border-bottom:1px solid var(--line);align-items:center}
-.filters .search{width:100%}
-.filters select,.filters input{min-width:0;width:100%;padding:7px 9px;font-size:13px}
-.clear-search-btn{padding:7px 10px;font-size:12px}
-.clear-search-btn[hidden]{display:none}
 .section-head{padding:11px 14px 7px;display:flex;justify-content:space-between;align-items:center}
 .section-head[hidden]{display:none}
 .section-head h2{font-size:13px;margin:0}.muted{color:var(--muted)}
-.list-head-actions{display:flex;align-items:center;gap:7px;min-width:0}
+.list-head-actions{position:relative;display:flex;align-items:center;gap:7px;min-width:0}
 .list-head-actions select{padding:4px 6px;font-size:11px;border-radius:6px;max-width:120px}
+.search-toggle{position:relative;display:grid;width:22px;height:22px;padding:0;place-items:center;border-radius:5px;background:var(--control-bg);border:1px solid var(--line);color:var(--muted);line-height:1;white-space:nowrap}
+.search-toggle svg{display:block;width:14px;height:14px}
+.search-toggle:hover,.search-toggle[aria-expanded="true"],.search-toggle.has-query{background:var(--hover);border-color:var(--accent);color:var(--accent)}
+.search-toggle.has-query::after{content:"";position:absolute;top:3px;right:3px;width:6px;height:6px;border-radius:50%;background:var(--yellow)}
+.search-panel{position:absolute;top:calc(100% + 8px);right:0;z-index:950;display:flex;gap:6px;width:min(280px,calc(100vw - 24px));padding:7px;background:#17232ff7;border:1px solid var(--focus);border-radius:9px;box-shadow:0 6px 20px #000b}
+.search-panel[hidden]{display:none}
+.search-panel input{flex:1;min-width:0;width:100%;padding:7px 9px;font-size:16px}
 .section-title-wrap{display:flex;align-items:center;gap:8px;min-width:0}
 .list-filter-pill{padding:2px 7px;border:1px solid var(--accent);border-radius:999px;background:var(--control-bg);color:var(--accent);font-size:10px;line-height:1.5;white-space:nowrap}
 .list-filter-pill[hidden]{display:none}
@@ -363,10 +367,9 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .sort-control select{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;appearance:none;border:0;background:transparent;opacity:0;cursor:pointer}
 .scroll-to-list-btn{display:none;position:absolute;bottom:calc(var(--edge-gutter) + var(--bottom-bar-space,0px));left:50%;transform:translateX(-50%);z-index:900;width:44px;height:32px;padding:0;place-items:center;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--accent);font-size:22px;line-height:1;box-shadow:0 1px 5px #0009}
 .scroll-to-list-btn:hover{background:var(--hover);border-color:var(--line)}
-/* Mirror of the down arrow that opens the list: same 44x32 pill, centred above it. */
-.list-back-to-map-row{display:none}
-html.list-mode .list-back-to-map-row{display:flex;justify-content:center;flex:0 0 auto;padding:6px 0 2px}
-.list-back-to-map{display:grid;width:44px;height:32px;padding:0;place-items:center;border:1px solid var(--line);border-radius:7px;background:var(--control-bg);color:var(--accent);font-size:22px;line-height:1;box-shadow:0 1px 5px #0009}
+/* Return arrow sits at the end of the status line, top right of the list chrome. */
+.list-back-to-map{display:none;margin-left:auto;width:24px;height:24px;padding:0;place-items:center;border:1px solid var(--line);border-radius:6px;background:var(--control-bg);color:var(--accent);font-size:18px;line-height:1;box-shadow:0 1px 5px #0009}
+html.list-mode .list-back-to-map{display:grid}
 .list-back-to-map:hover{background:var(--hover);border-color:var(--line)}
 .map-filter-panel{width:254px;max-height:calc(100dvh - 110px);overflow-y:auto}
 .map-filter-panel[hidden]{display:none}
@@ -497,8 +500,6 @@ html.list-mode .list-back-to-map-row{display:flex;justify-content:center;flex:0 
   /* Leave only the status line of the sidebar peeking below the map. */
   .map-wrap{height:calc(100vh - var(--header-h) - 26px);height:calc(100dvh - var(--header-h) - 26px)}
   .sidebar{border-left:0;border-top:1px solid var(--line);height:auto}
-  .filters{grid-template-columns:1fr auto}
-  .filters input,.filters select{font-size:16px}
   /* iOS Safari auto-zooms the viewport when a focused editable field is under
      16px. Keep every text entry and selector at 16px on compact screens. */
   input[type="text"],input[type="search"],textarea,
@@ -513,6 +514,16 @@ html.list-mode .list-back-to-map-row{display:flex;justify-content:center;flex:0 
   .replay-speed-arrow{width:24px;height:28px;font-size:14px}
   .replay-bar .replay-speed-readout{min-width:28px;font-size:10px}
   #replayTime{font-size:11px}
+}
+/* Short landscape phones keep the stacked map/list layout but drop chrome
+   that eats vertical space. The header is hidden in both map and list modes. */
+@media (orientation: landscape) and (max-height: 480px){
+  html{--header-h:0px!important}
+  header{display:none!important}
+  .map-wrap{height:calc(100dvh - 26px)}
+  .aircraft{padding:6px 9px;gap:8px}
+  .pin-btn,.buddy-btn,.follow-btn,.buddy-remove{min-width:24px;min-height:24px}
+  .footer{height:24px;padding:0 8px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 @media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}}
 /* iOS Safari also zooms focused fields under 16px at tablet/desktop widths. */

@@ -196,7 +196,7 @@ function updateFilterBadge() {
 
 function updateSearchUi() {
   const has = $('search').value.trim().length > 0;
-  $('btnClearSearch').hidden = !has;
+  $('btnSearchToggle')?.classList.toggle('has-query', has);
   updateFilterBadge();
 }
 
@@ -10049,6 +10049,33 @@ window.addEventListener('online', () => {
   fetchLive(true);
 });
 
+const searchPanel = $('searchPanel');
+const searchToggle = $('btnSearchToggle');
+
+function openSearchPanel() {
+  if (!searchPanel || !searchToggle) return;
+  searchPanel.hidden = false;
+  searchToggle.setAttribute('aria-expanded', 'true');
+  searchToggle.classList.add('active');
+  updateSearchUi();
+  const input = $('search');
+  input.focus();
+  input.select();
+}
+function closeSearchPanel(restoreFocus = false) {
+  if (!searchPanel || searchPanel.hidden || !searchToggle) return;
+  searchPanel.hidden = true;
+  searchToggle.setAttribute('aria-expanded', 'false');
+  searchToggle.classList.remove('active');
+  if (restoreFocus) searchToggle.focus();
+}
+
+searchToggle?.addEventListener('click', event => {
+  event.stopPropagation();
+  if (searchPanel.hidden) openSearchPanel();
+  else closeSearchPanel(true);
+});
+
 let searchTimer = null;
 $('search').addEventListener('input', () => {
   updateSearchUi();
@@ -10069,21 +10096,14 @@ $('search').addEventListener('input', () => {
     }
   }, 120);
 });
-$('btnClearSearch').addEventListener('click', () => {
-  $('search').value = '';
-  clearHashSelectionBypass();
-  updateSearchUi();
-  clearSearch24h();
-  clearListHint();
-  render();
-  $('search').focus();
-});
 $('listFilterPill').addEventListener('click', e => {
   e.stopPropagation();
+  closeSearchPanel(false);
   listHintExpanded = !listHintExpanded;
   syncListFilterPill();
 });
 $('listSort').addEventListener('change', () => {
+  closeSearchPanel(false);
   listSort = $('listSort').value;
   saveMenuPrefs();
   render();
@@ -10506,7 +10526,7 @@ document.addEventListener('touchstart', (e) => {
   // Touches on form fields and open overlay panels are for editing/using those
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
-      el.closest('#shortcutsModal') || el.closest('#soundingPanel')) return;
+      el.closest('#shortcutsModal') || el.closest('#soundingPanel') || el.closest('#searchPanel')) return;
   // In list mode the document is locked and only the list scrolls. Before
   // that, stop arming once the sidebar top is reached (8px tolerance).
   if (listMode) return;
@@ -10552,11 +10572,11 @@ document.addEventListener('click', (e) => {
 
 // Returning to the map is deliberately limited to the pinned area. A downward
 // swipe inside the aircraft list only scrolls/bounces that list; it never
-// unlocks the page. In list mode the header is hidden, so the up-arrow row is
-// part of the pinned chrome alongside the sidebar chrome.
+// unlocks the page. In list mode the header is hidden, so the status row with
+// its up arrow is part of the pinned chrome alongside the sidebar chrome.
 function inPinnedChrome(el) {
   return !!el && !!(el.closest('#siteHeader') || el.closest('.sidebar-chrome') ||
-    el.closest('.list-back-to-map-row'));
+    el.closest('.status-row'));
 }
 
 let chromeBackSwipe = null;
@@ -10877,6 +10897,9 @@ document.addEventListener('click', e => {
   if (!mapFilterControl.contains(e.target)) closeFilterPanel(false);
   if (!toolbarMenuControl.contains(e.target)) closeToolbarMenu(false);
   if (!shortcutsControl.contains(e.target)) closeShortcuts(false);
+  if (searchPanel && searchToggle && !searchPanel.contains(e.target) && !searchToggle.contains(e.target)) {
+    closeSearchPanel(false);
+  }
 });
 function aircraftForCopyShortcut() {
   const list = $('aircraftList');
@@ -10896,6 +10919,7 @@ document.addEventListener('keydown', event => {
 
   if (event.key === 'Escape') {
     event.preventDefault();
+    if (searchPanel && !searchPanel.hidden) { closeSearchPanel(true); return; }
     if (!shortcutsModal.hidden) { closeShortcuts(true); return; }
     if (editable && target && typeof target.blur === 'function') { target.blur(); return; }
     if (!toolbarMenuPanel.hidden) { closeToolbarMenu(true); return; }
@@ -10915,8 +10939,7 @@ document.addEventListener('keydown', event => {
     toggleShortcuts(true);
   } else if (event.key === '/') {
     event.preventDefault();
-    $('search').focus();
-    $('search').select();
+    openSearchPanel();
   } else if (key === 'r') {
     event.preventDefault();
     setReplayMode(!replayActive);

@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261128zzux74">
+<link rel="stylesheet" href="style.css?v=20261128zzux75">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -116,7 +116,7 @@
           <div id="shortcutsModal" class="shortcuts-modal" role="dialog" aria-label="Keyboard shortcuts" aria-modal="false" hidden>
             <div class="shortcuts-head"><strong>Keyboard shortcuts</strong><button type="button" id="shortcutsClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close keyboard shortcuts">×</button></div>
             <dl class="shortcuts-list">
-              <div><dt>/</dt><dd>Focus search</dd></div>
+              <div><dt>/</dt><dd>Open aircraft search</dd></div>
               <div><dt>R</dt><dd>Toggle replay</dd></div>
               <div><dt>M</dt><dd>Toggle measure tool</dd></div>
               <div><dt>F</dt><dd>Follow active or focused aircraft</dd></div>
@@ -185,11 +185,9 @@
         <span id="feedStatusAge" class="feed-status-age"></span>
         <button type="button" id="feedStatusRetry" class="feed-status-retry">Retry</button>
       </div>
-      <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span></div>
-      <div class="list-back-to-map-row"><button type="button" id="listBackToMap" class="list-back-to-map" aria-label="Return to map" title="Return to map">↑</button></div>
-      <div class="filters">
-        <input id="search" class="search" type="search" placeholder="Find callsign / registration…" aria-label="Search aircraft">
-        <button type="button" id="btnClearSearch" class="clear-search-btn" aria-label="Clear search" hidden>Clear</button>
+      <div class="status-row">
+        <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span></div>
+        <button type="button" id="listBackToMap" class="list-back-to-map" aria-label="Return to map" title="Return to map">↑</button>
       </div>
       <div class="section-head section-head-toggle" id="alertsSectionHead" hidden>
         <button type="button" class="section-toggle-btn" id="alertsToggle" aria-expanded="true" aria-controls="alerts24hSummary">
@@ -211,6 +209,7 @@
           <button type="button" id="listFilterPill" class="list-filter-pill" aria-controls="listHint listFilterPanel" aria-expanded="false" title="Show filters">Filtered</button>
         </div>
         <div class="list-head-actions">
+          <button type="button" id="btnSearchToggle" class="search-toggle" aria-label="Search aircraft" aria-controls="searchPanel" aria-expanded="false" title="Search aircraft"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 9.8 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
           <button type="button" id="unselectAllBtn" class="unselect-all-btn" aria-label="Unselect all aircraft" title="Unselect all aircraft" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 4.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
           <div class="sort-control">
             <svg class="sort-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 13V3m0 0L2.5 5.5M5 3l2.5 2.5M11 3v10m0 0l-2.5-2.5M11 13l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -225,6 +224,9 @@
             </select>
           </div>
           <span class="muted" id="listCount">0</span>
+          <div id="searchPanel" class="search-panel" role="group" aria-label="Search aircraft" hidden>
+            <input id="search" class="search" type="search" placeholder="Find callsign / registration…" aria-label="Search aircraft">
+          </div>
         </div>
       </div>
       <div id="listHint" class="list-hint" aria-live="polite" hidden></div>
@@ -253,7 +255,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261128zzux74"></script>
-<script src="app.js?v=20261128zzux74"></script>
+<script src="tz-lookup.js?v=20261128zzux75"></script>
+<script src="app.js?v=20261128zzux75"></script>
 </body>
 </html>
