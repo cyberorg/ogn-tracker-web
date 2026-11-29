@@ -9525,6 +9525,13 @@ function computeReplayTrackSegments(points, trimStationaryStart = false) {
   return segments;
 }
 
+/** Drawing keeps one continuous line; recording gaps are bridged, not drawn as breaks. */
+function computeReplayRenderSegments(points) {
+  const pts = thinReplayPoints(points);
+  if (!pts.length) return [];
+  return [{ startTs: pts[0][3], endTs: pts[pts.length - 1][3], points: pts }];
+}
+
 /** Effective replay bounds: a fixed duration starting at the replay slider's anchor time. */
 function replayWindow() {
   const span = replaySpanMs();
@@ -9756,7 +9763,7 @@ function wrapReplayLon(lon) {
   return v;
 }
 
-/** Coarse course from the fix pair bracketing a replay time, or null in a gap. */
+/** Coarse course from the fix pair bracketing a replay time, or null on a jump. */
 function replayCourseAt(tsSec) {
   const pts = replayTrackPoints;
   const n = pts.length;
@@ -9778,17 +9785,18 @@ function replayCourseAt(tsSec) {
   const a = pts[i0], b = pts[i1];
   if (a === b) return null;
   const dt = b[3] - a[3];
-  if (!(dt > 0) || dt > REPLAY_TRACK_GAP_S) return null;
+  // Recording gaps are bridged, so the pair still defines the travel course.
+  if (!(dt > 0)) return null;
   const speed = distMeters(a[0], a[1], b[0], b[1]) / dt;
   if (!Number.isFinite(speed) || speed > REPLAY_MAX_INTERP_SPEED_MS) return null;
   return bearingDeg(a[0], a[1], b[0], b[1]);
 }
 
 /**
- * Interpolate the focused replay aircraft between recorded fixes. The result
- * stays on the segment, never crosses a recording gap or an implausible hop,
- * and takes the short way around the antimeridian. `noFix` tells the HUD when
- * the displayed point is only a placeholder for a time with no real fix.
+ * Interpolate the focused replay aircraft between recorded fixes. Recording
+ * gaps are bridged at constant progress, so the aircraft reaches the next fix
+ * exactly at that fix's timestamp. Only implausible hops have no fix; the
+ * antimeridian is crossed the short way.
  */
 function interpolateReplayFocusPosition(tsMs) {
   if (!replayFollowAddress || !Number.isFinite(tsMs)) return null;
@@ -9807,9 +9815,13 @@ function interpolateReplayFocusPosition(tsMs) {
   const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], ...m });
   const endpointMetrics = (a, b, status) => {
     const m = metrics(a, b);
-    const bad = (b[3] - a[3]) > REPLAY_TRACK_GAP_S ||
-      (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS);
-    return { ...m, course: bad ? null : replayCourseAt(b[3]), noFix: bad || status !== 'fix', status: bad ? 'gap' : status };
+    const bad = m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS;
+    return {
+      ...m,
+      course: bad ? null : replayCourseAt(b[3]),
+      noFix: bad || status !== 'fix',
+      status: bad ? 'implausible' : status
+    };
   };
   const t = tsMs / 1000;
   if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0], 'before'));
@@ -9824,8 +9836,10 @@ function interpolateReplayFocusPosition(tsMs) {
   const p0 = pts[lo], p1 = pts[hi];
   const dt = p1[3] - p0[3];
   const m = metrics(p0, p1);
-  if (!(dt > 0) || dt > REPLAY_TRACK_GAP_S) {
-    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'gap' });
+  // A long reception gap is still a real leg: alpha is computed from the two
+  // timestamps, so the head arrives at p1 exactly when replay time reaches it.
+  if (!(dt > 0)) {
+    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
   }
   if (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS) {
     return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
@@ -10244,7 +10258,8 @@ function rebuildReplayTrackBase() {
 }
 
 function replayProgressPoints(valid, focus) {
-  const pts = valid.map(p => [p[0], p[1], p[2], p[3]]);
+  const passed = valid.filter(p => Number.isFinite(p[3]) && p[3] * 1000 <= replayTsMs);
+  const pts = passed.map(p => [p[0], p[1], p[2], p[3]]);
   if (focus && !focus.noFix && pts.length) {
     const segStart = valid[0][3] * 1000, segEnd = valid[valid.length - 1][3] * 1000;
     if (replayTsMs >= segStart && replayTsMs <= segEnd) {
@@ -10281,7 +10296,7 @@ function updateReplayProgressLine(wallNow, force = false) {
       else hi = mid;
     }
     cutoffTotal += lo;
-    perSegment.push(replayProgressPoints(valid.slice(0, lo), focus));
+    perSegment.push(replayProgressPoints(valid, focus));
   }
   const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)}` : '';
   const key = `${replayTrackLineSig}|${cutoffTotal}|${focusKey}`;
@@ -10339,7 +10354,7 @@ async function loadReplayTrack() {
       .sort((a, b) => a[3] - b[3]);
     replayTrackSegments = computeReplayTrackSegments(fixes, true);
     replayTrackPoints = replayTrackSegments.flatMap(s => s.points);
-    replayRenderSegments = computeReplayTrackSegments(thinReplayPoints(replayTrackPoints));
+    replayRenderSegments = computeReplayRenderSegments(replayTrackPoints);
     updateReplayTrackLine();
     syncReplayTrackUi();
     if (seq === replayTrackSeq) replayTrackAbort = null;
