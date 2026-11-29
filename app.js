@@ -808,6 +808,7 @@ const S3D_SKY = Object.freeze({
 });
 const S3D_DEM = 'ogn-3d-dem';
 const S3D_TRACKS = 'ogn-3d-tracks';
+const S3D_STATION_RANGE = 'ogn-3d-station-range';
 const S3D_CURTAINS = 'ogn-3d-curtains';
 const S3D_AIRSPACE = 'ogn-3d-airspace';
 const S3D_THERMALS = 'ogn-3d-thermals';
@@ -2105,7 +2106,8 @@ function s3dCreateArrowLayer() {
   const lines = {
     tracks: new THREE.Group(),
     replay: new THREE.Group(),
-    progress: new THREE.Group()
+    progress: new THREE.Group(),
+    stations: new THREE.Group()
   };
   return {
     id: S3D_ARROWHEADS,
@@ -2124,7 +2126,7 @@ function s3dCreateArrowLayer() {
       this.map = map;
       this.camera = new THREE.Camera();
       this.scene = new THREE.Scene();
-      this.scene.add(lines.tracks, lines.replay, lines.progress);
+      this.scene.add(lines.tracks, lines.replay, lines.progress, lines.stations);
       this.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
       this.renderer.autoClear = false;
     },
@@ -2354,6 +2356,8 @@ function s3dSyncThreeLines() {
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.progress, []);
+    // Station decoration follows selection, not the track-visibility toggle.
+    s3dReplaceThreeLines(s3dArrowLayer.lines.stations, stationRangeSegments());
     return;
   }
   if (!replayActive) {
@@ -2382,6 +2386,7 @@ function s3dSyncThreeLines() {
         points: seg.points, color, opacity: 0.55, widthPx: S3D_TRACK_PX
       })));
   }
+  s3dReplaceThreeLines(s3dArrowLayer.lines.stations, stationRangeSegments());
 }
 
 function s3dSyncThreeProgress(perSegment) {
@@ -3233,7 +3238,7 @@ function setup3DLayers() {
     maxzoom: 15,
     attribution: 'Terrain &copy; <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / Tilezen / AWS Open Data</a>'
   });
-  for (const id of [S3D_TRACKS, S3D_CURTAINS, S3D_AIRSPACE, S3D_THERMALS, S3D_REPLAY_TRACK, S3D_REPLAY_PROGRESS, S3D_MARKERS]) {
+  for (const id of [S3D_TRACKS, S3D_STATION_RANGE, S3D_CURTAINS, S3D_AIRSPACE, S3D_THERMALS, S3D_REPLAY_TRACK, S3D_REPLAY_PROGRESS, S3D_MARKERS]) {
     map3d.addSource(id, { type: 'geojson', data: S3D_EMPTY_FC });
   }
   map3d.setTerrain({ source: S3D_DEM });
@@ -3262,6 +3267,17 @@ function setup3DLayers() {
   map3d.addLayer({
     id: 'ogn-3d-airspace-line', type: 'line', source: S3D_AIRSPACE,
     paint: { 'line-color': THEME.yellow, 'line-width': 2 }
+  });
+  // Fallback station reception circle / farthest-heard line for browsers
+  // without the three.js custom layer. The custom layer draws these instead.
+  map3d.addLayer({
+    id: 'ogn-3d-station-range-line', type: 'line', source: S3D_STATION_RANGE,
+    paint: {
+      'line-color': ['coalesce', ['get', 'color'], THEME.accent],
+      'line-width': 2,
+      'line-opacity': 0.8,
+      'line-dasharray': [3, 3]
+    }
   });
   map3d.addLayer({
     id: 'ogn-3d-track-line', type: 'line', source: S3D_TRACKS,
@@ -3549,6 +3565,7 @@ function sync3DLive(aircraftList) {
 function sync3DTracks() {
   if (map3dPaused || !map3dReady) return;
   s3dSyncThreeLines();
+  syncStationRange3D();
   if (replayActive) {
     // Only the replay aircraft's live track is replaced by the replay line;
     // other selected tracks keep their normal 3D visibility.
@@ -4185,6 +4202,11 @@ map.on('popupclose', e => {
 
 const thermalLayer = L.heatLayer([], { radius: 18, blur: 14, maxZoom: 14, gradient: {0.2:'#38bdf8', 0.5:THEME.yellow, 0.8:'#f97316', 1.0:'#ef4444'} });
 const coverageLayer = L.layerGroup();
+// Selected-station reception circle + farthest-heard line. Kept separate from
+// track layers so clearing a track also clears its station decoration.
+const stationRangeLayer = L.layerGroup().addTo(map);
+let stationRangeSig = '';
+let stationRangeVisuals = [];
 const airspaceLayer = L.geoJSON(null, {
   style: { color: THEME.yellow, weight: 2, fillOpacity: 0.12 },
   onEachFeature: (f, l) => {
@@ -4553,11 +4575,15 @@ function isLiveHudActive(address) {
   return !!address && !replayActive && (selectedTracks.has(address) || followedAddress === address);
 }
 
-// Stations keep the selected/focused marker styling and track colour, but they
+// Stations keep the selected/followed marker styling and track colour, but they
 // have no useful live speed/climb/altitude HUD to show.
 function shouldShowLiveHud(a) {
   return !!a && getResolvedType(a) !== 15;
 }
+
+// A selected station only gets a reception circle when its best 24h fix is
+// farther than this. The radius is the farthest-heard distance in metres.
+const STATION_RANGE_MIN_KM = 1;
 
 const ddbCache = new Map();
 const aprsCache = new Map();
@@ -4849,6 +4875,17 @@ function trackPaneName() {
     const pane = map.createPane(name);
     pane.style.zIndex = '350';
     pane.style.pointerEvents = 'none';
+  }
+  return name;
+}
+
+// Reception circles sit just below tracks and remain hoverable for tooltips.
+function stationRangePaneName() {
+  const name = 'ognStationRangePane';
+  if (!map.getPane(name)) {
+    const pane = map.createPane(name);
+    pane.style.zIndex = '340';
+    pane.style.pointerEvents = 'auto';
   }
   return name;
 }
@@ -5767,6 +5804,7 @@ function removeTrack(address) {
   }
   updateListHint();
   syncClearTracksButton();
+  syncStationRangeLayer();
   sync3DTracks();
   syncVarioLegend();
 }
@@ -5780,6 +5818,7 @@ function clearAllTracks() {
   updateListHint();
   updateUrlHash();
   syncClearTracksButton();
+  syncStationRangeLayer();
   sync3DTracks();
   syncVarioLegend();
 }
@@ -7481,6 +7520,123 @@ function getStationReceptionStats(station) {
   return { count: heard24h, best24h };
 }
 
+// Destination at a bearing/distance from a lat/lon, used to sample the
+// reception circle as a real geodesic ring (also in 3D).
+function stationRangePointKm(lat, lon, bearingDeg, km) {
+  const R = 6371.0088;
+  const delta = km / R;
+  const theta = bearingDeg * Math.PI / 180;
+  const phi1 = lat * Math.PI / 180;
+  const lambda1 = lon * Math.PI / 180;
+  const sinPhi2 = Math.sin(phi1) * Math.cos(delta) + Math.cos(phi1) * Math.sin(delta) * Math.cos(theta);
+  const phi2 = Math.asin(Math.max(-1, Math.min(1, sinPhi2)));
+  const lambda2 = lambda1 + Math.atan2(
+    Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+    Math.cos(delta) - Math.sin(phi1) * sinPhi2
+  );
+  return [phi2 * 180 / Math.PI, ((lambda2 * 180 / Math.PI + 540) % 360) - 180];
+}
+
+function selectedStationVisuals() {
+  const visuals = [];
+  for (const [address, entry] of selectedTracks.entries()) {
+    const station = findAircraftByAddress(address);
+    if (!station || getResolvedType(station) !== 15) continue;
+    const best = getStationReceptionStats(station).best24h;
+    const km = Number(best?.max_km);
+    if (!Number.isFinite(km) || km <= STATION_RANGE_MIN_KM) continue;
+    if (!Number.isFinite(station.lat) || !Number.isFinite(station.lon)) continue;
+    const haveFar = best && best.farthest_lat != null && best.farthest_lon != null
+      && Number.isFinite(Number(best.farthest_lat)) && Number.isFinite(Number(best.farthest_lon));
+    const ageSec = best?.ts ? Math.max(0, Math.floor(serverNow() / 1000 - Number(best.ts))) : null;
+    visuals.push({
+      address,
+      color: entry.color || THEME.accent,
+      lat: station.lat,
+      lon: station.lon,
+      km,
+      farLat: haveFar ? Number(best.farthest_lat) : null,
+      farLon: haveFar ? Number(best.farthest_lon) : null,
+      label: String(best?.label || ''),
+      ageSec
+    });
+  }
+  return visuals;
+}
+
+function stationRangeSignature(visuals) {
+  return visuals.map(v => [
+    v.address, v.color, v.lat.toFixed(5), v.lon.toFixed(5), v.km,
+    v.farLat, v.farLon, v.label, v.ageSec
+  ].join('|')).join(';');
+}
+
+function syncStationRangeLayer() {
+  stationRangeVisuals = selectedStationVisuals();
+  const sig = stationRangeSignature(stationRangeVisuals);
+  if (sig === stationRangeSig) return;
+  stationRangeSig = sig;
+  stationRangeLayer.clearLayers();
+  const pane = stationRangePaneName();
+  for (const v of stationRangeVisuals) {
+    const age = v.ageSec == null ? '' : ` · ${fmtAge(v.ageSec)}`;
+    const label = v.label ? ` · ${esc(v.label)}` : '';
+    const tip = `Farthest heard (24h) · ${v.km.toFixed(1)} km${label}${age}`;
+    L.circle([v.lat, v.lon], {
+      pane, radius: v.km * 1000, color: v.color, weight: 2, opacity: 0.8,
+      fillColor: v.color, fillOpacity: 0.06, dashArray: '5 5'
+    }).bindTooltip(tip, { sticky: true }).addTo(stationRangeLayer);
+    if (v.farLat != null && v.farLon != null) {
+      L.polyline([[v.lat, v.lon], [v.farLat, v.farLon]], {
+        pane, color: v.color, weight: 2, opacity: 0.9, dashArray: '3 5'
+      }).bindTooltip(`Heard ${v.label ? esc(v.label) : 'aircraft'} at ${v.km.toFixed(1)} km`, { sticky: true })
+        .addTo(stationRangeLayer);
+    }
+  }
+  syncStationRange3D();
+}
+
+// 3D uses the same tube renderer as tracks. Points carry an explicit altitude
+// of 0 so s3dRenderAltitude() lifts the ring/line to the terrain surface.
+function stationRangeSegments() {
+  if (!stationRangeVisuals.length) return [];
+  const segments = [];
+  for (const v of stationRangeVisuals) {
+    if (v.farLat != null && v.farLon != null) {
+      segments.push({
+        points: [[v.lat, v.lon, 0], [v.farLat, v.farLon, 0]],
+        color: v.color, opacity: 0.9, widthPx: 2
+      });
+    }
+    const ring = [];
+    for (let i = 0; i <= 72; i++) {
+      const [lat, lon] = stationRangePointKm(v.lat, v.lon, i * 5, v.km);
+      ring.push([lat, lon, 0]);
+    }
+    segments.push({ points: ring, color: v.color, opacity: 0.7, widthPx: 2 });
+  }
+  return segments;
+}
+
+function syncStationRange3D() {
+  if (!map3dReady || !map3dActive) {
+    s3dSetData(S3D_STATION_RANGE, S3D_EMPTY_FC);
+    return;
+  }
+  const segments = stationRangeSegments();
+  if (s3dArrowLayer?.lines?.stations) {
+    s3dReplaceThreeLines(s3dArrowLayer.lines.stations, segments);
+    s3dSetData(S3D_STATION_RANGE, S3D_EMPTY_FC);
+    return;
+  }
+  const features = [];
+  for (const seg of segments) {
+    const f = s3dLineFeature(seg.points.map(s3dTrackPointCoords), seg.color);
+    if (f) features.push(f);
+  }
+  s3dSetData(S3D_STATION_RANGE, s3dFeatureCollection(features));
+}
+
 function formatSnrHtml(snr) {
   if (snr == null) return '';
   if (snr === 0) return '0.0 dB';
@@ -8723,6 +8879,9 @@ function render() {
   renderEmergencyBanner(visible);
 
   const tracksChanged = syncLiveMarkers(visible, keep, now);
+  // Station decoration depends on both selection and fresh station stats.
+  // Refresh it before 3D tracks so the tube groups see the same visual set.
+  syncStationRangeLayer();
   // Several tracked aircraft can move on one live tick; sync the 3D tubes and
   // Vario legend once instead of once per appended track point.
   if (tracksChanged) {

@@ -238,6 +238,8 @@ $pdo->exec('
         max_km REAL NOT NULL DEFAULT 0,
         farthest_id TEXT NOT NULL DEFAULT "",
         farthest_ts INTEGER NOT NULL DEFAULT 0,
+        farthest_lat REAL,
+        farthest_lon REAL,
         heard_24h INTEGER NOT NULL DEFAULT 0,
         updated INTEGER NOT NULL DEFAULT 0
     );
@@ -281,6 +283,12 @@ $pdo->exec('CREATE INDEX IF NOT EXISTS idx_aircraft_emerg ON aircraft (timestamp
 $stationCols = array_column($pdo->query('PRAGMA table_info(stations)')->fetchAll(PDO::FETCH_ASSOC), 'name');
 if (!in_array('heard_24h', $stationCols, true)) {
     $pdo->exec('ALTER TABLE stations ADD COLUMN heard_24h INTEGER NOT NULL DEFAULT 0;');
+}
+if (!in_array('farthest_lat', $stationCols, true)) {
+    $pdo->exec('ALTER TABLE stations ADD COLUMN farthest_lat REAL;');
+}
+if (!in_array('farthest_lon', $stationCols, true)) {
+    $pdo->exec('ALTER TABLE stations ADD COLUMN farthest_lon REAL;');
 }
 
 $alertCols = array_column($pdo->query('PRAGMA table_info(alerts)')->fetchAll(PDO::FETCH_ASSOC), 'name');
@@ -608,16 +616,19 @@ $stationState = [];
 $stationAliases = [];
 $stationStatsDirty = [];
 $cutoff24h = time() - EXPIRE_SECONDS;
-foreach ($pdo->query('SELECT id, lat, lon, max_km, farthest_id, farthest_ts, heard_24h FROM stations') as $row) {
+foreach ($pdo->query('SELECT id, lat, lon, max_km, farthest_id, farthest_ts, farthest_lat, farthest_lon, heard_24h FROM stations') as $row) {
     $validRecord = ((int)$row['farthest_ts'] >= $cutoff24h);
+    $haveFarPos = $validRecord && is_numeric($row['farthest_lat'] ?? null) && is_numeric($row['farthest_lon'] ?? null);
     $sid = (string)$row['id'];
     $stationState[$sid] = [
-        'lat'         => (float)$row['lat'],
-        'lon'         => (float)$row['lon'],
-        'max_km'      => $validRecord ? (float)$row['max_km'] : 0.0,
-        'farthest_id' => $validRecord ? (string)$row['farthest_id'] : '',
-        'farthest_ts' => $validRecord ? (int)$row['farthest_ts'] : 0,
-        'heard_24h'   => max(0, (int)($row['heard_24h'] ?? 0)),
+        'lat'          => (float)$row['lat'],
+        'lon'          => (float)$row['lon'],
+        'max_km'       => $validRecord ? (float)$row['max_km'] : 0.0,
+        'farthest_id'  => $validRecord ? (string)$row['farthest_id'] : '',
+        'farthest_ts'  => $validRecord ? (int)$row['farthest_ts'] : 0,
+        'farthest_lat' => $haveFarPos ? (float)$row['farthest_lat'] : null,
+        'farthest_lon' => $haveFarPos ? (float)$row['farthest_lon'] : null,
+        'heard_24h'    => max(0, (int)($row['heard_24h'] ?? 0)),
     ];
 }
 
@@ -837,8 +848,8 @@ $stmtUpsertName = $pdo->prepare('
     ON CONFLICT(id) DO UPDATE SET name = excluded.name, updated = excluded.updated
 ');
 $stmtUpsertStation = $pdo->prepare('
-    INSERT INTO stations (id, lat, lon, max_km, farthest_id, farthest_ts, heard_24h, updated)
-    VALUES (:id, :lat, :lon, :max_km, :fid, :fts, :heard_24h, :ts)
+    INSERT INTO stations (id, lat, lon, max_km, farthest_id, farthest_ts, farthest_lat, farthest_lon, heard_24h, updated)
+    VALUES (:id, :lat, :lon, :max_km, :fid, :fts, :flat, :flon, :heard_24h, :ts)
     ON CONFLICT(id) DO UPDATE SET
         lat = excluded.lat,
         lon = excluded.lon,
@@ -853,6 +864,14 @@ $stmtUpsertStation = $pdo->prepare('
         farthest_ts = CASE
             WHEN stations.farthest_ts < :cutoff OR excluded.max_km > stations.max_km THEN excluded.farthest_ts
             ELSE stations.farthest_ts
+        END,
+        farthest_lat = CASE
+            WHEN stations.farthest_ts < :cutoff OR excluded.max_km > stations.max_km THEN excluded.farthest_lat
+            ELSE stations.farthest_lat
+        END,
+        farthest_lon = CASE
+            WHEN stations.farthest_ts < :cutoff OR excluded.max_km > stations.max_km THEN excluded.farthest_lon
+            ELSE stations.farthest_lon
         END,
         heard_24h = excluded.heard_24h,
         updated = excluded.updated
@@ -1032,7 +1051,7 @@ function flush_batch(
                 'DELETE FROM station_heard WHERE last_ts < ' . $cutoff,
                 'DELETE FROM tracks WHERE ts < ' . ($now - TRACK_EXPIRE_SECONDS),
                 'DELETE FROM thermals WHERE ts < ' . ($now - TRACK_EXPIRE_SECONDS),
-                'UPDATE stations SET max_km = 0, farthest_id = "", farthest_ts = 0 WHERE farthest_ts > 0 AND farthest_ts < ' . $cutoff,
+                'UPDATE stations SET max_km = 0, farthest_id = "", farthest_ts = 0, farthest_lat = NULL, farthest_lon = NULL WHERE farthest_ts > 0 AND farthest_ts < ' . $cutoff,
                 'DELETE FROM stations WHERE updated < ' . $cutoff,
             ];
             foreach ($pruneSql as $sql) {
@@ -1069,6 +1088,8 @@ function flush_batch(
                 ':max_km'   => $s['max_km'],
                 ':fid'      => $s['farthest_id'],
                 ':fts'      => $s['farthest_ts'],
+                ':flat'     => $s['farthest_lat'] ?? null,
+                ':flon'     => $s['farthest_lon'] ?? null,
                 ':heard_24h' => max(0, (int)($s['heard_24h'] ?? 0)),
                 ':ts'       => $now,
                 ':cutoff'   => $cutoff,
@@ -1343,13 +1364,18 @@ while (microtime(true) < $deadline && !feof($socket)) {
                         register_station_alias($stationAliases, $id, $streamName);
                     }
                     foreach ($stationKeys as $sk) {
-                        $existing = $stationState[$sk] ?? ['max_km' => 0.0, 'farthest_id' => '', 'farthest_ts' => 0];
+                        $existing = $stationState[$sk] ?? [
+                            'max_km' => 0.0, 'farthest_id' => '', 'farthest_ts' => 0,
+                            'farthest_lat' => null, 'farthest_lon' => null
+                        ];
                         $stationState[$sk] = [
-                            'lat'         => $lat,
-                            'lon'         => $lon,
-                            'max_km'      => $existing['max_km'],
-                            'farthest_id' => $existing['farthest_id'],
-                            'farthest_ts' => $existing['farthest_ts'],
+                            'lat'          => $lat,
+                            'lon'          => $lon,
+                            'max_km'       => $existing['max_km'],
+                            'farthest_id'  => $existing['farthest_id'],
+                            'farthest_ts'  => $existing['farthest_ts'],
+                            'farthest_lat' => $existing['farthest_lat'] ?? null,
+                            'farthest_lon' => $existing['farthest_lon'] ?? null,
                         ];
                         $stationBatch[$sk] = $stationState[$sk];
                     }
@@ -1367,9 +1393,11 @@ while (microtime(true) < $deadline && !feof($socket)) {
                             if ($km <= MAX_RX_RANGE_KM) {
                                 $expired = ($st['farthest_ts'] < ($now - EXPIRE_SECONDS));
                                 if ($expired || $km > $st['max_km']) {
-                                    $stationState[$rxKey]['max_km']      = round($km, 1);
-                                    $stationState[$rxKey]['farthest_id'] = $id;
-                                    $stationState[$rxKey]['farthest_ts'] = $now;
+                                    $stationState[$rxKey]['max_km']       = round($km, 1);
+                                    $stationState[$rxKey]['farthest_id']  = $id;
+                                    $stationState[$rxKey]['farthest_ts']  = $now;
+                                    $stationState[$rxKey]['farthest_lat'] = $lat;
+                                    $stationState[$rxKey]['farthest_lon'] = $lon;
                                     $stationBatch[$rxKey] = $stationState[$rxKey];
                                 }
                             }

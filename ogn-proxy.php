@@ -2238,6 +2238,13 @@ try {
     // 24-hour farthest aircraft heard & unique aircraft heard count per ground station in viewport
     $stationStats = [];
     try {
+        // The collector adds the farthest position columns; tolerate a short
+        // window where proxy and collector versions differ during deployment.
+        $stationCols = array_column($pdo->query('PRAGMA table_info(stations)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+        $hasFarPosCols = in_array('farthest_lat', $stationCols, true) && in_array('farthest_lon', $stationCols, true);
+        $farPosSql = $hasFarPosCols
+            ? 's.farthest_lat, s.farthest_lon,'
+            : 'NULL AS farthest_lat, NULL AS farthest_lon,';
         $stParams = [':south' => $south, ':north' => $north, ':cutoff24' => $cutoff24];
         if (!$fullWorld) {
             $stParams[':west'] = $w;
@@ -2245,6 +2252,8 @@ try {
         }
         $stmtSt = $pdo->prepare("
             SELECT s.id, s.max_km, s.farthest_id, s.farthest_ts, s.heard_24h,
+                   {$farPosSql}
+                   a.lat AS far_aircraft_lat, a.lon AS far_aircraft_lon,
                    COALESCE(n.name, pn.name) AS name, d.callsign, d.registration
             FROM stations s
             LEFT JOIN aircraft a ON s.farthest_id = a.id
@@ -2261,12 +2270,23 @@ try {
             $sid = strtolower((string)$r['id']);
             $farthestTs = (int)$r['farthest_ts'];
             $hasFarthest = $farthestTs >= $cutoff24 && (float)$r['max_km'] > 0;
+            $farLat = $r['farthest_lat'] ?? null;
+            $farLon = $r['farthest_lon'] ?? null;
+            if (!is_numeric($farLat) || !is_numeric($farLon)) {
+                // Older records have no stored hearing position; the farthest
+                // aircraft's last-known position is a useful fallback.
+                $farLat = $r['far_aircraft_lat'] ?? null;
+                $farLon = $r['far_aircraft_lon'] ?? null;
+            }
+            $haveFarPos = $hasFarthest && is_numeric($farLat) && is_numeric($farLon);
             $label = clean_ogn_name($r['name']) ?: (clean_ogn_name($r['callsign']) ?: (clean_ogn_name($r['registration']) ?: strtoupper((string)$r['farthest_id'])));
             $stationStats[$r['id']] = [
                 'heard_24h' => max(0, (int)($r['heard_24h'] ?? 0)),
                 'max_km'    => $hasFarthest ? round((float)$r['max_km'], 1) : 0.0,
                 'label'     => $hasFarthest ? $label : '',
                 'ts'        => $hasFarthest ? $farthestTs : 0,
+                'farthest_lat' => $haveFarPos ? round((float)$farLat, 5) : null,
+                'farthest_lon' => $haveFarPos ? round((float)$farLon, 5) : null,
             ];
         }
     } catch (Throwable $e) {
