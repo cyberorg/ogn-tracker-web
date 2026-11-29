@@ -286,9 +286,9 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .leaflet-control-fullscreen:has(.leaflet-control-clear-tracks-btn:not([hidden])) .leaflet-control-fullscreen-btn{border-radius:0 7px 7px 0}
 .leaflet-control-zoom{border:1px solid var(--line)!important;border-radius:8px!important;background:var(--control-bg);overflow:hidden}
 .leaflet-control-zoom:hover{border-color:var(--accent)!important}
-.leaflet-control-zoom a{background:var(--control-bg);color:var(--text);border-bottom:1px solid var(--line);font:700 18px/30px system-ui,sans-serif}
+.leaflet-control-zoom a{width:28px;background:var(--control-bg);color:var(--text);border-bottom:1px solid var(--line);font:700 18px/30px system-ui,sans-serif}
 /* Leaflet's touch CSS raises the +/minus glyphs to 22px; keep them matched to the other 18px map buttons. */
-.leaflet-touch .leaflet-control-zoom a{font-size:18px}
+.leaflet-touch .leaflet-control-zoom a{font-size:18px;width:28px}
 .leaflet-control-zoom a:hover{background:var(--hover);color:var(--accent);border-bottom-color:var(--accent)}
 .leaflet-control-zoom a:last-child{border-bottom:0}
 .leaflet-control-zoom a.leaflet-disabled{background:var(--control-bg);color:var(--disabled);cursor:default}
