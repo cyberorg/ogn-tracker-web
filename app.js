@@ -4884,7 +4884,7 @@ function syncBaroButton() {
   if (!btn) return;
   btn.classList.toggle('active', baroEnabled);
   btn.setAttribute('aria-pressed', String(baroEnabled));
-  btn.textContent = `📈 ${baroEnabled ? 'ON' : 'OFF'}`;
+  btn.textContent = baroEnabled ? 'ON' : 'OFF';
 }
 
 function setBaroEnabled(on) {
