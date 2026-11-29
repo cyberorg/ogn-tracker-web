@@ -8041,6 +8041,8 @@ function renderAircraftList(listVisible, now) {
   $('listCount').textContent = listVisible.length;
   const byName = (a, b) =>
     displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base', numeric: true });
+  const byLatest = (x, y) =>
+    (Number(y.receivedAtMs) || 0) - (Number(x.receivedAtMs) || 0);
   const statusSortCache = new WeakMap();
   const statusSortInfo = x => {
     const cached = statusSortCache.get(x);
@@ -8051,7 +8053,11 @@ function renderAircraftList(listVisible, now) {
       info = { rank: 0, text: fanet };
     } else {
       const inferred = getInferredStatus(x);
-      info = inferred ? { rank: 1, text: inferred } : { rank: 2, text: '' };
+      // Stationary is not a useful activity label here; treat it like no
+      // status so those rows order by last seen with the other blank rows.
+      info = inferred && inferred !== 'Stationary'
+        ? { rank: 1, text: inferred }
+        : { rank: 2, text: '' };
     }
     statusSortCache.set(x, info);
     return info;
@@ -8100,13 +8106,15 @@ function renderAircraftList(listVisible, now) {
     if (listSort === 'status') {
       const sa = statusSortInfo(a), sb = statusSortInfo(b);
       if (sa.rank !== sb.rank) return sa.rank - sb.rank;
+      // Status-bearing rows stay alphabetical within their FANET/inferred
+      // group. Rows with no status at all fall back to newest position first.
+      if (sa.rank === 2) return byLatest(a, b) || byName(a, b);
       const statusCmp = sa.text.localeCompare(sb.text, undefined, { sensitivity: 'base', numeric: true });
       if (statusCmp) return statusCmp;
       return byName(a, b);
     }
     if (listSort === 'latest') {
-      const byLatest = (Number(b.receivedAtMs) || 0) - (Number(a.receivedAtMs) || 0);
-      return byLatest || byName(a, b);
+      return byLatest(a, b) || byName(a, b);
     }
     return byName(a, b);
   });
