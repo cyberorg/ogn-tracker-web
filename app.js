@@ -2606,6 +2606,9 @@ function refresh3DPopupForAddress(address, data = null) {
 
 function s3dOpenPopupForKey(key, dataObj) {
   if (!map3d || !dataObj) return;
+  // Replay uses the focus HUD instead of popups. The typeof guard keeps this
+  // function usable in the popup harness, which evaluates it without replay state.
+  if (typeof replayActive !== 'undefined' && replayActive) return;
   for (const [otherKey, st] of map3dDomPopupState.entries()) {
     if (otherKey !== key && st.popup && st.popup.isOpen()) {
       st.popup.remove();
@@ -2968,6 +2971,14 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       ev.stopPropagation();
       const currentLat = item && Number.isFinite(item.lat) ? item.lat : lat;
       const currentLon = item && Number.isFinite(item.lon) ? item.lon : lon;
+      const isReplayMarker = typeof key === 'string' &&
+        (key.startsWith('rpts:') || key.startsWith('rfocus:'));
+      if (typeof replayActive !== 'undefined' && replayActive && isReplayMarker) {
+        // Tapping another aircraft in replay changes the replay focus; it must
+        // never open a live popup on top of the replay HUD.
+        if (key.startsWith('rpts:')) focusReplayAircraft(currentPopup?.address || key.slice(5));
+        return;
+      }
       if (measureMode) {
         addMeasurePoint(currentLat, currentLon);
         return;
@@ -3389,6 +3400,11 @@ function ensure3DMap() {
       if (ll) addMeasurePoint(ll.lat, ll.lng);
       return;
     }
+    if (typeof replayActive !== 'undefined' && replayActive && typeof key === 'string' &&
+        (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
+      if (key.startsWith('rpts:')) focusReplayAircraft(item?.popupData?.address || key.slice(5));
+      return;
+    }
     if (!item?.popupData) return;
     if (item.popupData.address && !selectedTracks.has(item.popupData.address)) {
       toggleSelection(item.popupData.address, false);
@@ -3551,36 +3567,52 @@ function sync3DReplayPoints() {
     if (replayFollowAddress && p.id === replayFollowAddress) continue;
     const key = `rpts:${p.id}`;
     seen.add(key);
-    const iconSig = `${p.id}|${p.label ?? ''}`;
-    const replaySig = [p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? ''].join('|');
+    const addr = String(p.id).toLowerCase();
+    const baseAc = findAircraftByAddress(addr);
+    const selectedColor = selectedTracks.get(addr)?.color || '';
+    const selected = selectedTracks.has(addr);
+    const course = Number.isFinite(p.course) ? p.course : (baseAc?.course ?? null);
+    const iconSig = `${p.id}|${p.label ?? ''}|${selectedColor}`;
+    const replaySig = [
+      p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? '',
+      selectedColor, selected ? '1' : '0', course ?? '',
+      baseAc?.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? ''
+    ].join('|');
     const existing = map3dDomMarkers.get(key);
     if (existing && existing.replaySig === replaySig) continue;
     changed = true;
     const name = esc(p.label);
-    const iconHtml = `<div class="glider-wrap" style="${markerColorStyle(THEME.yellow)}"><div class="glider-label" title="${name}">${name}</div></div>`;
+    // Selected replay aircraft keep their track colour; everyone else stays
+    // yellow so replay never implies a selection the user did not make.
+    const iconHtml = selectedColor
+      ? `<div class="glider-wrap" style="${markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}">${name}</div></div>`
+      : `<div class="glider-wrap" style="${markerColorStyle(THEME.yellow)}"><div class="glider-label" title="${name}">${name}</div></div>`;
     const popupObj = {
       lat: p.lat,
       lon: p.lon,
       id: p.id,
       liveLabel: p.label,
-      address: String(p.id).toLowerCase(),
+      address: addr,
       altitude: p.alt ?? null,
       speed: null,
-      course: null,
+      course,
       climb: null,
-      snr: null,
-      weather: null,
-      type: 0,
-      receiver: '',
-      aprsPacket: '',
+      snr: baseAc?.snr ?? null,
+      weather: baseAc?.weather ?? null,
+      type: getResolvedType(baseAc || {}),
+      receiver: baseAc?.receiver ?? '',
+      aprsPacket: baseAc?.aprsPacket || '',
       aprsReceivedAt: p.ts || '',
-      receivedAtMs: (Number(p.ts) || 0) * 1000
+      receivedAtMs: (Number(p.ts) || 0) * 1000,
+      selected
     };
     s3dUpsertDomMarker(key, p.lat, p.lon, p.alt, iconHtml, popupObj, {
       iconSig,
       replaySig,
+      selected,
       onClick: () => {
-        if (!selectedTracks.has(popupObj.address)) toggleSelection(popupObj.address, false);
+        if (!selectedTracks.has(addr)) toggleSelection(addr, false);
+        sync3DReplayPoints();
       }
     });
   }
@@ -3603,28 +3635,41 @@ function sync3DReplayFocus(pos) {
     return;
   }
   const label = esc(replayFocusLabel());
-  const metricsText = replayFocusHudText(pos);
-  const replayColor = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-  const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}">${label}</div>${focusHudHtml(metricsText)}</div>`;
   const baseAc = findAircraftByAddress(replayFollowAddress);
+  const addr = replayFollowAddress.toLowerCase();
+  const selected = selectedTracks.has(addr);
+  const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
+  const metricsText = replayFocusMetricsText(pos);
+  const replayColor = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
+  const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
+  const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}">${label}</div>${focusHudHtml(metricsText)}</div>`;
   const popupObj = {
     ...(baseAc || {}),
     lat: pos.lat,
     lon: pos.lon,
     id: replayFollowAddress,
     liveLabel: baseAc?.liveLabel || replayFocusLabel(),
-    address: replayFollowAddress.toLowerCase(),
+    address: addr,
     altitude: pos.alt ?? baseAc?.altitude ?? null,
     speed: pos.speed != null ? pos.speed * 3.6 : (baseAc?.speed ?? null),
     climb: pos.climb != null ? Number(pos.climb.toFixed(1)) : (baseAc?.climb ?? null),
+    course,
+    snr: baseAc?.snr ?? null,
+    receiver: baseAc?.receiver ?? '',
+    type: getResolvedType(baseAc || {}),
+    selected,
     receivedAtMs: (Number(pos.ts) || Math.floor(replayTsMs / 1000)) * 1000
   };
   s3dUpsertDomMarker(key, pos.lat, pos.lon, pos.alt, iconHtml, popupObj, {
     focused: true,
+    selected,
+    iconSig,
     onClick: () => {
-      if (!selectedTracks.has(popupObj.address)) toggleSelection(popupObj.address, false);
+      if (!selectedTracks.has(addr)) toggleSelection(addr, false);
     }
   });
+  const item = map3dDomMarkers.get(key);
+  if (item) item.el.classList.toggle('no-replay-fix', !!pos.noFix);
   s3dScheduleLabelUpdate();
 }
 
@@ -5697,6 +5742,7 @@ function focusListRow(address) {
 }
 
 function showSearchResultPopup(a, center = null, zoom = null) {
+  if (typeof replayActive !== 'undefined' && replayActive) return;
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
   map.setView(center || [a.lat, a.lon], zoom ?? Math.max(map.getZoom(), 12));
   const m = ensureSearchResultMarker(a);
@@ -5707,6 +5753,7 @@ function showSearchResultPopup(a, center = null, zoom = null) {
 // does not create a selected-aircraft focus mode; track and HUD state stay in
 // selectedTracks so several aircraft can have them at once.
 function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null) {
+  if (typeof replayActive !== 'undefined' && replayActive) return false;
   if (!address) return false;
   if (followedAddress && followedAddress !== address) {
     // Stop live follow so it cannot fight this popup's camera move.
@@ -9426,10 +9473,39 @@ function wrapReplayLon(lon) {
   return v;
 }
 
+/** Coarse course from the fix pair bracketing a replay time, or null in a gap. */
+function replayCourseAt(tsSec) {
+  const pts = replayTrackPoints;
+  const n = pts.length;
+  if (!Number.isFinite(tsSec) || !n) return null;
+  let i0 = 0, i1 = Math.min(1, n - 1);
+  if (tsSec > pts[n - 1][3]) {
+    i0 = Math.max(0, n - 2);
+    i1 = n - 1;
+  } else if (tsSec > pts[0][3]) {
+    let lo = 0, hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pts[mid][3] <= tsSec) lo = mid;
+      else hi = mid;
+    }
+    i0 = lo;
+    i1 = hi;
+  }
+  const a = pts[i0], b = pts[i1];
+  if (a === b) return null;
+  const dt = b[3] - a[3];
+  if (!(dt > 0) || dt > REPLAY_TRACK_GAP_S) return null;
+  const speed = distMeters(a[0], a[1], b[0], b[1]) / dt;
+  if (!Number.isFinite(speed) || speed > REPLAY_MAX_INTERP_SPEED_MS) return null;
+  return bearingDeg(a[0], a[1], b[0], b[1]);
+}
+
 /**
  * Interpolate the focused replay aircraft between recorded fixes. The result
  * stays on the segment, never crosses a recording gap or an implausible hop,
- * and takes the short way around the antimeridian.
+ * and takes the short way around the antimeridian. `noFix` tells the HUD when
+ * the displayed point is only a placeholder for a time with no real fix.
  */
 function interpolateReplayFocusPosition(tsMs) {
   if (!replayFollowAddress || !Number.isFinite(tsMs)) return null;
@@ -9446,16 +9522,15 @@ function interpolateReplayFocusPosition(tsMs) {
     };
   };
   const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], ...m });
-  const endpointMetrics = (a, b) => {
+  const endpointMetrics = (a, b, status) => {
     const m = metrics(a, b);
-    if ((b[3] - a[3]) > REPLAY_TRACK_GAP_S || (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS)) {
-      return { speed: null, climb: null };
-    }
-    return m;
+    const bad = (b[3] - a[3]) > REPLAY_TRACK_GAP_S ||
+      (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS);
+    return { ...m, course: bad ? null : replayCourseAt(b[3]), noFix: bad || status !== 'fix', status: bad ? 'gap' : status };
   };
   const t = tsMs / 1000;
-  if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0]));
-  if (t >= pts[n - 1][3]) return at(pts[n - 1], endpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1]));
+  if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0], 'before'));
+  if (t >= pts[n - 1][3]) return at(pts[n - 1], endpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1], 'after'));
 
   let lo = 0, hi = n - 1;
   while (lo + 1 < hi) {
@@ -9466,8 +9541,12 @@ function interpolateReplayFocusPosition(tsMs) {
   const p0 = pts[lo], p1 = pts[hi];
   const dt = p1[3] - p0[3];
   const m = metrics(p0, p1);
-  if (!(dt > 0) || dt > REPLAY_TRACK_GAP_S) return at(p0, { speed: null, climb: null });
-  if (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS) return at(p0, { speed: null, climb: null });
+  if (!(dt > 0) || dt > REPLAY_TRACK_GAP_S) {
+    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'gap' });
+  }
+  if (m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS) {
+    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  }
 
   const alpha = (t - p0[3]) / dt;
   const alt = (p0[2] != null && p1[2] != null)
@@ -9478,7 +9557,10 @@ function interpolateReplayFocusPosition(tsMs) {
     lon: wrapReplayLon(p0[1] + wrapReplayLon(p1[1] - p0[1]) * alpha),
     alt,
     ts: t,
-    ...m
+    ...m,
+    course: replayCourseAt(t),
+    noFix: false,
+    status: 'fix'
   };
 }
 
@@ -9583,11 +9665,17 @@ function liveFocusHudText(a) {
 
 function replayFocusHudText(pos) {
   if (!pos) return '';
-  return focusMetricText(
+  const metrics = focusMetricText(
     Number.isFinite(pos.speed) ? pos.speed * 3.6 : NaN,
     Number.isFinite(pos.climb) ? pos.climb : NaN,
     Number.isFinite(pos.alt) ? pos.alt : NaN
   );
+  if (!pos.noFix) return metrics;
+  const label = pos.status === 'gap' ? 'No fix · track gap'
+    : pos.status === 'implausible' ? 'No fix · position jump'
+    : pos.status === 'slice' ? 'No fix · nearby slice fix'
+    : 'No fix at this time';
+  return metrics ? `${label} · ${metrics}` : label;
 }
 
 function focusHudHtml(text) {
@@ -9607,7 +9695,14 @@ function replayFocusMetrics(pos) {
 }
 
 function replayFocusMetricsText(pos) {
-  return replayFocusHudText(pos);
+  const metrics = replayFocusMetrics(pos);
+  const { start, end } = replayWindow();
+  const tz = replayTimeZone();
+  const windowText = `${formatReplayClock(Math.floor(start / 1000), true, tz)}–` +
+    `${formatReplayClock(Math.floor(end / 1000), true, tz)}`;
+  return [metrics.time, replayFocusHudText(pos), `window ${windowText}`]
+    .filter(Boolean)
+    .join(' · ');
 }
 
 function applyReplayHud(marker, text) {
@@ -9656,7 +9751,9 @@ function replayFocusFallbackPosition() {
     lat: p.lat,
     lon: p.lon,
     alt: p.alt ?? null,
-    ts: Number.isFinite(p.ts) ? p.ts : replayTsMs / 1000
+    ts: Number.isFinite(p.ts) ? p.ts : replayTsMs / 1000,
+    noFix: true,
+    status: 'slice'
   };
 }
 
@@ -9673,7 +9770,14 @@ function updateReplayFocusMarker() {
     return;
   }
   const pos = interpolateReplayFocusPosition(replayTsMs) || replayFocusFallbackPosition();
-  if (!pos) { sync3DReplayFocus(null); return; }
+  if (!pos) {
+    if (replayFocusMarker) {
+      replayFocusGroup.clearLayers();
+      replayFocusMarker = null;
+    }
+    sync3DReplayFocus(null);
+    return;
+  }
   sync3DReplayFocus(pos);
   const alt = pos.alt != null ? Math.round(pos.alt) : null;
   const ts = Math.floor(pos.ts);
@@ -9684,21 +9788,24 @@ function updateReplayFocusMarker() {
     if (alt != null) entry.alt = alt;
     entry.ts = ts;
   } else {
-    entry = { id: replayFollowAddress, label: replayFocusLabel(), lat: pos.lat, lon: pos.lon, alt, ts };
+    entry = {
+      id: replayFollowAddress, label: replayFocusLabel(), lat: pos.lat, lon: pos.lon,
+      alt, ts
+    };
     replayPoints.push(entry);
   }
+  entry.course = pos.course ?? null;
+  entry.noFix = !!pos.noFix;
 
   const label = entry.label || replayFocusLabel();
-  const metrics = replayFocusMetrics(pos);
   const metricsText = replayFocusMetricsText(pos);
-  const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}` +
-    (metrics.time ? ` · ${metrics.time}` : '');
+  const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}`;
   const hudSig = metricsText;
   const isNew = !replayFocusMarker;
   if (isNew) {
     replayFocusMarker = L.marker([pos.lat, pos.lon], {
       icon: L.divIcon({
-        className: 'glider-icon replay-icon focused',
+        className: `glider-icon replay-icon focused${pos.noFix ? ' no-replay-fix' : ''}`,
         html: `<div class="replay-dot focused"></div><div class="glider-label" title="${esc(label)}">` +
           `${esc(label)}</div>${focusHudHtml(metricsText)}`,
         iconSize: [16, 16], iconAnchor: [8, 8]
@@ -9713,6 +9820,7 @@ function updateReplayFocusMarker() {
     replayFocusMarker._hudSig = hudSig;
   } else {
     replayFocusMarker.setLatLng([pos.lat, pos.lon]);
+    replayFocusMarker.getElement?.()?.classList.toggle('no-replay-fix', !!pos.noFix);
     if (replayFocusMarker._tooltipSig !== tooltip) {
       replayFocusMarker.setTooltipContent(tooltip);
       replayFocusMarker._tooltipSig = tooltip;
@@ -9854,7 +9962,7 @@ function rebuildReplayTrackBase() {
 
 function replayProgressPoints(valid, focus) {
   const pts = valid.map(p => [p[0], p[1], p[2], p[3]]);
-  if (focus && pts.length) {
+  if (focus && !focus.noFix && pts.length) {
     const segStart = valid[0][3] * 1000, segEnd = valid[valid.length - 1][3] * 1000;
     if (replayTsMs >= segStart && replayTsMs <= segEnd) {
       pts.push([focus.lat, focus.lon, focus.alt, focus.ts]);
@@ -9928,6 +10036,7 @@ async function loadReplayTrack() {
   clearReplayTrackLayers();
   syncReplayTrackUi();
   if (!replayFollowAddress) return;
+  const addrAtRequest = replayFollowAddress;
   // Always load the full 24h so every distinct track is available, regardless
   // of the replay window selected with the range button.
   const since = Math.floor(serverNow() / 1000) - 86400;
@@ -9938,10 +10047,9 @@ async function loadReplayTrack() {
   const seq = ++replayTrackSeq;
   try {
     const res = await fetch(`ogn-proxy.php?${params}`, { signal });
-    if (!res.ok || seq !== replayTrackSeq || !replayActive) return;
+    if (!res.ok || seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
     const data = await res.json();
-    if (seq !== replayTrackSeq || !replayActive) return;
-    if (seq !== replayTrackSeq) return;
+    if (seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
     const fixes = (Array.isArray(data.points) ? data.points : [])
       .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
       .slice()
@@ -10001,6 +10109,8 @@ async function loadReplaySlice() {
         })
       }).bindTooltip(`${p.label}${p.alt != null ? ' · ' + fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
       marker._replayId = p.id;
+      // In replay a tap switches the followed aircraft; popups stay disabled.
+      marker.on('click', () => focusReplayAircraft(p.id));
       marker.addTo(replayGroup);
     });
     scheduleMarkerLabelUpdate(true);
@@ -10009,6 +10119,54 @@ async function loadReplaySlice() {
     if (hasFocus) centerOnFollowed(false, true, 0.2, false);
     if (seq === replaySliceSeq) replaySliceAbort = null;
   } catch (e) {}
+}
+
+/** Replay never shows popups, so clear any that were open when it was entered. */
+function closeReplayPopups() {
+  for (const popup of [...openPopups]) {
+    try { map.closePopup(popup); } catch (err) {}
+  }
+  openPopups.clear();
+  popupMoveSnapshot = null;
+  for (const st of map3dDomPopupState.values()) {
+    if (st.popup?.isOpen()) st.popup.remove();
+  }
+}
+
+/** Switch the replay focus to another aircraft without opening a popup. */
+function focusReplayAircraft(address, opts = {}) {
+  if (!replayActive || !address) return false;
+  const addr = String(address).toLowerCase();
+  if (!addr) return false;
+  const wasPlaying = replayRafId !== null;
+  replayFollowAddress = addr;
+  closeReplayPopups();
+  clear3DReplayFollowMarkers();
+  replayDirection = 1;
+  followCenteringPaused = false;
+  syncReplayDirectionButton();
+  syncReplayFollowLabel();
+  syncRecenterButton();
+  $('replaySlider').value = '0';
+  lastReplayScrubValue = null;
+  stopReplayPlayback();
+  replayTsMs = replayTsFromSlider();
+  lastReplaySliceMinute = null;
+  syncReplayTrackUi();
+  replayTrackPromise = loadReplayTrack();
+  replayTrackPromise.then(() => {
+    if (!replayActive || replayFollowAddress !== addr) return;
+    if (replayTrackSegments.length) {
+      replayTsMs = replayTrackSegments[0].startTs * 1000;
+      replayWindowStartMs = replayTsMs;
+      updateReplaySliderFromTs();
+    }
+    lastReplaySliceMinute = null;
+    loadReplaySlice();
+    syncReplayTrackUi();
+    if (opts.play || wasPlaying) startReplayPlayback();
+  });
+  return true;
 }
 
 function setReplayMode(on, opts = {}) {
@@ -10022,6 +10180,8 @@ function setReplayMode(on, opts = {}) {
   if (on) bringToFront($('replayBar'));
   syncBottomBarOffset();
   if (on) {
+    // Replay owns the info surface; close live popups before taking over.
+    closeReplayPopups();
     // Start each replay session at the currently selected Active window.
     replayRangeIndex = replayRangeIndexForActiveWindow($('markerWindow').value);
     syncReplayRangeButton();
@@ -10032,11 +10192,13 @@ function setReplayMode(on, opts = {}) {
     replayFocusGroup.addTo(map);
     replayTsMs = replayTsFromSlider();
     syncReplayFollowLabel();
+    const startAddr = replayFollowAddress;
     replayTrackPromise = loadReplayTrack();
     if (opts.startAtTrackStart && replayFollowAddress) {
       // Wait for the 24h track so playback begins at the aircraft's first fix
       // (earliest point of its first track), not at the window boundary.
       replayTrackPromise.then(() => {
+        if (!replayActive || replayFollowAddress !== startAddr) return;
         if (replayTrackSegments.length) {
           replayTsMs = replayTrackSegments[0].startTs * 1000;
           replayWindowStartMs = replayTsMs;
