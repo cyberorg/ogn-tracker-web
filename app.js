@@ -5073,6 +5073,14 @@ function focusAltitude() {
 // Live follow keeps the same edge rule.
 const REPLAY_LEAD_FRACTION = 0.28;
 const REPLAY_CHASE_PITCH = 72;
+// MapLibre pitch 0 looks straight down; lowering the chase angle lifts the
+// virtual camera so it clears a ridge between the camera and the aircraft.
+const REPLAY_CHASE_OVER_TERRAIN_PITCH = 42;
+const REPLAY_CHASE_TERRAIN_CLEARANCE_M = 45;
+const REPLAY_CHASE_TERRAIN_SAMPLES = 5;
+let replayChaseBasePitch = REPLAY_CHASE_PITCH;
+let replayChaseOverTerrain = false;
+let replayChasePitchEaseUntil = 0;
 let replayLeadCenter = null;
 // Manual replay pans become a persistent camera offset from the lead point.
 // The fixed camera stays put until the aircraft reaches the edge band, then
@@ -5221,6 +5229,71 @@ function replaySmoothedLeadCenter(target) {
   const dLon = s3dWrapLon(target.lng - replayLeadCenter.lng) * 0.45;
   replayLeadCenter = L.latLng(lat, s3dWrapLon(replayLeadCenter.lng + dLon));
   return replayLeadCenter;
+}
+
+function replayChasePitchTarget() {
+  return replayChaseOverTerrain ? REPLAY_CHASE_OVER_TERRAIN_PITCH : (replayChaseBasePitch || REPLAY_CHASE_PITCH);
+}
+
+/** Camera position/altitude from MapLibre's public free-camera API. */
+function replayChaseCameraPose() {
+  if (!map3d || typeof map3d.getFreeCameraOptions !== 'function') return null;
+  try {
+    const pose = map3d.getFreeCameraOptions();
+    const ll = pose?.position?.toLngLat?.();
+    const alt = pose?.position?.toAltitude?.();
+    if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng) && Number.isFinite(alt)) {
+      return { lat: ll.lat, lng: s3dWrapLon(ll.lng), alt };
+    }
+  } catch (err) {}
+  return null;
+}
+
+/**
+ * True when terrain along the camera-to-aircraft sight line rises above it.
+ * DEM queries reuse the cached 3D terrain samples, so this stays cheap enough
+ * for the throttled replay camera updates.
+ */
+function replayChaseTerrainObstructed(lat, lon, alt) {
+  if (!replayChaseActive || !map3dReady || !map3dActive || map3dPaused) return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(alt)) return false;
+  const camera = replayChaseCameraPose();
+  if (!camera) return false;
+  const aircraftAlt = s3dRenderAltitude(lon, lat, alt);
+  if (!Number.isFinite(aircraftAlt) || !(camera.alt > aircraftAlt + 5)) return false;
+  const dLat = lat - camera.lat;
+  const dLon = s3dWrapLon(lon - camera.lng);
+  const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
+  const spanM = Math.hypot(dLat * 111320, dLon * metersPerLng);
+  if (!(spanM > 20)) return false;
+  for (let i = 1; i < REPLAY_CHASE_TERRAIN_SAMPLES; i++) {
+    const t = i / REPLAY_CHASE_TERRAIN_SAMPLES;
+    const sampleLng = s3dWrapLon(camera.lng + dLon * t);
+    const sampleLat = camera.lat + dLat * t;
+    const ground = s3dTerrainMaxM(sampleLng, sampleLat);
+    if (!Number.isFinite(ground)) continue;
+    const sightAlt = camera.alt + (aircraftAlt - camera.alt) * t;
+    if (ground > sightAlt - REPLAY_CHASE_TERRAIN_CLEARANCE_M) return true;
+  }
+  return false;
+}
+
+/** Lift the CC camera over a ridge, then restore the pitch it had before. */
+function syncReplayChaseTerrainPitch(lat, lon, alt) {
+  if (!replayChaseActive || !map3dReady || !map3dActive || map3dPaused) return null;
+  const obstructed = replayChaseTerrainObstructed(lat, lon, alt);
+  if (obstructed === replayChaseOverTerrain) return replayChasePitchTarget();
+  if (obstructed && Date.now() >= replayChasePitchEaseUntil) {
+    const current = Number(map3d.getPitch?.());
+    replayChaseBasePitch = Number.isFinite(current) ? current : REPLAY_CHASE_PITCH;
+    // Do not treat the override itself as the view the user wants restored.
+    if (replayChaseBasePitch === REPLAY_CHASE_OVER_TERRAIN_PITCH) {
+      replayChaseBasePitch = REPLAY_CHASE_PITCH;
+    }
+  }
+  replayChaseOverTerrain = obstructed;
+  replayChasePitchEaseUntil = Date.now() + 300;
+  return replayChasePitchTarget();
 }
 
 /**
@@ -5455,12 +5528,24 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     s3dReplaySmoothAlt = null;
   }
   const ground = L.latLng(lat, lon);
+  const chasePitch = replayChaseActive && use3D && !force &&
+    typeof syncReplayChaseTerrainPitch === 'function'
+    ? syncReplayChaseTerrainPitch(lat, lon, alt)
+    : null;
   const baseCenter = use3D
     ? ((replayActive && !force
         ? s3dReplayCameraCenter(lon, lat, alt)
         : s3dCameraCenterForPoint(lon, lat, alt)) || ground)
     : ground;
   if (!force && !pointOutsideFollowBand(lat, lon, alt)) {
+    // A ridge can appear while the replay map is intentionally fixed; update
+    // only the pitch so the camera lifts over it without starting a pan.
+    if (chasePitch != null && typeof map3d.easeTo === 'function') {
+      const current = Number(map3d.getPitch?.());
+      if (!Number.isFinite(current) || Math.abs(current - chasePitch) > 0.5) {
+        map3d.easeTo({ pitch: chasePitch, duration: 220 });
+      }
+    }
     // Replay keeps the lead reference from its last actual pan; that anchor is
     // what makes manual offsets stay with the user's framing when the next
     // edge crossing finally pans the camera again.
@@ -5505,6 +5590,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       const course = replayFocusCourse();
       orientation.pitch = REPLAY_CHASE_PITCH;
       if (course != null) orientation.bearing = course;
+      if (chasePitch != null) orientation.pitch = chasePitch;
     }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
     else map3d.jumpTo({ center: [dest.lng, dest.lat], ...orientation });
@@ -9685,6 +9771,9 @@ function syncReplayChaseButton() {
 function disableReplayChase(opts = {}) {
   if (!replayChaseActive) return false;
   replayChaseActive = false;
+  replayChaseOverTerrain = false;
+  replayChaseBasePitch = REPLAY_CHASE_PITCH;
+  replayChasePitchEaseUntil = 0;
   // After CC is off, replay panning follows the normal live-view rule: a drag
   // pauses follow, and Recenter appears only when the aircraft reaches a band.
   clearReplayFollowOffset();
@@ -9702,6 +9791,9 @@ function setReplayChase(on) {
   if (!replayActive || !map3dReady || !map3dActive || map3dPaused) return false;
   if (!on) return disableReplayChase();
   replayChaseActive = true;
+  replayChaseOverTerrain = false;
+  replayChaseBasePitch = REPLAY_CHASE_PITCH;
+  replayChasePitchEaseUntil = 0;
   syncReplayChaseButton();
   followCenteringPaused = false;
   replayLeadCenter = null;
