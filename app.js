@@ -7619,16 +7619,25 @@ function markerColorStyle(color, haloColor = color) {
   return `--marker-color:${hex};--halo-ring:${haloHex}55;--halo-glow:${haloHex}aa`;
 }
 
-// Live label freshness: green under 3 minutes, red from 3 minutes onward.
+// Live label freshness: aircraft are green under 3 minutes; stations get a
+// longer 10-minute window because their beacons are naturally more sporadic.
+const LIVE_SEEN_FRESH_MS = 180000;
+const STATION_SEEN_FRESH_MS = 600000;
+function liveSeenDotFreshMs(a) {
+  return getResolvedType(a) === 15 ? STATION_SEEN_FRESH_MS : LIVE_SEEN_FRESH_MS;
+}
 function liveSeenDotClass(a) {
   const ts = Number(a?.receivedAtMs);
   if (!Number.isFinite(ts) || ts <= 0) return 'stale';
-  return Math.max(0, serverNow() - ts) < 180000 ? 'fresh' : 'stale';
+  return Math.max(0, serverNow() - ts) < liveSeenDotFreshMs(a) ? 'fresh' : 'stale';
 }
 
 function liveSeenDotHtml(a) {
   const cls = liveSeenDotClass(a);
-  const title = cls === 'fresh' ? 'Last seen under 3 minutes ago' : 'Last seen 3+ minutes ago';
+  const minutes = liveSeenDotFreshMs(a) / 60000;
+  const title = cls === 'fresh'
+    ? `Last seen under ${minutes} minutes ago`
+    : `Last seen ${minutes}+ minutes ago`;
   return `<span class="seen-dot ${cls}" role="img" title="${title}" aria-label="${title}"></span>`;
 }
 
