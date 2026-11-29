@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261128zzux77">
+<link rel="stylesheet" href="style.css?v=20261128zzux78">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -27,7 +27,7 @@
       </button>
       <div class="map-filter-panel" id="mapFilterPanel" role="dialog" aria-label="Preferences" aria-modal="false" hidden>
         <details class="menu-section collapsible-section">
-          <summary class="group-label">Units</summary>
+          <summary class="group-label">Units <span class="units-icon" aria-hidden="true">📏</span></summary>
           <div class="menu-inline-head">
             <div class="preset-row" role="group" aria-label="Unit system preset">
               <button type="button" class="unit-btn" id="presetMetricBtn" title="Set Metric: m, km/h, °C, m/s">Metric</button>
@@ -45,7 +45,7 @@
 
         <div class="menu-section">
           <div class="menu-inline-head">
-            <span class="group-label">Track colours</span>
+            <span class="group-label">Track colours <span class="track-colours-icon" aria-hidden="true">🎨</span></span>
             <div class="preset-row" role="group" aria-label="Track colour mode">
               <button type="button" class="unit-btn" id="btnTrackFlat" aria-pressed="true">Flat</button>
               <button type="button" class="unit-btn" id="btnTrackVario" aria-pressed="false">Vario</button>
@@ -58,7 +58,7 @@
         </div>
 
         <div class="menu-section window-grid">
-          <div>
+          <div class="window-inline">
             <label class="group-label" for="markerWindow">Active</label>
             <select id="markerWindow" aria-label="Show aircraft active within">
               <option value="900" selected>15m</option>
@@ -68,7 +68,7 @@
               <option value="86400">24h</option>
             </select>
           </div>
-          <div>
+          <div class="window-inline">
             <label class="group-label" for="trackWindow">Track</label>
             <select id="trackWindow" aria-label="Track duration">
               <option value="900" selected>15m</option>
@@ -94,10 +94,10 @@
         <div class="menu-section">
           <div class="menu-inline-head">
             <span class="group-label">Notify <span class="notify-bell" aria-hidden="true">🔔</span></span>
-          </div>
-          <div class="action-grid notify-grid" role="group" aria-label="Notify for">
-            <button type="button" class="menu-compact-btn" id="btnNotifyPinned" title="Toggle notifications for pinned aircraft" aria-pressed="false">Pinned</button>
-            <button type="button" class="menu-compact-btn" id="btnNotifyStarred" title="Toggle notifications for starred aircraft" aria-pressed="false">Starred</button>
+            <div class="preset-row notify-actions" role="group" aria-label="Notify for">
+              <button type="button" class="menu-compact-btn" id="btnNotifyPinned" title="Toggle notifications for pinned aircraft" aria-pressed="false">Pinned</button>
+              <button type="button" class="menu-compact-btn" id="btnNotifyStarred" title="Toggle notifications for starred aircraft" aria-pressed="false">Starred</button>
+            </div>
           </div>
         </div>
         <div class="menu-section menu-actions">
@@ -260,7 +260,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261128zzux77"></script>
-<script src="app.js?v=20261128zzux77"></script>
+<script src="tz-lookup.js?v=20261128zzux78"></script>
+<script src="app.js?v=20261128zzux78"></script>
 </body>
 </html>
