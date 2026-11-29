@@ -613,7 +613,7 @@ const FullscreenControl = L.Control.extend({
 
     const clearTracksButton = L.DomUtil.create('button', 'leaflet-control-clear-tracks-btn', container);
     clearTracksButton.type = 'button';
-    clearTracksButton.innerHTML = HIDE_TRACKS_ICON;
+    clearTracksButton.innerHTML = SHOW_TRACKS_ICON;
     clearTracksButton.setAttribute('aria-label', 'Hide tracks');
     clearTracksButton.title = 'Hide tracks';
     L.DomEvent.disableClickPropagation(container);
@@ -675,7 +675,7 @@ function syncClearTracksButton() {
   if (button) {
     button.hidden = false;
     button.classList.toggle('off', !tracksVisible);
-    button.innerHTML = tracksVisible ? HIDE_TRACKS_ICON : SHOW_TRACKS_ICON;
+    button.innerHTML = tracksVisible ? SHOW_TRACKS_ICON : HIDE_TRACKS_ICON;
     const label = tracksVisible ? 'Hide tracks' : 'Show tracks';
     button.setAttribute('aria-label', label);
     button.setAttribute('aria-pressed', String(tracksVisible));

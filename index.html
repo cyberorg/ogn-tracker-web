@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261128zzux82">
+<link rel="stylesheet" href="style.css?v=20261128zzux83">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -27,7 +27,7 @@
       </button>
       <div class="map-filter-panel" id="mapFilterPanel" role="dialog" aria-label="Preferences" aria-modal="false" hidden>
         <details class="menu-section collapsible-section">
-          <summary class="group-label"><span class="label-with-icon">Units <span class="units-icon" aria-hidden="true">📏</span></span></summary>
+          <summary class="group-label"><span class="label-with-icon"><span class="units-icon" aria-hidden="true">📏</span> Units</span></summary>
           <div class="menu-inline-head">
             <div class="preset-row" role="group" aria-label="Unit system preset">
               <button type="button" class="unit-btn" id="presetMetricBtn" title="Set Metric: m, km/h, °C, m/s">Metric</button>
@@ -45,21 +45,21 @@
 
         <div class="menu-section">
           <div class="menu-inline-head">
-            <span class="group-label">Track colours <span class="track-colours-icon" aria-hidden="true">🎨</span></span>
+            <span class="group-label"><span class="track-colours-icon" aria-hidden="true">🎨</span> Track colours</span>
             <div class="preset-row" role="group" aria-label="Track colour mode">
               <button type="button" class="unit-btn" id="btnTrackFlat" aria-pressed="true">Flat</button>
               <button type="button" class="unit-btn" id="btnTrackVario" aria-pressed="false">Vario</button>
             </div>
           </div>
           <div class="menu-inline-head">
-            <span class="group-label">Popup baro <span class="baro-icon" aria-hidden="true">📈</span></span>
+            <span class="group-label"><span class="baro-icon" aria-hidden="true">📈</span> Popup baro</span>
             <button type="button" class="menu-compact-btn" id="btnBaro" title="Toggle altitude profile in aircraft popups" aria-pressed="false">OFF</button>
           </div>
         </div>
 
         <div class="menu-section window-grid">
           <div class="window-inline">
-            <label class="group-label" for="markerWindow">Active</label>
+            <label class="group-label" for="markerWindow"><span class="label-with-icon"><span class="active-icon" aria-hidden="true">⏱️</span> Active</span></label>
             <select id="markerWindow" aria-label="Show aircraft active within">
               <option value="900" selected>15m</option>
               <option value="3600">1h</option>
@@ -69,7 +69,7 @@
             </select>
           </div>
           <div class="window-inline">
-            <label class="group-label" for="trackWindow">Track</label>
+            <label class="group-label" for="trackWindow"><span class="label-with-icon"><span class="track-icon" aria-hidden="true">🛤️</span> Track</span></label>
             <select id="trackWindow" aria-label="Track duration">
               <option value="900" selected>15m</option>
               <option value="3600">1h</option>
@@ -81,7 +81,7 @@
         </div>
 
         <details class="menu-section collapsible-section">
-          <summary class="group-label"><span class="saved-location-heading">Locations<span class="saved-location-inline-icon" id="savedLocationInlineIcon" aria-hidden="true" title="Cycle saved locations"><svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1a7 7 0 0 0-7 7c0 5.4 7 15 7 15s7-9.6 7-15a7 7 0 0 0-7-7Z"/></svg><span class="saved-location-inline-count" id="savedLocationInlineCount">0</span></span></span></summary>
+          <summary class="group-label"><span class="saved-location-heading"><span class="saved-location-inline-icon" id="savedLocationInlineIcon" aria-hidden="true" title="Cycle saved locations"><svg viewBox="0 0 24 24" width="12" height="12" aria-hidden="true" focusable="false"><path fill="currentColor" d="M12 1a7 7 0 0 0-7 7c0 5.4 7 15 7 15s7-9.6 7-15a7 7 0 0 0-7-7Z"/></svg><span class="saved-location-inline-count" id="savedLocationInlineCount">0</span></span>Locations</span></summary>
           <div id="bookmarkList" class="bookmark-list" aria-label="Saved map locations"></div>
           <div id="bookmarkSaveRow" class="bookmark-save-row" hidden>
             <input id="bookmarkName" type="text" maxlength="24" placeholder="Site name" aria-label="Bookmark name">
@@ -92,7 +92,7 @@
         </details>
 
         <details class="menu-section collapsible-section">
-          <summary class="group-label"><span class="saved-airspace-heading">Airspaces <span class="airspaces-icon" aria-hidden="true">🗺</span></span></summary>
+          <summary class="group-label"><span class="saved-airspace-heading"><span class="airspaces-icon" aria-hidden="true">🗺</span> Airspaces</span></summary>
           <div id="savedAirspaceList" class="bookmark-list saved-airspace-list" aria-label="Airspaces"></div>
           <button type="button" class="menu-compact-btn" id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">+ Add airspace</button>
           <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
@@ -100,7 +100,7 @@
 
         <div class="menu-section">
           <div class="menu-inline-head">
-            <span class="group-label">Notify <span class="notify-bell" aria-hidden="true">🔔</span></span>
+            <span class="group-label"><span class="notify-bell" aria-hidden="true">🔔</span> Notify</span>
             <div class="preset-row notify-actions" role="group" aria-label="Notify for">
               <button type="button" class="menu-compact-btn" id="btnNotifyPinned" title="Toggle notifications for pinned aircraft" aria-pressed="false">Pinned</button>
               <button type="button" class="menu-compact-btn" id="btnNotifyStarred" title="Toggle notifications for starred aircraft" aria-pressed="false">Starred</button>
@@ -264,7 +264,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261128zzux82"></script>
-<script src="app.js?v=20261128zzux82"></script>
+<script src="tz-lookup.js?v=20261128zzux83"></script>
+<script src="app.js?v=20261128zzux83"></script>
 </body>
 </html>

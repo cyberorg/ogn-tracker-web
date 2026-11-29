@@ -283,10 +283,10 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .leaflet-control-fullscreen-btn{width:30px;height:30px;padding:0;display:flex;align-items:center;justify-content:center;background:var(--control-bg);border:0;border-radius:7px;color:var(--text);font:700 18px/1 system-ui,sans-serif;cursor:pointer}
 .leaflet-control-fullscreen-btn:hover{background:var(--hover);color:var(--accent)}
 .leaflet-control-fullscreen-btn svg{display:block}
-.leaflet-control-clear-tracks-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:0;border-right:1px solid var(--line);border-radius:7px 0 0 7px;color:var(--red);cursor:pointer}
+.leaflet-control-clear-tracks-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:0;border-right:1px solid var(--line);border-radius:7px 0 0 7px;color:var(--accent);cursor:pointer}
 .leaflet-control-clear-tracks-btn[hidden]{display:none}
 .leaflet-control-clear-tracks-btn:hover{background:var(--hover);color:#fff}
-.leaflet-control-clear-tracks-btn.off{color:var(--accent)}
+.leaflet-control-clear-tracks-btn.off{color:var(--red)}
 .leaflet-control-fullscreen:has(.leaflet-control-clear-tracks-btn:not([hidden])) .leaflet-control-fullscreen-btn{border-radius:0 7px 7px 0}
 .leaflet-control-zoom{border:1px solid var(--line)!important;border-radius:8px!important;background:var(--control-bg);overflow:hidden}
 .leaflet-control-zoom:hover{border-color:var(--accent)!important}
@@ -407,11 +407,12 @@ html.list-mode .list-back-to-map{display:grid}
 .action-grid{display:grid;grid-template-columns:1fr;gap:4px}
 .action-grid .menu-compact-btn{width:100%;text-align:center}
 .notify-actions{display:inline-flex;gap:4px}
-.notify-bell{margin-left:2px}
-.baro-icon{margin-left:2px}
-.units-icon,.track-colours-icon{margin-left:2px}
+.notify-bell{margin-right:2px}
+.baro-icon{margin-right:2px}
+.units-icon,.track-colours-icon{margin-right:2px}
 .label-with-icon{display:inline-flex;align-items:center}
-.airspaces-icon{margin-left:2px}
+.airspaces-icon{margin-right:2px}
+.active-icon,.track-icon{margin-right:2px}
 .bookmark-list{display:flex;flex-wrap:wrap;gap:4px;margin-bottom:5px}
 .bookmark-item{display:inline-flex;align-items:center;gap:2px;padding:1px 2px 1px 1px;border:1px solid var(--line);border-radius:999px;background:var(--control-bg)}
 .bookmark-pill{padding:2px 6px;border:0;border-radius:999px;background:var(--control-bg);color:var(--text);font-size:10px;line-height:1.3;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
