@@ -4553,6 +4553,12 @@ function isLiveHudActive(address) {
   return !!address && !replayActive && (selectedTracks.has(address) || followedAddress === address);
 }
 
+// Stations keep the selected/focused marker styling and track colour, but they
+// have no useful live speed/climb/altitude HUD to show.
+function shouldShowLiveHud(a) {
+  return !!a && getResolvedType(a) !== 15;
+}
+
 const ddbCache = new Map();
 const aprsCache = new Map();
 const lastKnownCache = new Map();
@@ -7648,7 +7654,9 @@ function liveMarkerIconSig(a, focused = false) {
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || '';
   const selected = selectedTracks.has(a.address) || buddies.has(a.address) ? 1 : 0;
   const base = `${getResolvedType(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${displayName(a)}_${liveSeenDotClass(a)}`;
-  return focused ? `${base}_focus_${liveFocusHudText(a)}` : base;
+  if (!focused) return base;
+  const hudText = shouldShowLiveHud(a) ? liveFocusHudText(a) : 'none';
+  return `${base}_focus_${hudText}`;
 }
 
 function markerIcon(a) {
@@ -7656,6 +7664,7 @@ function markerIcon(a) {
   const angle = (a.course == null || type === 15) ? 0 : a.course;
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
+  const showHud = focused && shouldShowLiveHud(a);
   const selected = selectedTracks.has(a.address) || buddies.has(a.address);
   const markerColor = resolveCssColor(typeStripeColor(a), THEME.accent);
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || THEME.accent;
@@ -7674,7 +7683,7 @@ function markerIcon(a) {
   }
   return L.divIcon({
     className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:rotate(${angle}deg)" aria-hidden="true"><path d="${svgPath}"/></svg>${nameHtml}${focused ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
+    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:rotate(${angle}deg)" aria-hidden="true"><path d="${svgPath}"/></svg>${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
   });
 }
 
