@@ -698,7 +698,7 @@ const AGL_AIRBORNE_MIN_SPEED_KMH = 15;
 const AGL_AIRBORNE_MIN_AGL_M = 50;
 const AGL_AIRBORNE_MIN_CLIMB_MPS = 0.5;
 const AGL_AIRBORNE_MIN_ALT_SPREAD_M = 30;
-const lastAglPosCache = new Map();  // address -> [{ lat, lon, alt, speed, climb, atMs }]
+const lastAglPosCache = new Map();  // address -> [{ lat, lon, alt, speed, climb, atMs, sourceTs }]
 const aglStationaryCache = new Map(); // address -> { stationary, at, promise }
 // One shared base-layer choice drives both maps: the Leaflet layer in 2D and
 // the MapLibre style in 3D.
@@ -1202,15 +1202,39 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
     .slice()
     .sort((a, b) => a.atMs - b.atMs);
   if (valid.length < AGL_STATIONARY_MIN_POINTS) return '';
-  const newest = valid[valid.length - 1];
-  if (nowMs - newest.atMs > AGL_STATIONARY_WINDOW_S * 1000) return '';
-  const recent = valid.filter(s => newest.atMs - s.atMs <= AGL_STATIONARY_WINDOW_S * 1000);
+  const newestSeen = valid[valid.length - 1];
+  if (nowMs - newestSeen.atMs > AGL_STATIONARY_WINDOW_S * 1000) return '';
+  const recentSeen = valid.filter(s => newestSeen.atMs - s.atMs <= AGL_STATIONARY_WINDOW_S * 1000);
+  if (recentSeen.length < AGL_STATIONARY_MIN_POINTS) return '';
+
+  // A live poll can revisit the same APRS fix. Collapse repeat polls so they
+  // do not count as independent history or skew the speed median.
+  const recent = [];
+  const seenSources = new Map();
+  for (const s of recentSeen) {
+    const key = Number.isFinite(s.sourceTs) ? `src:${s.sourceTs}` : `pos:${s.lat},${s.lon},${s.atMs}`;
+    const prev = seenSources.get(key);
+    if (prev) {
+      const idx = recent.indexOf(prev);
+      if (idx >= 0) recent.splice(idx, 1);
+    }
+    seenSources.set(key, s);
+    recent.push(s);
+  }
   if (recent.length < AGL_STATIONARY_MIN_POINTS) return '';
-  if (newest.atMs - recent[0].atMs < AGL_STATIONARY_MIN_SPAN_S * 1000) return '';
+
+  const newest = recent[recent.length - 1];
+  const hasLongSpan = newest.atMs - recent[0].atMs >= AGL_STATIONARY_MIN_SPAN_S * 1000;
+  const reportedSpeeds = recent.map(s => s.speed).filter(v => Number.isFinite(v));
+  // Two distinct fixes with a reported speed are enough to infer activity.
+  // Requiring a full 60s of polling made unselected aircraft stay blank while
+  // selecting one loaded historical track points and filled the label at once.
+  const hasReportedSpeedEvidence = reportedSpeeds.length >= 2;
+  if (!hasLongSpan && !hasReportedSpeedEvidence) return '';
 
   let maxOffsetM = 0;
   for (const s of recent) maxOffsetM = Math.max(maxOffsetM, distMeters(s.lat, s.lon, newest.lat, newest.lon));
-  if (maxOffsetM <= AGL_STATIONARY_JITTER_M) return 'Stationary';
+  if (hasLongSpan && maxOffsetM <= AGL_STATIONARY_JITTER_M) return 'Stationary';
 
   const segmentSpeeds = [];
   for (let i = 1; i < recent.length; i++) {
@@ -1220,8 +1244,7 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
     const meters = distMeters(prev.lat, prev.lon, cur.lat, cur.lon);
     if (Number.isFinite(meters)) segmentSpeeds.push(meters / dt * 3.6);
   }
-  const reportedSpeeds = recent.map(s => s.speed).filter(v => Number.isFinite(v));
-  const speedKmh = aglMedian(reportedSpeeds.length >= 2 ? reportedSpeeds : segmentSpeeds);
+  const speedKmh = hasReportedSpeedEvidence ? aglMedian(reportedSpeeds) : aglMedian(segmentSpeeds);
   const climbMps = aglMedian(recent.map(s => s.climb));
   const alts = recent.map(s => s.alt).filter(v => Number.isFinite(v));
   const altSpreadM = alts.length ? Math.max(...alts) - Math.min(...alts) : null;
@@ -1257,7 +1280,8 @@ function aglActivityFromSelectedTrack(a) {
     lat: p[0], lon: p[1],
     alt: Number.isFinite(p[2]) ? p[2] : null,
     speed: null, climb: null,
-    atMs: Number.isFinite(p[3]) ? p[3] * 1000 : null
+    atMs: Number.isFinite(p[3]) ? p[3] * 1000 : null,
+    sourceTs: Number.isFinite(p[3]) ? p[3] * 1000 : null
   }));
   return aglActivityFromSamples(samples, rawAglFor(a), serverNow());
 }
@@ -6861,7 +6885,8 @@ function rebuildAircraftArray() {
         alt: Number.isFinite(a.altitude) ? a.altitude : null,
         speed: Number.isFinite(a.speed) ? a.speed : null,
         climb: Number.isFinite(a.climb) ? a.climb : null,
-        atMs: now
+        atMs: now,
+        sourceTs: a.receivedAtMs
       });
       while (aglSamples.length > 2 && now - aglSamples[0].atMs > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
       if (aglSamples.length > 24) aglSamples.shift();
