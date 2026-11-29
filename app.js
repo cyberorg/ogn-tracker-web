@@ -9744,7 +9744,9 @@ function renderSounding() {
       notes.push(`Updated ${stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
     }
   }
+  const hasLowConfidence = layers.some(l => l && (l.confidence === 'low' || l.single_aircraft === true));
   notes.push('From completed circles in the last hour; estimates only.');
+  if (hasLowConfidence) notes.push('Low-confidence rows are based on one aircraft only; treat as rough guidance.');
   if (!surface) notes.push('No recent station weather in view for cloud base.');
 
   const layerHtml = layers.length ? layers.map(l => {
@@ -9756,12 +9758,20 @@ function renderSounding() {
     const dirText = dir === null ? 'Variable' : `${dir}° from`;
     const ac = Math.max(0, Math.round(l.aircraft || 0));
     const samples = Math.max(0, Math.round(l.samples || 0));
-    return `<div class="sounding-layer">` +
+    const lowConfidence = l && (l.confidence === 'low' || l.single_aircraft === true);
+    const confidenceLabel = lowConfidence
+      ? ` · <span class="sounding-confidence">Low confidence · 1 aircraft</span>`
+      : '';
+    const layerClass = `sounding-layer${lowConfidence ? ' low-confidence' : ''}`;
+    const layerTitle = lowConfidence
+      ? 'Low confidence: wind estimate from one aircraft only. Use as rough guidance.'
+      : '';
+    return `<div class="${layerClass}"${layerTitle ? ` title="${esc(layerTitle)}"` : ''}>` +
       `<span class="sounding-alt">${esc(alt)}</span>` +
       `<span class="sounding-arrow">${esc(arrow)}</span>` +
       `<span class="sounding-dir">${esc(dirText)}</span>` +
       `<span class="sounding-spd ${soundingSpeedClass(spd)}">${esc(spdText)}</span>` +
-      `<span class="sounding-count">${ac} aircraft · ${samples} turn${samples === 1 ? '' : 's'}</span>` +
+      `<span class="sounding-count">${ac} aircraft · ${samples} turn${samples === 1 ? '' : 's'}${confidenceLabel}</span>` +
       `</div>`;
   }).join('') : `<div class="sounding-empty">${esc(SOUNDING_NO_DATA_MSG)}</div>`;
 

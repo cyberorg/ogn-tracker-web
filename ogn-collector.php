@@ -40,6 +40,7 @@ const DROP_PACKET_SOURCES  = ['OGADSB'];
 
 const PROXY_CACHE_TTL          = 120;
 const PROXY_STALE_CACHE_TTL    = 300;
+const PROXY_SOUNDING_CACHE_TTL = 300;
 const PROXY_THERMAL_CACHE_TTL  = 600;
 
 /** Remove expired viewer cache files during hourly maintenance, not in web requests. */
@@ -53,7 +54,7 @@ function prune_proxy_cache(string $cacheDir): void {
         if (str_starts_with($name, 'thm_')) {
             $ttl = PROXY_THERMAL_CACHE_TTL;
         } elseif (str_starts_with($name, 'snd_')) {
-            $ttl = 120;
+            $ttl = PROXY_SOUNDING_CACHE_TTL;
         } elseif (str_starts_with($name, 'live_')) {
             $ttl = PROXY_STALE_CACHE_TTL;
         } else {

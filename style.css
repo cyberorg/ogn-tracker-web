@@ -461,12 +461,14 @@ html.list-mode .list-back-to-map{display:grid}
 .sounding-pill.cloud{border-color:#2d7a63;color:var(--accent)}
 .sounding-surface{color:var(--muted-light);line-height:1.4}
 .sounding-layer{display:grid;grid-template-columns:54px 16px 1fr auto;align-items:center;gap:6px;padding:4px 5px;border:1px solid var(--line);border-radius:6px;background:var(--control-bg)}
+.sounding-layer.low-confidence{border-style:dashed;border-color:#7d672a;background:color-mix(in srgb,var(--control-bg) 92%,#7d672a 8%)}
 .sounding-alt{font-weight:700;white-space:nowrap}
 .sounding-arrow{display:inline-block;font-size:14px;line-height:1;color:var(--accent)}
 .sounding-dir{color:var(--muted-light);white-space:nowrap}
 .sounding-spd{font-weight:800;text-align:right;white-space:nowrap}
 .sounding-spd.weak{color:var(--accent)}.sounding-spd.mid{color:var(--yellow)}.sounding-spd.strong{color:var(--red)}
 .sounding-count{grid-column:1 / -1;color:var(--muted);font-size:10px}
+.sounding-confidence{color:var(--yellow);font-weight:700}
 .sounding-empty{padding:8px;color:var(--muted);line-height:1.45}
 .sounding-note{color:var(--muted-dim);font-size:10px;line-height:1.35}
 .map-wrap.has-emergency .sounding-panel{top:96px}

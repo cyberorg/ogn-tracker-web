@@ -10,7 +10,7 @@
 declare(strict_types=1);
 
 const THERMAL_CACHE_TTL = 600;
-const SOUNDING_CACHE_TTL = 60;
+const SOUNDING_CACHE_TTL = 300;
 const SOUNDING_MAX_CANDIDATES = 4000;
 const SOUNDING_MAX_TRACK_ROWS = 24000;
 const SOUNDING_MAX_POINTS_PER_AC = 400;
@@ -601,19 +601,28 @@ function sounding_turn_tier(array $m): ?string {
     return null;
 }
 
-/** Circular median direction: the observed direction with the lowest total angular distance. */
+/**
+ * Circular median direction: the observed direction with the lowest total
+ * angular distance. sounding_angle_delta() intentionally uses PHP's integer
+ * modulo, so scores are whole degrees; keep that behaviour exactly rather
+ * than substituting a floating-point minimal-arc formula.
+ */
 function sounding_circular_median_dir(array $dirs): ?float {
     if (!$dirs) return null;
-    $bestDir = (float)$dirs[0];
+    $observed = [];
+    foreach ($dirs as $dir) {
+        $observed[] = (float)$dir;
+    }
+    $bestDir = $observed[0];
     $bestScore = INF;
-    foreach ($dirs as $candidate) {
+    foreach ($observed as $candidate) {
         $score = 0.0;
-        foreach ($dirs as $dir) {
-            $score += abs(sounding_angle_delta((float)$candidate, (float)$dir));
+        foreach ($observed as $dir) {
+            $score += abs(sounding_angle_delta($candidate, $dir));
         }
         if ($score < $bestScore) {
             $bestScore = $score;
-            $bestDir = (float)$candidate;
+            $bestDir = $candidate;
         }
     }
     return $bestDir;
@@ -1394,16 +1403,28 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         foreach ($turnSamples as $band => $samples) {
             $allIds = [];
             foreach ($samples as $s) $allIds[$s['id']] = true;
-            if (count($allIds) < 2) continue; // one aircraft must not define a layer
+            $isSingleAircraftFallback = false;
+            if (count($allIds) < 2) {
+                // Single-aircraft fallback: only when one aircraft produced enough
+                // independent, near-full circles. Marked low confidence in the UI.
+                if (count($allIds) === 1 && count($samples) >= 3) {
+                    $isSingleAircraftFallback = true;
+                } else {
+                    continue;
+                }
+            }
 
             // Strict turns keep the original 60° agreement window. If a layer
             // relies on a relaxed/slow-aircraft circle, tighten it to 45° so
             // the wider angular tolerance cannot weaken the direction floor.
-            $maxSpreadDeg = 60.0;
-            foreach ($samples as $s) {
-                if (($s['tier'] ?? 'strict') !== 'strict') {
-                    $maxSpreadDeg = 45.0;
-                    break;
+            // Single-aircraft fallback is tighter still: one track can be biased.
+            $maxSpreadDeg = $isSingleAircraftFallback ? 30.0 : 60.0;
+            if (!$isSingleAircraftFallback) {
+                foreach ($samples as $s) {
+                    if (($s['tier'] ?? 'strict') !== 'strict') {
+                        $maxSpreadDeg = 45.0;
+                        break;
+                    }
                 }
             }
             $medianDir = sounding_circular_median_dir(array_column($samples, 'dir'));
@@ -1413,7 +1434,10 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
             }
             $keptIds = [];
             foreach ($kept as $s) $keptIds[$s['id']] = true;
-            if (count($kept) < 2 || count($keptIds) < 2) continue;
+            $minSamples = $isSingleAircraftFallback ? 3 : 2;
+            $minAircraft = $isSingleAircraftFallback ? 1 : 2;
+            if (count($kept) < $minSamples || count($keptIds) < $minAircraft) continue;
+            if ($isSingleAircraftFallback && count($keptIds) !== 1) continue;
 
             $sx = 0.0; $sy = 0.0; $sumSpd = 0.0;
             foreach ($kept as $s) {
@@ -1421,13 +1445,18 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
                 $sx += cos($r); $sy += sin($r);
                 $sumSpd += $s['spd'];
             }
-            $layers[] = [
+            $layer = [
                 'alt_m' => (int)$band,
                 'dir_deg' => (int)round(fmod(rad2deg(atan2($sy, $sx)) + 360.0, 360.0)),
                 'spd_kmh' => (int)round($sumSpd / count($kept)),
                 'samples' => count($kept),
                 'aircraft' => count($keptIds),
             ];
+            if ($isSingleAircraftFallback) {
+                $layer['confidence'] = 'low';
+                $layer['single_aircraft'] = true;
+            }
+            $layers[] = $layer;
         }
         usort($layers, fn($a, $b) => $b['alt_m'] <=> $a['alt_m']);
 
