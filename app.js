@@ -5263,14 +5263,15 @@ function focusNearMapEdge() {
 }
 
 // Live follow resumes only after the aircraft reaches the outer 20% band.
-// Replay stays fixed until that same band crossing; a manual pan does not
-// pause it. Recenter appears only at the band or when the focus is offscreen.
+// Replay uses the same paused/Recenter rule once CC is off; while CC is active
+// its camera keeps the replay-specific framing and Recenter tracks the band.
 function syncRecenterButton() {
   const btn = $('recenterBtn');
   if (!btn) return;
   const addr = activeFollowAddress();
   const nearEdge = focusNearMapEdge();
-  const needsRecenter = !!addr && (replayActive ? nearEdge : (followCenteringPaused && nearEdge));
+  const liveLike = !replayActive || !replayChaseActive;
+  const needsRecenter = !!addr && (liveLike ? (followCenteringPaused && nearEdge) : nearEdge);
   const sig = `${needsRecenter}:${addr || ''}:${replayActive ? 'replay' : 'live'}`;
   if (sig === recenterBtnSig) return;
   recenterBtnSig = sig;
@@ -5285,8 +5286,9 @@ function syncRecenterButton() {
 
 function pauseFollowCentering() {
   if (!activeFollowAddress()) return;
-  if (replayActive) {
-    // A manual replay pan offsets the followed camera instead of pausing it.
+  if (replayActive && replayChaseActive) {
+    // Only CC keeps the replay-specific look-around offset; with CC off,
+    // replay manual panning uses the normal live-view pause/Recenter rule.
     beginReplayManualPan();
     return;
   }
@@ -9661,31 +9663,35 @@ function syncReplayDirectionButton() {
   btn.setAttribute('aria-label', reversed ? 'Rewind active, click to play forward' : 'Rewind replay');
 }
 
-/** The chase button is replay-only and needs a live 3D canvas. */
+/** CC toggles the replay chase camera; the label stays fixed and state is visual. */
 function syncReplayChaseButton() {
   const btn = $('replayChase');
   if (!btn) return;
   const available = replayActive && map3dReady && map3dActive && !map3dPaused;
   btn.hidden = !replayActive;
   btn.disabled = !available;
-  btn.textContent = compactReplayUi()
-    ? (replayChaseActive ? 'Exit 3D' : '3D')
-    : (replayChaseActive ? '🛩 Exit' : '🎯 Chase');
+  btn.textContent = 'CC';
   btn.classList.toggle('active', replayChaseActive);
   btn.setAttribute('aria-pressed', String(replayChaseActive));
-  const title = !replayActive ? '3D chase view is available during replay'
-    : !available ? '3D terrain view is required for chase replay'
-    : replayChaseActive ? 'Return to the normal replay camera'
-    : 'Follow the aircraft from behind in 3D';
+  const title = !replayActive ? 'CC is available during replay'
+    : !available ? 'CC requires the 3D terrain view'
+    : replayChaseActive ? 'CC active — tap to deactivate'
+    : 'CC inactive — tap to activate';
   btn.title = title;
   btn.setAttribute('aria-label', title);
 }
 
-/** Leave chase; reset-camera calls this with noCamera to avoid two eases. */
+/** Leave CC; reset-camera calls this with noCamera to avoid two eases. */
 function disableReplayChase(opts = {}) {
   if (!replayChaseActive) return false;
   replayChaseActive = false;
+  // After CC is off, replay panning follows the normal live-view rule: a drag
+  // pauses follow, and Recenter appears only when the aircraft reaches a band.
+  clearReplayFollowOffset();
+  replayLeadCenter = null;
+  followCenteringPaused = false;
   syncReplayChaseButton();
+  syncRecenterButton();
   if (!opts.noCamera && map3dReady && map3dActive) {
     map3d.easeTo({ pitch: 58, bearing: 0, duration: 350 });
   }
@@ -9694,15 +9700,14 @@ function disableReplayChase(opts = {}) {
 
 function setReplayChase(on) {
   if (!replayActive || !map3dReady || !map3dActive || map3dPaused) return false;
-  replayChaseActive = !!on;
+  if (!on) return disableReplayChase();
+  replayChaseActive = true;
   syncReplayChaseButton();
-  if (replayChaseActive) {
-    followCenteringPaused = false;
-    replayLeadCenter = null;
-    clearReplayFollowOffset();
-    syncRecenterButton();
-    centerOnFollowed(true, true, 0.35, true);
-  }
+  followCenteringPaused = false;
+  replayLeadCenter = null;
+  clearReplayFollowOffset();
+  syncRecenterButton();
+  centerOnFollowed(true, true, 0.35, true);
   return true;
 }
 
