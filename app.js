@@ -66,6 +66,7 @@ function s3dRefreshThemeColors() {
   });
   s3dClearCssColorCache();
   for (const item of map3dDomMarkers.values()) s3dRefreshMarkerStyle(item);
+  s3dRefreshBulkLayerColors();
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -815,7 +816,15 @@ const S3D_THERMALS = 'ogn-3d-thermals';
 const S3D_REPLAY_TRACK = 'ogn-3d-replay-track';
 const S3D_REPLAY_PROGRESS = 'ogn-3d-replay-progress';
 const S3D_MARKERS = 'ogn-3d-markers';
+const S3D_BULK = 'ogn-3d-bulk';
 const S3D_ARROWHEADS = 'ogn-3d-arrowheads';
+// At wide zooms the bulk of the fleet is drawn as native clustered circles;
+// only priority aircraft keep the full 3D DOM/WebGL marker treatment.
+const S3D_BULK_MAX_ZOOM = 5;
+// Hysteresis keeps a fractional zoom hovering at 5 from repeatedly rebuilding
+// both the clustered source and the full DOM marker set.
+const S3D_BULK_EXIT_ZOOM = 5.5;
+const S3D_BULK_CLUSTER_MAX_ZOOM = 14;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
 const S3D_MARKER_CLEARANCE_M = 12;
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
@@ -1019,6 +1028,14 @@ let s3dProjectionFrame = 0;
 const S3D_LABEL_DEFER_MS = 120;
 let s3dTerrainRefreshRaf = null;
 let s3dMarkerGeoJsonSig = '';
+let s3dBulkSig = 'empty';
+let s3dBulkLastList = [];
+let s3dBulkModeActive = false;
+let s3dBulkFallback = false;
+let s3dBulkVerifyTimer = null;
+let s3dBulkVerifyRetries = 0;
+let s3dBulkLabelRaf = null;
+const s3dBulkLabelEls = [];
 let s3dArrowLayer = null;
 let s3dTerrainVersion = 0;
 const S3D_TERRAIN_NULL_TTL_MS = 15000;
@@ -2441,6 +2458,210 @@ function s3dSetData(sourceId, data) {
   map3d.getSource(sourceId).setData(data);
 }
 
+// Wide 3D views swap the bulk of the fleet from per-aircraft DOM/WebGL markers
+// to one native clustered source. Priority aircraft keep the full treatment.
+function s3dBulkZoomActive() {
+  if (!map3d || !map3dActive || map3dPaused || replayActive || s3dBulkFallback) return false;
+  // Never drop full markers unless the replacement layers actually exist.
+  try {
+    if (!map3d.getLayer('ogn-3d-bulk-points') || !map3d.getLayer('ogn-3d-bulk-clusters')) return false;
+  } catch (err) {
+    return false;
+  }
+  const threshold = s3dBulkModeActive ? S3D_BULK_EXIT_ZOOM : S3D_BULK_MAX_ZOOM;
+  return map3d.getZoom() <= threshold;
+}
+
+function s3dIsBulkPriority(a) {
+  const address = String(a?.address || '').toLowerCase();
+  if (!address) return false;
+  return isEmergency(a) ||
+    selectedTracks.has(address) ||
+    buddies.has(address) ||
+    pinnedAircraft.has(address) ||
+    followedAddress === address ||
+    isLiveHudActive(address) ||
+    activeTrackAddress === address ||
+    hashSelectAddress === address ||
+    oneTimeSearchBypass.has(address);
+}
+
+function s3dBulkReset() {
+  s3dBulkSig = 'empty';
+  s3dBulkClearLabels();
+  s3dSetData(S3D_BULK, S3D_EMPTY_FC);
+}
+
+function sync3DBulk(aircraftList, bulkMode = s3dBulkZoomActive()) {
+  if (!map3d || !map3dReady || !map3dActive) return;
+  if (map3dPaused || replayActive || !bulkMode) {
+    if (s3dBulkSig !== 'empty') s3dBulkReset();
+    return;
+  }
+  const features = [];
+  const seen = new Set();
+  for (const a of aircraftList || []) {
+    if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    if (s3dIsBulkPriority(a)) continue;
+    const address = String(a.address || '').toLowerCase();
+    if (!address || seen.has(address)) continue;
+    seen.add(address);
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [a.lon, a.lat] },
+      properties: {
+        id: `live:${address}`,
+        address,
+        color: s3dResolveColor(typeStripeColor(a), THEME.accent),
+        label: cleanName(a.liveLabel || a.registration || a.callsign || a.id || '')
+      }
+    });
+  }
+  const sig = JSON.stringify(features.map(f => [
+    f.geometry.coordinates[0], f.geometry.coordinates[1],
+    f.properties.color, f.properties.label
+  ]));
+  if (sig === s3dBulkSig) return;
+  s3dBulkSig = sig;
+  s3dSetData(S3D_BULK, s3dFeatureCollection(features));
+  if (features.length) {
+    s3dBulkScheduleVerify();
+    s3dBulkScheduleLabels();
+  }
+}
+
+function s3dRefreshBulkLayerColors() {
+  if (!map3dReady || !map3d.getLayer('ogn-3d-bulk-clusters')) return;
+  try {
+    map3d.setPaintProperty('ogn-3d-bulk-clusters', 'circle-color', THEME.yellow);
+    map3d.setPaintProperty('ogn-3d-bulk-clusters', 'circle-stroke-color', THEME.bg);
+    map3d.setPaintProperty('ogn-3d-bulk-points', 'circle-stroke-color', THEME.bg);
+  } catch (err) {}
+  if (s3dBulkLastList.length) sync3DBulk(s3dBulkLastList);
+}
+
+// Defensive check: if the native clustered replacement somehow renders nothing,
+// restore the full 3D markers instead of leaving the map empty.
+function s3dBulkScheduleVerify() {
+  if (!map3dReady || !map3dActive || !s3dBulkModeActive || s3dBulkFallback) return;
+  if (s3dBulkVerifyTimer !== null) clearTimeout(s3dBulkVerifyTimer);
+  s3dBulkVerifyTimer = setTimeout(() => {
+    s3dBulkVerifyTimer = null;
+    if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive) return;
+    if (!s3dBulkModeActive || s3dBulkFallback || !s3dBulkLastList.length) return;
+    let rendered = 0;
+    try {
+      const canvas = map3d.getCanvas();
+      rendered = map3d.queryRenderedFeatures(
+        [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
+        { layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters'] }
+      ).length;
+    } catch (err) {
+      rendered = 0;
+    }
+    if (rendered > 0 || s3dBulkVerifyRetries >= 5) {
+      s3dBulkVerifyRetries = 0;
+      if (rendered > 0) return;
+    } else if (map3d.isStyleLoaded && !map3d.isStyleLoaded()) {
+      s3dBulkVerifyRetries++;
+      s3dBulkScheduleVerify();
+      return;
+    }
+    // Nothing native rendered after the style settled: restore full markers.
+    s3dBulkVerifyRetries = 0;
+    s3dBulkFallback = true;
+    s3dBulkModeActive = false;
+    s3dBulkReset();
+    sync3DLive(s3dBulkLastList);
+  }, 700);
+}
+
+// Cluster counts are drawn as DOM text instead of a MapLibre symbol layer:
+// symbol layers need external glyph PBFs, and a stalled glyph request leaves
+// every native 3D layer unloaded and invisible.
+function s3dBulkLabelPane() {
+  const host = map3d?.getCanvasContainer?.() || $('map3d') || map3d?.getContainer();
+  if (!host) return null;
+  let pane = host.querySelector('.ogn-3d-bulk-label-pane');
+  if (!pane) {
+    pane = document.createElement('div');
+    pane.className = 'ogn-3d-bulk-label-pane';
+    host.appendChild(pane);
+  }
+  return pane;
+}
+
+function s3dBulkClearLabels() {
+  if (s3dBulkLabelRaf !== null) {
+    cancelAnimationFrame(s3dBulkLabelRaf);
+    s3dBulkLabelRaf = null;
+  }
+  for (const el of s3dBulkLabelEls) el?.remove();
+  s3dBulkLabelEls.length = 0;
+}
+
+function s3dBulkScheduleLabels() {
+  if (!map3dReady || !map3dActive || map3dPaused || replayActive ||
+      !s3dBulkModeActive || s3dBulkFallback) {
+    s3dBulkClearLabels();
+    return;
+  }
+  if (s3dBulkLabelRaf !== null) return;
+  s3dBulkLabelRaf = requestAnimationFrame(() => {
+    s3dBulkLabelRaf = null;
+    s3dBulkUpdateLabels();
+  });
+}
+
+function s3dBulkUpdateLabels() {
+  if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive ||
+      !s3dBulkModeActive || s3dBulkFallback) {
+    s3dBulkClearLabels();
+    return;
+  }
+  let clusters = [];
+  try {
+    const canvas = map3d.getCanvas();
+    clusters = map3d.queryRenderedFeatures(
+      [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
+      { layers: ['ogn-3d-bulk-clusters'] }
+    );
+  } catch (err) {
+    s3dBulkClearLabels();
+    return;
+  }
+  const pane = s3dBulkLabelPane();
+  if (!pane) return;
+  for (let i = 0; i < clusters.length; i++) {
+    const f = clusters[i];
+    const count = f.properties?.point_count_abbreviated ?? f.properties?.point_count ?? '';
+    let el = s3dBulkLabelEls[i];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'ogn-3d-bulk-label';
+      pane.appendChild(el);
+      s3dBulkLabelEls[i] = el;
+    }
+    const text = String(count);
+    if (el.textContent !== text) el.textContent = text;
+    const coords = f.geometry?.coordinates;
+    const pt = Array.isArray(coords) && Number.isFinite(coords[0]) && Number.isFinite(coords[1])
+      ? s3dProject3DPoint(coords[0], coords[1], 0)
+      : null;
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      el.style.display = 'none';
+      continue;
+    }
+    el.style.display = '';
+    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
+  }
+  for (let i = clusters.length; i < s3dBulkLabelEls.length; i++) {
+    s3dBulkLabelEls[i]?.remove();
+    s3dBulkLabelEls[i] = undefined;
+  }
+  s3dBulkLabelEls.length = clusters.length;
+}
+
 function s3dUnbindPopupDetails(state) {
   if (!state) return;
   if (state.detailsEl && state.detailsHandler) {
@@ -3241,6 +3462,13 @@ function setup3DLayers() {
   for (const id of [S3D_TRACKS, S3D_STATION_RANGE, S3D_CURTAINS, S3D_AIRSPACE, S3D_THERMALS, S3D_REPLAY_TRACK, S3D_REPLAY_PROGRESS, S3D_MARKERS]) {
     map3d.addSource(id, { type: 'geojson', data: S3D_EMPTY_FC });
   }
+  map3d.addSource(S3D_BULK, {
+    type: 'geojson',
+    data: S3D_EMPTY_FC,
+    cluster: true,
+    clusterRadius: 50,
+    clusterMaxZoom: S3D_BULK_CLUSTER_MAX_ZOOM
+  });
   map3d.setTerrain({ source: S3D_DEM });
 
   map3d.addLayer({
@@ -3303,6 +3531,40 @@ function setup3DLayers() {
       'line-opacity': 0.98
     }
   });
+  // Low-zoom bulk aircraft: native clustered circles replace hundreds of DOM
+  // markers. Individual points stay tiny; clusters grow with their count.
+  // A bad paint/layout expression must not abort the rest of this style's
+  // layers (ground circles and the custom 3D arrow layer come next).
+  try {
+    map3d.addLayer({
+      id: 'ogn-3d-bulk-points', type: 'circle', source: S3D_BULK,
+      filter: ['!', ['has', 'point_count']],
+      paint: {
+        'circle-radius': 4,
+        'circle-color': ['coalesce', ['get', 'color'], THEME.accent],
+        'circle-opacity': 0.9,
+        'circle-stroke-width': 1,
+        'circle-stroke-color': THEME.bg,
+        'circle-stroke-opacity': 0.9
+      }
+    });
+    map3d.addLayer({
+      id: 'ogn-3d-bulk-clusters', type: 'circle', source: S3D_BULK,
+      filter: ['has', 'point_count'],
+      paint: {
+        'circle-radius': ['step', ['get', 'point_count'], 10, 10, 13, 25, 16, 50, 21],
+        'circle-color': THEME.yellow,
+        'circle-opacity': 0.92,
+        'circle-stroke-width': 2,
+        'circle-stroke-color': THEME.bg,
+        'circle-stroke-opacity': 0.95
+      }
+    });
+    // No symbol/count layer here: an external glyph dependency can leave the
+    // whole style unloaded (and therefore every native layer invisible).
+  } catch (err) {
+    console.warn('3D bulk cluster layers could not be added:', err);
+  }
   map3d.addLayer({
     id: 'ogn-3d-marker-ground', type: 'circle', source: S3D_MARKERS,
     filter: ['==', ['get', 'role'], 'ground'],
@@ -3322,6 +3584,7 @@ function setup3DLayers() {
     if (s3dArrowLayer) map3d.addLayer(s3dArrowLayer);
   }
   s3dMarkerGeoJsonSig = '';
+  s3dBulkSig = 'empty';
 }
 
 function ensure3DMap() {
@@ -3405,8 +3668,36 @@ function ensure3DMap() {
   });
   map3d.on('click', e => {
     const hit = map3d.queryRenderedFeatures(e.point, {
-      layers: ['ogn-3d-marker-ground']
+      layers: ['ogn-3d-marker-ground', 'ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
     })[0];
+    const hitLayer = hit?.layer?.id;
+    if (hitLayer === 'ogn-3d-bulk-clusters') {
+      if (measureMode) {
+        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
+        if (ll) addMeasurePoint(ll.lat, ll.lng);
+        return;
+      }
+      const clusterId = hit.properties?.cluster_id;
+      const source = map3d.getSource(S3D_BULK);
+      if (!source || clusterId == null) return;
+      Promise.resolve(source.getClusterExpansionZoom(clusterId)).then(zoom => {
+        if (!map3d || !map3dActive) return;
+        const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
+        const nextZoom = Number.isFinite(zoom) ? Math.min(zoom, 16) : Math.min(map3d.getZoom() + 1, 16);
+        map3d.easeTo({ center, zoom: nextZoom, duration: 300 });
+      }).catch(() => {});
+      return;
+    }
+    if (hitLayer === 'ogn-3d-bulk-points') {
+      if (measureMode) {
+        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
+        if (ll) addMeasurePoint(ll.lat, ll.lng);
+        return;
+      }
+      const address = String(hit.properties?.address || '').toLowerCase();
+      if (address) toggleSelection(address, true);
+      return;
+    }
     let key = hit?.properties?.id;
     let item = key ? map3dDomMarkers.get(key) : null;
     if (!measureMode && !item) {
@@ -3446,9 +3737,24 @@ function ensure3DMap() {
     }
     s3dOpenPopupForKey(key, item.popupData);
   });
+  for (const layerId of ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']) {
+    map3d.on('mouseenter', layerId, () => { map3d.getCanvas().style.cursor = 'pointer'; });
+    map3d.on('mouseleave', layerId, () => { map3d.getCanvas().style.cursor = ''; });
+  }
+  // Crossing the LOD threshold must rebuild the marker set; a plain render()
+  // may not run again until the next live packet arrives.
+  map3d.on('zoom', () => {
+    if (!map3dActive || map3dPaused || replayActive) return;
+    const active = s3dBulkZoomActive();
+    if (active === s3dBulkModeActive) return;
+    s3dBulkModeActive = active;
+    const list = s3dBulkLastList || filtered();
+    sync3DLive(list);
+  });
   map3d.on('render', () => {
     if (map3dPaused) return;
     s3dScheduleLabelUpdate();
+    s3dBulkScheduleLabels();
     positionMeasure3D();
   });
   map3d.on('dragstart', () => { pauseFollowCentering(); });
@@ -3478,6 +3784,7 @@ function set3DMapPaused(paused) {
   if (paused) {
     stop3DFollowAlign();
     s3dSetCameraMoving(false);
+    s3dBulkClearLabels();
     if (s3dDeferredSyncTimer !== null) {
       clearTimeout(s3dDeferredSyncTimer);
       s3dDeferredSyncTimer = null;
@@ -3529,10 +3836,17 @@ function syncLeafletFrom3D() {
 
 function sync3DLive(aircraftList) {
   if (map3dPaused || !map3d || !map3dActive) return;
+  const list = aircraftList || [];
+  s3dBulkLastList = list;
+  const bulkMode = s3dBulkZoomActive();
+  s3dBulkModeActive = bulkMode;
   const seen = new Set();
-  for (const a of aircraftList || []) {
+  for (const a of list) {
     if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
     const key = `live:${a.address}`;
+    // Below the LOD threshold only priority aircraft get an expensive DOM
+    // marker; the rest go into the clustered native source below.
+    if (bulkMode && !s3dIsBulkPriority(a)) continue;
     seen.add(key);
     const focused = isLiveHudActive(a.address);
     const selected = selectedTracks.has(a.address) || buddies.has(a.address);
@@ -3559,6 +3873,7 @@ function sync3DLive(aircraftList) {
       map3dDomMarkers.delete(key);
     }
   }
+  sync3DBulk(list, bulkMode);
   s3dScheduleLabelUpdate();
 }
 
@@ -3777,6 +4092,7 @@ function sync3DReplayMode(on) {
     s3dClearDomMarkers('live:');
     if (map3dReady) {
       s3dSetData(S3D_TRACKS, S3D_EMPTY_FC);
+      s3dBulkReset();
     }
   } else {
     s3dClearDomMarkers('rpts:');
@@ -3800,6 +4116,7 @@ function syncAll3DData() {
   if (replayActive) {
     s3dClearDomMarkers('live:');
     if (map3dReady) {
+      s3dBulkReset();
       sync3DTracks();
       sync3DReplayTrack();
       updateReplayProgressLine(performance.now(), true);

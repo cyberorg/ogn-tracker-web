@@ -271,6 +271,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .ogn-3d-dom-marker .glider-label{top:calc(100% + 4px);transform:translateX(-50%);opacity:0;visibility:hidden}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
+.ogn-3d-bulk-label-pane{position:absolute;inset:0;z-index:4;overflow:hidden;background:transparent!important;pointer-events:none}
+.ogn-3d-bulk-label{position:absolute;left:0;top:0;min-width:12px;height:14px;padding:0 3px;border-radius:7px;color:var(--bg);font:700 10px/14px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center;white-space:nowrap;pointer-events:none;user-select:none;text-shadow:0 1px 0 rgba(255,255,255,.25)}
 .ogn-3d-leaflet-popup{opacity:1!important;transform:translate(-50%,-50%);margin-bottom:0!important;pointer-events:auto}
 .leaflet-tooltip{background:var(--control-bg);color:var(--text);border:1px solid var(--line);border-radius:7px;box-shadow:0 1px 5px #0009;padding:5px 8px;font:12px/1.35 system-ui,sans-serif}
 .leaflet-tooltip-top:before{border-top-color:var(--line)}
