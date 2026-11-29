@@ -10,7 +10,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261128zzux75">
+<link rel="stylesheet" href="style.css?v=20261128zzux76">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -91,9 +91,14 @@
           <button type="button" class="menu-compact-btn" id="btnSaveBookmark" title="Save current map view">+ Save current view</button>
         </details>
 
-        <div class="menu-inline-head">
-          <span class="group-label">Pinned alerts</span>
-          <button type="button" class="menu-compact-btn" id="btnNotify" title="Toggle notifications for pinned aircraft" aria-pressed="false">🔔 OFF</button>
+        <div class="menu-section">
+          <div class="menu-inline-head">
+            <span class="group-label">Notify <span class="notify-bell" aria-hidden="true">🔔</span></span>
+          </div>
+          <div class="action-grid notify-grid" role="group" aria-label="Notify for">
+            <button type="button" class="menu-compact-btn" id="btnNotifyPinned" title="Toggle notifications for pinned aircraft" aria-pressed="false">Pinned</button>
+            <button type="button" class="menu-compact-btn" id="btnNotifyStarred" title="Toggle notifications for starred aircraft" aria-pressed="false">Starred</button>
+          </div>
         </div>
         <div class="menu-section menu-actions">
           <div class="action-grid">
@@ -198,11 +203,11 @@
       <div id="alerts24hSummary" class="alerts-panel" aria-label="Emergency alerts in the last 24 hours" hidden></div>
       <div class="section-head section-head-toggle" id="buddiesSectionHead" hidden>
         <button type="button" class="section-toggle-btn" id="buddiesToggle" aria-expanded="true" aria-controls="buddiesSummary">
-          <span>Buddies</span>
+          <span>Starred</span>
           <span class="section-meta"><span class="muted" id="buddiesCount">0</span><span class="section-caret" aria-hidden="true">▾</span></span>
         </button>
       </div>
-      <div id="buddiesSummary" class="alerts-panel buddies-panel" aria-label="Buddies" hidden></div>
+      <div id="buddiesSummary" class="alerts-panel buddies-panel" aria-label="Starred" hidden></div>
       <div class="section-head">
         <div class="section-title-wrap">
           <h2>Aircrafts/Stations</h2>
@@ -255,7 +260,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
 <script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261128zzux75"></script>
-<script src="app.js?v=20261128zzux75"></script>
+<script src="tz-lookup.js?v=20261128zzux76"></script>
+<script src="app.js?v=20261128zzux76"></script>
 </body>
 </html>

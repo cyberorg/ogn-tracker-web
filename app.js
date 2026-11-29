@@ -89,6 +89,8 @@ let speedUnit = 'kmh';
 let tempUnit = 'c';
 let climbUnit = 'mps';
 let alertsEnabled = false;
+let notifyPinnedEnabled = false;
+let notifyStarredEnabled = false;
 let lastSoundingData = null;
 let lastSoundingBoundsKey = '';
 let lastSoundingAttemptAtMs = 0;
@@ -141,6 +143,11 @@ try {
   // Old Imperial preferences used fps; the Aviation/US presets now use fpm.
   if (prefs.climbUnit === 'fps' || prefs.climbUnit === 'fpm') climbUnit = 'fpm';
   if (typeof prefs.alertsEnabled === 'boolean') alertsEnabled = prefs.alertsEnabled;
+  // Older versions only had one pinned-alerts toggle; migrate it to Pinned notify.
+  if (typeof prefs.notifyPinnedEnabled === 'boolean') notifyPinnedEnabled = prefs.notifyPinnedEnabled;
+  else if (typeof prefs.alertsEnabled === 'boolean') notifyPinnedEnabled = prefs.alertsEnabled;
+  if (typeof prefs.notifyStarredEnabled === 'boolean') notifyStarredEnabled = prefs.notifyStarredEnabled;
+  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
   if (Array.isArray(prefs.types) && prefs.types.length > 0) savedTypes = prefs.types;
   if (typeof prefs.markerWindow === 'string' && prefs.markerWindow) savedMarkerWindow = prefs.markerWindow;
   if (typeof prefs.trackWindow === 'string' && prefs.trackWindow) {
@@ -200,10 +207,27 @@ function updateSearchUi() {
   updateFilterBadge();
 }
 
+function syncNotifyButtons() {
+  ['Pinned', 'Starred'].forEach(name => {
+    const btn = $(`btnNotify${name}`);
+    if (!btn) return;
+    const enabled = name === 'Pinned' ? notifyPinnedEnabled : notifyStarredEnabled;
+    btn.classList.toggle('active', enabled);
+    btn.setAttribute('aria-pressed', String(enabled));
+  });
+}
+
+function syncNotifyState() {
+  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
+  syncNotifyButtons();
+  saveMenuPrefs();
+}
+
 function saveMenuPrefs() {
   const layers = currentLayerSelection();
   savedBaseLayer = layers.baseLayer;
   savedOverlays = layers.overlays;
+  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
   try {
     localStorage.setItem(MENU_PREFS_STORAGE_KEY, JSON.stringify({
       altUnit,
@@ -211,6 +235,8 @@ function saveMenuPrefs() {
       tempUnit,
       climbUnit,
       alertsEnabled,
+      notifyPinnedEnabled,
+      notifyStarredEnabled,
       types: getCurrentTypesArray(),
       markerWindow: $('markerWindow').value,
       trackWindow: $('trackWindow').value,
@@ -246,9 +272,8 @@ function applySavedMenuPrefs() {
     $('listSort').value = listSort;
   }
 
-  $('btnNotify').classList.toggle('active', alertsEnabled);
-  $('btnNotify').textContent = alertsEnabled ? '🔔 ON' : '🔔 OFF';
-  $('btnNotify').setAttribute('aria-pressed', String(alertsEnabled));
+  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
+  syncNotifyButtons();
   varioTrackMode = savedVarioTrackMode;
   syncTrackModeButtons();
   baroEnabled = savedBaroEnabled;
@@ -266,6 +291,8 @@ function resetFilters(restoreDefaults = false) {
     // the filters. Filters, windows, units and sort are reset below for both
     // entry points; these are the remaining menu/session preferences.
     alertsEnabled = false;
+    notifyPinnedEnabled = false;
+    notifyStarredEnabled = false;
     savedView3d = false;
     savedBaseLayer = 'terrain';
     savedOverlays = [];
@@ -4285,7 +4312,7 @@ function togglePin(address) {
 
 const selectedTracks = new Map();
 const buddies = new Map();
-// Buddies are saved only when the Buddy button is pressed. Restoring them also
+// Starred aircraft are saved only when the star button is pressed. Restoring them also
 // selects their tracks so their HUDs, halos and list feedback come back on load.
 try {
   const savedBuddies = JSON.parse(localStorage.getItem(BUDDIES_STORAGE_KEY) || '[]');
@@ -6609,15 +6636,15 @@ function buildBuddyRowHtml(address, entry, nowMs) {
   const statusHtml = statusText ? `<br><span style="color:var(--accent);font-weight:600">${esc(statusText)}</span>` : '';
   const meta = live
     ? esc([displayRegistration(live), displayModel(live), typeName(live)].filter(Boolean).join(' · '))
-    : esc(entry.name ? 'Saved buddy · not live in current view' : address.toUpperCase());
+    : esc(entry.name ? 'Starred · not live in current view' : address.toUpperCase());
   const ageSec = live ? Math.max(0, Math.floor((nowMs - live.receivedAtMs) / 1000)) : null;
   const alt = live && Number.isFinite(live.altitude) ? fmtAlt(live.altitude) : '—';
   const age = ageSec == null ? 'saved' : fmtAge(ageSec);
   return `<div class="aircraft selected focused buddy" data-buddy-addr="${esc(address)}" data-key="${esc(address)}" tabindex="0" role="option" aria-selected="true" aria-label="${esc(name)}">
-    <div class="stripe" style="background:${color}" title="Buddy"></div>
-    <div><div class="callsign"><span class="track-dot" style="background:${color}" title="Buddy track"></span>${esc(name)}</div>
+    <div class="stripe" style="background:${color}" title="Starred"></div>
+    <div><div class="callsign"><span class="track-dot" style="background:${color}" title="Starred track"></span>${esc(name)}</div>
       <div class="meta">${meta}${statusHtml}</div></div>
-    <div class="alt buddy-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age">${esc(age)}</span></div><button type="button" class="buddy-remove" data-remove-buddy="${esc(address)}" title="Remove ${esc(name)} from Buddies" aria-label="Remove ${esc(name)} from Buddies">×</button></div>
+    <div class="alt buddy-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age">${esc(age)}</span></div><button type="button" class="buddy-remove" data-remove-buddy="${esc(address)}" title="Remove ${esc(name)} from Starred" aria-label="Remove ${esc(name)} from Starred">×</button></div>
   </div>`;
 }
 
@@ -6647,7 +6674,7 @@ function renderBuddiesSummary(nowMs) {
   const rows = [...buddies.entries()]
     .map(([address, entry]) => ({ address, entry, name: entry.name || address.toUpperCase() }))
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
-  box.innerHTML = `<div class="aircraft-list alerts-list buddies-list" role="listbox" aria-label="Buddies">${rows.map(r => buildBuddyRowHtml(r.address, r.entry, nowMs)).join('')}</div>`;
+  box.innerHTML = `<div class="aircraft-list alerts-list buddies-list" role="listbox" aria-label="Starred">${rows.map(r => buildBuddyRowHtml(r.address, r.entry, nowMs)).join('')}</div>`;
 }
 
 function formatWeatherHtml(wx, compact = false) {
@@ -6704,12 +6731,14 @@ function playBeep() {
 
 function checkPinnedNotifications() {
   if (!alertsEnabled) return;
+  const isNotifyTarget = id => (notifyPinnedEnabled && pinnedAircraft.has(id)) ||
+    (notifyStarredEnabled && buddies.has(id));
   for (const id of lastPinnedStatus.keys()) {
-    if (!pinnedAircraft.has(id)) lastPinnedStatus.delete(id);
+    if (!isNotifyTarget(id)) lastPinnedStatus.delete(id);
   }
   const notifyStatuses = new Set(['Distress call', 'Distress call automatically', 'Need medical help', 'Need a ride', 'Landed well']);
   for (const a of aircraft) {
-    if (!pinnedAircraft.has(a.address)) continue;
+    if (!isNotifyTarget(a.address)) continue;
     const st = getDisplayStatus(a);
     const prev = lastPinnedStatus.get(a.address);
     if (st && st !== prev && (notifyStatuses.has(st) || isEmergency(a))) {
@@ -7806,7 +7835,7 @@ function buildRowHtml(a, now) {
   const statusHtml = statusText ? `<br><span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
   const trackDotHtml = trackEntry ? `<span class="track-dot" style="background:${trackEntry.color}" title="Track shown"></span>` : '';
-  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Buddies" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Buddies" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>`;
+  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>`;
 
   let rightColHtml = `${fmtAlt(a.altitude)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}">${fmtAge(ageSec)}</span></div>`;
   let altClass = 'alt';
@@ -8271,7 +8300,7 @@ function openBuddyFromSummary(address) {
   if (!address) return;
   const live = findAircraftByAddress(address);
   if (!live) {
-    showToast('Buddy saved; not live in the current view.', 2600);
+    showToast('Added to Starred; not live in the current view.', 2600);
     return;
   }
   revealMapForListAction();
@@ -10126,8 +10155,8 @@ $('type').addEventListener('change', e => {
     if (allBox && !boxes.some(b => b.value !== 'all' && b.checked)) allBox.checked = true;
   }
   saveMenuPrefs();
-  // Buddies stay selected until they are manually removed, so changing the
-  // type filter must not drop their tracks or remove them from the Buddy list.
+  // Starred aircraft stay selected until they are manually removed, so changing
+  // the type filter must not drop their tracks or remove them from Starred.
   render();
 });
 
@@ -10171,8 +10200,8 @@ $('unitClimbBtn').addEventListener('click', () => {
 
 $('markerWindow').addEventListener('change', () => {
   saveMenuPrefs();
-  // Buddies persist across display-window changes; refresh their tracks instead
-  // of clearing the Buddy list.
+  // Starred aircraft persist across display-window changes; refresh their tracks
+  // instead of clearing the Starred list.
   for (const addr of selectedTracks.keys()) loadTrack(addr);
   needMeta = true;
   fetchLive(true);
@@ -11108,15 +11137,22 @@ syncReplayFollowLabel();
 
 $('btnResetDefaults').addEventListener('click', () => resetFilters(true));
 
-$('btnNotify').addEventListener('click', async () => {
-  if (!alertsEnabled && 'Notification' in window && Notification.permission === 'default') {
+async function ensureNotifyPermission() {
+  if ('Notification' in window && Notification.permission === 'default') {
     await Notification.requestPermission();
   }
-  alertsEnabled = !alertsEnabled;
-  saveMenuPrefs();
-  $('btnNotify').classList.toggle('active', alertsEnabled);
-  $('btnNotify').textContent = alertsEnabled ? '🔔 ON' : '🔔 OFF';
-  $('btnNotify').setAttribute('aria-pressed', String(alertsEnabled));
+}
+
+$('btnNotifyPinned').addEventListener('click', async () => {
+  if (!notifyPinnedEnabled) await ensureNotifyPermission();
+  notifyPinnedEnabled = !notifyPinnedEnabled;
+  syncNotifyState();
+});
+
+$('btnNotifyStarred').addEventListener('click', async () => {
+  if (!notifyStarredEnabled) await ensureNotifyPermission();
+  notifyStarredEnabled = !notifyStarredEnabled;
+  syncNotifyState();
 });
 
 function syncClearAirspaceButton() {
