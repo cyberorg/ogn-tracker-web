@@ -472,6 +472,20 @@ html.list-mode .list-back-to-map{display:grid}
 .sounding-empty{padding:8px;color:var(--muted);line-height:1.45}
 .sounding-note{color:var(--muted-dim);font-size:10px;line-height:1.35}
 .map-wrap.has-emergency .sounding-panel{top:96px}
+.wind-aloft-card{position:absolute;left:10px;bottom:10px;z-index:var(--overlay-z);width:min(260px,calc(100vw - 20px));max-height:min(42vh,320px);overflow:auto;padding:8px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid color-mix(in srgb,var(--focus) 70%,transparent);border-radius:9px;box-shadow:0 4px 16px #0008;font-size:11px;backdrop-filter:blur(2px);pointer-events:none}
+.wind-aloft-card[hidden]{display:none}
+.wind-aloft-card-title{font-weight:700;margin-bottom:4px;display:flex;align-items:baseline;gap:6px}
+.wind-aloft-card-sub{font-size:10px;color:var(--muted);font-weight:500}
+.wind-aloft-card-meta{font-size:10px;color:var(--muted-light);margin-bottom:5px}
+.wind-aloft-card-empty{color:var(--muted);font-size:10px;line-height:1.35}
+.wind-aloft-rows{display:grid;gap:3px}
+.wind-aloft-row{display:grid;grid-template-columns:48px 42px 1fr auto;gap:6px;align-items:center;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
+.wind-aloft-row.low{border:1px dashed #7d672a}
+.wind-aloft-alt{font-weight:700;white-space:nowrap}
+.wind-aloft-dir,.wind-aloft-spd{white-space:nowrap}
+.wind-aloft-q{font-size:10px;color:var(--muted)}
+.wind-aloft-low{color:var(--yellow);font-weight:700;font-size:10px}
+.map-wrap.has-emergency .wind-aloft-card{bottom:10px}
 .measure-readout{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:var(--overlay-z);display:flex;align-items:center;gap:7px;padding:5px 8px;border:1px solid var(--focus);border-radius:999px;background:var(--control-bg);color:var(--text);font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 3px 12px #000a;pointer-events:auto}
 .measure-readout[hidden]{display:none}
 .measure-dot{display:grid;place-items:center;border:0;background:var(--control-bg)}
