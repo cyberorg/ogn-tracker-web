@@ -10665,12 +10665,19 @@ function updateSavedLocationCycleButton() {
   const current = savedLocationCycleIndex >= 0 && savedLocationCycleIndex < count
     ? savedLocationCycleIndex + 1
     : 0;
-  const countEl = $('savedLocationCount');
-  if (countEl) countEl.textContent = String(current);
+  for (const countId of ['savedLocationCount', 'savedLocationInlineCount']) {
+    const countEl = $(countId);
+    if (countEl) countEl.textContent = String(current);
+  }
+  const setInlineTitle = text => {
+    const icon = $('savedLocationInlineIcon');
+    if (icon) icon.title = text;
+  };
   btn.hidden = count === 0;
   if (!count) {
     btn.title = 'No saved locations';
     btn.setAttribute('aria-label', btn.title);
+    setInlineTitle(btn.title);
     return;
   }
   const next = items[(savedLocationCycleIndex + 1) % count];
@@ -10680,6 +10687,7 @@ function updateSavedLocationCycleButton() {
     : `Cycle saved locations (${count}) — next: ${next.name}`;
   btn.title = label;
   btn.setAttribute('aria-label', label);
+  setInlineTitle(label);
 }
 
 function renderBookmarks() {
