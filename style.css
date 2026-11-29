@@ -546,6 +546,9 @@ html.list-mode .list-back-to-map{display:grid}
   input[type="text"],input[type="search"],textarea,
   .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px!important}
 }
+/* Active/Track keep an 11px closed appearance while their computed font stays
+   16px, so the native picker uses 16px text without iOS zooming the page. */
+.map-filter-panel .window-grid select{font-size:16px!important;transform:scale(.6875);transform-origin:top left;width:81.5px;height:40.7px;flex:0 0 81.5px;margin-right:-25.5px;margin-bottom:-12.7px;padding:2.9px 5.8px;border-radius:8.7px}
 /* Container button rules must not alter the shared close-icon style. */
 .emerg-banner .icon-close,.replay-bar .icon-close,.bookmark-save-row .icon-close{min-width:0;min-height:0}
 /* Every enabled map button uses the same accent hover colour. Close icons stay
