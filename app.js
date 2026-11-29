@@ -3712,7 +3712,10 @@ function sync3DReplayFocus(pos) {
     }
   });
   const item = map3dDomMarkers.get(key);
-  if (item) item.el.classList.toggle('no-replay-fix', !!pos.noFix);
+  if (item) {
+    item.el.classList.toggle('no-replay-fix', !!pos.noFix);
+    item.el.classList.toggle('replay-interpolated', !!pos.interpolated);
+  }
   s3dScheduleLabelUpdate();
 }
 
@@ -9990,7 +9993,7 @@ function interpolateReplayFocusPosition(tsMs) {
       climb: (a[2] != null && b[2] != null) ? (b[2] - a[2]) / dt : null
     };
   };
-  const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], ...m });
+  const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m });
   const endpointMetrics = (a, b, status) => {
     const m = metrics(a, b);
     const bad = m.speed != null && m.speed > REPLAY_MAX_INTERP_SPEED_MS;
@@ -10035,7 +10038,8 @@ function interpolateReplayFocusPosition(tsMs) {
     ...m,
     course: replayCourseAt(t),
     noFix: false,
-    status: 'fix'
+    status: 'fix',
+    interpolated: alpha > 0 && alpha < 1
   };
 }
 
@@ -10272,11 +10276,13 @@ function updateReplayFocusMarker() {
     replayFocusMarker._tooltipSig = tooltip;
     replayFocusMarker._hudSig = '';
     replayFocusGroup.addLayer(replayFocusMarker);
+    replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
     applyReplayHud(replayFocusMarker, metricsText);
     replayFocusMarker._hudSig = hudSig;
   } else {
     replayFocusMarker.setLatLng([pos.lat, pos.lon]);
     replayFocusMarker.getElement?.()?.classList.toggle('no-replay-fix', !!pos.noFix);
+    replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
     if (replayFocusMarker._tooltipSig !== tooltip) {
       replayFocusMarker.setTooltipContent(tooltip);
       replayFocusMarker._tooltipSig = tooltip;

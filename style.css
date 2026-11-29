@@ -90,8 +90,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 #replayReverse.active{background:#5c3a23;border-color:#f59e0b;color:#fff}
 #replayChase{width:24px;height:24px;min-width:24px;padding:0;line-height:1;text-align:center;white-space:nowrap}
 #replayChase[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
-.replay-bar .replay-collapse{position:absolute;right:-1px;top:26px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border-color:transparent;background:var(--control-bg);font-size:13px;font-weight:700;line-height:1}
-.replay-bar .replay-collapse:hover{background:var(--hover);color:#fff}
+.replay-bar .replay-collapse{position:absolute;right:0;top:24px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;font-size:13px;font-weight:700;line-height:1}
+.replay-bar .replay-collapse:hover,.replay-bar .replay-collapse:focus-visible{background:transparent;color:#fff}
 .replay-bar .replay-collapse svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .replay-bar .replay-time-toggle{display:flex;align-items:center;gap:5px;padding:4px 7px;min-width:0;border-color:transparent;background:var(--control-bg);font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
 .replay-bar .replay-time-toggle:hover{background:var(--hover);border-color:var(--accent);color:#fff}
@@ -224,6 +224,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 /* Selected/followed aircraft: halo in the marker/track colour + always-on name and metric HUD. */
 .glider-wrap.focused{border-color:var(--marker-color);background:#2a1530e8;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 .glider-wrap.selected{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
+/* Between recorded fixes the replay position is interpolated: keep the
+   aircraft body colour but grey out only its halo. */
+.replay-interpolated .replay-dot.focused,
+.ogn-3d-dom-marker.replay-interpolated .glider-wrap{--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
 .glider-wrap.focused svg{fill:var(--marker-color)}
 .leaflet-marker-icon.glider-icon.focused,.leaflet-marker-icon.replay-icon.focused{z-index:9999!important}
 .glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label{opacity:1;visibility:visible}
@@ -546,11 +550,11 @@ html.list-mode .list-back-to-map{display:grid}
 .replay-bar.collapsed #replayPlay,
 .replay-bar.collapsed #replayTime,
 .replay-bar.collapsed #replayCollapse{display:flex;align-items:center;justify-content:center;position:static;min-width:0;min-height:26px;padding:3px 6px;border-color:transparent;border-radius:999px;background:var(--control-bg);color:var(--text);font-size:11px;line-height:1;transform:none}
-.replay-bar.collapsed #replayCollapse{width:24px;height:26px;padding:0;font-size:14px;font-weight:700}
+.replay-bar.collapsed #replayCollapse{width:24px;height:26px;padding:0;border:0;background:transparent;font-size:14px;font-weight:700}
 .replay-bar.collapsed #replayTime{font-variant-numeric:tabular-nums}
 .replay-bar.collapsed #replayPlay:hover,
-.replay-bar.collapsed #replayTime:hover,
-.replay-bar.collapsed #replayCollapse:hover,.replay-bar.collapsed #replayCollapse:focus-visible{background:var(--hover);color:#fff}
+.replay-bar.collapsed #replayTime:hover{background:var(--hover);color:#fff}
+.replay-bar.collapsed #replayCollapse:hover,.replay-bar.collapsed #replayCollapse:focus-visible{background:transparent;color:#fff}
 /* Short landscape phones keep the stacked map/list layout but drop chrome
    that eats vertical space. The header is hidden in both map and list modes. */
 @media (orientation: landscape) and (max-height: 480px){
