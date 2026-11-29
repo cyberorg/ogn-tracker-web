@@ -9867,13 +9867,16 @@ function setReplayChase(on) {
   return true;
 }
 
+const REPLAY_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
+const REPLAY_COLLAPSE_ICON_UP = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5"/></svg>';
+
 /** Collapse only hides the replay chrome; playback and follow keep running. */
 function syncReplayCollapseButton() {
   const btn = $('replayCollapse');
   const bar = $('replayBar');
   if (!btn || !bar) return;
   btn.hidden = !replayActive;
-  btn.textContent = replayBarCollapsed ? '↑' : '↓';
+  btn.innerHTML = replayBarCollapsed ? REPLAY_COLLAPSE_ICON_UP : REPLAY_COLLAPSE_ICON_DOWN;
   btn.setAttribute('aria-expanded', String(!replayBarCollapsed));
   const title = replayBarCollapsed ? 'Expand replay bar' : 'Collapse replay bar';
   btn.title = title;
