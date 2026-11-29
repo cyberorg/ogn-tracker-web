@@ -419,6 +419,8 @@ html.list-mode .list-back-to-map{display:grid}
 .bookmark-save-row[hidden]{display:none}
 .bookmark-save-row input{flex:1;min-width:0;padding:4px 6px;font-size:12px}
 .bookmark-save-row button{padding:4px 7px;font-size:11px}
+.saved-airspace-list{min-height:0}
+.airspace-empty{font-size:10px;color:var(--muted-dim)}
 .map-filter-panel .unit-btn,
 .map-filter-panel .menu-compact-btn,
 .map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:24px;min-height:24px;padding:0 8px;font-size:11px;line-height:1}

@@ -7,6 +7,7 @@ const MENU_PREFS_STORAGE_KEY = 'ogn_menu_prefs';
 const ALERTS_24H_STORAGE_KEY = 'ogn_alerts_24h';
 const NAME_CACHE_STORAGE_KEY = 'ogn_name_cache';
 const AIRSPACE_STORAGE_KEY = 'ogn_custom_airspace_geojson';
+const SAVED_AIRSPACES_STORAGE_KEY = 'ogn_saved_airspaces';
 const BOOKMARKS_STORAGE_KEY = 'ogn_map_bookmarks';
 const NAME_CACHE_MAX = 1000;
 const WX_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -120,6 +121,7 @@ let lastStatusText = 'Connecting…';
 let hashLookupMessageUntilMs = 0;
 let hashMessagePopup = null;
 let bookmarks = [];
+let savedAirspaces = [];
 let savedLocationCycleIndex = -1;
 let listHintExpanded = false;
 let measureMode = false;
@@ -176,6 +178,32 @@ try {
         name: String(b.name || `Site ${i + 1}`).slice(0, 24),
         lat: Number(b.lat), lon: Number(b.lon), zoom: Number(b.zoom)
       }));
+  }
+} catch (e) {}
+
+try {
+  const rawAirspaces = JSON.parse(localStorage.getItem(SAVED_AIRSPACES_STORAGE_KEY) || 'null');
+  if (Array.isArray(rawAirspaces)) {
+    savedAirspaces = rawAirspaces
+      .filter(a => a && typeof a === 'object')
+      .slice(0, 12)
+      .map((a, i) => {
+        const geojson = normalizeAirspaceGeoJson(a.geojson);
+        if (!geojson) return null;
+        return {
+          id: typeof a.id === 'string' && a.id ? a.id : `as${i + 1}`,
+          name: cleanName(a.name).slice(0, 32) || `Airspace ${i + 1}`,
+          geojson
+        };
+      })
+      .filter(Boolean);
+  } else {
+    const legacy = localStorage.getItem(AIRSPACE_STORAGE_KEY);
+    if (legacy) {
+      const geojson = normalizeAirspaceGeoJson(JSON.parse(legacy));
+      if (geojson) savedAirspaces.push({ id: 'as1', name: deriveAirspaceName(geojson, 'Imported airspace', 1), geojson });
+      localStorage.removeItem(AIRSPACE_STORAGE_KEY);
+    }
   }
 } catch (e) {}
 
@@ -4060,18 +4088,13 @@ const airspaceLayer = L.geoJSON(null, {
     }
   }
 });
-// Restore a previously uploaded airspace/hazard file without asking the user again.
+// Restore saved airspaces/hazards without asking the user again.
 // Adding the layer programmatically does not fire Leaflet's overlayadd event, so
 // also record it in the saved selection or applySavedLayers() would hide it again.
 let restoredAirspace = false;
-try {
-  const savedAirspace = localStorage.getItem(AIRSPACE_STORAGE_KEY);
-  if (savedAirspace) {
-    airspaceLayer.addData(JSON.parse(savedAirspace));
-    restoredAirspace = airspaceLayer.getLayers().length > 0;
-  }
-} catch (err) {
-  localStorage.removeItem(AIRSPACE_STORAGE_KEY);
+if (savedAirspaces.length) {
+  for (const entry of savedAirspaces) airspaceLayer.addData(entry.geojson);
+  restoredAirspace = airspaceLayer.getLayers().length > 0;
 }
 if (restoredAirspace) {
   if (!savedOverlays.includes('airspace')) savedOverlays.push('airspace');
@@ -10897,6 +10920,84 @@ $('bookmarkSaveConfirm').addEventListener('click', () => {
   showToast(`Saved "${name}"`);
 });
 
+function normalizeAirspaceGeoJson(gj) {
+  if (!gj || typeof gj !== 'object') return null;
+  if (gj.type === 'FeatureCollection' && Array.isArray(gj.features)) {
+    const features = gj.features.filter(f => f && f.type === 'Feature' && f.geometry);
+    return features.length ? { type: 'FeatureCollection', features } : null;
+  }
+  if (gj.type === 'Feature' && gj.geometry) {
+    return { type: 'FeatureCollection', features: [gj] };
+  }
+  if (typeof gj.type === 'string' && gj.coordinates) {
+    return { type: 'FeatureCollection', features: [{ type: 'Feature', properties: gj.properties || {}, geometry: gj }] };
+  }
+  return null;
+}
+
+function deriveAirspaceName(gj, fileName, index) {
+  const first = gj && gj.features && gj.features[0];
+  const props = first && first.properties ? first.properties : {};
+  return cleanName(props.name || props.title) ||
+    cleanName(String(fileName || '').replace(/\.(geojson|json|txt)$/i, '')) ||
+    `Airspace ${index}`;
+}
+
+function saveSavedAirspaces() {
+  try {
+    localStorage.setItem(SAVED_AIRSPACES_STORAGE_KEY, JSON.stringify(savedAirspaces.filter(a => !a.transient)));
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
+function renderAirspaceLayer() {
+  airspaceLayer.clearLayers();
+  for (const entry of savedAirspaces) airspaceLayer.addData(entry.geojson);
+  sync3DAirspace();
+  if (savedAirspaces.length && !map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  syncClearAirspaceButton();
+}
+
+function renderSavedAirspaces() {
+  const list = $('savedAirspaceList');
+  if (!list) return;
+  if (!savedAirspaces.length) {
+    list.innerHTML = '<span class="airspace-empty">No saved airspaces</span>';
+    return;
+  }
+  list.innerHTML = savedAirspaces.map(a =>
+    `<span class="bookmark-item">` +
+    `<button type="button" class="bookmark-pill" data-airspace="${esc(a.id)}" title="Show ${esc(a.name)}">${esc(a.name)}</button>` +
+    `<button type="button" class="bookmark-delete icon-close" data-airspace-delete="${esc(a.id)}" title="Delete ${esc(a.name)}" aria-label="Delete ${esc(a.name)}">×</button>` +
+    `</span>`
+  ).join('');
+}
+
+$('savedAirspaceList').addEventListener('click', e => {
+  const del = e.target.closest('[data-airspace-delete]');
+  if (del) {
+    e.stopPropagation();
+    const entry = savedAirspaces.find(a => a.id === del.dataset.airspaceDelete);
+    savedAirspaces = savedAirspaces.filter(a => a.id !== del.dataset.airspaceDelete);
+    saveSavedAirspaces();
+    renderAirspaceLayer();
+    if (entry) showToast(`Removed airspace "${entry.name}"`, 2200);
+    return;
+  }
+  const pill = e.target.closest('[data-airspace]');
+  if (!pill) return;
+  e.stopPropagation();
+  const entry = savedAirspaces.find(a => a.id === pill.dataset.airspace);
+  if (!entry) return;
+  airspaceLayer.clearLayers();
+  airspaceLayer.addData(entry.geojson);
+  sync3DAirspace();
+  if (!map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  showToast(`Showing "${entry.name}"`, 2200);
+});
+
 function goToSavedLocation(b) {
   if (!b) return;
   const zoom3d = Math.max(2, Math.min(16, b.zoom + 1));
@@ -11155,9 +11256,9 @@ $('btnNotifyStarred').addEventListener('click', async () => {
   syncNotifyState();
 });
 
+// Legacy name retained for harness compatibility; now refreshes the saved-airspaces list.
 function syncClearAirspaceButton() {
-  const btn = $('btnClearAirspace');
-  if (btn) btn.hidden = airspaceLayer.getLayers().length === 0;
+  renderSavedAirspaces();
 }
 
 $('btnSounding').addEventListener('click', () => setSoundingOpen($('soundingPanel').hidden));
@@ -11205,33 +11306,24 @@ $('airspaceFile').addEventListener('change', async e => {
   const text = await file.text();
   try {
     const gj = file.name.toLowerCase().endsWith('.txt') ? parseOpenAirToGeoJson(text) : JSON.parse(text);
-    airspaceLayer.clearLayers();
-    airspaceLayer.addData(gj);
-    sync3DAirspace();
-    if (!map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
-    let saved = false;
-    try {
-      const json = JSON.stringify(gj);
-      if (json.length < 1_500_000) {
-        localStorage.setItem(AIRSPACE_STORAGE_KEY, json);
-        saved = true;
-      }
-    } catch (err) {
-      saved = false;
-    }
-    if (!saved) showToast('Airspace loaded (too large to save across reloads)', 3200);
-    syncClearAirspaceButton();
+    const geojson = normalizeAirspaceGeoJson(gj);
+    if (!geojson) throw new Error('empty airspace');
+    const name = deriveAirspaceName(geojson, file.name, savedAirspaces.length + 1);
+    const transient = JSON.stringify(geojson).length >= 1_500_000;
+    savedAirspaces.push({
+      id: (globalThis.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `as${Date.now()}`,
+      name,
+      geojson,
+      transient
+    });
+    const saved = saveSavedAirspaces();
+    renderAirspaceLayer();
+    if (transient || !saved) showToast('Airspace loaded (too large to save across reloads)', 3200);
+    else showToast(`Saved airspace "${name}"`, 2600);
   } catch (err) {
     showToast('Could not parse airspace file. Please use valid GeoJSON or OpenAir (.txt).', 3200);
   }
   e.target.value = '';
-});
-$('btnClearAirspace').addEventListener('click', () => {
-  airspaceLayer.clearLayers();
-  localStorage.removeItem(AIRSPACE_STORAGE_KEY);
-  sync3DAirspace();
-  syncClearAirspaceButton();
-  showToast('Airspace cleared');
 });
 
 $('locate').addEventListener('click', () => {
