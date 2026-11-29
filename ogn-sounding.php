@@ -13,6 +13,8 @@ const SOUNDING_TURN_RELAXED_GAP_SEC = 10;
 const SOUNDING_TURN_STRICT_GAP_SEC = 6;
 const SOUNDING_TURN_MIN_RADIUS_M = 25.0;
 const SOUNDING_TURN_MAX_RADIUS_M = 150.0;
+const SOUNDING_TURN_FAST_MAX_RADIUS_M = 250.0;
+const SOUNDING_TURN_FAST_RADIUS_MIN_SPEED_KMH = 70.0;
 const SOUNDING_TURN_MIN_RATE_DPS = 6.0;
 const SOUNDING_TURN_MAX_RATE_DPS = 30.0;
 const SOUNDING_TURN_MAX_RADIAL_RESIDUAL = 0.30;
@@ -223,7 +225,11 @@ function sounding_turn_metrics(array $pts, array $dts, array $speedsKmh): ?array
 /** Strict, relaxed and slow-aircraft turn tiers; all still require a near-full circle. */
 function sounding_turn_tier(array $m): ?string {
     if ($m['points'] < 5) return null;
-    if ($m['radius_m'] < SOUNDING_TURN_MIN_RADIUS_M || $m['radius_m'] > SOUNDING_TURN_MAX_RADIUS_M) return null;
+    if ($m['radius_m'] < SOUNDING_TURN_MIN_RADIUS_M) return null;
+    $maxRadius = ($m['median_speed_kmh'] >= SOUNDING_TURN_FAST_RADIUS_MIN_SPEED_KMH)
+        ? SOUNDING_TURN_FAST_MAX_RADIUS_M
+        : SOUNDING_TURN_MAX_RADIUS_M;
+    if ($m['radius_m'] > $maxRadius) return null;
     if ($m['turn_rate_dps'] < SOUNDING_TURN_MIN_RATE_DPS || $m['turn_rate_dps'] > SOUNDING_TURN_MAX_RATE_DPS) return null;
     if ($m['radial_residual'] > SOUNDING_TURN_MAX_RADIAL_RESIDUAL) return null;
 
