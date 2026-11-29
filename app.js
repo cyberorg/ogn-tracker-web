@@ -4300,6 +4300,7 @@ let activeTrackAddress = null;
 const lastPinnedStatus = new Map();
 const alerts24hHistory = new Map();
 let replayActive = false;
+let replayBarCollapsed = false;
 let replayRafId = null;
 let replayFollowAddress = null;
 let replayPoints = [];
@@ -7265,7 +7266,9 @@ function syncRaisedPopupPane() {
 
 function visibleBottomBarEl() {
   const replay = $('replayBar');
-  if (replay?.classList.contains('show')) return replay;
+  // A collapsed replay strip sits at the right edge and does not reserve or
+  // obscure bottom map space.
+  if (replay?.classList.contains('show') && !replay.classList.contains('collapsed')) return replay;
   return null;
 }
 
@@ -9587,6 +9590,30 @@ function setReplayChase(on) {
   return true;
 }
 
+/** Collapse only hides the replay chrome; playback and follow keep running. */
+function syncReplayCollapseButton() {
+  const btn = $('replayCollapse');
+  const bar = $('replayBar');
+  if (!btn || !bar) return;
+  btn.hidden = !replayActive;
+  btn.textContent = replayBarCollapsed ? '<' : '>';
+  btn.setAttribute('aria-expanded', String(!replayBarCollapsed));
+  const title = replayBarCollapsed ? 'Expand replay bar' : 'Collapse replay bar';
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+  bar.classList.toggle('collapsed', replayActive && replayBarCollapsed);
+}
+
+function setReplayBarCollapsed(collapsed) {
+  if (!replayActive) return false;
+  replayBarCollapsed = !!collapsed;
+  syncReplayCollapseButton();
+  bringToFront($('replayBar'));
+  // Recompute desktop map space; the collapsed strip no longer reserves room.
+  syncBottomBarOffset();
+  return true;
+}
+
 function syncReplayTimeToggle() {
   const btn = $('replayTime');
   if (!btn) return;
@@ -10338,6 +10365,8 @@ function setReplayMode(on, opts = {}) {
   $('btnReplay').classList.toggle('active', on);
   $('btnReplay').setAttribute('aria-pressed', String(on));
   $('replayBar').classList.toggle('show', on);
+  if (!on) replayBarCollapsed = false;
+  syncReplayCollapseButton();
   $('mapWrap').classList.toggle('replay-open', on);
   if (on) bringToFront($('replayBar'));
   syncBottomBarOffset();
@@ -11573,6 +11602,7 @@ $('replayReverse').addEventListener('click', () => {
   syncReplayDirectionButton();
 });
 $('replayChase').addEventListener('click', () => setReplayChase(!replayChaseActive));
+$('replayCollapse').addEventListener('click', () => setReplayBarCollapsed(!replayBarCollapsed));
 $('replayRange').addEventListener('click', () => {
   const anchorMs = replayTsMs || replayTsFromSlider();
   replayRangeIndex = (replayRangeIndex + 1) % REPLAY_RANGE_LABELS.length;
@@ -11597,6 +11627,7 @@ syncReplayDirectionButton();
 syncReplayRangeButton();
 syncReplayFollowLabel();
 syncReplayChaseButton();
+syncReplayCollapseButton();
 
 $('btnResetDefaults').addEventListener('click', () => resetFilters(true));
 
