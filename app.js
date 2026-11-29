@@ -10637,13 +10637,22 @@ function updateSavedLocationCycleButton() {
   const items = bookmarkItems();
   const count = items.length;
   if (savedLocationCycleIndex >= count) savedLocationCycleIndex = count - 1;
+  const current = savedLocationCycleIndex >= 0 && savedLocationCycleIndex < count
+    ? savedLocationCycleIndex + 1
+    : 0;
   const countEl = $('savedLocationCount');
-  if (countEl) countEl.textContent = String(count);
+  if (countEl) countEl.textContent = String(current);
   btn.hidden = count === 0;
+  if (!count) {
+    btn.title = 'No saved locations';
+    btn.setAttribute('aria-label', btn.title);
+    return;
+  }
   const next = items[(savedLocationCycleIndex + 1) % count];
-  const label = next
-    ? `Cycle saved locations (${count}) — next: ${next.name}`
-    : 'No saved locations';
+  const active = current ? items[savedLocationCycleIndex] : null;
+  const label = active
+    ? `Saved location ${current} of ${count}: ${active.name}. Tap for next: ${next.name}`
+    : `Cycle saved locations (${count}) — next: ${next.name}`;
   btn.title = label;
   btn.setAttribute('aria-label', label);
 }
@@ -10716,20 +10725,20 @@ $('bookmarkSaveConfirm').addEventListener('click', () => {
   showToast(`Saved "${name}"`);
 });
 
-function flyToSavedLocation(b) {
+function goToSavedLocation(b) {
   if (!b) return;
   const zoom3d = Math.max(2, Math.min(16, b.zoom + 1));
+  // No fly/zoom arc: cycling saved sites should be an immediate, predictable
+  // recenter. Tag both ending cameras so the 2D/3D moveend guards do not
+  // ping-pong while the hidden Leaflet mirror catches up.
+  armLeafletCameraStop(b.lat, b.lon, b.zoom);
   if (map3dReady && map3dActive) {
-    // Leaflet is hidden in 3D: land it instantly and tag both ending cameras so
-    // the moveend sync guards do not snap the visible MapLibre animation.
-    armLeafletCameraStop(b.lat, b.lon, b.zoom);
     arm3DCameraStop(b.lon, b.lat, zoom3d);
     map.setView([b.lat, b.lon], b.zoom, { animate: false });
-    map3d.flyTo({ center: [b.lon, b.lat], zoom: zoom3d, duration: 1100, essential: true });
+    map3d.jumpTo({ center: [b.lon, b.lat], zoom: zoom3d });
     return;
   }
-  armLeafletCameraStop(b.lat, b.lon, b.zoom);
-  map.flyTo([b.lat, b.lon], b.zoom, { animate: true, duration: 1.1, easeLinearity: 0.25 });
+  map.setView([b.lat, b.lon], b.zoom, { animate: false });
 }
 
 $('btnCycleSavedLocation').addEventListener('click', event => {
@@ -10737,7 +10746,7 @@ $('btnCycleSavedLocation').addEventListener('click', event => {
   const items = bookmarkItems();
   if (!items.length) return;
   savedLocationCycleIndex = (savedLocationCycleIndex + 1) % items.length;
-  flyToSavedLocation(items[savedLocationCycleIndex]);
+  goToSavedLocation(items[savedLocationCycleIndex]);
   updateSavedLocationCycleButton();
 });
 
