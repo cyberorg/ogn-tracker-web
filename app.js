@@ -2341,6 +2341,11 @@ function s3dReplaceThreeLines(group, segments) {
   if (!group || !THREE || map3dPaused) return;
   const lineOrder = s3dArrowLayer?.lines?.tracks === group ? -3
     : s3dArrowLayer?.lines?.replay === group ? -2 : -1;
+  // Selected aircraft tracks (live, replay and progress) must stay visible even
+  // when the DEM surface is in front of them; station rings still use depth.
+  const isTrackLine = s3dArrowLayer?.lines?.tracks === group ||
+    s3dArrowLayer?.lines?.replay === group ||
+    s3dArrowLayer?.lines?.progress === group;
   const zoomBucket = s3dTerrainZoomBucket();
   const cache = group.userData.tubeCache || (group.userData.tubeCache = new Map());
   const desired = (segments || []).map((seg, index) => ({
@@ -2370,7 +2375,7 @@ function s3dReplaceThreeLines(group, segments) {
       vertexColors: hasVario,
       transparent: true,
       opacity: seg.opacity ?? 0.95,
-      depthTest: true,
+      depthTest: !isTrackLine,
       depthWrite: false
     });
     const tube = new THREE.Mesh(geom, mat);
