@@ -9,6 +9,16 @@ const SOUNDING_CACHE_TTL = 300;
 const SOUNDING_MAX_CANDIDATES = 4000;
 const SOUNDING_MAX_TRACK_ROWS = 24000;
 const SOUNDING_MAX_POINTS_PER_AC = 400;
+
+// Derived per-aircraft sounding results written by ogn-sounding-worker.php and
+// reused by the on-demand sounding endpoint. The worker runs every 5 minutes;
+// a slightly longer window tolerates a late cron run without falling back to
+// the expensive track scan.
+const SOUNDING_DETAIL_CACHE_FILE = 'sounding_detail_v1.json';
+const SOUNDING_DETAIL_CACHE_VERSION = 1;
+const SOUNDING_DETAIL_MAX_AGE_SEC = 900;
+const SOUNDING_DETAIL_BAND_M = 250;
+const SOUNDING_DETAIL_MAX_POINTS_PER_GROUP = 400;
 const SOUNDING_TURN_RELAXED_GAP_SEC = 10;
 const SOUNDING_TURN_STRICT_GAP_SEC = 6;
 const SOUNDING_TURN_MIN_RADIUS_M = 25.0;
@@ -407,4 +417,89 @@ function sounding_thermal_ceiling(array $climbAlts, array $climbIds): ?int {
     if (count($climbAlts) < 5 || count($climbIds) < 2) return null;
     $p90 = sounding_percentile($climbAlts, 90.0);
     return $p90 === null ? null : (int)round($p90 / 10.0) * 10;
+}
+
+/** Read the worker-generated derived sounding cache when it is still usable. */
+function sounding_detail_cache_read(string $cacheDir, int $maxAgeSec = SOUNDING_DETAIL_MAX_AGE_SEC): ?array {
+    $path = rtrim($cacheDir, '/\\') . '/' . SOUNDING_DETAIL_CACHE_FILE;
+    clearstatcache(true, $path);
+    if (!is_file($path)) return null;
+    $raw = @file_get_contents($path);
+    if ($raw === false || $raw === '') return null;
+    $data = json_decode($raw, true);
+    if (!is_array($data)) return null;
+    $generatedAt = (int)($data['generated_at'] ?? 0);
+    if ($generatedAt <= 0 || time() - $generatedAt > $maxAgeSec) return null;
+    if ((int)($data['version'] ?? 0) !== SOUNDING_DETAIL_CACHE_VERSION) return null;
+    if (!isset($data['groups']) || !is_array($data['groups'])) return null;
+    return $data;
+}
+
+/** Atomic write for the worker-generated derived sounding cache. */
+function sounding_detail_cache_write(string $cacheDir, array $payload): void {
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0755, true);
+    $path = rtrim($cacheDir, '/\\') . '/' . SOUNDING_DETAIL_CACHE_FILE;
+    $tmp = $path . '.' . getmypid() . '.tmp';
+    $json = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) return;
+    if (@file_put_contents($tmp, $json, LOCK_EX) !== false) {
+        if (!@rename($tmp, $path)) @unlink($tmp);
+    } else {
+        @unlink($tmp);
+    }
+}
+
+/** Bounds test for cached samples; keeps antimeridian-crossing viewports valid. */
+function sounding_point_in_bounds(float $lat, float $lon, float $south, float $north, float $west, float $east, bool $fullWorld): bool {
+    if ($lat < $south || $lat > $north) return false;
+    if ($fullWorld) return true;
+    if ($west <= $east) return $lon >= $west && $lon <= $east;
+    return $lon >= $west || $lon <= $east;
+}
+
+/**
+ * Filter worker-derived per-aircraft samples into the inputs expected by
+ * sounding_aggregate_turn_samples() and sounding_thermal_ceiling().
+ *
+ * @return array{0:array<int,array>,1:array<int,float>,2:array<string,true>}
+ */
+function sounding_detail_samples_for_bounds(array $detail, float $south, float $north, float $west, float $east, bool $fullWorld, int $cutoff): array {
+    $turnSamples = [];
+    $climbAlts = [];
+    $climbIds = [];
+    foreach ($detail['groups'] as $groupId => $group) {
+        if (!is_array($group)) continue;
+        $id = (string)$groupId;
+        foreach ($group['turns'] ?? [] as $sample) {
+            if (!is_array($sample)) continue;
+            $ts = (int)($sample['ts'] ?? 0);
+            if ($ts < $cutoff) continue;
+            $lat = (float)($sample['lat'] ?? NAN);
+            $lon = (float)($sample['lon'] ?? NAN);
+            if (!is_finite($lat) || !is_finite($lon)) continue;
+            if (!sounding_point_in_bounds($lat, $lon, $south, $north, $west, $east, $fullWorld)) continue;
+            $alt = (float)($sample['alt_m'] ?? 0.0);
+            $band = (int)(floor($alt / SOUNDING_DETAIL_BAND_M) * SOUNDING_DETAIL_BAND_M);
+            $turnSamples[$band][] = [
+                'dir' => (float)($sample['dir'] ?? 0.0),
+                'spd' => (float)($sample['spd'] ?? 0.0),
+                'id' => $id,
+                'tier' => (string)($sample['tier'] ?? 'strict'),
+            ];
+        }
+        foreach ($group['climbs'] ?? [] as $climb) {
+            if (!is_array($climb)) continue;
+            $ts = (int)($climb['ts'] ?? 0);
+            if ($ts < $cutoff) continue;
+            $lat = (float)($climb['lat'] ?? NAN);
+            $lon = (float)($climb['lon'] ?? NAN);
+            if (!is_finite($lat) || !is_finite($lon)) continue;
+            if (!sounding_point_in_bounds($lat, $lon, $south, $north, $west, $east, $fullWorld)) continue;
+            $alt = (float)($climb['alt'] ?? NAN);
+            if (!is_finite($alt)) continue;
+            $climbAlts[] = $alt;
+            $climbIds[$id] = true;
+        }
+    }
+    return [$turnSamples, $climbAlts, $climbIds];
 }

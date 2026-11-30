@@ -787,6 +787,87 @@ if (isset($_GET['sounding_grid']) && $_GET['sounding_grid'] === '1') {
     exit;
 }
 
+/** Nearest active surface weather station to the requested map centre. */
+function sounding_surface_reference(PDO $pdo, float $south, float $north, float $west, float $east, bool $fullWorld): ?array {
+    $centerLat = ($south + $north) / 2.0;
+    $midLon = ($east < $west) ? $west + (($east + 360.0 - $west) / 2.0) : ($west + $east) / 2.0;
+    $centerLon = normalize_lon_value($midLon);
+    $stationLonClause = $fullWorld
+        ? '1=1'
+        : (($west <= $east) ? 's.lon BETWEEN :west AND :east' : '(s.lon >= :west OR s.lon <= :east)');
+
+    $stmt = $pdo->prepare("
+        SELECT sw.id, sw.wx_json, sw.updated, s.lat, s.lon,
+               COALESCE(n.name, '') AS station_name,
+               COALESCE(a2.raw, '') AS station_raw
+        FROM station_weather sw
+        INNER JOIN stations s ON s.id = sw.id
+        LEFT JOIN names n ON n.id = sw.id
+        LEFT JOIN aircraft a2 ON a2.id = sw.id
+        WHERE sw.updated >= :wxCutoff
+          AND s.lat BETWEEN :south AND :north
+          AND {$stationLonClause}
+        ORDER BY sw.updated DESC
+        LIMIT 300
+    ");
+    $params = [':wxCutoff' => time() - 1800, ':south' => $south, ':north' => $north];
+    if (!$fullWorld) {
+        $params[':west'] = $west;
+        $params[':east'] = $east;
+    }
+    $stmt->execute($params);
+
+    $best = null;
+    while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+        $wx = json_decode((string)$row['wx_json'], true);
+        if (!is_array($wx)) continue;
+        $tempC = isset($wx['tempC']) && is_numeric($wx['tempC']) ? (float)$wx['tempC'] : null;
+        $humidity = isset($wx['humidityPct']) && is_numeric($wx['humidityPct']) ? (float)$wx['humidityPct'] : null;
+        $lclAgl = sounding_lcl_agl($tempC, $humidity);
+        if ($tempC === null || $lclAgl === null) continue;
+        $dir = isset($wx['dir']) && is_numeric($wx['dir']) ? (int)round((float)$wx['dir']) % 360 : null;
+        $spd = isset($wx['spdKmh']) && is_numeric($wx['spdKmh']) ? (float)$wx['spdKmh'] : null;
+        if ($spd !== null && ($spd < 0.0 || $spd > 200.0)) $spd = null;
+        $distance = sounding_haversine_km($centerLat, $centerLon, (float)$row['lat'], (float)$row['lon']);
+        if ($best === null || $distance < $best['distance']) {
+            $elevM = null;
+            if (preg_match('/\/A=(-?\d{6})/', (string)$row['station_raw'], $am)) {
+                $elevM = round((int)$am[1] * 0.3048, 1);
+            }
+            $stationId = strtoupper((string)$row['id']);
+            $best = [
+                'distance' => $distance,
+                'surface' => [
+                    'station' => (string)$row['station_name'] !== '' ? (string)$row['station_name'] : $stationId,
+                    'station_id' => $stationId,
+                    'station_lat' => round((float)$row['lat'], 6),
+                    'station_lon' => round((float)$row['lon'], 6),
+                    'temp_c' => round($tempC, 1),
+                    'humidity_pct' => (int)round((float)$humidity),
+                    'wind_dir' => $dir,
+                    'wind_kmh' => $spd === null ? null : (int)round($spd),
+                    'lcl_agl_m' => (int)round($lclAgl),
+                    'lcl_msl_m' => $elevM === null ? null : (int)round($lclAgl + $elevM),
+                    'elevation_m' => $elevM === null ? null : (int)round($elevM),
+                    'distance_km' => round($distance, 1),
+                ],
+            ];
+        }
+    }
+    return $best === null ? null : $best['surface'];
+}
+
+/** Encode, cache and emit a standard sounding payload. */
+function sounding_emit_payload(array $payload, string $cacheDir, string $cacheKey): void {
+    $json = json_encode($payload, JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json !== false) {
+        cache_set($cacheDir, $cacheKey, $json);
+        echo $json;
+    } else {
+        echo json_encode(['available' => false, 'reason' => 'Sounding response could not be encoded.', 'layers' => []]);
+    }
+}
+
 // --- 3c. Live Wind Aloft & Thermal Ceiling Sounding Endpoint ---
 if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     $bounds = parse_bounds();
@@ -828,13 +909,31 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     try {
         $pdo = open_db($dbFile);
         $cutoff = time() - 3600;
+
+        // Fast path: reuse the per-aircraft turn/climb results produced by the
+        // CLI worker. Only the small surface-weather lookup remains on request.
+        $detail = sounding_detail_cache_read($cacheDir);
+        if ($detail !== null) {
+            [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_bounds(
+                $detail, $south, $north, $w, $e, $fullWorld, $cutoff
+            );
+            header('X-OGN-Sounding-Source: derived');
+            sounding_emit_payload([
+                'available' => true,
+                'generated_at' => time(),
+                'window_sec' => 3600,
+                'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
+                'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
+                'layers' => sounding_aggregate_turn_samples($turnSamples),
+            ], $cacheDir, $cacheKey);
+            exit;
+        }
+
         $params = [':south' => $south, ':north' => $north, ':cutoff' => $cutoff];
         if ($fullWorld) {
             $lonClause = '1=1';
-            $stationLonClause = '1=1';
         } else {
             $lonClause = ($w <= $e) ? 't.lon BETWEEN :west AND :east' : '(t.lon >= :west OR t.lon <= :east)';
-            $stationLonClause = ($w <= $e) ? 's.lon BETWEEN :west AND :east' : '(s.lon >= :west OR s.lon <= :east)';
             $params[':west'] = $w;
             $params[':east'] = $e;
         }
@@ -1081,88 +1180,15 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
             }
         }
 
-        $layers = sounding_aggregate_turn_samples($turnSamples);
-        $thermalCeiling = sounding_thermal_ceiling($climbAlts, $climbIds);
-
-        // Surface reference: nearest active weather station to the map centre.
-        $centerLat = ($south + $north) / 2.0;
-        $midLon = ($e < $w) ? $w + (($e + 360.0 - $w) / 2.0) : ($w + $e) / 2.0;
-        $centerLon = normalize_lon_value($midLon);
-        $wxStmt = $pdo->prepare("
-            SELECT sw.id, sw.wx_json, sw.updated, s.lat, s.lon,
-                   COALESCE(n.name, '') AS station_name,
-                   COALESCE(a2.raw, '') AS station_raw
-            FROM station_weather sw
-            INNER JOIN stations s ON s.id = sw.id
-            LEFT JOIN names n ON n.id = sw.id
-            LEFT JOIN aircraft a2 ON a2.id = sw.id
-            WHERE sw.updated >= :wxCutoff
-              AND s.lat BETWEEN :south AND :north
-              AND {$stationLonClause}
-            ORDER BY sw.updated DESC
-            LIMIT 300
-        ");
-        $wxParams = [
-            ':wxCutoff' => time() - 1800,
-            ':south' => $south, ':north' => $north,
-        ];
-        if (!$fullWorld) {
-            $wxParams[':west'] = $w;
-            $wxParams[':east'] = $e;
-        }
-        $wxStmt->execute($wxParams);
-        $best = null;
-        while ($wr = $wxStmt->fetch(PDO::FETCH_ASSOC)) {
-            $wx = json_decode((string)$wr['wx_json'], true);
-            if (!is_array($wx)) continue;
-            $tempC = isset($wx['tempC']) && is_numeric($wx['tempC']) ? (float)$wx['tempC'] : null;
-            $humidity = isset($wx['humidityPct']) && is_numeric($wx['humidityPct']) ? (float)$wx['humidityPct'] : null;
-            $lclAgl = sounding_lcl_agl($tempC, $humidity);
-            if ($tempC === null || $lclAgl === null) continue;
-            $dir = isset($wx['dir']) && is_numeric($wx['dir']) ? (int)round((float)$wx['dir']) % 360 : null;
-            $spd = isset($wx['spdKmh']) && is_numeric($wx['spdKmh']) ? (float)$wx['spdKmh'] : null;
-            if ($spd !== null && ($spd < 0.0 || $spd > 200.0)) $spd = null;
-            $distance = sounding_haversine_km($centerLat, $centerLon, (float)$wr['lat'], (float)$wr['lon']);
-            if ($best === null || $distance < $best['distance']) {
-                $elevM = null;
-                if (preg_match('/\/A=(-?\d{6})/', (string)$wr['station_raw'], $am)) {
-                    $elevM = round((int)$am[1] * 0.3048, 1);
-                }
-                $stationId = strtoupper((string)$wr['id']);
-                $best = [
-                    'distance' => $distance,
-                    'surface' => [
-                        'station' => (string)$wr['station_name'] !== '' ? (string)$wr['station_name'] : $stationId,
-                        'station_id' => $stationId,
-                        'station_lat' => round((float)$wr['lat'], 6),
-                        'station_lon' => round((float)$wr['lon'], 6),
-                        'temp_c' => round($tempC, 1),
-                        'humidity_pct' => (int)round((float)$humidity),
-                        'wind_dir' => $dir,
-                        'wind_kmh' => $spd === null ? null : (int)round($spd),
-                        'lcl_agl_m' => (int)round($lclAgl),
-                        'lcl_msl_m' => $elevM === null ? null : (int)round($lclAgl + $elevM),
-                        'elevation_m' => $elevM === null ? null : (int)round($elevM),
-                        'distance_km' => round($distance, 1),
-                    ],
-                ];
-            }
-        }
-
-        $json = json_encode([
+        header('X-OGN-Sounding-Source: computed');
+        sounding_emit_payload([
             'available' => true,
             'generated_at' => time(),
             'window_sec' => 3600,
-            'thermal_ceiling_m' => $thermalCeiling,
-            'surface' => $best === null ? null : $best['surface'],
-            'layers' => $layers,
-        ], JSON_INVALID_UTF8_SUBSTITUTE);
-        if ($json !== false) {
-            cache_set($cacheDir, $cacheKey, $json);
-            echo $json;
-        } else {
-            echo json_encode(['available' => false, 'reason' => 'Sounding response could not be encoded.', 'layers' => []]);
-        }
+            'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
+            'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
+            'layers' => sounding_aggregate_turn_samples($turnSamples),
+        ], $cacheDir, $cacheKey);
     } catch (Throwable $e) {
         error_log('ogn-proxy sounding error: ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
         $stale = cache_get($cacheDir, $cacheKey, SOUNDING_CACHE_TTL);

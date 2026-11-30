@@ -19,7 +19,10 @@ require_once __DIR__ . '/ogn-sounding.php';
 const SOUNDING_GRID_WINDOW_SEC = 3600;
 const SOUNDING_GRID_CELL_DEG = 0.5;
 const SOUNDING_GRID_BAND_M = 500;
-const SOUNDING_GRID_MAX_TRACK_ROWS = 80000;
+// 320 groups x the 400-point detail window. This preserves the original grid
+// group budget while giving the on-demand endpoint the same point depth it
+// computes when the derived cache is unavailable.
+const SOUNDING_GRID_MAX_TRACK_ROWS = 128000;
 const SOUNDING_GRID_MAX_POINTS_PER_GROUP = 250;
 const SOUNDING_GRID_MAX_RUNTIME_SEC = 45;
 const SOUNDING_GRID_CACHE_FILE = 'sounding_grid_v1.json';
@@ -53,18 +56,131 @@ function sounding_grid_write(string $cacheDir, string $file, array $payload): vo
     }
 }
 
+/**
+ * Extract climb evidence and complete-turn wind samples from one sorted track.
+ * Used twice: the full window feeds the detail cache, the 250-point window
+ * feeds the historical availability grid.
+ *
+ * @return array{turns:array<int,array>,climbs:array<int,array>}
+ */
+function sounding_worker_analyze_points(array $pts): array {
+    usort($pts, fn($a, $b) => $a['ts'] <=> $b['ts']);
+    $n = count($pts);
+    $turns = [];
+    $climbs = [];
+
+    for ($i = 1; $i < $n; $i++) {
+        $dt = $pts[$i]['ts'] - $pts[$i - 1]['ts'];
+        if ($dt < 2 || $dt > 60) continue;
+        if (($pts[$i]['alt'] - $pts[$i - 1]['alt']) / $dt >= 0.5) {
+            $climbs[] = [
+                'ts' => $pts[$i]['ts'],
+                'lat' => $pts[$i]['lat'],
+                'lon' => $pts[$i]['lon'],
+                'alt' => $pts[$i]['alt'],
+            ];
+        }
+    }
+
+    if ($n < 5) return ['turns' => $turns, 'climbs' => $climbs];
+
+    $turnStart = null; $cumTurn = 0.0; $turnDuration = 0.0; $turnDts = []; $turnSpeeds = []; $prevBearing = null;
+    $resetTurn = static function () use (&$turnStart, &$cumTurn, &$turnDuration, &$turnDts, &$turnSpeeds, &$prevBearing): void {
+        $turnStart = null;
+        $cumTurn = 0.0;
+        $turnDuration = 0.0;
+        $turnDts = [];
+        $turnSpeeds = [];
+        $prevBearing = null;
+    };
+
+    for ($i = 1; $i < $n; $i++) {
+        $p0 = $pts[$i - 1]; $p1 = $pts[$i];
+        $dt = $p1['ts'] - $p0['ts'];
+        if ($dt < 1 || $dt > SOUNDING_TURN_RELAXED_GAP_SEC) { $resetTurn(); continue; }
+        $segSpeedMps = sounding_haversine_km($p0['lat'], $p0['lon'], $p1['lat'], $p1['lon']) * 1000.0 / $dt;
+        if ($segSpeedMps > 200.0 / 3.6) { $resetTurn(); continue; }
+        $bearing = sounding_bearing_deg($p0['lat'], $p0['lon'], $p1['lat'], $p1['lon']);
+        $turnDts[] = $dt; $turnSpeeds[] = $segSpeedMps * 3.6; $turnDuration += $dt;
+        if ($turnStart === null) {
+            $turnStart = $i - 1;
+            $cumTurn = 0.0;
+            $prevBearing = $bearing;
+            continue;
+        }
+        $cumTurn += sounding_angle_delta($prevBearing, $bearing);
+        $prevBearing = $bearing;
+        if (abs($cumTurn) < 300.0) {
+            if ($turnDuration > 120.0) $resetTurn();
+            continue;
+        }
+        $window = array_slice($pts, $turnStart, $i - $turnStart + 1);
+        $metrics = sounding_turn_metrics($window, $turnDts, $turnSpeeds);
+        $tier = null;
+        if ($metrics !== null && $metrics['signed_sweep_deg'] * $cumTurn > 0) {
+            $tier = sounding_turn_tier($metrics);
+        }
+        if ($tier === null) {
+            if ($turnDuration > 120.0) $resetTurn();
+            continue;
+        }
+        $start = $pts[$turnStart];
+        if (($p1['alt'] - $start['alt']) >= -15.0) {
+            $dLon = $p1['lon'] - $start['lon'];
+            if ($dLon > 180.0) $dLon -= 360.0;
+            if ($dLon < -180.0) $dLon += 360.0;
+            $dNorth = ($p1['lat'] - $start['lat']) * 111320.0;
+            $dEast = $dLon * 111320.0 * cos(deg2rad(($start['lat'] + $p1['lat']) / 2.0));
+            $windKmh = hypot($dNorth, $dEast) / $turnDuration * 3.6;
+            if ($windKmh <= 110.0) {
+                $meanAlt = ($start['alt'] + $p1['alt']) / 2.0;
+                $dir = fmod(rad2deg(atan2(-$dEast, -$dNorth)) + 360.0, 360.0);
+                $centerLat = ($start['lat'] + $p1['lat']) / 2.0;
+                $centerLon = ($start['lon'] + $p1['lon']) / 2.0;
+                $detailLon = $centerLon;
+                if (abs($start['lon'] - $p1['lon']) > 180.0) {
+                    $detailLon += ($start['lon'] > 0.0 ? 180.0 : -180.0);
+                    if ($detailLon > 180.0) $detailLon -= 360.0;
+                    if ($detailLon < -180.0) $detailLon += 360.0;
+                }
+                $turns[] = [
+                    'ts' => $p1['ts'],
+                    'lat' => $centerLat,
+                    'lon' => $detailLon,
+                    'grid_lon' => $centerLon,
+                    'alt_m' => $meanAlt,
+                    'dir' => $dir,
+                    'spd' => $windKmh,
+                    'tier' => $tier,
+                ];
+            }
+        }
+        $resetTurn();
+    }
+
+    return ['turns' => $turns, 'climbs' => $climbs];
+}
+
 $started = microtime(true);
 $deadline = $started + SOUNDING_GRID_MAX_RUNTIME_SEC;
+$generatedAt = time();
 $emptyPayload = [
-    'generated_at' => time(),
+    'generated_at' => $generatedAt,
     'window_sec' => SOUNDING_GRID_WINDOW_SEC,
     'cell_deg' => SOUNDING_GRID_CELL_DEG,
     'band_m' => SOUNDING_GRID_BAND_M,
     'cells' => [],
 ];
+$emptyDetail = [
+    'generated_at' => $generatedAt,
+    'window_sec' => SOUNDING_GRID_WINDOW_SEC,
+    'version' => SOUNDING_DETAIL_CACHE_VERSION,
+    'groups' => [],
+];
 
 if (!is_file($dbFile)) {
     sounding_grid_write($cacheDir, SOUNDING_GRID_CACHE_FILE, $emptyPayload);
+    sounding_detail_cache_write($cacheDir, $emptyDetail);
     flock($lockFp, LOCK_UN);
     fclose($lockFp);
     exit(0);
@@ -76,38 +192,41 @@ try {
     $pdo->exec('PRAGMA busy_timeout=5000;');
 
     $cutoff = time() - SOUNDING_GRID_WINDOW_SEC;
-    $idStmt = $pdo->prepare("\n        SELECT t.id\n        FROM tracks t\n        WHERE t.ts >= :cutoff\n          AND t.alt IS NOT NULL\n        GROUP BY t.id\n        ORDER BY MAX(t.ts) DESC\n        LIMIT " . SOUNDING_MAX_CANDIDATES . "\n    ");
-    $idStmt->execute([':cutoff' => $cutoff]);
-    $candidateIds = [];
-    while (($id = $idStmt->fetchColumn()) !== false) $candidateIds[] = (string)$id;
 
+    // Resolve eligibility from aircraft/DDB before touching tracks. This keeps
+    // non-glider and non-relevant traffic out of the large track scan, while
+    // still including every OGN/FLR/FNT alias of an eligible device group.
+    $aircraftStmt = $pdo->prepare("\n        SELECT a.id,\n               COALESCE(a.ddb_id, '') AS ddb_id,\n               COALESCE(a.raw, '') AS aircraft_raw,\n               COALESCE(d.aircraft_type, '') AS ddb_type,\n               a.timestamp\n        FROM aircraft a\n        LEFT JOIN ddb d ON a.ddb_id != '' AND a.ddb_id = d.id\n        WHERE a.timestamp >= :cutoff\n    ");
+    $aircraftStmt->execute([':cutoff' => $cutoff]);
     $typeInfo = [];
-    foreach (array_chunk($candidateIds, 400) as $idChunk) {
-        $names = []; $typeParams = [];
-        foreach ($idChunk as $i => $id) { $n = ':tid' . $i; $names[] = $n; $typeParams[$n] = $id; }
-        $typeStmt = $pdo->prepare("\n            SELECT a.id, COALESCE(a.ddb_id,'') AS ddb_id, COALESCE(a.raw,'') AS aircraft_raw, COALESCE(d.aircraft_type,'') AS ddb_type\n            FROM aircraft a LEFT JOIN ddb d ON a.ddb_id != '' AND a.ddb_id = d.id\n            WHERE a.id IN (" . implode(',', $names) . ")\n        ");
-        $typeStmt->execute($typeParams);
-        while ($row = $typeStmt->fetch(PDO::FETCH_ASSOC)) {
-            $storedId = (string)$row['id'];
-            $typeInfo[$storedId] = [
-                'raw' => (string)$row['aircraft_raw'],
-                'ddb' => (string)$row['ddb_type'],
-                'group' => device_group_key((string)$row['ddb_id'], (string)$row['aircraft_raw'], $storedId),
-            ];
-        }
+    while ($row = $aircraftStmt->fetch(PDO::FETCH_ASSOC)) {
+        $storedId = (string)$row['id'];
+        $typeInfo[$storedId] = [
+            'raw' => (string)$row['aircraft_raw'],
+            'ddb' => (string)$row['ddb_type'],
+            'group' => device_group_key((string)$row['ddb_id'], (string)$row['aircraft_raw'], $storedId),
+            'ts' => (int)$row['timestamp'],
+        ];
+    }
+
+    $eligibleGroups = [];
+    foreach ($typeInfo as $info) {
+        $type = sounding_aircraft_type($info['raw'], $info['ddb']);
+        if (sounding_type_allowed($type)) $eligibleGroups[$info['group']] = true;
     }
 
     $soundingIds = [];
-    $groupInfo = [];
     foreach ($typeInfo as $id => $info) {
-        $type = sounding_aircraft_type($info['raw'], $info['ddb']);
-        if (!sounding_type_allowed($type)) continue;
-        $soundingIds[] = (string)$id;
         $gk = $info['group'] ?? ('id:' . $id);
-        if (!isset($groupInfo[$gk])) $groupInfo[$gk] = ['raw' => $info['raw'], 'ddb' => $info['ddb']];
+        if (!isset($eligibleGroups[$gk])) continue;
+        $soundingIds[$id] = (int)$info['ts'];
     }
+    arsort($soundingIds, SORT_NUMERIC);
+    $soundingIds = array_slice(array_keys($soundingIds), 0, SOUNDING_MAX_CANDIDATES);
 
     $byGroup = [];
+    $gridByGroup = [];
+    $detailGroups = [];
     $perGroupCounts = [];
     $collectedRows = 0;
     foreach (array_chunk($soundingIds, 400) as $idChunk) {
@@ -121,14 +240,19 @@ try {
             $id = (string)$row['id'];
             $gk = $typeInfo[$id]['group'] ?? ('id:' . $id);
             $count = $perGroupCounts[$gk] ?? 0;
-            if ($count >= SOUNDING_GRID_MAX_POINTS_PER_GROUP) continue;
+            if ($count >= SOUNDING_DETAIL_MAX_POINTS_PER_GROUP) continue;
             if (!isset($byGroup[$gk])) $byGroup[$gk] = [];
-            $byGroup[$gk][] = [
+            $point = [
                 'ts' => (int)$row['ts'],
                 'lat' => (float)$row['lat'],
                 'lon' => (float)$row['lon'],
                 'alt' => (float)$row['alt'],
             ];
+            $byGroup[$gk][] = $point;
+            // The grid historically used the first 250 query-order fixes per
+            // group, not simply the newest 250 after sorting. Keep that exact
+            // prefix so the precomputed grid does not drift.
+            if ($count < SOUNDING_GRID_MAX_POINTS_PER_GROUP) $gridByGroup[$gk][] = $point;
             $perGroupCounts[$gk] = $count + 1;
             $collectedRows++;
         }
@@ -139,52 +263,31 @@ try {
         if (microtime(true) > $deadline) break;
         $pts = array_reverse($pts);
         usort($pts, fn($a, $b) => $a['ts'] <=> $b['ts']);
-        $n = count($pts);
-        if ($n < 5) continue;
 
-        $turnStart = null; $cumTurn = 0.0; $turnDuration = 0.0; $turnDts = []; $turnSpeeds = []; $prevBearing = null;
-        $resetTurn = static function () use (&$turnStart, &$cumTurn, &$turnDuration, &$turnDts, &$turnSpeeds, &$prevBearing): void {
-            $turnStart = null; $cumTurn = 0.0; $turnDuration = 0.0; $turnDts = []; $turnSpeeds = []; $prevBearing = null;
-        };
-        for ($i = 1; $i < $n; $i++) {
-            $p0 = $pts[$i - 1]; $p1 = $pts[$i];
-            $dt = $p1['ts'] - $p0['ts'];
-            if ($dt < 1 || $dt > SOUNDING_TURN_RELAXED_GAP_SEC) { $resetTurn(); continue; }
-            $segSpeedMps = sounding_haversine_km($p0['lat'], $p0['lon'], $p1['lat'], $p1['lon']) * 1000.0 / $dt;
-            if ($segSpeedMps > 200.0 / 3.6) { $resetTurn(); continue; }
-            $bearing = sounding_bearing_deg($p0['lat'], $p0['lon'], $p1['lat'], $p1['lon']);
-            $turnDts[] = $dt; $turnSpeeds[] = $segSpeedMps * 3.6; $turnDuration += $dt;
-            if ($turnStart === null) { $turnStart = $i - 1; $cumTurn = 0.0; $prevBearing = $bearing; continue; }
-            $cumTurn += sounding_angle_delta($prevBearing, $bearing);
-            $prevBearing = $bearing;
-            if (abs($cumTurn) < 300.0) { if ($turnDuration > 120.0) $resetTurn(); continue; }
-            $window = array_slice($pts, $turnStart, $i - $turnStart + 1);
-            $metrics = sounding_turn_metrics($window, $turnDts, $turnSpeeds);
-            $tier = null;
-            if ($metrics !== null && $metrics['signed_sweep_deg'] * $cumTurn > 0) $tier = sounding_turn_tier($metrics);
-            if ($tier === null) { if ($turnDuration > 120.0) $resetTurn(); continue; }
-            $start = $pts[$turnStart];
-            if (($p1['alt'] - $start['alt']) >= -15.0) {
-                $dLon = $p1['lon'] - $start['lon'];
-                if ($dLon > 180.0) $dLon -= 360.0;
-                if ($dLon < -180.0) $dLon += 360.0;
-                $dNorth = ($p1['lat'] - $start['lat']) * 111320.0;
-                $dEast = $dLon * 111320.0 * cos(deg2rad(($start['lat'] + $p1['lat']) / 2.0));
-                $windKmh = hypot($dNorth, $dEast) / $turnDuration * 3.6;
-                if ($windKmh <= 110.0) {
-                    $meanAlt = ($start['alt'] + $p1['alt']) / 2.0;
-                    $band = (int)(floor($meanAlt / SOUNDING_GRID_BAND_M) * SOUNDING_GRID_BAND_M);
-                    $dir = fmod(rad2deg(atan2(-$dEast, -$dNorth)) + 360.0, 360.0);
-                    $centerLat = ($start['lat'] + $p1['lat']) / 2.0;
-                    $centerLon = ($start['lon'] + $p1['lon']) / 2.0;
-                    [$latIdx, $lonIdx] = sounding_grid_cell($centerLat, $centerLon, SOUNDING_GRID_CELL_DEG);
-                    $cellKey = $latIdx . ':' . $lonIdx;
-                    if (!isset($cells[$cellKey])) $cells[$cellKey] = ['lat_idx' => $latIdx, 'lon_idx' => $lonIdx, 'bands' => []];
-                    if (!isset($cells[$cellKey]['bands'][$band])) $cells[$cellKey]['bands'][$band] = [];
-                    $cells[$cellKey]['bands'][$band][] = ['dir' => $dir, 'spd' => $windKmh, 'id' => $gk, 'tier' => $tier];
-                }
-            }
-            $resetTurn();
+        // Full window feeds the endpoint cache; the historical grid keeps its
+        // original 250-point budget.
+        $detail = sounding_worker_analyze_points($pts);
+        $detailGroups[$gk] = [
+            'turns' => $detail['turns'],
+            'climbs' => $detail['climbs'],
+        ];
+
+        $gridTurns = sounding_worker_analyze_points($gridByGroup[$gk] ?? [])['turns'];
+        foreach ($gridTurns as $sample) {
+            $meanAlt = $sample['alt_m'];
+            $band = (int)(floor($meanAlt / SOUNDING_GRID_BAND_M) * SOUNDING_GRID_BAND_M);
+            $centerLat = $sample['lat'];
+            $centerLon = $sample['grid_lon'];
+            [$latIdx, $lonIdx] = sounding_grid_cell($centerLat, $centerLon, SOUNDING_GRID_CELL_DEG);
+            $cellKey = $latIdx . ':' . $lonIdx;
+            if (!isset($cells[$cellKey])) $cells[$cellKey] = ['lat_idx' => $latIdx, 'lon_idx' => $lonIdx, 'bands' => []];
+            if (!isset($cells[$cellKey]['bands'][$band])) $cells[$cellKey]['bands'][$band] = [];
+            $cells[$cellKey]['bands'][$band][] = [
+                'dir' => $sample['dir'],
+                'spd' => $sample['spd'],
+                'id' => $gk,
+                'tier' => $sample['tier'],
+            ];
         }
     }
 
@@ -218,13 +321,21 @@ try {
         ];
     }
 
+    $elapsedMs = (int)round((microtime(true) - $started) * 1000);
     sounding_grid_write($cacheDir, SOUNDING_GRID_CACHE_FILE, [
-        'generated_at' => time(),
+        'generated_at' => $generatedAt,
         'window_sec' => SOUNDING_GRID_WINDOW_SEC,
         'cell_deg' => SOUNDING_GRID_CELL_DEG,
         'band_m' => SOUNDING_GRID_BAND_M,
         'cells' => $outCells,
-        'elapsed_ms' => (int)round((microtime(true) - $started) * 1000),
+        'elapsed_ms' => $elapsedMs,
+    ]);
+    sounding_detail_cache_write($cacheDir, [
+        'generated_at' => $generatedAt,
+        'window_sec' => SOUNDING_GRID_WINDOW_SEC,
+        'version' => SOUNDING_DETAIL_CACHE_VERSION,
+        'groups' => $detailGroups,
+        'elapsed_ms' => $elapsedMs,
     ]);
 } catch (Throwable $e) {
     error_log('ogn-sounding-worker error: ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
