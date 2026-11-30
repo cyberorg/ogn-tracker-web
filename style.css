@@ -485,6 +485,11 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-dir,.wind-aloft-spd{white-space:nowrap}
 .wind-aloft-q{font-size:10px;color:var(--muted)}
 .wind-aloft-low{color:var(--yellow);font-weight:700;font-size:10px}
+.wind-aloft-chip{position:absolute;top:52px;left:var(--edge-gutter);z-index:var(--overlay-z);max-width:min(280px,calc(100vw - 16px));padding:5px 9px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:999px;background:color-mix(in srgb,var(--panel) 90%,transparent);color:var(--text);font-size:11px;font-weight:700;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;box-shadow:0 3px 12px #0009;pointer-events:none;backdrop-filter:blur(2px)}
+.wind-aloft-chip[hidden]{display:none}
+.leaflet-pane.wind-aloft-outline-pane{pointer-events:none}
+.leaflet-pane.wind-aloft-outline-pane path{filter:drop-shadow(0 0 2px #38bdf8)}
+.map-wrap.has-emergency .wind-aloft-chip{top:96px}
 .map-wrap.has-emergency .wind-aloft-card{bottom:10px}
 .measure-readout{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:var(--overlay-z);display:flex;align-items:center;gap:7px;padding:5px 8px;border:1px solid var(--focus);border-radius:999px;background:var(--control-bg);color:var(--text);font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 3px 12px #000a;pointer-events:auto}
 .measure-readout[hidden]{display:none}
@@ -508,6 +513,8 @@ html.list-mode .list-back-to-map{display:grid}
   .sounding-panel{top:52px;right:var(--edge-gutter);max-height:calc(82dvh - 190px)}
   .map-wrap.has-emergency .sounding-panel{top:96px;max-height:calc(82dvh - 230px)}
   .measure-readout{top:52px;max-width:calc(100% - 20px);font-size:10px}
+  .wind-aloft-chip{top:52px;max-width:calc(100% - 16px);font-size:10px}
+  .map-wrap.has-emergency .wind-aloft-chip{top:96px}
   .map-wrap.has-emergency .measure-readout{top:88px}
   /* With Wind Aloft open, park the readout low-left and shorten the panel so
      the two overlays cannot cover each other on narrow screens. */

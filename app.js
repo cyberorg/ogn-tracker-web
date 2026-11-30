@@ -3503,7 +3503,11 @@ function setup3DLayers() {
   });
   map3d.addLayer({
     id: 'ogn-3d-wind-line', type: 'line', source: S3D_WIND,
-    paint: { 'line-color': ['coalesce', ['get', 'lineColor'], THEME.accent], 'line-width': 1.2, 'line-opacity': 0.55 }
+    paint: {
+      'line-color': ['coalesce', ['get', 'lineColor'], THEME.accent],
+      'line-width': ['coalesce', ['get', 'lineWidth'], 1.2],
+      'line-opacity': ['coalesce', ['get', 'lineOpacity'], 0.55]
+    }
   });
   // Fallback station reception circle / farthest-heard line for browsers
   // without the three.js custom layer. The custom layer draws these instead.
@@ -3591,6 +3595,11 @@ function setup3DLayers() {
   if (s3dThree()) {
     s3dArrowLayer = s3dCreateArrowLayer();
     if (s3dArrowLayer) map3d.addLayer(s3dArrowLayer);
+  }
+  // Keep the availability outline visible above dense marker/cluster layers;
+  // the translucent fill stays below them.
+  if (map3d.getLayer('ogn-3d-wind-line')) {
+    try { map3d.moveLayer('ogn-3d-wind-line'); } catch (err) {}
   }
   s3dMarkerGeoJsonSig = '';
   s3dBulkSig = 'empty';
@@ -4551,6 +4560,7 @@ const windAloftLayer = L.layerGroup();
 let windAloftGridData = null;
 let windAloftGridFetchAt = 0;
 let windAloftGridPending = false;
+let windAloftGridPromise = null;
 let windAloftRenderKey = '';
 const airspaceLayer = L.geoJSON(null, {
   style: { color: THEME.yellow, weight: 2, fillOpacity: 0.12 },
@@ -9540,7 +9550,7 @@ map.on('overlayadd', e => {
 
 map.on('overlayremove', e => {
   if (e.layer === thermalLayer) { lastThermalBoundsKey = ''; sync3DThermals([]); }
-  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); const c=document.getElementById('windAloftCard'); if(c) c.hidden=true; }
+  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); const c=document.getElementById('windAloftCard'); if(c) c.hidden=true; updateWindAloftChip([]); }
   if (e.layer === airspaceLayer) sync3DAirspace();
 });
 
@@ -9728,28 +9738,80 @@ function windAloftBoundsIntersects(a, b) {
 }
 
 async function fetchWindAloftGrid(force = false) {
-  if (windAloftGridPending) return;
   if (!force && windAloftGridData && Date.now() - windAloftGridFetchAt < 5 * 60 * 1000) return;
+  // Share one in-flight request so overlayadd and the first render cannot race
+  // ahead of the grid fetch and leave the availability regions blank.
+  if (windAloftGridPromise) return windAloftGridPromise;
   windAloftGridPending = true;
+  windAloftGridPromise = (async () => {
+    try {
+      const res = await fetch('ogn-proxy.php?sounding_grid=1', { cache: 'no-store' });
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      const data = await res.json();
+      windAloftGridData = data && Array.isArray(data.cells) ? data : { cells: [] };
+      windAloftGridFetchAt = Date.now();
+    } catch (e) {
+      if (!windAloftGridData) windAloftGridData = { cells: [] };
+    }
+  })();
   try {
-    const res = await fetch('ogn-proxy.php?sounding_grid=1', { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    windAloftGridData = data && Array.isArray(data.cells) ? data : { cells: [] };
-    windAloftGridFetchAt = Date.now();
-  } catch (e) {
-    if (!windAloftGridData) windAloftGridData = { cells: [] };
+    await windAloftGridPromise;
   } finally {
     windAloftGridPending = false;
+    windAloftGridPromise = null;
   }
 }
 
-function windAloftCellStyle(cell) {
+// At low zoom a fixed 0.5° cell is only a few pixels wide and disappears under
+// cluster icons. Aggregate the same data into larger visible regions while the
+// worker grid/cache remains unchanged.
+function windAloftOutlinePaneName() {
+  const name = 'windAloftOutlinePane';
+  if (!map.getPane(name)) {
+    const pane = map.createPane(name);
+    pane.classList.add('wind-aloft-outline-pane');
+    // Above Leaflet's markerPane (600), below tooltips/popups, non-interactive.
+    pane.style.zIndex = '620';
+    pane.style.pointerEvents = 'none';
+  }
+  return name;
+}
+
+function windAloftGridStepForZoom(zoom) {
+  const z = Number(zoom);
+  if (!Number.isFinite(z)) return 0.5;
+  if (z <= 6) return 2;
+  if (z <= 8) return 1;
+  return 0.5;
+}
+
+function windAloftAggregateCells(cells, step) {
+  const groups = new Map();
+  for (const cell of cells) {
+    if (!cell || !Number.isFinite(cell.south) || !Number.isFinite(cell.west) || !Number.isFinite(cell.north) || !Number.isFinite(cell.east)) continue;
+    const southIdx = Math.floor(Math.min(cell.south, cell.north) / step);
+    const westIdx = Math.floor(cell.west / step);
+    const key = `${southIdx}|${westIdx}`;
+    let group = groups.get(key);
+    if (!group) {
+      const south = Math.max(-90, southIdx * step);
+      const west = Math.max(-180, westIdx * step);
+      group = { south, west, north: Math.min(90, south + step), east: Math.min(180, west + step), bands: [] };
+      groups.set(key, group);
+    }
+    if (Array.isArray(cell.bands)) group.bands.push(...cell.bands);
+  }
+  return [...groups.values()];
+}
+
+function windAloftCellStyle(cell, step = 0.5) {
   const bands = Array.isArray(cell?.bands) ? cell.bands : [];
   const lowOnly = bands.length > 0 && bands.every(b => b.confidence === 'low');
+  const lineWidth = step >= 2 ? 2.2 : step === 1 ? 1.8 : 1.2;
+  const lineOpacity = step >= 2 ? 0.75 : step === 1 ? 0.65 : 0.5;
   return lowOnly
-    ? { color: '#d97706', weight: 1, opacity: 0.45, fillColor: '#d97706', fillOpacity: 0.045, dashArray: '4 4' }
-    : { color: '#38bdf8', weight: 1, opacity: 0.35, fillColor: '#38bdf8', fillOpacity: 0.05 };
+    ? { color: '#d97706', weight: 1, opacity: 0.45, fillColor: '#d97706', fillOpacity: 0.045, dashArray: '4 4', lineWidth, lineOpacity }
+    : { color: '#38bdf8', weight: 1, opacity: 0.35, fillColor: '#38bdf8', fillOpacity: 0.05, lineWidth, lineOpacity };
 }
 
 function windAloftBuildCardHtml(data, reason) {
@@ -9789,6 +9851,39 @@ function ensureWindAloftCard() {
   return el;
 }
 
+function ensureWindAloftChip() {
+  let el = document.getElementById('windAloftChip');
+  if (el) return el;
+  const wrap = $('mapWrap');
+  if (!wrap) return null;
+  el = document.createElement('div');
+  el.id = 'windAloftChip';
+  el.className = 'wind-aloft-chip';
+  el.setAttribute('role', 'status');
+  el.setAttribute('aria-live', 'polite');
+  el.hidden = true;
+  wrap.appendChild(el);
+  return el;
+}
+
+function updateWindAloftChip(regions = null) {
+  const el = ensureWindAloftChip();
+  if (!el) return;
+  if (!windAloftOverlayEnabled()) { el.hidden = true; return; }
+  let list = regions;
+  if (!Array.isArray(list)) {
+    const bounds = map.getBounds();
+    const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
+    const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
+    list = windAloftAggregateCells(cells.filter(cell => cell && windAloftBoundsIntersects(view, cell)), windAloftGridStepForZoom(map.getZoom()));
+  }
+  if (!list.length) { el.hidden = true; return; }
+  const zoomedIn = windAloftBoundsArea(map.getBounds()) <= 25.0;
+  const suffix = zoomedIn ? ' — readings below' : ' — zoom in for readings';
+  el.textContent = `🌬 Wind aloft in ${list.length} region${list.length === 1 ? '' : 's'}${suffix}`;
+  el.hidden = false;
+}
+
 function updateWindAloftCard(data, reason) {
   const el = ensureWindAloftCard();
   if (!el) return;
@@ -9813,19 +9908,33 @@ async function updateWindAloftLayer(force = false) {
   windAloftLayer.clearLayers();
   const features = [];
   const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
-  const showGrid = windAloftBoundsArea(bounds) > 25.0 || cells.length > 0;
-  if (showGrid) {
-    for (const cell of cells) {
-      if (!cell || !Number.isFinite(cell.south) || !Number.isFinite(cell.west) || !Number.isFinite(cell.north) || !Number.isFinite(cell.east)) continue;
-      const c = { south: cell.south, north: cell.north, west: cell.west, east: cell.east };
-      if (!windAloftBoundsIntersects(view, c)) continue;
-      const style = windAloftCellStyle(cell);
-      const rect = L.rectangle([[c.south, c.west], [c.north, c.east]], { ...style, interactive: false });
-      rect.addTo(windAloftLayer);
+  const step = windAloftGridStepForZoom(map.getZoom());
+  const visibleCells = cells.filter(cell => cell &&
+    Number.isFinite(cell.south) && Number.isFinite(cell.west) && Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
+    windAloftBoundsIntersects(view, cell));
+  const regions = windAloftAggregateCells(visibleCells, step);
+  updateWindAloftChip(regions);
+  if (regions.length) {
+    for (const region of regions) {
+      if (!windAloftBoundsIntersects(view, region)) continue;
+      const c = region;
+      const style = windAloftCellStyle(c, step);
+      const rectBounds = [[c.south, c.west], [c.north, c.east]];
+      // Fill remains below markers; the outline is repeated in a transparent
+      // pane above clusters so a large icon cannot hide the whole cue.
+      L.rectangle(rectBounds, { ...style, interactive: false }).addTo(windAloftLayer);
+      L.rectangle(rectBounds, {
+        color: style.color, weight: style.lineWidth, opacity: style.lineOpacity,
+        dashArray: style.dashArray, fill: false, interactive: false,
+        pane: windAloftOutlinePaneName()
+      }).addTo(windAloftLayer);
       features.push({
         type: 'Feature',
         geometry: { type: 'Polygon', coordinates: [[[c.west,c.south],[c.east,c.south],[c.east,c.north],[c.west,c.north],[c.west,c.south]]] },
-        properties: { fillColor: style.fillColor, fillOpacity: style.fillOpacity, lineColor: style.color }
+        properties: {
+          fillColor: style.fillColor, fillOpacity: style.fillOpacity,
+          lineColor: style.color, lineWidth: style.lineWidth, lineOpacity: style.lineOpacity
+        }
       });
     }
   }
@@ -9858,6 +9967,11 @@ async function updateWindAloftLayer(force = false) {
         ? { color: '#d97706', weight: 1.2, opacity: 0.55, fillColor: '#d97706', fillOpacity: 0.06, dashArray: '5 4' }
         : { color: '#38bdf8', weight: 1.2, opacity: 0.45, fillColor: '#38bdf8', fillOpacity: 0.07 };
       L.rectangle(b, { ...style, interactive: false }).addTo(windAloftLayer);
+      L.rectangle(b, {
+        color: style.color, weight: Math.max(2, style.lineWidth || 1.2), opacity: Math.max(0.6, style.opacity || 0.4),
+        dashArray: style.dashArray, fill: false, interactive: false,
+        pane: windAloftOutlinePaneName()
+      }).addTo(windAloftLayer);
       features.push({
         type: 'Feature',
         geometry: { type: 'Polygon', coordinates: [[[b[0][1],b[0][0]],[b[1][1],b[0][0]],[b[1][1],b[1][0]],[b[0][1],b[1][0]],[b[0][1],b[0][0]]]] },
