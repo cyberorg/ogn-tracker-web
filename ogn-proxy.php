@@ -190,17 +190,65 @@ function alias_ids_for_device(PDO $pdo, string $id): array {
     $stmt = $pdo->prepare('SELECT ddb_id, raw FROM aircraft WHERE id = :id LIMIT 1');
     $stmt->execute([':id' => $id]);
     $row = $stmt->fetch(PDO::FETCH_ASSOC);
-    if (!$row) return $ids;
-    $hex = strtolower(trim((string)($row['ddb_id'] ?? '')));
-    if ($hex === '') $hex = packet_hex_id((string)($row['raw'] ?? ''));
+    $hex = '';
+    if ($row) {
+        $hex = strtolower(trim((string)($row['ddb_id'] ?? '')));
+        if ($hex === '') $hex = packet_hex_id((string)($row['raw'] ?? ''));
+    }
+    if ($hex === '') $hex = callsign_hex_id($id);
     if ($hex === '') return $ids;
-    $aliasStmt = $pdo->prepare('SELECT DISTINCT id FROM aircraft WHERE ddb_id = :hex');
-    $aliasStmt->execute([':hex' => $hex]);
-    while (($alias = $aliasStmt->fetchColumn()) !== false) {
-        $alias = strtolower((string)$alias);
-        if ($alias !== '' && !in_array($alias, $ids, true)) $ids[] = $alias;
+
+    // Keep prefixed aliases even when their aircraft row has aged out; their
+    // history rows still need merging by device.
+    $candidates = array_values(array_unique([
+        $hex, 'flr' . $hex, 'fnt' . $hex, 'ogn' . $hex, 'ica' . $hex, $id
+    ]));
+    $names = [];
+    $idParams = [];
+    foreach ($candidates as $i => $candidate) {
+        $name = ':aid' . $i;
+        $names[] = $name;
+        $idParams[$name] = $candidate;
+    }
+    $idWhere = 'id IN (' . implode(',', $names) . ')';
+    $queries = [
+        'aircraft' => [
+            'where' => 'ddb_id = :hex OR ' . $idWhere,
+            'params' => array_merge([':hex' => $hex], $idParams),
+        ],
+        'tracks' => [
+            'where' => $idWhere,
+            'params' => $idParams,
+        ],
+    ];
+    foreach ($queries as $table => $query) {
+        $aliasStmt = $pdo->prepare("SELECT DISTINCT id FROM {$table} WHERE {$query['where']}");
+        $aliasStmt->execute($query['params']);
+        while (($alias = $aliasStmt->fetchColumn()) !== false) {
+            $alias = strtolower((string)$alias);
+            if ($alias !== '' && !in_array($alias, $ids, true)) $ids[] = $alias;
+        }
     }
     return $ids;
+}
+
+/**
+ * One stable raw ID for a device, independent of which relay packet is newest.
+ * Used by shared links so one physical aircraft always gets one hash.
+ */
+function representative_aircraft_id(PDO $pdo, string $id, ?array $ids = null): string {
+    $ids = $ids ?? alias_ids_for_device($pdo, $id);
+    $hex = '';
+    foreach ($ids as $candidate) {
+        $fromCandidate = callsign_hex_id($candidate);
+        if ($fromCandidate !== '') { $hex = $fromCandidate; break; }
+    }
+    // The bare 24-bit hex is stable even when relays come and go. Devices
+    // without a resolvable hex keep the lexicographically smallest raw ID.
+    if ($hex !== '') return $hex;
+    if (!$ids) return strtolower(trim($id));
+    sort($ids, SORT_STRING);
+    return $ids[0];
 }
 
 /**
@@ -535,19 +583,31 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
 
     try {
         $pdo = open_db($dbFile);
-        $stmt = $pdo->prepare('
+        // Resolve every stored alias, then return one stable ID for the device.
+        // Shared links therefore keep pointing at the same hex even when the
+        // newest APRS packet switches between FLR and FNT relays.
+        $aliasIds = alias_ids_for_device($pdo, $id);
+        $canonicalId = representative_aircraft_id($pdo, $id, $aliasIds);
+        $lookupIds = array_values(array_unique(array_merge($aliasIds, [$canonicalId])));
+        $placeholders = implode(',', array_fill(0, count($lookupIds), '?'));
+        $infoSql = "
             SELECT a.id, a.ddb_id, a.raw, a.timestamp, a.lat, a.lon,
                    COALESCE(n.name, pn.name) AS name,
                    d.callsign, d.registration, d.model, d.aircraft_type
             FROM aircraft a
             LEFT JOIN names n ON a.id = n.id
-            LEFT JOIN names pn ON a.ddb_id != \'\' AND a.ddb_id = pn.id
-            LEFT JOIN ddb d ON a.ddb_id != \'\' AND a.ddb_id = d.id
-            WHERE a.id = :id AND a.timestamp >= :cutoff
+            LEFT JOIN names pn ON a.ddb_id != '' AND a.ddb_id = pn.id
+            LEFT JOIN ddb d ON a.ddb_id != '' AND a.ddb_id = d.id
+            WHERE a.id IN ({$placeholders}) AND a.timestamp >= ?
+            ORDER BY a.timestamp DESC
             LIMIT 1
-        ');
-        $stmt->execute([':id' => $id, ':cutoff' => time() - 86400]);
+        ";
+        $params = $lookupIds;
+        $params[] = time() - 86400;
+        $stmt = $pdo->prepare($infoSql);
+        $stmt->execute($params);
         $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        $id = $canonicalId;
 
         if (!$row) {
             $json = json_encode(['id' => $id, 'found' => false]);
@@ -559,9 +619,29 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
         $raw = (string)$row['raw'];
         $name = extract_ogn_stream_name($raw) ?: clean_ogn_name($row['name'] ?? '');
         $ddbId = strtolower((string)($row['ddb_id'] ?? ''));
+        // A FANET relay may be the newest packet but carry no DDB hex; fall
+        // back to the canonical device ID so shared links keep metadata.
+        $hexId = callsign_hex_id($id);
+        if ($ddbId === '' && $hexId !== '') {
+            try {
+                $ddbStmt = $pdo->prepare('SELECT callsign, registration, model, aircraft_type FROM ddb WHERE id = :id LIMIT 1');
+                $ddbStmt->execute([':id' => $hexId]);
+                if ($ddbRow = $ddbStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $row['callsign'] = (string)($ddbRow['callsign'] ?? '');
+                    $row['registration'] = (string)($ddbRow['registration'] ?? '');
+                    $row['model'] = (string)($ddbRow['model'] ?? '');
+                    $row['aircraft_type'] = (string)($ddbRow['aircraft_type'] ?? '');
+                    $ddbId = $hexId;
+                }
+            } catch (Throwable $e) {
+                // Older installations may not have the DDB table yet.
+            }
+        }
         $json = json_encode([
             'id'          => $id,
             'found'       => true,
+            'hex_id'      => callsign_hex_id($id),
+            'aliases'     => $lookupIds,
             'raw'         => $raw,
             'timestamp'   => (int)$row['timestamp'],
             'lat'         => (float)$row['lat'],
@@ -1566,8 +1646,9 @@ try {
     $namesUpdated = (int)($metaRows['names_updated'] ?? 0);
 
     // v2: packets sharing a device hex are collapsed to one representative.
-    // v4 invalidates pre-filter live payloads without requiring a manual purge.
-    $cacheKey = 'live4_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated));
+    // v5 adds the device hex to every packet so meta-free polls can group
+    // aliases too, without requiring a manual cache purge.
+    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated));
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -1600,6 +1681,7 @@ try {
         $raw = (string)($row['raw'] ?? '');
         $ddbId = strtolower((string)($row['ddb_id'] ?? ''));
         $hex = $ddbId !== '' ? $ddbId : packet_hex_id($raw);
+        if ($hex === '') $hex = callsign_hex_id($id);
 
         if ($includeMeta) {
             $rawName = extract_ogn_stream_name($raw);
@@ -1633,6 +1715,7 @@ try {
         $packets[$id] = [
             'raw'       => $raw,
             'timestamp' => $ts,
+            'hex_id'    => $hex,
         ];
     };
 
@@ -1653,7 +1736,7 @@ try {
         ";
     } else {
         $sql = "
-            SELECT a.id, a.raw, a.timestamp
+            SELECT a.id, a.ddb_id, a.raw, a.timestamp
             FROM aircraft a {$aircraftIndex}
             WHERE a.lat BETWEEN :south AND :north
               AND {$lonClauseA}

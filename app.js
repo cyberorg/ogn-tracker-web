@@ -479,8 +479,9 @@ if (location.hash.length > 1) {
       try {
         const decoded = decodeURIComponent(parts[3]).toLowerCase();
         if (decoded) {
-          pendingHashSelect = decoded;
-          hashSelectAddress = decoded;
+          const canonical = canonicalAddress(decoded);
+          pendingHashSelect = canonical;
+          hashSelectAddress = canonical;
         }
       } catch (err) {
         // Ignore malformed percent-encoding in a shared/bookmarked URL.
@@ -3819,8 +3820,9 @@ function ensure3DMap() {
       return;
     }
     if (!item?.popupData) return;
-    if (item.popupData.address && !selectedTracks.has(item.popupData.address)) {
-      toggleSelection(item.popupData.address, false);
+    const popupAddress = canonicalAddress(item.popupData.address);
+    if (popupAddress && !selectedTracks.has(popupAddress)) {
+      toggleSelection(popupAddress, false);
     }
     s3dOpenPopupForKey(key, item.popupData);
   });
@@ -4918,7 +4920,7 @@ function save24hAlerts(nowMs) {
 const pinnedAircraft = new Set();
 try {
   const savedPins = JSON.parse(localStorage.getItem(PINNED_STORAGE_KEY) || '[]');
-  if (Array.isArray(savedPins)) savedPins.forEach(id => { if (typeof id === 'string' && id) pinnedAircraft.add(id.toLowerCase()); });
+  if (Array.isArray(savedPins)) savedPins.forEach(id => { if (typeof id === 'string' && id) pinnedAircraft.add(canonicalAddress(id)); });
 } catch (e) {}
 
 function savePinnedAircraft() {
@@ -4926,13 +4928,15 @@ function savePinnedAircraft() {
 }
 
 function togglePin(address) {
-  if (pinnedAircraft.has(address)) {
-    pinnedAircraft.delete(address);
-    lastPinnedStatus.delete(address);
-  } else pinnedAircraft.add(address);
+  const key = canonicalAddress(address);
+  if (!key) return;
+  if (pinnedAircraft.has(key)) {
+    pinnedAircraft.delete(key);
+    lastPinnedStatus.delete(key);
+  } else pinnedAircraft.add(key);
   savePinnedAircraft();
   render();
-  requestAnimationFrame(() => focusListRow(address));
+  requestAnimationFrame(() => focusListRow(key));
 }
 
 const selectedTracks = new Map();
@@ -4944,7 +4948,7 @@ try {
   if (Array.isArray(savedBuddies)) {
     const seen = new Set();
     for (const item of savedBuddies) {
-      const address = typeof item?.address === 'string' ? item.address.trim().toLowerCase() : '';
+      const address = typeof item?.address === 'string' ? canonicalAddress(item.address) : '';
       if (!address || seen.has(address)) continue;
       seen.add(address);
       const color = /^#[0-9a-f]{6}$/i.test(String(item?.color || '')) ? String(item.color) : THEME.accent;
@@ -4958,7 +4962,7 @@ try {
 } catch (e) {}
 
 function normalizeBuddyAddress(address) {
-  const clean = typeof address === 'string' ? address.trim().toLowerCase() : '';
+  const clean = typeof address === 'string' ? canonicalAddress(address) : '';
   return clean || null;
 }
 
@@ -5253,20 +5257,30 @@ function showHashLookupMessage(msg) {
 }
 
 async function loadHashAircraft(id) {
-  if (!id) return;
+  const requestedId = canonicalAddress(id);
+  if (!requestedId) return;
   try {
-    const res = await fetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(id)}`, { cache: 'no-store' });
+    const res = await fetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(requestedId)}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
+    const canonicalId = canonicalAddress(data.id || requestedId);
+
+    // Old shared links may carry a relay alias; rewrite them to the stable hex.
+    if (pendingHashSelect === requestedId) pendingHashSelect = canonicalId;
+    if (hashSelectAddress === requestedId) hashSelectAddress = canonicalId;
+
+    const activateLive = () => {
+      if (pendingHashSelect !== canonicalId) return false;
+      pendingHashSelect = null;
+      if (!selectedTracks.has(canonicalId)) toggleSelection(canonicalId, false);
+      revealMapForListAction();
+      openAircraftOnMap(canonicalId);
+      return true;
+    };
 
     // Live data may have arrived while this lookup was in flight.
-    if (markers.has(id)) {
-      if (pendingHashSelect === id) {
-        pendingHashSelect = null;
-        if (!selectedTracks.has(id)) toggleSelection(id, false);
-        revealMapForListAction();
-        openAircraftOnMap(id);
-      }
+    if (markers.has(canonicalId)) {
+      activateLive();
       return;
     }
 
@@ -5281,12 +5295,13 @@ async function loadHashAircraft(id) {
       return;
     }
 
-    lastKnownCache.set(id, {
+    lastKnownCache.set(canonicalId, {
       raw: data.raw,
+      hex_id: data.hex_id || canonicalId,
       received_at: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
       timestamp: tsMs
     });
-    if (data.name) { nameCache.set(id, String(data.name)); saveNameCache(); }
+    if (data.name) { nameCache.set(canonicalId, String(data.name)); saveNameCache(); }
     const ddbId = String(data.ddb_id || '').toLowerCase();
     if (ddbId && setDdbCacheEntry(ddbId, {
       callsign: data.callsign || '',
@@ -5297,12 +5312,7 @@ async function loadHashAircraft(id) {
 
     rebuildAircraftArray();
     render();
-    if (markers.has(id) && pendingHashSelect === id) {
-      pendingHashSelect = null;
-      if (!selectedTracks.has(id)) toggleSelection(id, false);
-      revealMapForListAction();
-      openAircraftOnMap(id);
-    }
+    activateLive();
   } catch (err) {
     console.warn('ogn-tracker hash aircraft lookup failed', err);
     showHashLookupMessage('Could not load last known position');
@@ -5596,6 +5606,7 @@ function setBaroEnabled(on) {
 }
 
 function toggleFollow(address) {
+  address = canonicalAddress(address);
   if (!address) return;
   stop3DFollowAlign();
   followedAddress = (followedAddress === address) ? null : address;
@@ -6603,7 +6614,8 @@ function consume3DActivationZoom() {
 // mode. Reuse an already selected track, zoom to the alerted aircraft, then
 // open its popup.
 function jumpToAlertAddress(address) {
-  const key = String(address || '').toLowerCase();
+  const rawKey = String(address || '').toLowerCase();
+  const key = canonicalAddress(rawKey);
   if (!key) return;
   if (markers.has(key)) {
     const liveA = findAircraftByAddress(key) || aircraft.find(x => x.address === key);
@@ -6615,7 +6627,7 @@ function jumpToAlertAddress(address) {
     openAircraftOnMap(key, liveA);
     return;
   }
-  const item = alerts24hHistory.get(key);
+  const item = alerts24hHistory.get(key) || alerts24hHistory.get(rawKey);
   if (item && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
     if (window.innerWidth <= 800) $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
     const nowMs = serverNow();
@@ -6691,6 +6703,7 @@ function showSearchResultPopup(a, center = null, zoom = null) {
 // selectedTracks so several aircraft can have them at once.
 function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null) {
   if (typeof replayActive !== 'undefined' && replayActive) return false;
+  address = canonicalAddress(address);
   if (!address) return false;
   if (followedAddress && followedAddress !== address) {
     // Stop live follow so it cannot fight this popup's camera move.
@@ -6789,6 +6802,8 @@ function focusSelectedAircraftOnMap(address, fallbackAircraft = null) {
 }
 
 function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
+  address = canonicalAddress(address);
+  if (!address) return;
   const target = findAircraftByAddress(address);
   // A searched aircraft gets one render free of the type preference filters.
   if (target?.search24h) oneTimeSearchBypass.add(address);
@@ -7909,6 +7924,7 @@ function rebuildAircraftArray() {
   const telemetryOnly = [];
   const seenStations = new Map();
   const activeCacheIds = new Set();
+  const activeDeviceKeys = new Set();
 
   for (const [id, cached] of aprsCache.entries()) {
     if (now - cached.timestamp > maxAgeMs) { aprsCache.delete(id); continue; }
@@ -7920,6 +7936,15 @@ function rebuildAircraftArray() {
     }
     a.aprsPacket = cached.raw;
     a.aprsReceivedAt = cached.received_at;
+    // One device can arrive under several relay callsigns. Use the 24-bit hex
+    // as its address so tracks, selection, Starred and share links stay stable.
+    const hexId = aircraftHexId(cached.hex_id) || aircraftHexId(a.ddbId) || aircraftHexId(a.address);
+    if (hexId) {
+      a.hexId = hexId;
+      a.ddbId = hexId;
+      a.address = hexId;
+      a.id = hexId;
+    }
     activeCacheIds.add(a.address);
 
     if (a.altitude != null) lastAltCache.set(a.address, { lat: a.lat, lon: a.lon, alt: a.altitude });
@@ -7955,6 +7980,7 @@ function rebuildAircraftArray() {
     }
 
     applyCachedAircraftMeta(a);
+    activeDeviceKeys.add(deviceGroupKey(a));
 
     if (getResolvedType(a) === 15) {
       const dispName = displayName(a), coordKey = a.lat.toFixed(4) + '_' + a.lon.toFixed(4);
@@ -7977,13 +8003,24 @@ function rebuildAircraftArray() {
 
   for (const [id, cached] of lastKnownCache.entries()) {
     if (now - cached.timestamp > LAST_KNOWN_TTL_MS) { lastKnownCache.delete(id); continue; }
-    // Once live data for this aircraft arrives, the live packet supersedes it.
-    if (aprsCache.has(id) || activeCacheIds.has(id)) continue;
     const a = parseAprsLineCached(cached.raw, cached.timestamp);
     if (!a) continue;
-    a.id = id;
-    a.address = id;
-    activeCacheIds.add(id);
+    // Last-known entries are keyed by canonical hex, but older links may still
+    // use a relay alias. Normalise before deciding whether live data supersedes it.
+    const hexId = aircraftHexId(cached.hex_id) || aircraftHexId(id) || aircraftHexId(a.ddbId);
+    if (hexId) {
+      a.hexId = hexId;
+      a.ddbId = hexId;
+      a.id = hexId;
+      a.address = hexId;
+    } else {
+      a.id = id;
+      a.address = id;
+    }
+    // Once live data for this device arrives, the live packet supersedes it.
+    if (aprsCache.has(a.address) || activeCacheIds.has(a.address) || activeDeviceKeys.has(deviceGroupKey(a))) continue;
+    activeCacheIds.add(a.address);
+    activeDeviceKeys.add(deviceGroupKey(a));
     a.aprsPacket = cached.raw;
     a.aprsReceivedAt = cached.received_at;
     a.__lastKnown = true;
@@ -8883,10 +8920,18 @@ async function fetchSearch24h(q) {
 // Live packets and the 24h search can describe the same device under different
 // relay IDs (FNT<hex> vs the callsign). Group by 24-bit hex when available so
 // the list and marker layer show one aircraft per device.
+function aircraftHexId(value) {
+  const match = String(value || '').trim().toLowerCase().match(/^(?:flr|fnt|ogn|ica)?([0-9a-f]{6})$/);
+  return match ? match[1] : '';
+}
+
+function canonicalAddress(address) {
+  return aircraftHexId(address) || String(address || '').trim().toLowerCase();
+}
+
 function deviceGroupKey(a) {
-  if (a.ddbId && /^[0-9a-f]{6}$/i.test(a.ddbId)) return 'hex:' + a.ddbId.toLowerCase();
-  if (a.address && /^[0-9a-f]{6}$/i.test(a.address)) return 'hex:' + a.address.toLowerCase();
-  return 'id:' + String(a.address || '').toLowerCase();
+  const hex = aircraftHexId(a?.ddbId) || aircraftHexId(a?.hexId) || aircraftHexId(a?.address) || aircraftHexId(a?.id);
+  return hex ? 'hex:' + hex : 'id:' + canonicalAddress(a?.address || a?.id);
 }
 
 function effectiveSearch24hResults() {
@@ -8903,8 +8948,14 @@ function effectiveSearch24hResults() {
 }
 
 function findAircraftByAddress(address) {
-  return aircraft.find(x => x.address === address) ||
-    effectiveSearch24hResults().find(x => x.address === address) || null;
+  const key = canonicalAddress(address);
+  if (!key) return null;
+  const direct = x => x.address === key || canonicalAddress(x.id) === key;
+  const group = deviceGroupKey({ address: key });
+  const byGroup = x => deviceGroupKey(x) === group;
+  const searchResults = effectiveSearch24hResults();
+  return aircraft.find(direct) || aircraft.find(byGroup) ||
+    searchResults.find(direct) || searchResults.find(byGroup) || null;
 }
 
 function ensureSearchResultMarker(a) {
@@ -10683,15 +10734,23 @@ async function fetchLive(force = false) {
       const tsMs = (Number(pkt.timestamp) || Math.floor(Date.now() / 1000)) * 1000;
       const prev = aprsCache.get(id);
       const raw = pkt.raw || '';
+      const deviceId = String(pkt.hex_id || pkt.device_id || '');
       const streamName = extractStreamName(raw);
       if (streamName) rawNamedIds.add(id);
       if (streamName && nameCache.get(id) !== streamName) {
         nameCache.set(id, streamName);
         nameChanged = true;
       }
+      // Alias switches must not lose an over-the-air name: keep it under the
+      // stable device hex as well as the raw callsign.
+      if (streamName && deviceId && nameCache.get(deviceId) !== streamName) {
+        nameCache.set(deviceId, streamName);
+        nameChanged = true;
+      }
       if (!prev || prev.timestamp !== tsMs || prev.raw !== raw) {
         aprsCache.set(id, {
           raw,
+          hex_id: deviceId,
           received_at: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
           timestamp: tsMs
         });

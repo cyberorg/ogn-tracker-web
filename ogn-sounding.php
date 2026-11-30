@@ -301,12 +301,25 @@ function packet_hex_id(string $raw): string {
 }
 
 /**
+ * 24-bit identity implied by a bare hex ID or an OGN/FLR/FNT/ICA callsign,
+ * used when the row or packet no longer carries an explicit id token.
+ */
+function callsign_hex_id(string $id): string {
+    $id = strtolower(trim($id));
+    if (preg_match('/^(?:flr|fnt|ogn|ica)?([0-9a-f]{6})$/i', $id, $m)) {
+        return $m[1];
+    }
+    return '';
+}
+
+/**
  * Canonical device key for one stored aircraft ID. OGN/FLR/FNT share the same
  * 24-bit device hex, so relay prefix is ignored.
  */
 function device_group_key(string $ddbId, string $raw, string $fallbackId): string {
     $hex = strtolower(trim($ddbId));
     if ($hex === '') $hex = packet_hex_id($raw);
+    if ($hex === '') $hex = callsign_hex_id($fallbackId);
     return $hex !== '' ? 'hex:' . $hex : 'id:' . strtolower($fallbackId);
 }
 
