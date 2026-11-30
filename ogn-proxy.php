@@ -1128,10 +1128,17 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
                 if (preg_match('/\/A=(-?\d{6})/', (string)$wr['station_raw'], $am)) {
                     $elevM = round((int)$am[1] * 0.3048, 1);
                 }
+                $stationId = strtoupper((string)$wr['id']);
+                $stationUrl = 'https://ognrange.glidernet.org/?station=' . rawurlencode($stationId)
+                    . '&lat=' . sprintf('%.6f', (float)$wr['lat'])
+                    . '&lng=' . sprintf('%.6f', (float)$wr['lon'])
+                    . '&zoom=10';
                 $best = [
                     'distance' => $distance,
                     'surface' => [
-                        'station' => (string)$wr['station_name'] !== '' ? (string)$wr['station_name'] : strtoupper((string)$wr['id']),
+                        'station' => (string)$wr['station_name'] !== '' ? (string)$wr['station_name'] : $stationId,
+                        'station_id' => $stationId,
+                        'station_url' => $stationUrl,
                         'temp_c' => round($tempC, 1),
                         'humidity_pct' => (int)round((float)$humidity),
                         'wind_dir' => $dir,
