@@ -503,3 +503,64 @@ function sounding_detail_samples_for_bounds(array $detail, float $south, float $
     }
     return [$turnSamples, $climbAlts, $climbIds];
 }
+
+/**
+ * Filter worker-derived samples by great-circle distance from one point.
+ * Local wind readings must not be extrapolated beyond the radius that was
+ * chosen for the terrain at that point.
+ *
+ * @return array{0:array<int,array>,1:array<int,float>,2:array<string,true>}
+ */
+function sounding_detail_samples_for_point(array $detail, float $lat, float $lon, float $radiusKm, int $cutoff): array {
+    $turnSamples = [];
+    $climbAlts = [];
+    $climbIds = [];
+    foreach ($detail['groups'] as $groupId => $group) {
+        if (!is_array($group)) continue;
+        $id = (string)$groupId;
+        foreach ($group['turns'] ?? [] as $sample) {
+            if (!is_array($sample)) continue;
+            $ts = (int)($sample['ts'] ?? 0);
+            if ($ts < $cutoff) continue;
+            $sampleLat = (float)($sample['lat'] ?? NAN);
+            $sampleLon = (float)($sample['lon'] ?? NAN);
+            if (!is_finite($sampleLat) || !is_finite($sampleLon)) continue;
+            if (sounding_haversine_km($lat, $lon, $sampleLat, $sampleLon) > $radiusKm) continue;
+            $alt = (float)($sample['alt_m'] ?? 0.0);
+            $band = (int)(floor($alt / SOUNDING_DETAIL_BAND_M) * SOUNDING_DETAIL_BAND_M);
+            $turnSamples[$band][] = [
+                'dir' => (float)($sample['dir'] ?? 0.0),
+                'spd' => (float)($sample['spd'] ?? 0.0),
+                'id' => $id,
+                'tier' => (string)($sample['tier'] ?? 'strict'),
+            ];
+        }
+        foreach ($group['climbs'] ?? [] as $climb) {
+            if (!is_array($climb)) continue;
+            $ts = (int)($climb['ts'] ?? 0);
+            if ($ts < $cutoff) continue;
+            $climbLat = (float)($climb['lat'] ?? NAN);
+            $climbLon = (float)($climb['lon'] ?? NAN);
+            if (!is_finite($climbLat) || !is_finite($climbLon)) continue;
+            if (sounding_haversine_km($lat, $lon, $climbLat, $climbLon) > $radiusKm) continue;
+            $alt = (float)($climb['alt'] ?? NAN);
+            if (!is_finite($alt)) continue;
+            $climbAlts[] = $alt;
+            $climbIds[$id] = true;
+        }
+    }
+    return [$turnSamples, $climbAlts, $climbIds];
+}
+
+/** Keep only track fixes inside the local wind radius for the computed fallback. */
+function sounding_points_within_radius(array $pts, float $lat, float $lon, float $radiusKm): array {
+    $inside = [];
+    foreach ($pts as $pt) {
+        if (!is_array($pt)) continue;
+        $ptLat = (float)($pt['lat'] ?? NAN);
+        $ptLon = (float)($pt['lon'] ?? NAN);
+        if (!is_finite($ptLat) || !is_finite($ptLon)) continue;
+        if (sounding_haversine_km($lat, $lon, $ptLat, $ptLon) <= $radiusKm) $inside[] = $pt;
+    }
+    return $inside;
+}

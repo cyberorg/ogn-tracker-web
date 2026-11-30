@@ -287,11 +287,18 @@ function normalize_lon_value(float $lon): float {
     return $lon;
 }
 
-function parse_bounds(): ?array {
-    $north = filter_input(INPUT_GET, 'north', FILTER_VALIDATE_FLOAT);
-    $south = filter_input(INPUT_GET, 'south', FILTER_VALIDATE_FLOAT);
-    $east  = filter_input(INPUT_GET, 'east', FILTER_VALIDATE_FLOAT);
-    $west  = filter_input(INPUT_GET, 'west', FILTER_VALIDATE_FLOAT);
+function parse_bounds(?array $source = null): ?array {
+    if ($source === null) {
+        $north = filter_input(INPUT_GET, 'north', FILTER_VALIDATE_FLOAT);
+        $south = filter_input(INPUT_GET, 'south', FILTER_VALIDATE_FLOAT);
+        $east  = filter_input(INPUT_GET, 'east', FILTER_VALIDATE_FLOAT);
+        $west  = filter_input(INPUT_GET, 'west', FILTER_VALIDATE_FLOAT);
+    } else {
+        $north = isset($source['north']) ? (float)$source['north'] : null;
+        $south = isset($source['south']) ? (float)$source['south'] : null;
+        $east  = isset($source['east']) ? (float)$source['east'] : null;
+        $west  = isset($source['west']) ? (float)$source['west'] : null;
+    }
 
     if ($north === false || $south === false || $east === false || $west === false ||
         $north === null  || $south === null  || $east === null  || $west === null) {
@@ -870,7 +877,37 @@ function sounding_emit_payload(array $payload, string $cacheDir, string $cacheKe
 
 // --- 3c. Live Wind Aloft & Thermal Ceiling Sounding Endpoint ---
 if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
-    $bounds = parse_bounds();
+    // Point mode is the local wind path: samples are limited to a radius
+    // around one coordinate instead of being spread over the whole viewport.
+    $pointLat = filter_input(INPUT_GET, 'lat', FILTER_VALIDATE_FLOAT);
+    $pointLon = filter_input(INPUT_GET, 'lon', FILTER_VALIDATE_FLOAT);
+    $radiusInput = filter_input(INPUT_GET, 'radius_km', FILTER_VALIDATE_FLOAT);
+    $pointMode = $pointLat !== null && $pointLat !== false && $pointLon !== null && $pointLon !== false;
+    $radiusKm = 0.0;
+    $boundsSource = null;
+    if ($pointMode) {
+        $radiusKm = ($radiusInput === null || $radiusInput === false) ? 25.0 : (float)$radiusInput;
+        if (!is_finite((float)$pointLat) || !is_finite((float)$pointLon) || !is_finite($radiusKm) ||
+            (float)$pointLat < -85.0 || (float)$pointLat > 85.0 ||
+            $radiusKm < 1.0 || $radiusKm > 50.0) {
+            http_response_code(400);
+            echo json_encode(['error' => 'Invalid local wind point or radius']);
+            exit;
+        }
+        $pointLat = (float)$pointLat;
+        $pointLon = normalize_lon_value((float)$pointLon);
+        $latDelta = $radiusKm / 111.32;
+        $cosLat = max(0.01, cos(deg2rad($pointLat)));
+        $lonDelta = min(180.0, $radiusKm / (111.32 * $cosLat));
+        $boundsSource = [
+            'south' => $pointLat - $latDelta,
+            'north' => $pointLat + $latDelta,
+            'west' => $pointLon - $lonDelta,
+            'east' => $pointLon + $lonDelta,
+        ];
+    }
+
+    $bounds = parse_bounds($boundsSource);
     if (!$bounds) {
         http_response_code(400);
         echo json_encode(['error' => 'Invalid map bounds']);
@@ -895,7 +932,14 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     $n02 = ceil($north * 5.0) / 5.0;
     $w02 = floor($w * 5.0) / 5.0;
     $e02 = ceil($e * 5.0) / 5.0;
-    $cacheKey = 'snd_v6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02));
+    if ($pointMode) {
+        $cacheKey = 'snd_v6_pt_' . md5(sprintf('%.3f_%.3f_%d', $pointLat, $pointLon, (int)round($radiusKm)));
+    } else {
+        $cacheKey = 'snd_v6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02));
+    }
+    $pointMeta = $pointMode
+        ? ['center_lat' => $pointLat, 'center_lon' => $pointLon, 'radius_km' => $radiusKm]
+        : [];
     if (($cached = cache_get($cacheDir, $cacheKey, SOUNDING_CACHE_TTL)) !== null) {
         echo $cached;
         exit;
@@ -914,18 +958,24 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         // CLI worker. Only the small surface-weather lookup remains on request.
         $detail = sounding_detail_cache_read($cacheDir);
         if ($detail !== null) {
-            [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_bounds(
-                $detail, $south, $north, $w, $e, $fullWorld, $cutoff
-            );
+            if ($pointMode) {
+                [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_point(
+                    $detail, $pointLat, $pointLon, $radiusKm, $cutoff
+                );
+            } else {
+                [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_bounds(
+                    $detail, $south, $north, $w, $e, $fullWorld, $cutoff
+                );
+            }
             header('X-OGN-Sounding-Source: derived');
-            sounding_emit_payload([
+            sounding_emit_payload(array_merge($pointMeta, [
                 'available' => true,
                 'generated_at' => time(),
                 'window_sec' => 3600,
                 'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
                 'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
                 'layers' => sounding_aggregate_turn_samples($turnSamples),
-            ], $cacheDir, $cacheKey);
+            ]), $cacheDir, $cacheKey);
             exit;
         }
 
@@ -1072,6 +1122,9 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
             if (count($entry['pts']) > SOUNDING_MAX_POINTS_PER_AC) {
                 $entry['pts'] = array_slice($entry['pts'], -SOUNDING_MAX_POINTS_PER_AC);
             }
+            if ($pointMode) {
+                $entry['pts'] = sounding_points_within_radius($entry['pts'], $pointLat, $pointLon, $radiusKm);
+            }
         }
         unset($entry);
 
@@ -1181,14 +1234,14 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         }
 
         header('X-OGN-Sounding-Source: computed');
-        sounding_emit_payload([
+        sounding_emit_payload(array_merge($pointMeta, [
             'available' => true,
             'generated_at' => time(),
             'window_sec' => 3600,
             'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
             'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
             'layers' => sounding_aggregate_turn_samples($turnSamples),
-        ], $cacheDir, $cacheKey);
+        ]), $cacheDir, $cacheKey);
     } catch (Throwable $e) {
         error_log('ogn-proxy sounding error: ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
         $stale = cache_get($cacheDir, $cacheKey, SOUNDING_CACHE_TTL);

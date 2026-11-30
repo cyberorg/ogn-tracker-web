@@ -4624,6 +4624,12 @@ let windAloftGridFetchAt = 0;
 let windAloftGridPending = false;
 let windAloftGridPromise = null;
 let windAloftRenderKey = '';
+// Local wind is deliberately conservative: mountainous terrain gets only a
+// 10 km radius, flat terrain 25 km. DEM samples decide which one applies.
+const WIND_LOCAL_RELIEF_M = 300;
+const WIND_TERRAIN_SAMPLE_KM = 10;
+const windAloftTerrainCache = new Map();
+let windAloftLastPointRadius = 10;
 const airspaceLayer = L.geoJSON(null, {
   style: { color: THEME.yellow, weight: 2, fillOpacity: 0.12 },
   onEachFeature: (f, l) => {
@@ -9715,48 +9721,97 @@ map.on('overlayremove', e => {
 
 setInterval(() => fetchThermals(true), 600000);
 
-// Wind aloft sounding: 0.2° snapped bounds mirror ogn-proxy.php's cache key so
-// small pans reuse the same payload instead of starting another query.
-function soundingParamsForBounds(b) {
-  const step = 5;
-  const south = Math.max(-90, Math.min(90, Math.floor(b.getSouth() * step) / step));
-  const north = Math.max(-90, Math.min(90, Math.ceil(b.getNorth() * step) / step));
-  const rawWest = b.getWest(), rawEast = b.getEast();
-  const wRaw = Math.floor(rawWest * step) / step;
-  const eRaw = Math.ceil(rawEast * step) / step;
-  const fullWorld = (rawEast - rawWest) >= 360 || (eRaw - wRaw) >= 360;
-  let west, east;
-  if (fullWorld) {
-    west = -180; east = 180;
-  } else if (eRaw < wRaw) {
-    const viaEast = (eRaw + 360) - wRaw;
-    const viaWest = wRaw - eRaw;
-    if (viaWest < viaEast) {
-      west = thermalNormLon(eRaw); east = thermalNormLon(wRaw);
-    } else {
-      west = thermalNormLon(wRaw); east = thermalNormLon(eRaw + 360);
-    }
-  } else {
-    west = thermalNormLon(wRaw); east = thermalNormLon(eRaw);
-  }
-  return new URLSearchParams({
-    sounding: '1',
-    south: south.toFixed(1), north: north.toFixed(1),
-    west: west.toFixed(1), east: east.toFixed(1)
-  });
-}
-
+// Wind aloft sounding is point-based: the cache key mirrors ogn-proxy.php's
+// rounded point/radius key so small pans reuse the same local payload.
 function soundingDataIsFresh(data, key = null, maxAgeMs = 15 * 60 * 1000) {
   if (!data || data.available === false || data.error) return false;
   const generatedMs = Number(data.generated_at) * 1000;
-  if (!Number.isFinite(generatedMs) || Date.now() - generatedMs > maxAgeMs) return false;
+  // generated_at comes from the server clock. Use the live payload's clock
+  // offset so a skewed browser clock cannot mark every payload stale/fresh.
+  const nowMs = typeof serverNow === 'function' ? serverNow() : Date.now();
+  if (!Number.isFinite(generatedMs) || nowMs - generatedMs > maxAgeMs) return false;
   return key === null || data._key === key;
+}
+
+function soundingPointParams(lat, lon, radiusKm) {
+  return new URLSearchParams({
+    sounding: '1',
+    lat: Number(lat).toFixed(4),
+    lon: thermalNormLon(Number(lon)).toFixed(4),
+    radius_km: String(Math.round(Number(radiusKm)))
+  });
+}
+
+function soundingPointKey(lat, lon, radiusKm) {
+  return soundingPointParams(lat, lon, radiusKm).toString();
+}
+
+function windAloftSoundingKeyForView() {
+  const c = map.getCenter();
+  return soundingPointKey(c.lat, c.lng, windAloftLastPointRadius);
+}
+
+// Offset a coordinate by a distance on a bearing. Used for the DEM relief
+// samples and for drawing the local wind circle.
+function windAloftSpoke(lat, lon, bearingDeg, km) {
+  const rad = bearingDeg * Math.PI / 180;
+  const cosLat = Math.max(0.01, Math.cos(lat * Math.PI / 180));
+  const dLat = (km / 111.32) * Math.cos(rad);
+  const dLon = (km / (111.32 * cosLat)) * Math.sin(rad);
+  return [Math.max(-85, Math.min(85, lat + dLat)), thermalNormLon(lon + dLon)];
+}
+
+async function aglGroundElevationAsync(lng, lat) {
+  const ready = aglGroundElevation(lng, lat);
+  if (Number.isFinite(ready)) return ready;
+  const c = aglTileCoord(lng, lat);
+  if (!c) return null;
+  const entry = aglDemTiles.get(c.key);
+  if (entry?.promise) {
+    await entry.promise;
+    return aglGroundElevation(lng, lat);
+  }
+  return null;
+}
+
+async function windAloftTerrainForPoint(lat, lon) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
+    return { radiusKm: 10, mountainous: null, reliefM: null };
+  }
+  const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+  const cached = windAloftTerrainCache.get(key);
+  if (cached) return cached;
+  const points = [[lat, lon]];
+  for (let i = 0; i < 8; i++) {
+    points.push(windAloftSpoke(lat, lon, i * 45, WIND_TERRAIN_SAMPLE_KM));
+  }
+  const elevations = await Promise.all(points.map(p => aglGroundElevationAsync(p[1], p[0])));
+  const valid = elevations.filter(v => Number.isFinite(v));
+  const reliefM = valid.length ? Math.max(...valid) - Math.min(...valid) : null;
+  const mountainous = reliefM === null ? null : reliefM >= WIND_LOCAL_RELIEF_M;
+  const result = { radiusKm: mountainous === false ? 25 : 10, mountainous, reliefM };
+  // An unknown result is retryable: DEM tiles may still be loading. Only a
+  // definite classification is cached, so a later refresh can widen flat land.
+  if (mountainous !== null) {
+    if (windAloftTerrainCache.size > 256) windAloftTerrainCache.clear();
+    windAloftTerrainCache.set(key, result);
+  }
+  return result;
+}
+
+function windAloftCircleRing(lat, lon, radiusKm, steps = 48) {
+  const ring = [];
+  for (let i = 0; i <= steps; i++) {
+    const p = windAloftSpoke(lat, lon, i * 360 / steps, radiusKm);
+    ring.push([p[1], p[0]]);
+  }
+  return ring;
 }
 
 function soundingContextForAircraft(a) {
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
   if (!map.getBounds().contains([a.lat, a.lon])) return null;
-  const key = soundingParamsForBounds(map.getBounds()).toString();
+  const key = windAloftSoundingKeyForView();
   if (!soundingDataIsFresh(lastSoundingData, key)) return null;
   const ceiling = Number.isFinite(lastSoundingData.thermal_ceiling_m) ? lastSoundingData.thermal_ceiling_m : null;
   const surface = lastSoundingData.surface || null;
@@ -9770,7 +9825,8 @@ async function maybePrefetchSoundingForPopup(a) {
   if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
   const bounds = map.getBounds();
   if (!bounds.contains([a.lat, a.lon])) return;
-  const params = soundingParamsForBounds(bounds);
+  const center = map.getCenter();
+  const params = soundingPointParams(center.lat, center.lng, windAloftLastPointRadius);
   const key = params.toString();
   if (soundingDataIsFresh(lastSoundingData, key) || soundingPopupPendingKey === key) return;
 
@@ -9780,7 +9836,7 @@ async function maybePrefetchSoundingForPopup(a) {
     const res = await fetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
-    if (seq !== soundingPopupFetchSeq || key !== soundingParamsForBounds(map.getBounds()).toString()) return;
+    if (seq !== soundingPopupFetchSeq || key !== windAloftSoundingKeyForView()) return;
     lastSoundingData = { ...data, _key: key };
     refreshOpenSoundingPopups();
   } catch (e) {
@@ -9962,8 +10018,12 @@ function windAloftBuildInfoHtml(data, surface, wide = false) {
   ];
   if (wide) {
     notes.push('Links jump to an area with recent wind evidence at zoom 9; shaded regions are coarse availability, not exact flight paths.');
-  } else if (!surface) {
-    notes.push('No recent station weather in view for cloud base.');
+  } else {
+    const radiusKm = Number.isFinite(data?.radius_km) ? data.radius_km : windAloftLastPointRadius;
+    if (Number.isFinite(radiusKm)) {
+      notes.push(`Wind rows use only turn and climb samples within ${Math.round(radiusKm)} km of the map centre. Mountain terrain uses 10 km, flat terrain 25 km; shaded boxes are coarse availability only.`);
+    }
+    if (!surface) notes.push('No recent station weather in view for cloud base.');
   }
   return `<div class="wind-aloft-chip-info"${windAloftChipInfoOpen ? '' : ' hidden'}>` +
     `<strong>About these estimates</strong>${notes.map(note => `<p>${esc(note)}</p>`).join('')}</div>`;
@@ -9986,7 +10046,11 @@ function windAloftBuildReadingsHtml(data, reason) {
     headBits.push(`Cu base ≈ ${detail}`);
   }
   const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
-  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>last hour</span></span>${windAloftChipActionsHtml()}</div>` +
+  const radiusKm = Number.isFinite(data?.radius_km) ? data.radius_km : windAloftLastPointRadius;
+  const scope = hasSounding && Number.isFinite(radiusKm)
+    ? `last hour · within ${Math.round(radiusKm)} km`
+    : 'last hour';
+  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span>${windAloftChipActionsHtml()}</div>` +
     `${head}${windAloftBuildSurfaceHtml(surface)}`;
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
@@ -10303,18 +10367,25 @@ function updateWindAloftChip(regions = null, data = undefined) {
   if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
 }
 
-function windAloftSoundingKeyForBounds(bounds) {
-  return soundingParamsForBounds(bounds).toString();
-}
-
 async function updateWindAloftLayer(force = false) {
   if (!windAloftOverlayEnabled()) return;
   await fetchWindAloftGrid(force);
   const bounds = map.getBounds();
   const zoomedIn = windAloftBoundsArea(bounds) <= 25.0;
   const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
-  const key = [view.south.toFixed(2), view.west.toFixed(2), view.north.toFixed(2), view.east.toFixed(2), Math.round(map.getZoom()), windAloftGridData?.generated_at || 0].join('|');
-  const detailStale = zoomedIn && !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForBounds(bounds), 5 * 60 * 1000);
+
+  // Local readings are anchored at the map centre. Terrain relief picks the
+  // radius: 10 km in mountains, 25 km in flat land, 10 km if DEM is missing.
+  let point = null;
+  let skey = '';
+  if (zoomedIn) {
+    point = map.getCenter();
+    const terrain = await windAloftTerrainForPoint(point.lat, point.lng);
+    windAloftLastPointRadius = terrain.radiusKm;
+    skey = soundingPointKey(point.lat, point.lng, windAloftLastPointRadius);
+  }
+  const key = [view.south.toFixed(2), view.west.toFixed(2), view.north.toFixed(2), view.east.toFixed(2), Math.round(map.getZoom()), windAloftGridData?.generated_at || 0, skey].join('|');
+  const detailStale = zoomedIn && !soundingDataIsFresh(lastSoundingData, skey, 5 * 60 * 1000);
   if (!force && !detailStale && key === windAloftRenderKey) { sync3DWindAloft(); return; }
   windAloftRenderKey = key;
 
@@ -10329,14 +10400,21 @@ async function updateWindAloftLayer(force = false) {
   // At local zoom the chip waits for the detailed sounding so it can show
   // readings instead of jump links/hints.
   if (!zoomedIn) updateWindAloftChip(regions);
+  // Coarse grid boxes stay as a faint availability cue only. The local reading
+  // itself is drawn as a circle below, not painted across the whole box.
   if (regions.length) {
     for (const region of regions) {
       if (!windAloftBoundsIntersects(view, region)) continue;
       const c = region;
       const style = windAloftCellStyle(c, step);
+      if (zoomedIn) {
+        // The grid is only a coarse availability cue once a local point
+        // reading is shown; keep it visually behind the circle.
+        style.opacity *= 0.5;
+        style.fillOpacity *= 0.5;
+        style.lineOpacity *= 0.5;
+      }
       const rectBounds = [[c.south, c.west], [c.north, c.east]];
-      // Fill remains below markers; the outline is repeated in a transparent
-      // pane above clusters so a large icon cannot hide the whole cue.
       L.rectangle(rectBounds, { ...style, interactive: false }).addTo(windAloftLayer);
       L.rectangle(rectBounds, {
         color: style.color, weight: style.lineWidth, opacity: style.lineOpacity,
@@ -10354,10 +10432,8 @@ async function updateWindAloftLayer(force = false) {
     }
   }
 
-  // Zoomed-in: fetch detailed sounding for snapped bounds and show readings in the chip.
   if (zoomedIn) {
-    const params = soundingParamsForBounds(bounds);
-    const skey = params.toString();
+    const params = soundingPointParams(point.lat, point.lng, windAloftLastPointRadius);
     let data = detailStale ? null : lastSoundingData;
     if (!data) {
       try {
@@ -10370,22 +10446,26 @@ async function updateWindAloftLayer(force = false) {
       } catch (e) {}
     }
     updateWindAloftChip(regions, data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] });
-    // If detailed sounding available, draw snapped-bounds texture on top for clarity.
     if (data?.available && Array.isArray(data.layers) && data.layers.length) {
-      const b = [[parseFloat(params.get('south')), parseFloat(params.get('west'))], [parseFloat(params.get('north')), parseFloat(params.get('east'))]];
+      const lat = Number.isFinite(data.center_lat) ? data.center_lat : point.lat;
+      const lon = Number.isFinite(data.center_lon) ? data.center_lon : point.lng;
+      const radiusKm = Number.isFinite(data.radius_km) ? data.radius_km : windAloftLastPointRadius;
       const lowOnly = data.layers.every(l => l.confidence === 'low' || l.single_aircraft === true);
       const style = lowOnly
         ? { color: '#d97706', weight: 1.2, opacity: 0.55, fillColor: '#d97706', fillOpacity: 0.06, dashArray: '5 4' }
         : { color: '#38bdf8', weight: 1.2, opacity: 0.45, fillColor: '#38bdf8', fillOpacity: 0.07 };
-      L.rectangle(b, { ...style, interactive: false }).addTo(windAloftLayer);
-      L.rectangle(b, {
+      L.circle([lat, lon], {
+        radius: radiusKm * 1000, ...style, interactive: false
+      }).addTo(windAloftLayer);
+      L.circle([lat, lon], {
+        radius: radiusKm * 1000,
         color: style.color, weight: Math.max(2, style.lineWidth || 1.2), opacity: Math.max(0.6, style.opacity || 0.4),
         dashArray: style.dashArray, fill: false, interactive: false,
         pane: windAloftOutlinePaneName()
       }).addTo(windAloftLayer);
       features.push({
         type: 'Feature',
-        geometry: { type: 'Polygon', coordinates: [[[b[0][1],b[0][0]],[b[1][1],b[0][0]],[b[1][1],b[1][0]],[b[0][1],b[1][0]],[b[0][1],b[0][0]]]] },
+        geometry: { type: 'Polygon', coordinates: [windAloftCircleRing(lat, lon, radiusKm)] },
         properties: { fillColor: style.fillColor, fillOpacity: Math.max(style.fillOpacity, 0.08), lineColor: style.color }
       });
     }
@@ -10405,7 +10485,7 @@ function maybeRefreshWindAloft() {
   // the coarse grid refresh, so an open local view keeps its readings current.
   const bounds = map.getBounds();
   if (windAloftBoundsArea(bounds) <= 25.0 &&
-      !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForBounds(bounds), 5 * 60 * 1000)) {
+      !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForView(), 5 * 60 * 1000)) {
     updateWindAloftLayer();
   }
 }
