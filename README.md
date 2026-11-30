@@ -14,8 +14,11 @@ This codebase is **fully vibe-coded using Gemini and opencode Big Pickle**.
 
 - **Live OGN tracking, refreshed every 5 seconds.** Viewport-filtered positions, telemetry, weather, signal strength, FANET statuses and emergency alerts, with aircraft names resolved from the OGN Devices Database, PureTrack labels and over-the-air names.
 - **2D/3D at the flip of a button.** The toggle label shows the current mode (`2D` or `3D`). The 3D view uses real terrain, pitched camera, elevated aircraft markers, coloured tracks and arrowheads — not a decorative globe.
-- **Replay in both modes.** Scrub or animate the last 24 hours of flights, with tracks, focused aircraft and popups working in 2D and 3D.
+- **Replay in both modes.** Scrub or animate the last 24 hours of flights with timestamp-synchronised gap bridging, active-window tracks, lead-space follow and a 3D chase camera. Replay popups are disabled; the focused HUD reports honest no-fix states.
 - **Flight analysis built in.** Select tracks, inspect altitude profiles, colour tracks by climb/sink, export `.igc` flight logs, view thermals and load local airspace or hazard files.
+- **Wind aloft chip.** A corner chip shows local wind layers, thermal ceiling/Cu base and area links. Sampling is point-based: 10 km in mountainous terrain, 25 km on flat land, and 10 km when terrain data is unavailable.
+- **Saved context.** Named map locations, Starred aircraft with their own notification toggle, inferred activity labels and approximate AGL in popups.
+- **Station reception.** Ground stations get reception circles, farthest-heard lines and last-seen freshness dots.
 - **Safety-aware UI.** Emergency aircraft pulse above other markers with a global alert banner; focus styling keeps the selected aircraft, name and metrics readable above the crowd.
 - **Mobile-first controls.** Large touch targets, a map-height layout that keeps the status line visible, swipe-to-list and swipe-back-to-map gestures, and metric/aviation/US unit presets.
 - **Shareable state.** Map centre, zoom, selected aircraft and mode persist in the URL hash and local preferences.
@@ -35,7 +38,15 @@ The stack is deliberately free:
 | [AWS Terrarium Tiles](https://registry.opendata.aws/terrain-tiles/) | Elevation data for real terrain and hillshade |
 | [three.js 0.160.0](https://threejs.org/) | Custom layer for elevated markers, tube tracks and fixed-size arrowheads |
 
-3D reuses the existing UI rather than forking it: aircraft list, filters, popups, focused HUD, replay timeline, attribution, airspace and thermal overlays all work in both modes. Tracks are drawn from true MSL altitudes with no exaggeration. A clear daytime sky is applied after every style load/swap. The result is a lightweight viewer that runs on ordinary shared hosting.
+3D reuses the existing UI rather than forking it: aircraft list, filters, popups, focused HUD, replay timeline, attribution, airspace and thermal overlays all work in both modes. Tracks use true MSL altitudes with no exaggeration, with rounded corners, long reception gaps split, missing altitudes backfilled and alias spikes removed. Selected-track tubes ignore terrain depth so they stay visible over mountains; station rings still respect terrain. DEM misses retry automatically, and a clear daytime sky is applied after every style load/swap. The result is a lightweight viewer that runs on ordinary shared hosting.
+
+---
+
+## Wind aloft
+
+Wind aloft is sampled around one point (the map centre or chip anchor), not averaged across the whole viewport. The radius follows local terrain: **10 km** when the DEM shows at least 300 m of relief at the point plus eight 10 km spokes, **25 km** on flat land, and **10 km** when DEM is unavailable. The reading is drawn as a circle at the anchor; the availability grid remains only as a faint background cue.
+
+Requests use a derived cache produced by `ogn-sounding-worker.php` every five minutes. If that cache is unavailable, `ogn-proxy.php` computes the same point-radius result on demand. Freshness is compared against server time, so browser clock skew cannot hide valid readings.
 
 ---
 
@@ -43,15 +54,23 @@ The stack is deliberately free:
 
 Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, and a writable directory for the SQLite database and cache.
 
-1. Upload `ogn-collector.php`, `ogn-proxy.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`.
+1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`.
 2. Start the collector every minute:
 
    ```cron
    * * * * * /usr/bin/php /path/to/public_html/ogn/ogn-collector.php >/dev/null 2>&1
    ```
 
-3. Open `index.html`. Tables, indexes and migrations are created automatically.
-4. For the insights dashboard, generate snapshots every four hours as the web-server user:
+3. For wind aloft, precompute the sounding cache every five minutes:
+
+   ```cron
+   */5 * * * * /usr/bin/php /path/to/public_html/ogn/ogn-sounding-worker.php >/dev/null 2>&1
+   ```
+
+   The worker is optional; without it, `ogn-proxy.php` computes sounding data on demand.
+
+4. Open `index.html`. Tables, indexes and migrations are created automatically.
+5. For the insights dashboard, generate snapshots every four hours as the web-server user:
 
    ```cron
    0 */4 * * * /usr/bin/php /path/to/public_html/ogn/insights.php --generate >/dev/null 2>&1
@@ -63,11 +82,19 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
 ---
 
+## Deployment notes
+
+- Mirror every source change to the local web root (for this setup, `/home/cyberorg/public_html/ogn/`) before treating a task as done, so localhost always matches the repository.
+- Production deployment is a separate, explicit step: commit, `git push`, then `rsync` the runtime files to the production `public_html/ogn/`. Do not use `scp`; no extra production URL checks are part of the deploy.
+- The browser cache-bust query in `index.html` stays unchanged for asset-only edits unless a new cache key is deliberately requested.
+
+---
+
 ## Proxy API
 
 All endpoints are read-only `GET` requests to `ogn-proxy.php` and return JSON. Select one action parameter per request; unknown actions return HTTP 400 with `{"error": "..."}`.
 
-Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (decimal degrees). Longitude wrapping and antimeridian crossings are handled server-side. Aircraft IDs are lowercase hex/FLARM/FANET IDs; OGN and FLR/FNT aliases are merged into one device where relevant.
+Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (decimal degrees). Longitude wrapping and antimeridian crossings are handled server-side. For `sounding=1`, use `lat` and `lon` instead of bounds for local point mode. Aircraft IDs are lowercase hex/FLARM/FANET IDs; OGN and FLR/FNT aliases are merged into one device where relevant.
 
 | Endpoint | Required | Optional | Returns |
 |---|---|---|---|
@@ -75,7 +102,8 @@ Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (d
 | `?info=1` | `id` (1–20 chars: `a-z0-9_-`) | — | Last known 24-hour position as `{id, found, raw, timestamp, lat, lon, name, ddb_id, callsign, registration, model, aircraft_type}` |
 | `?track=1` | `id` | `since` (Unix seconds, overrides `window`, limited to last 24h), `window`, `full=1` (all fixes, up to 100000; otherwise thinned to ~1500 points) | `{id, window, merged_ids, points}` where each point is `[lat, lon, alt_msl_or_null, unix_ts]` |
 | `?thermals=1` | bounds | — | Last 6 hours of thermal heatmap points: `{points: [[lat, lon, intensity], ...]}`, max 3000 |
-| `?sounding=1` | bounds | — | Local wind/thermal sounding from the last hour: `{available, generated_at, window_sec, thermal_ceiling_m, surface, layers}`. Regional views only; wide views return `available:false` with a reason |
+| `?sounding=1` | bounds, or `lat` + `lon` for point mode | point mode: `radius_km` (1–50, default 25; the UI chooses 10 or 25 from terrain) | Local wind/thermal sounding from the last hour: `{available, generated_at, window_sec, thermal_ceiling_m, surface, layers}`, plus `center_lat`, `center_lon` and `radius_km` in point mode. Wide views return `available:false` with a reason |
+| `?sounding_grid=1` | — | — | Precomputed availability cells from the worker: `{generated_at, window_sec, cell_deg, band_m, cells}` |
 | `?replay=1` | bounds, `ts` (Unix seconds) | `id` to follow one aircraft/device | Snapshot bucket for `ts` floored to the minute, using fixes ±60 seconds: `{ts, aircraft: [{id, label, lat, lon, alt, ts, merged_ids}, ...]}` |
 | `?search=1` | `q` (case-insensitive text, max 80 chars) | — | Up to 200 aircraft seen in the last 24 hours matching tokens in ID, name, callsign, registration, model, type or raw APRS data: `{results: [...]}` |
 
@@ -88,11 +116,13 @@ ogn-proxy.php?track=1&id=abc123&window=3600
 ogn-proxy.php?track=1&id=abc123&full=1
 ogn-proxy.php?thermals=1&north=47.4&south=46.8&east=11.5&west=10.8
 ogn-proxy.php?sounding=1&north=47.4&south=46.8&east=11.5&west=10.8
+ogn-proxy.php?sounding=1&lat=36.9&lon=-5.4&radius_km=10
+ogn-proxy.php?sounding_grid=1
 ogn-proxy.php?replay=1&ts=1764201600&north=47.4&south=46.8&east=11.5&west=10.8
 ogn-proxy.php?search=1&q=paraglider%20oberstdorf
 ```
 
-Responses are cached by endpoint and viewport size (a few seconds up to 10 minutes). `X-OGN-Stale: 1` indicates a stale cache response served during a database read failure.
+Responses are cached by endpoint and viewport size (a few seconds up to 10 minutes); sounding also caches by point and radius. `X-OGN-Stale: 1` indicates a stale cache response served during a database read failure.
 
 ---
 
@@ -115,11 +145,14 @@ All OGN data is stored locally in `ogn-live.sqlite`; normal page loads do not qu
 | File | Role |
 |---|---|
 | `ogn-collector.php` | Streams OGN APRS-IS, syncs metadata, writes SQLite with WAL and batch commits |
-| `ogn-proxy.php` | Read-only JSON API for live data, tracks, thermals and 24-hour replay |
+| `ogn-proxy.php` | Read-only JSON API for live data, tracks, thermals, wind aloft and 24-hour replay |
+| `ogn-sounding.php` | Shared terrain, sounding and canonical-device helpers used by the proxy and worker |
+| `ogn-sounding-worker.php` | CLI cache builder for wind-aloft availability and on-demand sounding detail |
 | `insights.php` | Cached rolling 24-hour statistics dashboard and CLI generator |
 | `index.html` | Responsive app shell; loads Leaflet, MapLibre and three.js from CDNs |
 | `app.js` | Parsing, filters, units, map/3D rendering, replay, popups, follow/focus and export |
 | `style.css` | Dark responsive styling for the map, controls, list, popups and insights page |
+| `tz-lookup.js` | Browser timezone lookup for local timestamps |
 | `.htaccess` | Blocks direct access to the database and lock files |
 
 ---
