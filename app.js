@@ -3639,12 +3639,15 @@ function ensure3DMap() {
     if (map3dActive) {
       const c = map.getCenter();
       const leafletZoom = map.getZoom();
-      const zoom = consume3DActivationZoom();
-      arm3DCameraStop(c.lng, c.lat, zoom, true);
-      map3d.jumpTo({ center: [c.lng, c.lat], zoom });
+      if (!applyPending3DFocus()) {
+        const zoom = consume3DActivationZoom();
+        arm3DCameraStop(c.lng, c.lat, zoom, true);
+        map3d.jumpTo({ center: [c.lng, c.lat], zoom });
+      }
       restoreLeafletZoomFor3DActivation(leafletZoom);
     } else {
       pending3DFocusZoom = null;
+      pending3DFocusAddress = null;
     }
   });
   map.on('moveend', () => {
@@ -4353,9 +4356,11 @@ function toggle3DView() {
     if (map3dReady) {
       const c = map.getCenter();
       const leafletZoom = map.getZoom();
-      const zoom = consume3DActivationZoom();
-      arm3DCameraStop(c.lng, c.lat, zoom, true);
-      map3d.jumpTo({ center: [c.lng, c.lat], zoom });
+      if (!applyPending3DFocus(true)) {
+        const zoom = consume3DActivationZoom();
+        arm3DCameraStop(c.lng, c.lat, zoom, true);
+        map3d.jumpTo({ center: [c.lng, c.lat], zoom });
+      }
       restoreLeafletZoomFor3DActivation(leafletZoom);
     }
     syncAll3DData();
@@ -6389,15 +6394,35 @@ const ALERT_FOCUS_ZOOM = 12;
 const SELECT_FOCUS_ZOOM = 12;
 const SELECT_FOCUS_ZOOM_3D = 11;
 
-// A list selection made in 2D carries its 3D zoom into the next 3D activation.
+// A list selection made in 2D carries its 3D focus into the next 3D activation.
 // Without this, toggle3DView() re-derives the camera from the 2D zoom and opens
-// at 2D + 1 instead of the requested 3D focus zoom.
+// at 2D + 1 instead of the requested aircraft/zoom, and drops the 2D popup.
 let pending3DFocusZoom = null;
+let pending3DFocusAddress = null;
+function consumePending3DFocus() {
+  const address = String(pending3DFocusAddress || '').toLowerCase();
+  const zoom = pending3DFocusZoom;
+  pending3DFocusAddress = null;
+  pending3DFocusZoom = null;
+  return address && Number.isFinite(zoom) ? { address, zoom } : null;
+}
+function applyPending3DFocus(syncMarkers = false) {
+  const focus = consumePending3DFocus();
+  if (!focus || !map3dReady || !map3dActive) return false;
+  // The 3D popup needs a real DOM marker; rebuild the marker set before the
+  // popup opens when activation is still in progress.
+  if (syncMarkers) syncAll3DData();
+  const a = findAircraftByAddress(focus.address);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  openAircraftOnMap(focus.address, a, focus.zoom);
+  return true;
+}
 function consume3DActivationZoom() {
   const zoom = Number.isFinite(pending3DFocusZoom)
     ? Math.max(2, Math.min(16, pending3DFocusZoom))
     : Math.max(2, Math.min(16, map.getZoom() + 1));
   pending3DFocusZoom = null;
+  pending3DFocusAddress = null;
   return zoom;
 }
 
@@ -6515,6 +6540,7 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
         ? Math.max(2, Math.min(16, zoom3DOverride))
         : Math.max(2, Math.min(16, map.getZoom() + 1));
       if (Number.isFinite(zoom3DOverride)) pending3DFocusZoom = null;
+      if (Number.isFinite(zoom3DOverride)) pending3DFocusAddress = null;
       const before = map3d.getCenter();
       // The zoom-only jump is a separate moveend; tag it so it does not look
       // like user input before the final centred camera lands.
@@ -6575,8 +6601,12 @@ function focusSelectedAircraftOnMap(address) {
   const a = findAircraftByAddress(address);
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
   map.setView([a.lat, a.lon], Math.max(map.getZoom(), SELECT_FOCUS_ZOOM), { animate: false });
-  // If 3D is not active yet, remember this zoom for the next 3D activation.
+  // If 3D is not active/ready yet, remember both the aircraft and zoom so 3D
+  // activation can restore the popup and altitude-corrected camera itself.
   pending3DFocusZoom = SELECT_FOCUS_ZOOM_3D;
+  pending3DFocusAddress = String(address || '').toLowerCase() || null;
+  // The 2D popup must not animate the map away from the aircraft we just centered.
+  suppressPopupCenteringForAddress(address);
   openAircraftOnMap(address, a, SELECT_FOCUS_ZOOM_3D);
   return true;
 }
@@ -8043,8 +8073,19 @@ function panPopupInView(popupEl, center) {
   map.panBy([dx, dy], { animate: center });
 }
 
+let popupCenterSuppressedAddress = null;
+let popupCenterSuppressedUntil = 0;
+function suppressPopupCenteringForAddress(address, ttlMs = 1200) {
+  popupCenterSuppressedAddress = String(address || '').toLowerCase();
+  popupCenterSuppressedUntil = Date.now() + ttlMs;
+}
+function popupCenteringSuppressed(marker) {
+  const address = String(marker?._data?.address || '').toLowerCase();
+  return !!address && address === popupCenterSuppressedAddress && Date.now() < popupCenterSuppressedUntil;
+}
 function centerPopupInView(marker) {
   if (!marker || !marker.isPopupOpen()) return;
+  if (popupCenteringSuppressed(marker)) return;
   panPopupInView(marker.getPopup()?.getElement(), true);
 }
 
