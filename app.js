@@ -9562,7 +9562,7 @@ map.on('overlayadd', e => {
 
 map.on('overlayremove', e => {
   if (e.layer === thermalLayer) { lastThermalBoundsKey = ''; sync3DThermals([]); }
-  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); const c=document.getElementById('windAloftCard'); if(c) c.hidden=true; updateWindAloftChip([]); }
+  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); updateWindAloftChip([]); }
   if (e.layer === airspaceLayer) sync3DAirspace();
 });
 
@@ -9842,41 +9842,39 @@ function windAloftCellStyle(cell, step = 0.5) {
     : { color: '#38bdf8', weight: 1, opacity: 0.35, fillColor: '#38bdf8', fillOpacity: 0.05, lineWidth, lineOpacity };
 }
 
-function windAloftBuildCardHtml(data, reason) {
-  if (!data || data.available === false || !Array.isArray(data.layers) || !data.layers.length) {
+function windAloftBuildReadingsHtml(data, reason) {
+  const layers = Array.isArray(data?.layers) ? data.layers : [];
+  if (!data || data.available === false || !layers.length) {
     const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `<div class="wind-aloft-card-title">🌬 Wind Aloft</div><div class="wind-aloft-card-empty">${esc(msg)}</div>`;
+    return `<div class="wind-aloft-chip-title">🌬 Wind aloft <span>last hour</span></div><div class="wind-aloft-chip-empty">${esc(msg)}</div>`;
   }
-  const layers = data.layers.slice(0, 8);
-  const ceiling = Number.isFinite(data.thermal_ceiling_m) ? fmtAltValue(data.thermal_ceiling_m) : null;
-  const surface = data.surface || null;
-  const cloud = surface && Number.isFinite(surface.lcl_msl_m) ? fmtAltValue(surface.lcl_msl_m) : null;
   const headBits = [];
-  if (ceiling) headBits.push(`Top ${ceiling}`);
-  if (cloud) headBits.push(`Cu ${cloud}`);
-  const head = headBits.length ? `<div class="wind-aloft-card-meta">${esc(headBits.join(' · '))}</div>` : '';
+  if (Number.isFinite(data.thermal_ceiling_m)) {
+    headBits.push(`Thermal top ≈ ${fmtAltValue(data.thermal_ceiling_m)}`);
+  }
+  const surface = data.surface || null;
+  const cloudAgl = surface && Number.isFinite(surface.lcl_agl_m) ? fmtAltValue(surface.lcl_agl_m) : null;
+  const cloudMsl = surface && Number.isFinite(surface.lcl_msl_m) ? fmtAltValue(surface.lcl_msl_m) : null;
+  if (cloudAgl || cloudMsl) {
+    const detail = cloudAgl && cloudMsl
+      ? `${cloudAgl} AGL / ${cloudMsl} MSL`
+      : cloudAgl ? `${cloudAgl} AGL` : `${cloudMsl} MSL`;
+    headBits.push(`Cu base ≈ ${detail}`);
+  }
+  const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
     const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}°` : '—';
     const spd = Number.isFinite(l.spd_kmh) ? fmtWindSpeed(l.spd_kmh) : '—';
     const alt = Number.isFinite(l.alt_m) ? fmtAltCompact(l.alt_m) : '—';
-    const q = low ? '<span class="wind-aloft-low">low</span>' : `${Math.max(0, Math.round(l.aircraft || 0))}ac`;
+    const aircraft = Math.max(0, Math.round(l.aircraft || 0));
+    const samples = Math.max(0, Math.round(l.samples || 0));
+    const q = low
+      ? `<span class="wind-aloft-low">low · ${aircraft}ac</span>`
+      : `${aircraft}ac · ${samples}t`;
     return `<div class="wind-aloft-row${low ? ' low' : ''}"><span class="wind-aloft-alt">${esc(alt)}</span><span class="wind-aloft-dir">${esc(dir)}</span><span class="wind-aloft-spd">${esc(spd)}</span><span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `<div class="wind-aloft-card-title">🌬 Wind Aloft <span class="wind-aloft-card-sub">last hour</span></div>${head}<div class="wind-aloft-rows">${rows}</div>`;
-}
-
-function ensureWindAloftCard() {
-  let el = document.getElementById('windAloftCard');
-  if (el) return el;
-  const wrap = $('mapWrap');
-  if (!wrap) return null;
-  el = document.createElement('div');
-  el.id = 'windAloftCard';
-  el.className = 'wind-aloft-card';
-  el.hidden = true;
-  wrap.appendChild(el);
-  return el;
+  return `<div class="wind-aloft-chip-title">🌬 Wind aloft <span>last hour</span></div>${head}<div class="wind-aloft-rows">${rows}</div>`;
 }
 
 function windAloftRegionCenter(region) {
@@ -9905,45 +9903,42 @@ function ensureWindAloftChip() {
   el.id = 'windAloftChip';
   el.className = 'wind-aloft-chip';
   el.setAttribute('role', 'group');
-  el.setAttribute('aria-label', 'Wind aloft jump links');
+  el.setAttribute('aria-label', 'Wind aloft readings and region links');
   el.setAttribute('aria-live', 'polite');
   el.hidden = true;
   wrap.appendChild(el);
   return el;
 }
 
-function updateWindAloftChip(regions = null) {
+function updateWindAloftChip(regions = null, data = undefined) {
   const el = ensureWindAloftChip();
   if (!el) return;
   if (!windAloftOverlayEnabled()) { el.hidden = true; return; }
+  const bounds = map.getBounds();
+  const zoomedIn = windAloftBoundsArea(bounds) <= 25.0;
+  // Once we are in a region, show its readings instead of jump links/hints.
+  if (zoomedIn) {
+    el.classList.add('has-readings');
+    el.setAttribute('aria-label', 'Wind aloft readings');
+    el.innerHTML = windAloftBuildReadingsHtml(data, data?.reason || null);
+    el.hidden = false;
+    return;
+  }
+  el.classList.remove('has-readings');
+  el.setAttribute('aria-label', 'Wind aloft region links');
   let list = regions;
   if (!Array.isArray(list)) {
-    const bounds = map.getBounds();
     const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
     const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
     list = windAloftAggregateCells(cells.filter(cell => cell && windAloftBoundsIntersects(view, cell)), windAloftGridStepForZoom(map.getZoom()));
   }
   if (!list.length) { el.hidden = true; el.innerHTML = ''; return; }
-  const zoomedIn = windAloftBoundsArea(map.getBounds()) <= 25.0;
-  const hint = zoomedIn ? 'readings below' : 'zoom in for readings';
   const links = list.map(region => {
     const label = windAloftRegionLabel(region);
     const href = windAloftRegionHash(region);
     return `<a class="wind-aloft-chip-link" href="${esc(href)}" title="Jump to ${esc(label)} at zoom 9">${esc(label)} ↗</a>`;
   }).join('');
-  el.innerHTML = `<div class="wind-aloft-chip-title">🌬 Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>${esc(hint)}</span></div><div class="wind-aloft-chip-links">${links}</div>`;
-  el.hidden = false;
-}
-
-function updateWindAloftCard(data, reason) {
-  const el = ensureWindAloftCard();
-  if (!el) return;
-  if (!windAloftOverlayEnabled()) { el.hidden = true; return; }
-  const bounds = map.getBounds();
-  const area = windAloftBoundsArea(bounds);
-  // Only show detailed card when zoomed into a local/regional view where sounding endpoint applies.
-  if (area > 25.0) { el.hidden = true; return; }
-  el.innerHTML = windAloftBuildCardHtml(data, reason);
+  el.innerHTML = `<div class="wind-aloft-chip-title">🌬 Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>zoom in for readings</span></div><div class="wind-aloft-chip-links">${links}</div>`;
   el.hidden = false;
 }
 
@@ -9951,6 +9946,7 @@ async function updateWindAloftLayer(force = false) {
   if (!windAloftOverlayEnabled()) return;
   await fetchWindAloftGrid(force);
   const bounds = map.getBounds();
+  const zoomedIn = windAloftBoundsArea(bounds) <= 25.0;
   const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
   const key = [view.south.toFixed(2), view.west.toFixed(2), view.north.toFixed(2), view.east.toFixed(2), Math.round(map.getZoom()), windAloftGridData?.generated_at || 0].join('|');
   if (!force && key === windAloftRenderKey) { sync3DWindAloft(); return; }
@@ -9964,7 +9960,9 @@ async function updateWindAloftLayer(force = false) {
     Number.isFinite(cell.south) && Number.isFinite(cell.west) && Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
     windAloftBoundsIntersects(view, cell));
   const regions = windAloftAggregateCells(visibleCells, step);
-  updateWindAloftChip(regions);
+  // At local zoom the chip waits for the detailed sounding so it can show
+  // readings instead of jump links/hints.
+  if (!zoomedIn) updateWindAloftChip(regions);
   if (regions.length) {
     for (const region of regions) {
       if (!windAloftBoundsIntersects(view, region)) continue;
@@ -9990,8 +9988,8 @@ async function updateWindAloftLayer(force = false) {
     }
   }
 
-  // Zoomed-in: fetch detailed sounding for snapped bounds and show on-map card.
-  if (windAloftBoundsArea(bounds) <= 25.0) {
+  // Zoomed-in: fetch detailed sounding for snapped bounds and show readings in the chip.
+  if (zoomedIn) {
     const params = soundingParamsForBounds(bounds);
     const skey = params.toString();
     let data = soundingDataIsFresh(lastSoundingData, skey) ? lastSoundingData : null;
@@ -10009,7 +10007,7 @@ async function updateWindAloftLayer(force = false) {
         }
       } catch (e) {}
     }
-    updateWindAloftCard(data, data?.reason || null);
+    updateWindAloftChip(regions, data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] });
     // If detailed sounding available, draw snapped-bounds texture on top for clarity.
     if (data?.available && Array.isArray(data.layers) && data.layers.length) {
       const b = [[parseFloat(params.get('south')), parseFloat(params.get('west'))], [parseFloat(params.get('north')), parseFloat(params.get('east'))]];
@@ -10029,8 +10027,6 @@ async function updateWindAloftLayer(force = false) {
         properties: { fillColor: style.fillColor, fillOpacity: Math.max(style.fillOpacity, 0.08), lineColor: style.color }
       });
     }
-  } else {
-    updateWindAloftCard(null, 'Zoom in to a regional view for wind readings.');
   }
 
   window._windAloft3DGeoJSON = { type: 'FeatureCollection', features };

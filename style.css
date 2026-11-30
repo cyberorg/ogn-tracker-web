@@ -472,12 +472,6 @@ html.list-mode .list-back-to-map{display:grid}
 .sounding-empty{padding:8px;color:var(--muted);line-height:1.45}
 .sounding-note{color:var(--muted-dim);font-size:10px;line-height:1.35}
 .map-wrap.has-emergency .sounding-panel{top:96px}
-.wind-aloft-card{position:absolute;left:10px;bottom:10px;z-index:var(--overlay-z);width:min(260px,calc(100vw - 20px));max-height:min(42vh,320px);overflow:auto;padding:8px 9px;background:color-mix(in srgb,var(--panel) 88%,transparent);border:1px solid color-mix(in srgb,var(--focus) 70%,transparent);border-radius:9px;box-shadow:0 4px 16px #0008;font-size:11px;backdrop-filter:blur(2px);pointer-events:none}
-.wind-aloft-card[hidden]{display:none}
-.wind-aloft-card-title{font-weight:700;margin-bottom:4px;display:flex;align-items:baseline;gap:6px}
-.wind-aloft-card-sub{font-size:10px;color:var(--muted);font-weight:500}
-.wind-aloft-card-meta{font-size:10px;color:var(--muted-light);margin-bottom:5px}
-.wind-aloft-card-empty{color:var(--muted);font-size:10px;line-height:1.35}
 .wind-aloft-rows{display:grid;gap:3px}
 .wind-aloft-row{display:grid;grid-template-columns:48px 42px 1fr auto;gap:6px;align-items:center;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}
@@ -487,15 +481,17 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-low{color:var(--yellow);font-weight:700;font-size:10px}
 .wind-aloft-chip{position:absolute;top:52px;left:var(--edge-gutter);z-index:var(--overlay-z);max-width:min(320px,calc(100vw - 16px));padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:color-mix(in srgb,var(--panel) 92%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;backdrop-filter:blur(2px)}
 .wind-aloft-chip[hidden]{display:none}
+.wind-aloft-chip.has-readings{width:min(300px,calc(100vw - 16px));max-height:min(56vh,420px);overflow:auto}
 .wind-aloft-chip-title{display:flex;align-items:baseline;gap:5px;margin-bottom:4px;white-space:nowrap}
 .wind-aloft-chip-title span{font-size:10px;color:var(--muted);font-weight:500}
+.wind-aloft-chip-meta{font-size:10px;color:var(--muted-light);margin-bottom:5px;line-height:1.35}
+.wind-aloft-chip-empty{color:var(--muted);font-size:10px;font-weight:500;line-height:1.35}
 .wind-aloft-chip-links{display:flex;flex-wrap:wrap;gap:4px}
 .wind-aloft-chip-link{padding:2px 6px;border:1px solid color-mix(in srgb,var(--focus) 55%,transparent);border-radius:999px;background:color-mix(in srgb,var(--control-bg) 85%,transparent);color:var(--focus);font-size:10px;font-weight:700;text-decoration:none;white-space:nowrap}
 .wind-aloft-chip-link:hover,.wind-aloft-chip-link:focus-visible{border-color:var(--focus);background:var(--hover);color:var(--text);outline:none}
 .leaflet-pane.wind-aloft-outline-pane{pointer-events:none}
 .leaflet-pane.wind-aloft-outline-pane path{filter:drop-shadow(0 0 2px #38bdf8)}
 .map-wrap.has-emergency .wind-aloft-chip{top:96px}
-.map-wrap.has-emergency .wind-aloft-card{bottom:10px}
 .measure-readout{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:var(--overlay-z);display:flex;align-items:center;gap:7px;padding:5px 8px;border:1px solid var(--focus);border-radius:999px;background:var(--control-bg);color:var(--text);font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 3px 12px #000a;pointer-events:auto}
 .measure-readout[hidden]{display:none}
 .measure-dot{display:grid;place-items:center;border:0;background:var(--control-bg)}
@@ -519,6 +515,7 @@ html.list-mode .list-back-to-map{display:grid}
   .map-wrap.has-emergency .sounding-panel{top:96px;max-height:calc(82dvh - 230px)}
   .measure-readout{top:52px;max-width:calc(100% - 20px);font-size:10px}
   .wind-aloft-chip{top:52px;max-width:calc(100% - 16px);font-size:10px}
+  .wind-aloft-chip.has-readings{max-height:46vh}
   .map-wrap.has-emergency .wind-aloft-chip{top:96px}
   .map-wrap.has-emergency .measure-readout{top:88px}
   /* With Wind Aloft open, park the readout low-left and shorten the panel so
