@@ -19,6 +19,9 @@ const SOUNDING_NO_DATA_MSG = 'Not enough circling tracks in the last hour to rec
 const SOUNDING_CEILING_TIP = 'Estimated from the last hour of local sailplane/paraglider climbs (≥0.5 m/s, at least 2 aircraft); 90th percentile, rounded to 10 m. Not a forecast or hard ceiling.';
 const SOUNDING_CLOUD_TIP = 'Estimated cloud base from the nearest recent station temperature and humidity using the Magnus dewpoint and Bolton LCL. AGL is above ground; MSL is shown when station elevation is known.';
 const SOUNDING_WIND_TIP = 'Wind comes from fitted near-complete circles in the last hour: direction is the circular median and speed is the mean of the retained turns, grouped in 250 m altitude bands.';
+// Same chevron icons as the replay bar: down collapses, up expands.
+const CHIP_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
+const CHIP_COLLAPSE_ICON_UP = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5"/></svg>';
 const OFFLINE_THRESHOLD_SEC = 180;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
@@ -4619,7 +4622,7 @@ const WindAloftChipLauncherControl = L.Control.extend({
     const button = L.DomUtil.create('button', 'leaflet-control-wind-aloft-chip-btn', container);
     button.type = 'button';
     button.id = 'windAloftChipLauncher';
-    button.innerHTML = '🌬';
+    button.innerHTML = CHIP_COLLAPSE_ICON_UP;
     button.setAttribute('aria-label', 'Show wind aloft readout');
     button.title = 'Show wind aloft readout';
     container.hidden = true;
@@ -9881,8 +9884,8 @@ function windAloftCellStyle(cell, step = 0.5) {
 function windAloftChipActionsHtml() {
   const expanded = windAloftChipInfoOpen ? 'true' : 'false';
   return `<span class="wind-aloft-chip-actions">` +
-    `<button type="button" class="wind-aloft-chip-info-btn${windAloftChipInfoOpen ? ' active' : ''}" data-chip-action="info" aria-expanded="${expanded}" aria-label="About these wind aloft estimates" title="About these estimates">(i)</button>` +
-    `<button type="button" class="wind-aloft-chip-collapse" data-chip-action="collapse" aria-label="Collapse wind aloft chip" title="Collapse">−</button>` +
+    `<button type="button" class="wind-aloft-chip-info-btn${windAloftChipInfoOpen ? ' active' : ''}" data-chip-action="info" aria-expanded="${expanded}" aria-label="About these wind aloft estimates" title="About these estimates"></button>` +
+    `<button type="button" class="wind-aloft-chip-collapse" data-chip-action="collapse" aria-label="Collapse wind aloft chip" title="Collapse">${CHIP_COLLAPSE_ICON_DOWN}</button>` +
     `</span>`;
 }
 
@@ -9906,7 +9909,7 @@ function windAloftBuildSurfaceHtml(surface) {
   }
   if (Number.isFinite(surface.wind_dir) && Number.isFinite(surface.wind_kmh)) {
     const spd = fmtWindSpeed(surface.wind_kmh);
-    if (spd) bits.push(`${soundingWindArrow(surface.wind_dir)} ${spd}`);
+    if (spd) bits.push(`${soundingWindArrow(surface.wind_dir)} ${Math.round(surface.wind_dir)}° from ${spd}`);
   }
   return bits.length ? `<div class="wind-aloft-chip-surface">${bits.join(' · ')}</div>` : '';
 }
@@ -9955,7 +9958,7 @@ function windAloftBuildReadingsHtml(data, reason) {
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
     const arrow = Number.isFinite(l.dir_deg) ? soundingWindArrow(l.dir_deg) : '·';
-    const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}°` : '—';
+    const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}° from` : '—';
     const spd = Number.isFinite(l.spd_kmh) ? fmtWindSpeed(l.spd_kmh) : '—';
     const alt = Number.isFinite(l.alt_m) ? fmtAltCompact(l.alt_m) : '—';
     const aircraft = Math.max(0, Math.round(l.aircraft || 0));
@@ -10036,6 +10039,28 @@ function ensureWindAloftChip() {
         setWindAloftChipCollapsed(true);
       }
     });
+    // Keep wheel/touch gestures inside the chip. Without this, scrolling a tall
+    // reading list can chain to the page/aircraft list on compact layouts.
+    el.addEventListener('wheel', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!el.classList.contains('has-readings')) return;
+      if (el.scrollHeight <= el.clientHeight + 1) return;
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
+      el.scrollTop += event.deltaY * step;
+    }, { passive: false });
+    let chipTouchY = 0;
+    el.addEventListener('touchstart', event => {
+      chipTouchY = event.touches[0]?.clientY ?? 0;
+    }, { passive: true });
+    el.addEventListener('touchmove', event => {
+      event.preventDefault();
+      event.stopPropagation();
+      if (!el.classList.contains('has-readings')) return;
+      const y = event.touches[0]?.clientY ?? chipTouchY;
+      el.scrollTop += chipTouchY - y;
+      chipTouchY = y;
+    }, { passive: false });
     windAloftChipEventsBound = true;
   }
   return el;

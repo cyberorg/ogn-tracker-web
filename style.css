@@ -473,37 +473,41 @@ html.list-mode .list-back-to-map{display:grid}
 .sounding-note{color:var(--muted-dim);font-size:10px;line-height:1.35}
 .map-wrap.has-emergency .sounding-panel{top:96px}
 .wind-aloft-rows{display:grid;gap:3px}
-.wind-aloft-row{display:grid;grid-template-columns:34px 14px 34px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
+.wind-aloft-row{display:grid;grid-template-columns:34px 14px 48px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}
 .wind-aloft-alt{font-weight:700;white-space:nowrap}
 .wind-aloft-arrow{color:var(--accent);font-size:13px;line-height:1;text-align:center}
 .wind-aloft-dir,.wind-aloft-spd{white-space:nowrap}
 .wind-aloft-q{font-size:10px;color:var(--muted);white-space:nowrap}
 .wind-aloft-low{color:var(--yellow);font-weight:700;font-size:10px}
-.wind-aloft-chip{position:absolute;top:52px;left:var(--edge-gutter);z-index:var(--overlay-z);width:max-content;max-width:min(280px,calc(100vw - 16px));padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:color-mix(in srgb,var(--panel) 92%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;backdrop-filter:blur(2px)}
+.wind-aloft-chip{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:var(--overlay-z);width:max-content;max-width:min(280px,calc(100vw - 16px));padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:color-mix(in srgb,var(--panel) 92%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;backdrop-filter:blur(2px);touch-action:none;overscroll-behavior:contain}
 .wind-aloft-chip[hidden]{display:none}
-.wind-aloft-chip.has-readings{max-height:min(56vh,420px);overflow:auto}
+.wind-aloft-chip.has-readings{max-height:min(56vh,420px);overflow:auto;overscroll-behavior:contain}
 .wind-aloft-chip-title{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;white-space:nowrap}
 .wind-aloft-chip-title>span{min-width:0}
 .wind-aloft-chip-title>span>span{font-size:10px;color:var(--muted);font-weight:500}
 .wind-aloft-chip-actions{display:inline-flex;align-items:center;gap:3px;flex:0 0 auto}
-.wind-aloft-chip-actions button{width:18px;height:18px;padding:0;display:grid;place-items:center;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--muted);font:700 10px/1 system-ui,sans-serif;cursor:pointer}
-.wind-aloft-chip-actions button:hover,.wind-aloft-chip-actions button:focus-visible{border-color:var(--accent);color:var(--accent);outline:none}
-.wind-aloft-chip-actions button.active{border-color:var(--focus);color:var(--focus)}
+.wind-aloft-chip-info-btn{display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:12px;background-color:rgba(255,255,255,.5);background-image:url("data:image/svg+xml;charset=utf-8,%3Csvg xmlns='http://www.w3.org/2000/svg' width='24' height='24' fill-rule='evenodd' viewBox='0 0 20 20'%3E%3Cpath d='M4 10a6 6 0 1 0 12 0 6 6 0 1 0-12 0m5-3a1 1 0 1 0 2 0 1 1 0 1 0-2 0m0 3a1 1 0 1 1 2 0v3a1 1 0 1 1-2 0'/%3E%3C/svg%3E");background-repeat:repeat;filter:invert(1);cursor:pointer}
+.wind-aloft-chip-info-btn:hover,.wind-aloft-chip-info-btn:focus-visible{outline:none;box-shadow:0 0 0 2px var(--focus)}
+.wind-aloft-chip-info-btn.active{background-color:color-mix(in srgb,var(--focus) 65%,transparent)}
+.wind-aloft-chip-collapse{display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:13px;font-weight:700;line-height:1;cursor:pointer}
+.wind-aloft-chip-collapse svg,.leaflet-control-wind-aloft-chip-btn svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.wind-aloft-chip-collapse:hover,.wind-aloft-chip-collapse:focus-visible{background:transparent;color:#fff;outline:none}
 .wind-aloft-chip-meta{font-size:10px;color:var(--muted-light);margin-bottom:5px;line-height:1.35;overflow-wrap:anywhere}
 .wind-aloft-chip-surface{margin:-2px 0 5px;color:var(--muted-light);font-size:10px;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
 .wind-aloft-chip-station{color:var(--focus);text-decoration:underline;text-decoration-color:color-mix(in srgb,var(--focus) 45%,transparent);text-underline-offset:2px}
 .wind-aloft-chip-station:hover,.wind-aloft-chip-station:focus-visible{color:var(--text);outline:none}
 .wind-aloft-chip-empty{color:var(--muted);font-size:10px;font-weight:500;line-height:1.35}
-.wind-aloft-chip-info{margin-top:5px;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:#0c151df2;color:var(--tip-text);font-size:10px;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
+.wind-aloft-chip-info{margin-top:5px;padding:5px 6px;border:1px solid var(--line);border-radius:6px;background:#0c151df2;color:var(--tip-text);font-size:10px;font-weight:500;line-height:1.35;overflow-wrap:anywhere;touch-action:pan-y}
 .wind-aloft-chip-info[hidden]{display:none}
 .wind-aloft-chip-info strong{display:block;margin-bottom:2px;color:var(--text)}
 .wind-aloft-chip-links{display:flex;flex-wrap:wrap;gap:4px}
 .wind-aloft-chip-link{padding:2px 6px;border:1px solid color-mix(in srgb,var(--focus) 55%,transparent);border-radius:999px;background:color-mix(in srgb,var(--control-bg) 85%,transparent);color:var(--focus);font-size:10px;font-weight:700;text-decoration:none;white-space:nowrap}
 .wind-aloft-chip-link:hover,.wind-aloft-chip-link:focus-visible{border-color:var(--focus);background:var(--hover);color:var(--text);outline:none}
+.wind-aloft-chip:not([hidden]) ~ .measure-readout{top:auto;bottom:var(--edge-gutter);left:var(--edge-gutter);transform:none;max-width:min(280px,calc(100% - 16px))}
 .leaflet-control-wind-aloft-chip{margin-top:6px}
 .leaflet-control-wind-aloft-chip[hidden]{display:none!important}
-.leaflet-control-wind-aloft-chip-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);font-size:16px;line-height:1;cursor:pointer}
+.leaflet-control-wind-aloft-chip-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
 .leaflet-control-wind-aloft-chip-btn:hover,.leaflet-control-wind-aloft-chip-btn:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
 .sounding-station-link{color:var(--focus);text-decoration:underline;text-underline-offset:2px}
 .leaflet-pane.wind-aloft-outline-pane{pointer-events:none}
