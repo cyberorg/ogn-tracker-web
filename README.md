@@ -82,14 +82,6 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
 ---
 
-## Deployment notes
-
-- Mirror every source change to the local web root (for this setup, `/home/cyberorg/public_html/ogn/`) before treating a task as done, so localhost always matches the repository.
-- Production deployment is a separate, explicit step: commit, `git push`, then `rsync` the runtime files to the production `public_html/ogn/`. Do not use `scp`; no extra production URL checks are part of the deploy.
-- The browser cache-bust query in `index.html` stays unchanged for asset-only edits unless a new cache key is deliberately requested.
-
----
-
 ## Proxy API
 
 All endpoints are read-only `GET` requests to `ogn-proxy.php` and return JSON. Select one action parameter per request; unknown actions return HTTP 400 with `{"error": "..."}`.
