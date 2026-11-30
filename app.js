@@ -6,10 +6,12 @@ const BUDDIES_STORAGE_KEY = 'ogn_buddies';
 const MENU_PREFS_STORAGE_KEY = 'ogn_menu_prefs';
 const ALERTS_24H_STORAGE_KEY = 'ogn_alerts_24h';
 const NAME_CACHE_STORAGE_KEY = 'ogn_name_cache';
+const DDB_CACHE_STORAGE_KEY = 'ogn_ddb_cache';
 const AIRSPACE_STORAGE_KEY = 'ogn_custom_airspace_geojson';
 const SAVED_AIRSPACES_STORAGE_KEY = 'ogn_saved_airspaces';
 const BOOKMARKS_STORAGE_KEY = 'ogn_map_bookmarks';
 const NAME_CACHE_MAX = 1000;
+const DDB_CACHE_MAX = 1000;
 const WX_CACHE_TTL_MS = 30 * 60 * 1000;
 const WX_FIELD_TTL_MS = 30 * 60 * 1000;
 const WX_FIELDS = ['dir', 'spdKmh', 'gustKmh', 'tempC', 'pressureHpa', 'humidityPct'];
@@ -19,9 +21,15 @@ const SOUNDING_NO_DATA_MSG = 'Not enough circling tracks in the last hour to rec
 const SOUNDING_CEILING_TIP = 'Estimated from the last hour of local sailplane/paraglider climbs (≥0.5 m/s, at least 2 aircraft); 90th percentile, rounded to 10 m. Not a forecast or hard ceiling.';
 const SOUNDING_CLOUD_TIP = 'Estimated cloud base from the nearest recent station temperature and humidity using the Magnus dewpoint and Bolton LCL. AGL is above ground; MSL is shown when station elevation is known.';
 const SOUNDING_WIND_TIP = 'Wind comes from fitted near-complete circles in the last hour: direction is the circular median and speed is the mean of the retained turns, grouped in 250 m altitude bands.';
-// Same chevron icons as the replay bar: down collapses, up expands.
+// Chevron used by the expanded chip's collapse button, matching the replay bar.
 const CHIP_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
-const CHIP_COLLAPSE_ICON_UP = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5"/></svg>';
+// Rising air through wind streaks: thermal tops + wind + weather at 20 px.
+const WIND_ALOFT_LAUNCHER_ICON =
+  '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<path d="M10 18V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+  '<path d="m6.5 9.5 3.5-3.5 3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+  '<path d="M2.5 8h4M13.5 8h4M3.5 13h4M12.5 13h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
+  '</svg>';
 const OFFLINE_THRESHOLD_SEC = 180;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
@@ -4622,9 +4630,10 @@ const WindAloftChipLauncherControl = L.Control.extend({
     const button = L.DomUtil.create('button', 'leaflet-control-wind-aloft-chip-btn', container);
     button.type = 'button';
     button.id = 'windAloftChipLauncher';
-    button.innerHTML = CHIP_COLLAPSE_ICON_UP;
-    button.setAttribute('aria-label', 'Show wind aloft readout');
-    button.title = 'Show wind aloft readout';
+    button.innerHTML = WIND_ALOFT_LAUNCHER_ICON;
+    const chipLabel = 'Show thermal tops, wind, and weather readout';
+    button.setAttribute('aria-label', chipLabel);
+    button.title = chipLabel;
     container.hidden = true;
     L.DomEvent.disableClickPropagation(container);
     L.DomEvent.on(button, 'click', event => {
@@ -4996,6 +5005,43 @@ try {
   }
 } catch (e) {}
 
+function normalizeDdbInfo(info) {
+  if (!info || typeof info !== 'object' || Array.isArray(info)) return null;
+  return {
+    callsign: String(info.callsign ?? ''),
+    registration: String(info.registration ?? ''),
+    model: String(info.model ?? ''),
+    ddbAircraftType: String(info.ddbAircraftType ?? '')
+  };
+}
+
+function setDdbCacheEntry(id, info) {
+  const key = String(id || '').trim().toLowerCase();
+  const normalized = normalizeDdbInfo(info);
+  if (!key || !normalized) return false;
+  const prev = ddbCache.get(key);
+  if (prev && ['callsign', 'registration', 'model', 'ddbAircraftType']
+    .every(field => String(prev[field] ?? '') === normalized[field])) return false;
+  ddbCache.set(key, normalized);
+  return true;
+}
+
+function saveDdbCache() {
+  try {
+    const entries = [...ddbCache.entries()]
+      .filter(([id, info]) => id && normalizeDdbInfo(info))
+      .slice(-DDB_CACHE_MAX);
+    localStorage.setItem(DDB_CACHE_STORAGE_KEY, JSON.stringify(Object.fromEntries(entries)));
+  } catch (e) {}
+}
+
+try {
+  const savedDdb = JSON.parse(localStorage.getItem(DDB_CACHE_STORAGE_KEY) || '{}');
+  if (savedDdb && typeof savedDdb === 'object' && !Array.isArray(savedDdb)) {
+    for (const [id, info] of Object.entries(savedDdb)) setDdbCacheEntry(id, info);
+  }
+} catch (e) {}
+
 function saveNameCache() {
   try {
     const entries = [...nameCache.entries()]
@@ -5174,14 +5220,12 @@ async function loadHashAircraft(id) {
     });
     if (data.name) { nameCache.set(id, String(data.name)); saveNameCache(); }
     const ddbId = String(data.ddb_id || '').toLowerCase();
-    if (ddbId) {
-      ddbCache.set(ddbId, {
-        callsign: String(data.callsign || ''),
-        registration: String(data.registration || ''),
-        model: String(data.model || ''),
-        ddbAircraftType: String(data.aircraft_type || '')
-      });
-    }
+    if (ddbId && setDdbCacheEntry(ddbId, {
+      callsign: data.callsign || '',
+      registration: data.registration || '',
+      model: data.model || '',
+      ddbAircraftType: data.aircraft_type || ''
+    })) saveDdbCache();
 
     rebuildAircraftArray();
     render();
@@ -10482,7 +10526,10 @@ async function fetchLive(force = false) {
       window: $('markerWindow').value,
       meta: shouldFetchMeta ? '1' : '0'
     });
-    if (shouldFetchMeta) params.set('nc', String(Date.now()));
+    // Use the server's name version as the cache key instead of a timestamp.
+    // The proxy cache key already changes with names_updated, so browsers can
+    // reuse the short public cache without holding stale names across updates.
+    if (shouldFetchMeta && lastNameUpdated > 0) params.set('nv', String(lastNameUpdated));
 
     const response = await fetch(`ogn-proxy.php?${params}`);
     if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -10506,9 +10553,12 @@ async function fetchLive(force = false) {
     const nowTick = serverNow();
 
     let nameChanged = false;
+    let ddbChanged = false;
     const serverNames = payload.names && typeof payload.names === 'object' ? payload.names : null;
     if (payload.ddb && typeof payload.ddb === 'object') {
-      for (const [id, info] of Object.entries(payload.ddb)) ddbCache.set(id, info);
+      for (const [id, info] of Object.entries(payload.ddb)) {
+        if (setDdbCacheEntry(id, info)) ddbChanged = true;
+      }
     }
     if (payload.station_stats && typeof payload.station_stats === 'object') {
       stationStatsCache.clear();
@@ -10618,6 +10668,7 @@ async function fetchLive(force = false) {
     }
 
     if (nameChanged) saveNameCache();
+    if (ddbChanged) saveDdbCache();
 
     // Ask for full metadata only when the server's name version changed (or a
     // new device appeared). An over-the-air Name already updates nameCache here.
@@ -12558,21 +12609,99 @@ toolbarMenuPanel?.addEventListener('click', event => {
   if (button && !button.closest('#shortcutsControl')) closeToolbarMenu(false);
 });
 
-// On desktop the two floating menus open while hovering the control or its panel.
+// On desktop the floating menus open after a short hover-intent delay.
 // Touch/mobile keeps the original click-only behavior.
 const desktopMenuHover = window.matchMedia('(min-width: 801px) and (hover: hover)');
-function bindDesktopMenuHover(control, open, close) {
+const MENU_HOVER_OPEN_DELAY_MS = 150;
+const MENU_HOVER_CLOSE_DELAY_MS = 100;
+function bindDesktopMenuHover(control, open, close, options = null) {
   if (!control) return;
-  control.addEventListener('mouseenter', () => {
-    if (desktopMenuHover.matches) open();
-  });
+  const config = Array.isArray(options) ? { openTargets: options } : (options || {});
+  const targets = config.openTargets && config.openTargets.length ? config.openTargets : [control];
+  const openDelay = config.openDelay ?? MENU_HOVER_OPEN_DELAY_MS;
+  const closeDelay = config.closeDelay ?? MENU_HOVER_CLOSE_DELAY_MS;
+  let openTimer = null;
+  let closeTimer = null;
+  let suppressNextClick = false;
+  const cancelOpen = () => {
+    if (openTimer === null) return;
+    clearTimeout(openTimer);
+    openTimer = null;
+  };
+  const cancelClose = () => {
+    if (closeTimer === null) return;
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  };
+
+  // Re-entering any part of the control cancels a pending close, but only the
+  // configured trigger targets start an open timer.
+  control.addEventListener('mouseenter', cancelClose);
+  for (const target of targets) {
+    target.addEventListener('mouseenter', () => {
+      if (!desktopMenuHover.matches) return;
+      cancelClose();
+      if (openTimer !== null) return;
+      openTimer = setTimeout(() => {
+        openTimer = null;
+        open();
+      }, openDelay);
+    });
+    // Keyboard focus opens immediately; suppress the Enter/Space click that
+    // would otherwise toggle the freshly opened panel closed again.
+    target.addEventListener('focusin', () => {
+      if (!desktopMenuHover.matches) return;
+      let focusVisible = true;
+      try { focusVisible = target.matches(':focus-visible'); } catch (e) {}
+      if (!focusVisible) return;
+      cancelOpen();
+      cancelClose();
+      suppressNextClick = true;
+      open();
+    });
+    target.addEventListener('click', event => {
+      if (!suppressNextClick) return;
+      suppressNextClick = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+  }
   control.addEventListener('mouseleave', () => {
     if (!desktopMenuHover.matches || control.contains(document.activeElement)) return;
-    close(false);
+    cancelOpen();
+    if (closeTimer !== null) return;
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      close(false);
+    }, closeDelay);
   });
+  // Clicks remain immediate and must never be undone by a pending hover timer.
+  control.addEventListener('pointerdown', () => {
+    suppressNextClick = false;
+    cancelOpen();
+    cancelClose();
+  }, true);
 }
-bindDesktopMenuHover(mapFilterControl, () => openFilterPanel(false), closeFilterPanel);
+
+// The preference control also contains the saved-location cycle button.
+// Only the gear and the panel should open it; hovering the location button must not.
+bindDesktopMenuHover(mapFilterControl, () => openFilterPanel(false), closeFilterPanel,
+  [mapFilterToggle, mapFilterPanel]);
 bindDesktopMenuHover(toolbarMenuControl, openToolbarMenu, closeToolbarMenu);
+
+// Leaflet expands/collapses its Layers control immediately on container hover.
+// Replace that pair with the same intent-timed behavior as the other menus.
+const layersControlEl = layersControl.getContainer();
+if (layersControlEl) {
+  L.DomEvent.off(layersControlEl, {
+    mouseenter: layersControl._expandSafely,
+    mouseleave: layersControl.collapse
+  }, layersControl);
+  bindDesktopMenuHover(layersControlEl,
+    () => (layersControl._expandSafely || layersControl.expand).call(layersControl),
+    () => layersControl.collapse(),
+    { openTargets: [layersToggle].filter(Boolean) });
+}
 
 const shortcutsControl = $('shortcutsControl');
 const shortcutsModal = $('shortcutsModal');

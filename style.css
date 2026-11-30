@@ -287,6 +287,10 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .leaflet-control-layers a.leaflet-control-layers-toggle:hover{background:var(--hover)!important;color:var(--accent);border-color:var(--accent)!important}
 .leaflet-control-layers a.leaflet-control-layers-toggle svg{display:block}
 .leaflet-control-layers-list{min-width:180px;margin-top:6px;padding:6px 8px;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009}
+/* Keep the layers button in flow; float the expanded list over the controls below it. */
+.leaflet-control-layers-expanded{width:30px;height:30px;padding:0;z-index:900}
+.leaflet-control-layers-expanded a.leaflet-control-layers-toggle{display:flex}
+.leaflet-control-layers-expanded .leaflet-control-layers-list{position:absolute;right:0;bottom:38px;margin-top:0;z-index:900}
 .leaflet-control-layers-base label,.leaflet-control-layers-overlays label{display:flex;align-items:center;gap:6px;padding:3px 4px;border-radius:5px;cursor:pointer}
 .leaflet-control-layers-base label:hover,.leaflet-control-layers-overlays label:hover{background:var(--hover)}
 .leaflet-control-layers input{accent-color:var(--accent);margin:0}
@@ -508,6 +512,7 @@ html.list-mode .list-back-to-map{display:grid}
 .leaflet-control-wind-aloft-chip{margin-top:6px}
 .leaflet-control-wind-aloft-chip[hidden]{display:none!important}
 .leaflet-control-wind-aloft-chip-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
+.leaflet-control-wind-aloft-chip-btn svg{display:block;width:20px;height:20px}
 .leaflet-control-wind-aloft-chip-btn:hover,.leaflet-control-wind-aloft-chip-btn:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
 .sounding-station-link{color:var(--focus);text-decoration:underline;text-underline-offset:2px}
 .leaflet-pane.wind-aloft-outline-pane{pointer-events:none}

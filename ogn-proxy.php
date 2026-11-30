@@ -1490,7 +1490,8 @@ try {
     $namesUpdated = (int)($metaRows['names_updated'] ?? 0);
 
     // v2: packets sharing a device hex are collapsed to one representative.
-    $cacheKey = 'live3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated));
+    // v4 invalidates pre-filter live payloads without requiring a manual purge.
+    $cacheKey = 'live4_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated));
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -1814,8 +1815,10 @@ try {
 
     // Telemetry / status packets are global, so share one short-lived cache
     // across all viewport cache keys instead of re-querying for every area.
+    // v2 excludes receiver status text; those packets still refresh
+    // aircraft.timestamp in the collector, which is what drives station liveness.
     $telemetry = [];
-    $telemetryCacheKey = 'tel_' . $window;
+    $telemetryCacheKey = 'tel2_' . $window;
     $telemetryCached = cache_get($cacheDir, $telemetryCacheKey, 5);
     $telemetryFromCache = false;
     if ($telemetryCached !== null) {
@@ -1827,13 +1830,20 @@ try {
     }
     if (!$telemetryFromCache) {
         try {
-            $stmtTel = $pdo->prepare('
+            // Keep only over-the-air names and real APRS weather groups.
+            // Applying the filter in SQL prevents status rows from consuming
+            // the LIMIT before the useful rows are read.
+            $stmtTel = $pdo->prepare("
                 SELECT id, raw, timestamp
                 FROM telemetry
                 WHERE timestamp >= :cutoff
+                  AND (
+                    instr(raw, 'Name=\"') > 0
+                    OR raw GLOB '*_[0-9][0-9][0-9]/[0-9][0-9][0-9]*'
+                  )
                 ORDER BY timestamp DESC
                 LIMIT 1000
-            ');
+            ");
             $stmtTel->execute([':cutoff' => $cutoff]);
             while ($tr = $stmtTel->fetch(PDO::FETCH_ASSOC)) {
                 $telemetry[$tr['id']] = [
