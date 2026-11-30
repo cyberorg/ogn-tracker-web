@@ -5166,6 +5166,18 @@ function updateUrlHash() {
   if (location.hash !== hash) history.replaceState(history.state, '', hash);
 }
 
+// Corner-chip links use plain coordinate hashes. Ignore aircraft-suffixed
+// hashes so they cannot fight the existing list/selection behaviour.
+function applyHashJump() {
+  if (location.hash.length < 2) return;
+  const parts = location.hash.slice(1).split(',');
+  if (parts.length !== 3) return;
+  const lat = parseFloat(parts[0]), lon = parseFloat(parts[1]), zoom = parseInt(parts[2], 10);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(zoom)) return;
+  map.setView([lat, lon], Math.max(1, Math.min(16, zoom)), { animate: false });
+}
+window.addEventListener('hashchange', applyHashJump);
+
 function getShareUrl() {
   updateUrlHash();
   return location.href;
@@ -9796,12 +9808,28 @@ function windAloftAggregateCells(cells, step) {
     if (!group) {
       const south = Math.max(-90, southIdx * step);
       const west = Math.max(-180, westIdx * step);
-      group = { south, west, north: Math.min(90, south + step), east: Math.min(180, west + step), bands: [] };
+      group = {
+        south, west, north: Math.min(90, south + step), east: Math.min(180, west + step),
+        bands: [], _latSum: 0, _lonSum: 0, _count: 0
+      };
       groups.set(key, group);
     }
     if (Array.isArray(cell.bands)) group.bands.push(...cell.bands);
+    group._latSum += (cell.south + cell.north) / 2;
+    group._lonSum += (cell.west + cell.east) / 2;
+    group._count += 1;
   }
-  return [...groups.values()];
+  return [...groups.values()].map(group => {
+    // Jump links should target the actual data cells, not the centre of the
+    // snapped display rectangle (which can be mostly empty at low zoom).
+    const center = group._count
+      ? { lat: group._latSum / group._count, lon: group._lonSum / group._count }
+      : { lat: (group.south + group.north) / 2, lon: (group.west + group.east) / 2 };
+    delete group._latSum;
+    delete group._lonSum;
+    delete group._count;
+    return { ...group, center };
+  });
 }
 
 function windAloftCellStyle(cell, step = 0.5) {
@@ -9851,6 +9879,23 @@ function ensureWindAloftCard() {
   return el;
 }
 
+function windAloftRegionCenter(region) {
+  if (region?.center && Number.isFinite(region.center.lat) && Number.isFinite(region.center.lon)) return region.center;
+  return { lat: (region.south + region.north) / 2, lon: (region.west + region.east) / 2 };
+}
+
+function windAloftRegionHash(region) {
+  const c = windAloftRegionCenter(region);
+  return `#${c.lat.toFixed(4)},${c.lon.toFixed(4)},9`;
+}
+
+function windAloftRegionLabel(region) {
+  const c = windAloftRegionCenter(region);
+  const ns = c.lat >= 0 ? 'N' : 'S';
+  const ew = c.lon >= 0 ? 'E' : 'W';
+  return `${Math.abs(c.lat).toFixed(2)}°${ns} ${Math.abs(c.lon).toFixed(2)}°${ew}`;
+}
+
 function ensureWindAloftChip() {
   let el = document.getElementById('windAloftChip');
   if (el) return el;
@@ -9859,7 +9904,8 @@ function ensureWindAloftChip() {
   el = document.createElement('div');
   el.id = 'windAloftChip';
   el.className = 'wind-aloft-chip';
-  el.setAttribute('role', 'status');
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', 'Wind aloft jump links');
   el.setAttribute('aria-live', 'polite');
   el.hidden = true;
   wrap.appendChild(el);
@@ -9877,10 +9923,15 @@ function updateWindAloftChip(regions = null) {
     const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
     list = windAloftAggregateCells(cells.filter(cell => cell && windAloftBoundsIntersects(view, cell)), windAloftGridStepForZoom(map.getZoom()));
   }
-  if (!list.length) { el.hidden = true; return; }
+  if (!list.length) { el.hidden = true; el.innerHTML = ''; return; }
   const zoomedIn = windAloftBoundsArea(map.getBounds()) <= 25.0;
-  const suffix = zoomedIn ? ' — readings below' : ' — zoom in for readings';
-  el.textContent = `🌬 Wind aloft in ${list.length} region${list.length === 1 ? '' : 's'}${suffix}`;
+  const hint = zoomedIn ? 'readings below' : 'zoom in for readings';
+  const links = list.map(region => {
+    const label = windAloftRegionLabel(region);
+    const href = windAloftRegionHash(region);
+    return `<a class="wind-aloft-chip-link" href="${esc(href)}" title="Jump to ${esc(label)} at zoom 9">${esc(label)} ↗</a>`;
+  }).join('');
+  el.innerHTML = `<div class="wind-aloft-chip-title">🌬 Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>${esc(hint)}</span></div><div class="wind-aloft-chip-links">${links}</div>`;
   el.hidden = false;
 }
 
