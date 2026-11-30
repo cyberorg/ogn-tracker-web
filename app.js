@@ -10,6 +10,7 @@ const DDB_CACHE_STORAGE_KEY = 'ogn_ddb_cache';
 const AIRSPACE_STORAGE_KEY = 'ogn_custom_airspace_geojson';
 const SAVED_AIRSPACES_STORAGE_KEY = 'ogn_saved_airspaces';
 const BOOKMARKS_STORAGE_KEY = 'ogn_map_bookmarks';
+const WIND_CHIP_POS_STORAGE_KEY = 'ogn_wind_aloft_chip_pos';
 const NAME_CACHE_MAX = 1000;
 const DDB_CACHE_MAX = 1000;
 const WX_CACHE_TTL_MS = 30 * 60 * 1000;
@@ -17,18 +18,23 @@ const WX_FIELD_TTL_MS = 30 * 60 * 1000;
 const WX_FIELDS = ['dir', 'spdKmh', 'gustKmh', 'tempC', 'pressureHpa', 'humidityPct'];
 const ALERT_24H_TTL_MS = 24 * 60 * 60 * 1000;
 const LAST_KNOWN_TTL_MS = 24 * 60 * 60 * 1000;
-const SOUNDING_NO_DATA_MSG = 'Not enough circling tracks in the last hour to reconstruct wind aloft.';
 const SOUNDING_CEILING_TIP = 'Estimated from the last hour of local sailplane/paraglider climbs (≥0.5 m/s, at least 2 aircraft); 90th percentile, rounded to 10 m. Not a forecast or hard ceiling.';
 const SOUNDING_CLOUD_TIP = 'Estimated cloud base from the nearest recent station temperature and humidity using the Magnus dewpoint and Bolton LCL. AGL is above ground; MSL is shown when station elevation is known.';
 const SOUNDING_WIND_TIP = 'Wind comes from fitted near-complete circles in the last hour: direction is the circular median and speed is the mean of the retained turns, grouped in 250 m altitude bands.';
 // Chevron used by the expanded chip's collapse button, matching the replay bar.
 const CHIP_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
-// Rising air through wind streaks: thermal tops + wind + weather at 20 px.
-const WIND_ALOFT_LAUNCHER_ICON =
-  '<svg viewBox="0 0 20 20" width="20" height="20" aria-hidden="true" focusable="false">' +
-  '<path d="M10 18V6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
-  '<path d="m6.5 9.5 3.5-3.5 3.5 3.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
-  '<path d="M2.5 8h4M13.5 8h4M3.5 13h4M12.5 13h4" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>' +
+// Explicit info glyph: the old data-URI path rendered empty in Chrome, leaving
+// only the focus ring visible. currentColor keeps it theme-adaptive.
+const CHIP_INFO_ICON =
+  '<svg viewBox="0 0 20 20" aria-hidden="true" focusable="false">' +
+  '<circle cx="10" cy="10" r="7.2" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
+  '<path d="M10 8.6v5" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+  '<circle cx="10" cy="6.1" r="1.05" fill="currentColor"/>' +
+  '</svg>';
+// Wind glyph from ~/Desktop/wind.svg; reused by the collapsed launcher and open chip.
+const WIND_ALOFT_ICON =
+  '<svg viewBox="0 0 1365.3333 1386.6667" width="20" height="20" aria-hidden="true" focusable="false">' +
+  '<path fill="currentColor" d="m 844.97389,1201.8303 c -60.83412,-7.203 -112.68913,-49.6677 -131.35301,-107.5665 -16.49132,-51.1593 -6.05829,-100.75643 28.45459,-135.26933 20.80911,-20.8091 53.74492,-35.5809 79.56508,-35.6851 l 7.33334,-0.03 -0.37076,39.72 -0.37077,39.71993 -3.97084,0.3026 c -13.16232,1.0029 -28.44194,12.1527 -34.69816,25.3198 -6.22327,13.0978 -4.47222,33.8885 4.39525,52.1864 6.07049,12.5263 21.19275,27.4431 34.40961,33.942 14.49997,7.1299 29.93846,9.6406 46.3301,7.5344 24.80834,-3.1876 43.04392,-10.3394 61.57174,-24.1478 21.75814,-16.2158 36.83729,-38.019 44.84855,-64.8471 2.75865,-9.2381 3.64485,-15.5568 4.1733,-29.7557 0.83736,-22.49933 -1.81533,-40.92363 -9.08222,-63.08083 -9.85465,-30.0475 -25.01726,-53.9786 -48.75442,-76.9488 -26.20916,-25.3624 -55.22465,-40.856 -93.14805,-49.7391 l -12,-2.8108 -410.99997,-0.3823 -410.999983,-0.3822 v -39.9627 -39.9628 l 560.999973,-0.3905 c 533.62186,-0.3715 561.48806,-0.507 570.99996,-2.7766 5.5,-1.3123 16.0908,-4.4084 23.5351,-6.8802 55.3192,-18.36804 99.428,-61.69109 118.849,-116.7318 7.472,-21.17623 9.9357,-35.65367 10.0843,-59.25778 0.1012,-16.08609 -0.4261,-23.54285 -2.1439,-30.31641 -13.9946,-55.18113 -58.104,-92.40241 -114.3029,-96.45333 -44.4579,-3.20461 -82.5716,31.70535 -82.6685,75.71973 -0.049,22.06524 15.3507,40.43925 36.2114,43.20653 l 6.4355,0.8537 v 40.02493 40.02493 l -11.1668,-0.85835 c -42.5942,-3.27405 -81.88,-31.01453 -100.26,-70.79556 -7.4322,-16.08608 -10.0879,-27.51519 -10.8604,-46.7395 -1.1088,-27.5909 3.5724,-49.10455 16.2469,-74.66667 24.7326,-49.88155 72.7765,-82.0972 129.3904,-86.7624 34.3447,-2.83013 81.0585,8.74258 113.5457,28.12943 72.7818,43.43275 110.4914,124.31987 97.8845,209.96232 -3.4066,23.14241 -7.7584,40.93419 -14.2858,58.40552 -30.7561,82.32251 -98.9568,144.42291 -183.182,166.79701 -30.0227,7.9754 -35.7761,8.4523 -109.8149,9.1033 l -67.83589,0.5964 5.94153,6.2176 c 31.68816,33.1601 55.62306,78.9978 65.59156,125.6142 5.1473,24.0711 6.5477,39.2136 5.8254,62.99223 -1.0165,33.4614 -7.7567,59.4252 -23.0216,88.6808 -17.9329,34.3688 -45.60239,62.9346 -80.32072,82.9225 -22.50048,12.9539 -55.15561,22.9166 -83.0112,25.3256 -17.17451,1.4854 -20.68159,1.4748 -33.99999,-0.1021 z M 142.97393,935.28127 v -40 h 232.66665 232.66665 v 40 40 H 375.64058 142.97393 Z M 0.307267,604.63922 v -39.97535 l 345.666653,-0.42516 c 382.44941,-0.4704 351.46728,0.25764 379.54856,-8.9189 77.88248,-25.4508 130.71242,-97.11493 131.24795,-178.03859 0.17613,-26.61486 -6.86391,-50.6577 -20.88726,-71.33334 -6.00581,-8.8548 -21.7426,-24.78831 -31.11792,-31.50692 -24.66925,-17.67865 -61.51458,-26.75203 -86.26994,-21.24449 -31.49504,7.00698 -54.79729,31.0139 -60.29843,62.12185 -3.29992,18.66046 -0.24231,30.71107 10.78306,42.49809 6.37379,6.81409 15.4615,11.61093 25.11907,13.2588 l 5.54155,0.94555 0.35348,39.82848 0.35348,39.82849 -11.18701,-0.85991 c -29.07138,-2.2346 -58.74967,-16.72436 -78.96574,-38.55324 -22.05107,-23.81029 -32.79308,-51.55372 -32.90477,-84.98336 -0.13956,-41.76741 16.30768,-80.55118 46.93099,-110.66668 20.06248,-19.72979 43.52436,-32.89752 71.78351,-40.28771 14.25376,-3.72757 17.58097,-4.09911 37.63606,-4.2027 32.65082,-0.16864 57.02582,5.26636 86.62926,19.31612 22.17824,10.52576 38.59146,22.20593 56.79006,40.41361 49.76888,49.79369 68.91412,114.68749 55.88565,189.42736 -13.20872,75.77388 -58.55776,142.37518 -125.08074,183.69827 -33.34053,20.71065 -76.97971,34.90576 -117.67231,38.27688 -9.89373,0.81963 -142.99326,1.32395 -352.88523,1.33709 L 0.307267,644.61456 Z M 142.86282,478.7272 c -0.30556,-0.30471 -0.38809,-18.30471 -0.18342,-40 l 0.37215,-39.44598 h 170.62784 170.62785 v 40 40 H 313.86281 c -93.74444,0 -170.69444,-0.24931 -170.99999,-0.55402 z"/>' +
   '</svg>';
 const OFFLINE_THRESHOLD_SEC = 180;
 const MIN_VALID_TEMP_C = -50;
@@ -106,10 +112,6 @@ let alertsEnabled = false;
 let notifyPinnedEnabled = false;
 let notifyStarredEnabled = false;
 let lastSoundingData = null;
-let lastSoundingBoundsKey = '';
-let lastSoundingAttemptAtMs = 0;
-let lastSoundingSuccessAtMs = 0;
-let soundingRefreshFailed = false;
 let soundingPopupFetchSeq = 0;
 let soundingPopupPendingKey = '';
 let windAloftChipCollapsed = false;
@@ -117,6 +119,8 @@ let windAloftChipInfoOpen = false;
 let windAloftChipLastData = undefined;
 let windAloftChipEventsBound = false;
 let windAloftChipLauncherControl = null;
+let windAloftChipPos = null;
+let windAloftChipDrag = null;
 let savedTypes = ['para', 'wx'];
 let savedMarkerWindow = '900';
 let savedTrackWindow = '900';
@@ -187,6 +191,10 @@ try {
 
 try {
   windAloftChipCollapsed = localStorage.getItem('ogn_wind_aloft_chip_collapsed') === '1';
+  const rawPos = JSON.parse(localStorage.getItem(WIND_CHIP_POS_STORAGE_KEY) || 'null');
+  if (rawPos && Number.isFinite(Number(rawPos.left)) && Number.isFinite(Number(rawPos.top))) {
+    windAloftChipPos = { left: Number(rawPos.left), top: Number(rawPos.top) };
+  }
 } catch (e) {}
 
 try {
@@ -847,6 +855,8 @@ const S3D_BULK_MAX_ZOOM = 5;
 // both the clustered source and the full DOM marker set.
 const S3D_BULK_EXIT_ZOOM = 5.5;
 const S3D_BULK_CLUSTER_MAX_ZOOM = 14;
+// Wide 3D views are easiest to read with a level, north-up camera.
+const AUTO_COMPASS_LOW_ZOOM = 3;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
 const S3D_MARKER_CLEARANCE_M = 12;
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
@@ -861,6 +871,7 @@ let map3d = null;
 let map3dReady = false;
 let map3dActive = false;
 let map3dPaused = false;
+let lowZoomNorthPitchApplied = false;
 // Replay-only third-person chase. It is declared with the 3D state so the
 // early startup toggle3DView() call can safely sync its button.
 let replayChaseActive = false;
@@ -2494,6 +2505,22 @@ function s3dBulkZoomActive() {
   return map3d.getZoom() <= threshold;
 }
 
+function maybeResetNorthPitchForLowZoom() {
+  if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive) return;
+  const zoom = Number(map3d.getZoom());
+  if (!Number.isFinite(zoom) || zoom > AUTO_COMPASS_LOW_ZOOM) {
+    lowZoomNorthPitchApplied = false;
+    return;
+  }
+  if (lowZoomNorthPitchApplied) return;
+  lowZoomNorthPitchApplied = true;
+  const bearing = Math.abs(Number(map3d.getBearing()) || 0);
+  const pitch = Math.abs(Number(map3d.getPitch()) || 0);
+  const roll = Math.abs(Number(map3d.getRoll?.()) || 0);
+  if (bearing < 0.01 && pitch < 0.01 && roll < 0.01) return;
+  map3d.resetNorthPitch();
+}
+
 function s3dIsBulkPriority(a) {
   const address = String(a?.address || '').toLowerCase();
   if (!address) return false;
@@ -2852,7 +2879,7 @@ function refresh3DPopup(key, data = null) {
   const st = map3dDomPopupState.get(key);
   if (!st?.popup?.isOpen()) return false;
   const item = map3dDomMarkers.get(key);
-  const source = data || item?.popupData || findAircraftByAddress(key.startsWith('live:') ? key.slice(5) : key);
+  const source = data || item?.popupData || st.data || findAircraftByAddress(key.startsWith('live:') ? key.slice(5) : key);
   if (!source) return false;
   const html = popup(source);
   if (st.popup.setHTML(html, html)) {
@@ -2880,8 +2907,11 @@ function s3dOpenPopupForKey(key, dataObj) {
       st.popup.remove();
     }
   }
-  let st = map3dDomPopupState.get(key) || { popup: null, detailsOpen: false };
+  let st = map3dDomPopupState.get(key) || { popup: null, detailsOpen: false, data: null };
   if (!st.popup) st.popup = s3dCreatePopupController(key);
+  // Keep the source on the popup state. Fallback stations/search hits have no
+  // DOM marker, so close/refresh logic must be able to inspect their position.
+  st.data = dataObj;
   const html = popup(dataObj);
   st.popup.setHTML(html, html);
   st.popup.addTo(map3d);
@@ -3411,10 +3441,19 @@ function s3dCloseOffscreenPopups() {
   for (const [key, st] of map3dDomPopupState.entries()) {
     if (!st.popup?.isOpen()) continue;
     const item = map3dDomMarkers.get(key);
-    // 3D popups are centred in the map instead of pinned to the marker, so an
-    // open popup would otherwise keep showing an aircraft that has left (or
-    // never entered) the visible viewport.
-    if (!item || item.onScreen === false) st.popup.remove();
+    if (item) {
+      // 3D popups are centred in the map instead of pinned to the marker, so an
+      // open popup would otherwise keep showing an aircraft that has left the
+      // visible viewport.
+      if (item.onScreen === false) st.popup.remove();
+      continue;
+    }
+    // A fallback station or a 24h search hit has no DOM marker. Keep its popup
+    // while its reported position is still in view; otherwise close it.
+    const src = st.data;
+    const inView = src && Number.isFinite(src.lat) && Number.isFinite(src.lon) &&
+      map.getBounds().contains([src.lat, src.lon]);
+    if (!inView) st.popup.remove();
   }
 }
 
@@ -3675,6 +3714,7 @@ function ensure3DMap() {
         map3d.jumpTo({ center: [c.lng, c.lat], zoom });
       }
       restoreLeafletZoomFor3DActivation(leafletZoom);
+      maybeResetNorthPitchForLowZoom();
     } else {
       pending3DFocusZoom = null;
       pending3DFocusAddress = null;
@@ -3793,6 +3833,7 @@ function ensure3DMap() {
     const list = s3dBulkLastList || filtered();
     sync3DLive(list);
   });
+  map3d.on('zoomend', () => { maybeResetNorthPitchForLowZoom(); });
   map3d.on('render', () => {
     if (map3dPaused) return;
     s3dScheduleLabelUpdate();
@@ -4392,6 +4433,7 @@ function toggle3DView() {
         map3d.jumpTo({ center: [c.lng, c.lat], zoom });
       }
       restoreLeafletZoomFor3DActivation(leafletZoom);
+      maybeResetNorthPitchForLowZoom();
     }
     syncAll3DData();
   } else {
@@ -4464,7 +4506,6 @@ function syncUnitButtons() {
   updateFilterBadge();
   syncScaleControl();
   renderMeasure();
-  renderSounding();
 }
 
 function applyUnitPreset(mode) {
@@ -4611,7 +4652,7 @@ const baseMaps = {
   "Terrain": terrainLayer,
   "Satellite": satelliteLayer
 };
-const overlayMaps = { "Thermals(6h)": thermalLayer, "RF Coverage (SNR)": coverageLayer, "Wind Aloft": windAloftLayer, "Airspace / Hazards": airspaceLayer };
+const overlayMaps = { "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -4630,7 +4671,7 @@ const WindAloftChipLauncherControl = L.Control.extend({
     const button = L.DomUtil.create('button', 'leaflet-control-wind-aloft-chip-btn', container);
     button.type = 'button';
     button.id = 'windAloftChipLauncher';
-    button.innerHTML = WIND_ALOFT_LAUNCHER_ICON;
+    button.innerHTML = WIND_ALOFT_ICON;
     const chipLabel = 'Show thermal tops, wind, and weather readout';
     button.setAttribute('aria-label', chipLabel);
     button.title = chipLabel;
@@ -4651,21 +4692,36 @@ let scaleControl = null;
 let scaleControlImperial = null;
 
 function reorderBottomRightControls() {
-  const scaleEl = scaleControl?.getContainer();
   const layersEl = layersControl.getContainer();
   const corner = layersEl?.parentElement;
-  if (!corner || !scaleEl) return;
+  if (!corner) return;
 
   const attributionEl = corner.querySelector('.leaflet-control-attribution');
+  const launcherEl = windAloftChipLauncherControl?.getContainer?.();
   if (attributionEl) {
-    // Leaflet adds attribution first; reorder to launcher → Layers → scale → attribution.
-    const launcherEl = windAloftChipLauncherControl?.getContainer?.();
+    // Leaflet adds attribution first; reorder to launcher → Layers → attribution.
     if (launcherEl) corner.insertBefore(launcherEl, layersEl);
     corner.insertBefore(layersEl, attributionEl);
-    corner.insertBefore(scaleEl, attributionEl);
-  } else {
-    corner.appendChild(scaleEl);
+  } else if (launcherEl) {
+    corner.appendChild(launcherEl);
+    corner.appendChild(layersEl);
   }
+}
+
+function reorderBottomLeftControls() {
+  const zoomEl = document.querySelector('.map-wrap .leaflet-bottom.leaflet-left .leaflet-control-zoom');
+  const scaleEl = scaleControl?.getContainer?.();
+  if (!zoomEl || !scaleEl) return;
+  const corner = zoomEl.parentElement;
+  let row = corner.querySelector(':scope > .leaflet-control-zoom-scale');
+  if (!row) {
+    row = L.DomUtil.create('div', 'leaflet-control-zoom-scale');
+    corner.insertBefore(row, zoomEl);
+  }
+  if (zoomEl.parentElement !== row) row.appendChild(zoomEl);
+  if (scaleEl.parentElement !== row) row.appendChild(scaleEl);
+  // Bottom-corner controls stack top-to-bottom; keep the row last (lowest).
+  corner.appendChild(row);
 }
 
 function syncScaleControl() {
@@ -4674,7 +4730,7 @@ function syncScaleControl() {
   if (scaleControl) map.removeControl(scaleControl);
 
   scaleControl = L.control.scale({
-    position: 'bottomright',
+    position: 'bottomleft',
     metric: !useImperial,
     imperial: useImperial,
     maxWidth: 100,
@@ -4682,6 +4738,7 @@ function syncScaleControl() {
   }).addTo(map);
   scaleControlImperial = useImperial;
   reorderBottomRightControls();
+  reorderBottomLeftControls();
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
@@ -6659,26 +6716,31 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
     } else {
       map.setView(ground, map.getZoom(), { animate: false });
     }
-    if (has3DMarker) {
-      // 3D popups are centered by s3dPositionPopup(), so open that popup
-      // directly instead of waiting for Leaflet's clustered 2D marker to
-      // uncluster and then nudging its popup into place.
-      const leafletMarker = m || searchResultMarkers.get(address);
-      if (leafletMarker?.isPopupOpen?.()) map.closePopup(leafletMarker.getPopup());
+    if (use3D) {
+      // 3D popups are centered by s3dPositionPopup(), so open the custom popup
+      // directly instead of a Leaflet popup on the hidden 2D map. Do this even
+      // without a DOM marker: a stale wind-aloft station (or a 24h search hit)
+      // has no live 3D marker, but its popup can still be shown and positioned.
+      if (has3DMarker) {
+        const leafletMarker = m || searchResultMarkers.get(address);
+        if (leafletMarker?.isPopupOpen?.()) map.closePopup(leafletMarker.getPopup());
+      }
       s3dOpenPopupForKey(key3D, a);
-      return;
-    }
-    if (m) {
+    } else if (m) {
       m.openPopup();
     } else {
-      showSearchResultPopup(a, use3D ? dest : null, use3D ? map.getZoom() : null);
+      showSearchResultPopup(a);
     }
     if (use3D) {
-      // Search-only aircraft have no 3D marker; keep their 2D popup centered
-      // through the camera and cluster changes.
-      const popupMarker = markers.get(address) || searchResultMarkers.get(address);
+      // Keep the custom popup centred through camera and marker-set changes.
       const centerPopup = () => requestAnimationFrame(() => {
-        if (popupMarker?.isPopupOpen?.()) centerPopupInView(popupMarker);
+        const st = map3dDomPopupState.get(key3D);
+        const popupEl = st?.popup?.getElement?.();
+        if (popupEl?.isConnected) s3dPositionPopup(popupEl);
+        else {
+          const popupMarker = markers.get(address) || searchResultMarkers.get(address);
+          if (popupMarker?.isPopupOpen?.()) centerPopupInView(popupMarker);
+        }
       });
       let frames = 12;
       const settlePopup = () => {
@@ -6701,22 +6763,21 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
 // Selecting an aircraft from the list should bring its marker into view and
 // show the popup. Track/HUD state stays in selectedTracks, so other selected
 // aircraft keep their tracks and HUDs; this is not a single focus mode.
-function focusSelectedAircraftOnMap(address) {
+function focusSelectedAircraftOnMap(address, fallbackAircraft = null) {
   if (!address || replayActive || measureMode) return false;
-  const a = findAircraftByAddress(address);
+  const a = findAircraftByAddress(address) || fallbackAircraft;
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
   map.setView([a.lat, a.lon], Math.max(map.getZoom(), SELECT_FOCUS_ZOOM), { animate: false });
   // If 3D is not active/ready yet, remember both the aircraft and zoom so 3D
   // activation can restore the popup and altitude-corrected camera itself.
   pending3DFocusZoom = SELECT_FOCUS_ZOOM_3D;
   pending3DFocusAddress = String(address || '').toLowerCase() || null;
-  // The 2D popup must not animate the map away from the aircraft we just centered.
-  suppressPopupCenteringForAddress(address);
+  // Center the popup itself (not the map) for the active selection.
   openAircraftOnMap(address, a, SELECT_FOCUS_ZOOM_3D);
   return true;
 }
 
-function toggleSelection(address, openOnMap = false) {
+function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
   const target = findAircraftByAddress(address);
   // A searched aircraft gets one render free of the type preference filters.
   if (target?.search24h) oneTimeSearchBypass.add(address);
@@ -6732,7 +6793,7 @@ function toggleSelection(address, openOnMap = false) {
     loadTrack(address);
     if (openOnMap) {
       if (window.innerWidth <= 800) revealMapForListAction();
-      requestAnimationFrame(() => focusSelectedAircraftOnMap(address));
+      requestAnimationFrame(() => focusSelectedAircraftOnMap(address, fallbackAircraft));
     }
   }
   updateListHint();
@@ -8178,19 +8239,8 @@ function panPopupInView(popupEl, center) {
   map.panBy([dx, dy], { animate: center });
 }
 
-let popupCenterSuppressedAddress = null;
-let popupCenterSuppressedUntil = 0;
-function suppressPopupCenteringForAddress(address, ttlMs = 1200) {
-  popupCenterSuppressedAddress = String(address || '').toLowerCase();
-  popupCenterSuppressedUntil = Date.now() + ttlMs;
-}
-function popupCenteringSuppressed(marker) {
-  const address = String(marker?._data?.address || '').toLowerCase();
-  return !!address && address === popupCenterSuppressedAddress && Date.now() < popupCenterSuppressedUntil;
-}
 function centerPopupInView(marker) {
   if (!marker || !marker.isPopupOpen()) return;
-  if (popupCenteringSuppressed(marker)) return;
   panPopupInView(marker.getPopup()?.getElement(), true);
 }
 
@@ -8200,6 +8250,15 @@ function isFollowedMapMarker(marker) {
   if (!marker || replayActive) return false;
   const addr = marker._data?.address;
   return !!addr && followedAddress === addr;
+}
+
+// The latest list/selection (including a station chosen from the wind chip)
+// gets its popup centered by translating the popup only. The map is already
+// centered on that marker, so panning would move it away again.
+function isActiveSelectionMarker(marker) {
+  if (!marker || replayActive) return false;
+  const addr = marker._data?.address;
+  return !!addr && activeTrackAddress === addr;
 }
 
 // A focused aircraft stays at the map center. Shift only the popup element so
@@ -8237,7 +8296,7 @@ function keepOpenPopupAboveBar(marker) {
   if (!marker?.isPopupOpen()) return;
   requestAnimationFrame(() => {
     if (!marker.isPopupOpen()) return;
-    if (isFollowedMapMarker(marker)) centerFocusedPopupInView(marker);
+    if (isFollowedMapMarker(marker) || isActiveSelectionMarker(marker)) centerFocusedPopupInView(marker);
     else keepPopupAboveBottomBar(marker.getPopup()?.getElement());
   });
 }
@@ -8623,7 +8682,7 @@ function refreshOpenPopupForAddress(address) {
   m._popupSig = html;
   m.setPopupContent(html);
   if (m._trackerMarker) keepOpenPopupAboveBar(m);
-  else if (isFollowedMapMarker(m)) requestAnimationFrame(() => centerFocusedPopupInView(m));
+  else if (isFollowedMapMarker(m) || isActiveSelectionMarker(m)) requestAnimationFrame(() => centerFocusedPopupInView(m));
   else requestAnimationFrame(() => centerPopupInView(m));
 }
 
@@ -8871,7 +8930,7 @@ function ensureSearchResultMarker(a) {
         d.addEventListener('toggle', d.onTogglePopupDetails);
       }
       requestAnimationFrame(() => {
-        if (isFollowedMapMarker(m)) centerFocusedPopupInView(m);
+        if (isFollowedMapMarker(m) || isActiveSelectionMarker(m)) centerFocusedPopupInView(m);
         else centerPopupInView(m);
       });
     });
@@ -9108,7 +9167,7 @@ function syncLiveMarkers(visible, keep, now) {
           d.addEventListener('toggle', d.onTogglePopupDetails);
         }
         requestAnimationFrame(() => {
-        if (isFollowedMapMarker(m)) centerFocusedPopupInView(m);
+        if (isFollowedMapMarker(m) || isActiveSelectionMarker(m)) centerFocusedPopupInView(m);
         else centerPopupInView(m);
       });
       });
@@ -9432,6 +9491,15 @@ $('buddiesSummary').addEventListener('keydown', e => {
   openBuddyFromSummary(row.dataset.buddyAddr);
 });
 
+// One entry point for selecting a line from the aircraft list or the wind chip.
+// The list adds a bypass while searching; the chip also bypasses type filters so
+// a station named in the readings can always be selected directly.
+function selectAircraftFromList(address, forceVisible = false, fallbackAircraft = null) {
+  if (!address) return;
+  if (forceVisible || $('search').value.trim()) oneTimeSearchBypass.add(address);
+  toggleSelection(address, true, fallbackAircraft);
+}
+
 $('aircraftList').addEventListener('click', e => {
   const emptyAct = e.target.closest('[data-empty-act]');
   if (emptyAct) {
@@ -9462,10 +9530,7 @@ $('aircraftList').addEventListener('click', e => {
     return;
   }
   const row = e.target.closest('.aircraft');
-  if (row) {
-    if ($('search').value.trim()) oneTimeSearchBypass.add(row.dataset.key);
-    toggleSelection(row.dataset.key, true);
-  }
+  if (row) selectAircraftFromList(row.dataset.key);
 });
 
 $('aircraftList').addEventListener('keydown', e => {
@@ -9491,8 +9556,7 @@ $('aircraftList').addEventListener('keydown', e => {
       return;
     }
     e.preventDefault();
-    if ($('search').value.trim()) oneTimeSearchBypass.add(row.dataset.key);
-    toggleSelection(row.dataset.key, true);
+    selectAircraftFromList(row.dataset.key);
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const rows = [...$('aircraftList').querySelectorAll('.aircraft[data-key]')];
@@ -9682,11 +9746,6 @@ function soundingParamsForBounds(b) {
   });
 }
 
-function soundingIsOpen() {
-  const panel = $('soundingPanel');
-  return !!panel && !panel.hidden;
-}
-
 function soundingDataIsFresh(data, key = null, maxAgeMs = 15 * 60 * 1000) {
   if (!data || data.available === false || data.error) return false;
   const generatedMs = Number(data.generated_at) * 1000;
@@ -9707,7 +9766,7 @@ function soundingContextForAircraft(a) {
 }
 
 async function maybePrefetchSoundingForPopup(a) {
-  if (soundingIsOpen() || !baroEnabled || !selectedTracks.has(a?.address)) return;
+  if (!baroEnabled || !selectedTracks.has(a?.address)) return;
   if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
   const bounds = map.getBounds();
   if (!bounds.contains([a.lat, a.lon])) return;
@@ -9723,9 +9782,6 @@ async function maybePrefetchSoundingForPopup(a) {
     const data = await res.json();
     if (seq !== soundingPopupFetchSeq || key !== soundingParamsForBounds(map.getBounds()).toString()) return;
     lastSoundingData = { ...data, _key: key };
-    lastSoundingBoundsKey = key;
-    soundingRefreshFailed = false;
-    lastSoundingSuccessAtMs = Date.now();
     refreshOpenSoundingPopups();
   } catch (e) {
     // Sounding is optional context for the barogram; keep any previous payload.
@@ -9734,80 +9790,10 @@ async function maybePrefetchSoundingForPopup(a) {
   }
 }
 
-function updateSoundingUpdated() {
-  const el = $('soundingUpdated');
-  if (!el) return;
-  if (!soundingIsOpen()) { el.textContent = ''; return; }
-  if (soundingRefreshFailed && Date.now() - lastSoundingAttemptAtMs < 60000) {
-    el.textContent = 'refresh failed · ↻ to retry';
-    return;
-  }
-  if (!lastSoundingSuccessAtMs) { el.textContent = ''; return; }
-  const sec = Math.max(0, Math.floor((Date.now() - lastSoundingSuccessAtMs) / 1000));
-  el.textContent = `updated ${sec < 60 ? `${sec}s` : fmtAge(sec).replace(' ago', '')} ago`;
-}
-
-// Reuse the existing 1s ticker instead of a second interval: opening/closing the
-// panel and switching tabs automatically controls when this runs.
-function maybeRefreshSounding() {
-  if (!soundingIsOpen() || document.hidden || replayActive) { updateSoundingUpdated(); return; }
-  if (!lastSoundingAttemptAtMs || Date.now() - lastSoundingAttemptAtMs >= 60000) fetchSounding(true);
-  else updateSoundingUpdated();
-}
-
-function setSoundingOpen(open) {
-  const panel = $('soundingPanel');
-  if (!panel) return;
-  if (open && mapFilterPanel && !mapFilterPanel.hidden) closeFilterPanel(false);
-  panel.hidden = !open;
-  $('mapWrap').classList.toggle('sounding-open', open);
-  if (open) bringToFront(panel);
-  if (!open) hideSoundingTip();
-  const btn = $('btnSounding');
-  if (btn) {
-    btn.classList.toggle('active', open);
-    btn.setAttribute('aria-pressed', String(open));
-  }
-  if (open) {
-    if (!lastSoundingData) {
-      $('soundingBody').innerHTML = '<div class="sounding-empty">Loading sounding…</div>';
-    }
-    updateSoundingUpdated();
-    fetchSounding(true);
-  } else {
-    updateSoundingUpdated();
-  }
-}
-
 function soundingWindArrow(deg) {
   if (!Number.isFinite(deg)) return '·';
   const dirs = ['↑','↗','→','↘','↓','↙','←','↖'];
   return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
-}
-
-function soundingSpeedClass(kmh) {
-  if (!Number.isFinite(kmh)) return '';
-  return kmh < 20 ? 'weak' : kmh < 40 ? 'mid' : 'strong';
-}
-
-// Tooltips are rendered inside the sounding panel instead of as absolutely
-// positioned pseudo-elements, so they cannot be clipped by the panel scroll
-// area or the map edge on narrow screens.
-function showSoundingTip(el) {
-  const tip = $('soundingTip');
-  if (!tip || !el) return;
-  const text = el.getAttribute('data-tip') || '';
-  if (!text) {
-    tip.hidden = true;
-    return;
-  }
-  tip.textContent = text;
-  tip.hidden = false;
-}
-
-function hideSoundingTip() {
-  const tip = $('soundingTip');
-  if (tip) tip.hidden = true;
 }
 
 function windAloftOverlayEnabled() {
@@ -9928,20 +9914,28 @@ function windAloftCellStyle(cell, step = 0.5) {
 function windAloftChipActionsHtml() {
   const expanded = windAloftChipInfoOpen ? 'true' : 'false';
   return `<span class="wind-aloft-chip-actions">` +
-    `<button type="button" class="wind-aloft-chip-info-btn${windAloftChipInfoOpen ? ' active' : ''}" data-chip-action="info" aria-expanded="${expanded}" aria-label="About these wind aloft estimates" title="About these estimates"></button>` +
+    `<button type="button" class="wind-aloft-chip-info-btn${windAloftChipInfoOpen ? ' active' : ''}" data-chip-action="info" aria-expanded="${expanded}" aria-label="About these wind aloft estimates" title="About these estimates">${CHIP_INFO_ICON}</button>` +
     `<button type="button" class="wind-aloft-chip-collapse" data-chip-action="collapse" aria-label="Collapse wind aloft chip" title="Collapse">${CHIP_COLLAPSE_ICON_DOWN}</button>` +
     `</span>`;
+}
+
+function windAloftChipIconHtml() {
+  return `<span class="wind-aloft-chip-title-icon">${WIND_ALOFT_ICON}</span>`;
 }
 
 function windAloftBuildSurfaceHtml(surface) {
   if (!surface) return '';
   const bits = [];
   const station = typeof surface.station === 'string' && surface.station ? surface.station : '';
-  const stationUrl = typeof surface.station_url === 'string' && /^https:\/\//.test(surface.station_url)
-    ? surface.station_url : '';
+  const stationId = String(surface?.station_id || '').trim().toLowerCase();
+  const stationLat = Number(surface?.station_lat);
+  const stationLon = Number(surface?.station_lon);
+  const stationAttrs = `data-station-id="${esc(stationId)}"` +
+    (Number.isFinite(stationLat) ? ` data-station-lat="${esc(stationLat.toFixed(6))}"` : '') +
+    (Number.isFinite(stationLon) ? ` data-station-lon="${esc(stationLon.toFixed(6))}"` : '');
   if (station) {
-    bits.push(stationUrl
-      ? `<a class="wind-aloft-chip-station" href="${esc(stationUrl)}" target="_blank" rel="noopener noreferrer" title="Open station page">${esc(station)}</a>`
+    bits.push(stationId && /^[a-z0-9]+$/.test(stationId)
+      ? `<button type="button" class="wind-aloft-chip-station" ${stationAttrs} title="Select station on tracker">${esc(station)}</button>`
       : `<span class="wind-aloft-chip-station">${esc(station)}</span>`);
   }
   const distance = fmtDistanceKm(surface.distance_km);
@@ -9963,7 +9957,7 @@ function windAloftBuildInfoHtml(data, surface, wide = false) {
     SOUNDING_WIND_TIP,
     SOUNDING_CEILING_TIP,
     SOUNDING_CLOUD_TIP,
-    'Low-confidence rows are based on one aircraft only; treat them as rough guidance.',
+    '"low" means the estimate comes from a single aircraft with sparse turns and no independent cross-check; treat the direction and speed as rough guidance only. Low rows are dashed and marked "low".',
     'Estimates only — not a forecast. The chip refreshes every 5 minutes while Wind Aloft is on.'
   ];
   if (wide) {
@@ -9972,7 +9966,7 @@ function windAloftBuildInfoHtml(data, surface, wide = false) {
     notes.push('No recent station weather in view for cloud base.');
   }
   return `<div class="wind-aloft-chip-info"${windAloftChipInfoOpen ? '' : ' hidden'}>` +
-    `<strong>About these estimates</strong>${notes.map(note => `<div>${esc(note)}</div>`).join('')}</div>`;
+    `<strong>About these estimates</strong>${notes.map(note => `<p>${esc(note)}</p>`).join('')}</div>`;
 }
 
 function windAloftBuildReadingsHtml(data, reason) {
@@ -9992,7 +9986,7 @@ function windAloftBuildReadingsHtml(data, reason) {
     headBits.push(`Cu base ≈ ${detail}`);
   }
   const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
-  const shell = `<div class="wind-aloft-chip-title"><span>🌬 Wind aloft <span>last hour</span></span>${windAloftChipActionsHtml()}</div>` +
+  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>last hour</span></span>${windAloftChipActionsHtml()}</div>` +
     `${head}${windAloftBuildSurfaceHtml(surface)}`;
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
@@ -10042,6 +10036,55 @@ function syncWindAloftChipLauncher(show) {
   if (container) container.hidden = !show;
 }
 
+function windAloftChipMapWrap() {
+  return $('mapWrap') || document.getElementById('mapWrap');
+}
+
+function applyWindAloftChipPosition(el, pos) {
+  const wrap = windAloftChipMapWrap();
+  if (!wrap || !pos) return;
+  const maxLeft = Math.max(4, wrap.clientWidth - el.offsetWidth - 4);
+  const maxTop = Math.max(4, wrap.clientHeight - el.offsetHeight - 4);
+  windAloftChipPos = {
+    left: Math.min(maxLeft, Math.max(4, Number(pos.left) || 0)),
+    top: Math.min(maxTop, Math.max(4, Number(pos.top) || 0))
+  };
+  el.style.left = `${windAloftChipPos.left}px`;
+  el.style.top = `${windAloftChipPos.top}px`;
+  el.style.transform = 'none';
+}
+
+function persistWindAloftChipPosition() {
+  if (!windAloftChipPos) return;
+  try {
+    localStorage.setItem(WIND_CHIP_POS_STORAGE_KEY, JSON.stringify(windAloftChipPos));
+  } catch (e) {}
+}
+
+// Keep the info button in a non-scrolling footer so it stays visible at the
+// chip's bottom-right even when the readings/info body is taller than the
+// chip's viewport-capped height.
+function wrapWindAloftChipScroll(el) {
+  let infoBtn = el.querySelector('.wind-aloft-chip-info-btn');
+  if (infoBtn) infoBtn.remove();
+  let scroller = el.querySelector(':scope > .wind-aloft-chip-scroll');
+  if (!scroller) {
+    scroller = document.createElement('div');
+    scroller.className = 'wind-aloft-chip-scroll';
+  }
+  let footer = el.querySelector(':scope > .wind-aloft-chip-footer');
+  if (!footer) {
+    footer = document.createElement('div');
+    footer.className = 'wind-aloft-chip-footer';
+  }
+  while (el.firstChild && el.firstChild !== scroller && el.firstChild !== footer && el.firstChild !== infoBtn) {
+    scroller.appendChild(el.firstChild);
+  }
+  if (!scroller.parentNode) el.appendChild(scroller);
+  if (infoBtn) footer.replaceChildren(infoBtn);
+  if (!footer.parentNode) el.appendChild(footer);
+}
+
 function setWindAloftChipCollapsed(collapsed) {
   windAloftChipCollapsed = !!collapsed;
   try {
@@ -10053,6 +10096,41 @@ function setWindAloftChipCollapsed(collapsed) {
   if (!windAloftChipCollapsed && windAloftOverlayEnabled()) {
     updateWindAloftChip(null, windAloftChipLastData);
   }
+}
+
+// A station named in the chip may no longer be in the live aircraft feed. Keep
+// its sounding position so selection can still center the map and open a popup.
+function windAloftChipStationFallback(btn) {
+  const address = String(btn?.dataset?.stationId || '').trim().toLowerCase();
+  const lat = Number(btn?.dataset?.stationLat);
+  const lon = Number(btn?.dataset?.stationLon);
+  if (!address || !/^[a-z0-9]+$/.test(address) || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const surface = windAloftChipLastData?.surface || null;
+  const name = surface?.station || btn.textContent.trim() || address.toUpperCase();
+  return {
+    address,
+    lat,
+    lon,
+    altitude: null,
+    type: 15,
+    liveLabel: address.toUpperCase(),
+    streamName: name,
+    name,
+    callsign: '',
+    registration: '',
+    model: '',
+    receiver: '',
+    snr: null,
+    receivedAtMs: Date.now(),
+    aprsPacket: '',
+    aprsReceivedAt: null,
+    weather: sanitizeWeather({
+      dir: surface?.wind_dir,
+      spdKmh: surface?.wind_kmh,
+      tempC: surface?.temp_c,
+      humidityPct: surface?.humidity_pct
+    })
+  };
 }
 
 function ensureWindAloftChip() {
@@ -10071,6 +10149,13 @@ function ensureWindAloftChip() {
   }
   if (!windAloftChipEventsBound) {
     el.addEventListener('click', event => {
+      const stationBtn = event.target.closest?.('.wind-aloft-chip-station[data-station-id]');
+      if (stationBtn && el.contains(stationBtn)) {
+        event.preventDefault();
+        event.stopPropagation();
+        selectAircraftFromList(stationBtn.dataset.stationId, true, windAloftChipStationFallback(stationBtn));
+        return;
+      }
       const btn = event.target.closest?.('[data-chip-action]');
       if (!btn || !el.contains(btn)) return;
       if (btn.dataset.chipAction === 'info') {
@@ -10079,32 +10164,92 @@ function ensureWindAloftChip() {
         if (info) info.hidden = !windAloftChipInfoOpen;
         btn.classList.toggle('active', windAloftChipInfoOpen);
         btn.setAttribute('aria-expanded', String(windAloftChipInfoOpen));
+        if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
       } else if (btn.dataset.chipAction === 'collapse') {
         setWindAloftChipCollapsed(true);
       }
     });
-    // Keep wheel/touch gestures inside the chip. Without this, scrolling a tall
-    // reading list can chain to the page/aircraft list on compact layouts.
+    // Drag by the title bar; buttons and links inside it keep their own actions.
+    el.addEventListener('pointerdown', event => {
+      const handle = event.target.closest?.('.wind-aloft-chip-title');
+      if (!handle || !el.contains(handle)) return;
+      if (event.target.closest?.('button,a,[data-chip-action]')) return;
+      if (event.pointerType === 'mouse' && event.button !== 0) return;
+      const wrap = windAloftChipMapWrap();
+      if (!wrap) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const wrapRect = wrap.getBoundingClientRect();
+      const chipRect = el.getBoundingClientRect();
+      windAloftChipDrag = {
+        pointerId: event.pointerId,
+        startX: event.clientX,
+        startY: event.clientY,
+        startLeft: chipRect.left - wrapRect.left,
+        startTop: chipRect.top - wrapRect.top,
+        width: chipRect.width,
+        height: chipRect.height,
+        handle
+      };
+      try { handle.setPointerCapture(event.pointerId); } catch (e) {}
+    });
+    el.addEventListener('pointermove', event => {
+      const drag = windAloftChipDrag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      event.preventDefault();
+      event.stopPropagation();
+      const wrap = windAloftChipMapWrap();
+      if (!wrap) return;
+      const maxLeft = Math.max(4, wrap.clientWidth - drag.width - 4);
+      const maxTop = Math.max(4, wrap.clientHeight - drag.height - 4);
+      windAloftChipPos = {
+        left: Math.min(maxLeft, Math.max(4, drag.startLeft + event.clientX - drag.startX)),
+        top: Math.min(maxTop, Math.max(4, drag.startTop + event.clientY - drag.startY))
+      };
+      el.style.left = `${windAloftChipPos.left}px`;
+      el.style.top = `${windAloftChipPos.top}px`;
+      el.style.transform = 'none';
+    });
+    const stopChipDrag = event => {
+      const drag = windAloftChipDrag;
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      try { drag.handle.releasePointerCapture(event.pointerId); } catch (e) {}
+      windAloftChipDrag = null;
+      persistWindAloftChipPosition();
+    };
+    el.addEventListener('pointerup', stopChipDrag);
+    el.addEventListener('pointercancel', stopChipDrag);
+    el.addEventListener('lostpointercapture', stopChipDrag);
+    // Keep wheel/touch gestures wholly inside the chip. Even when the readings
+    // fit, scrolling here must never chain to the page or open the aircraft list
+    // on compact layouts.
     el.addEventListener('wheel', event => {
       event.preventDefault();
       event.stopPropagation();
-      if (!el.classList.contains('has-readings')) return;
-      if (el.scrollHeight <= el.clientHeight + 1) return;
-      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? el.clientHeight : 1;
-      el.scrollTop += event.deltaY * step;
+      const scroller = el.querySelector('.wind-aloft-chip-scroll') || el;
+      if (scroller.scrollHeight <= scroller.clientHeight + 1) return;
+      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
+      scroller.scrollTop += event.deltaY * step;
     }, { passive: false });
     let chipTouchY = 0;
     el.addEventListener('touchstart', event => {
+      if (event.target.closest?.('.wind-aloft-chip-title')) return;
       chipTouchY = event.touches[0]?.clientY ?? 0;
     }, { passive: true });
     el.addEventListener('touchmove', event => {
       event.preventDefault();
       event.stopPropagation();
-      if (!el.classList.contains('has-readings')) return;
+      if (event.target.closest?.('.wind-aloft-chip-title')) return;
+      const scroller = el.querySelector('.wind-aloft-chip-scroll') || el;
+      if (scroller.scrollHeight <= scroller.clientHeight + 1) return;
       const y = event.touches[0]?.clientY ?? chipTouchY;
-      el.scrollTop += chipTouchY - y;
+      scroller.scrollTop += chipTouchY - y;
       chipTouchY = y;
     }, { passive: false });
+    window.addEventListener('resize', () => {
+      const chip = document.getElementById('windAloftChip');
+      if (chip && !chip.hidden && windAloftChipPos) applyWindAloftChipPosition(chip, windAloftChipPos);
+    });
     windAloftChipEventsBound = true;
   }
   return el;
@@ -10132,7 +10277,9 @@ function updateWindAloftChip(regions = null, data = undefined) {
     el.classList.add('has-readings');
     el.setAttribute('aria-label', 'Wind aloft readings');
     el.innerHTML = windAloftBuildReadingsHtml(data, data?.reason || null);
+    wrapWindAloftChipScroll(el);
     el.hidden = false;
+    if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
     return;
   }
   el.classList.remove('has-readings');
@@ -10149,9 +10296,11 @@ function updateWindAloftChip(regions = null, data = undefined) {
     const href = windAloftRegionHash(region);
     return `<a class="wind-aloft-chip-link" href="${esc(href)}" title="Jump to ${esc(label)} at zoom 9">${esc(label)} ↗</a>`;
   }).join('');
-  el.innerHTML = `<div class="wind-aloft-chip-title"><span>🌬 Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>zoom in for readings</span></span>${windAloftChipActionsHtml()}</div>` +
+  el.innerHTML = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>zoom in for readings</span></span>${windAloftChipActionsHtml()}</div>` +
     `<div class="wind-aloft-chip-links">${links}</div>${windAloftBuildInfoHtml(null, null, true)}`;
+  wrapWindAloftChipScroll(el);
   el.hidden = false;
+  if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
 }
 
 function windAloftSoundingKeyForBounds(bounds) {
@@ -10216,10 +10365,6 @@ async function updateWindAloftLayer(force = false) {
         if (res.ok) {
           data = await res.json();
           lastSoundingData = { ...data, _key: skey };
-          lastSoundingBoundsKey = skey;
-          soundingRefreshFailed = false;
-          lastSoundingSuccessAtMs = Date.now();
-          if (soundingIsOpen()) renderSounding();
           refreshOpenSoundingPopups();
         }
       } catch (e) {}
@@ -10263,158 +10408,6 @@ function maybeRefreshWindAloft() {
       !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForBounds(bounds), 5 * 60 * 1000)) {
     updateWindAloftLayer();
   }
-}
-
-async function fetchSounding(force = false) {
-  if (!soundingIsOpen()) return;
-  const params = soundingParamsForBounds(map.getBounds());
-  const key = params.toString();
-  // Do not show the previous valley's profile while a new viewport loads.
-  if (lastSoundingData && lastSoundingData._key !== key) lastSoundingData = null;
-  if (!force && key === lastSoundingBoundsKey) return;
-  lastSoundingBoundsKey = key;
-
-  const seq = (fetchSounding._seq = (fetchSounding._seq || 0) + 1);
-  lastSoundingAttemptAtMs = Date.now();
-  const refreshBtn = $('soundingRefresh');
-  if (refreshBtn) { refreshBtn.classList.add('loading'); refreshBtn.disabled = true; }
-  if (!lastSoundingData) {
-    $('soundingBody').innerHTML = '<div class="sounding-empty">Loading sounding…</div>';
-  }
-  try {
-    const res = await fetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    if (seq !== fetchSounding._seq || !soundingIsOpen()) return;
-    lastSoundingData = { ...data, _key: key };
-    soundingRefreshFailed = false;
-    lastSoundingSuccessAtMs = lastSoundingAttemptAtMs;
-    renderSounding();
-    refreshOpenSoundingPopups();
-  } catch (e) {
-    if (seq !== fetchSounding._seq || !soundingIsOpen()) return;
-    lastSoundingData = {
-      available: false,
-      reason: 'Could not load wind aloft right now.',
-      layers: []
-    };
-    soundingRefreshFailed = true;
-    renderSounding();
-  } finally {
-    // A newer refresh may have started while this one was in flight; leave its
-    // loading state alone.
-    if (seq === fetchSounding._seq && refreshBtn) {
-      refreshBtn.classList.remove('loading');
-      refreshBtn.disabled = false;
-    }
-    updateSoundingUpdated();
-  }
-}
-
-function renderSounding() {
-  const body = $('soundingBody');
-  if (!body || !soundingIsOpen()) return;
-  const data = lastSoundingData;
-  if (!data) {
-    body.innerHTML = '<div class="sounding-empty">Loading sounding…</div>';
-    return;
-  }
-  if (data.available === false || data.error) {
-    body.innerHTML = `<div class="sounding-empty">${esc(data.reason || data.error || 'Wind aloft is unavailable.')}</div>`;
-    return;
-  }
-
-  const layers = Array.isArray(data.layers) ? data.layers : [];
-  const surface = data.surface || null;
-  const ceiling = Number.isFinite(data.thermal_ceiling_m) ? data.thermal_ceiling_m : null;
-  const pills = [];
-  if (ceiling !== null) {
-    pills.push(
-      `<span class="sounding-pill ceiling has-tip" tabindex="0" ` +
-      `data-tip="${esc(SOUNDING_CEILING_TIP)}" ` +
-      `aria-label="Thermal top. ${esc(SOUNDING_CEILING_TIP)}">` +
-      `Thermal top ≈ ${esc(fmtAltValue(ceiling))}</span>`
-    );
-  }
-  if (surface && Number.isFinite(surface.lcl_agl_m)) {
-    const msl = Number.isFinite(surface.lcl_msl_m)
-      ? ` / ${esc(fmtAltValue(surface.lcl_msl_m))} MSL` : '';
-    pills.push(
-      `<span class="sounding-pill cloud has-tip" tabindex="0" ` +
-      `data-tip="${esc(SOUNDING_CLOUD_TIP)}" ` +
-      `aria-label="Cu base. ${esc(SOUNDING_CLOUD_TIP)}">` +
-      `Cu base ≈ ${esc(fmtAltValue(surface.lcl_agl_m))} AGL${msl}</span>`
-    );
-  }
-
-  const surfaceBits = [];
-  if (surface) {
-    if (surface.station) {
-      const stationUrl = typeof surface.station_url === 'string' && /^https:\/\//.test(surface.station_url)
-        ? surface.station_url : '';
-      surfaceBits.push(stationUrl
-        ? `<a class="sounding-station-link" href="${esc(stationUrl)}" target="_blank" rel="noopener noreferrer" title="Open station page">${esc(surface.station)}</a>`
-        : esc(surface.station));
-    }
-    if (Number.isFinite(surface.distance_km)) {
-      const d = fmtDistanceKm(surface.distance_km);
-      if (d) surfaceBits.push(d);
-    }
-    const temp = fmtTemp(surface.temp_c);
-    if (temp) surfaceBits.push(temp);
-    if (Number.isFinite(surface.humidity_pct) && surface.humidity_pct > 1 && surface.humidity_pct <= 100) {
-      surfaceBits.push(`${Math.round(surface.humidity_pct)}% RH`);
-    }
-    if (Number.isFinite(surface.wind_dir) && Number.isFinite(surface.wind_kmh)) {
-      const spd = fmtWindSpeed(surface.wind_kmh);
-      if (spd) surfaceBits.push(`${soundingWindArrow(surface.wind_dir)} ${Math.round(surface.wind_dir)}° from ${spd}`);
-    }
-  }
-
-  const notes = [];
-  if (Number.isFinite(data.generated_at)) {
-    const stamp = new Date(data.generated_at * 1000);
-    if (!Number.isNaN(stamp.getTime())) {
-      notes.push(`Updated ${stamp.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`);
-    }
-  }
-  const hasLowConfidence = layers.some(l => l && (l.confidence === 'low' || l.single_aircraft === true));
-  notes.push('From completed circles in the last hour; estimates only.');
-  if (hasLowConfidence) notes.push('Low-confidence rows are based on one aircraft only; treat as rough guidance.');
-  if (!surface) notes.push('No recent station weather in view for cloud base.');
-
-  const layerHtml = layers.length ? layers.map(l => {
-    const alt = fmtAltCompact(l.alt_m);
-    const dir = Number.isFinite(l.dir_deg) ? Math.round(l.dir_deg) : null;
-    const spd = Number.isFinite(l.spd_kmh) ? l.spd_kmh : null;
-    const spdText = spd === null ? '—' : fmtWindSpeed(spd);
-    const arrow = dir === null ? '·' : soundingWindArrow(dir);
-    const dirText = dir === null ? 'Variable' : `${dir}° from`;
-    const ac = Math.max(0, Math.round(l.aircraft || 0));
-    const samples = Math.max(0, Math.round(l.samples || 0));
-    const lowConfidence = l && (l.confidence === 'low' || l.single_aircraft === true);
-    const confidenceLabel = lowConfidence
-      ? ` · <span class="sounding-confidence">Low confidence · 1 aircraft</span>`
-      : '';
-    const layerClass = `sounding-layer${lowConfidence ? ' low-confidence' : ''}`;
-    const layerTitle = lowConfidence
-      ? 'Low confidence: wind estimate from one aircraft only. Use as rough guidance.'
-      : '';
-    return `<div class="${layerClass}"${layerTitle ? ` title="${esc(layerTitle)}"` : ''}>` +
-      `<span class="sounding-alt">${esc(alt)}</span>` +
-      `<span class="sounding-arrow">${esc(arrow)}</span>` +
-      `<span class="sounding-dir">${esc(dirText)}</span>` +
-      `<span class="sounding-spd ${soundingSpeedClass(spd)}">${esc(spdText)}</span>` +
-      `<span class="sounding-count">${ac} aircraft · ${samples} turn${samples === 1 ? '' : 's'}${confidenceLabel}</span>` +
-      `</div>`;
-  }).join('') : `<div class="sounding-empty">${esc(SOUNDING_NO_DATA_MSG)}</div>`;
-
-  body.innerHTML =
-    (pills.length ? `<div class="sounding-pills">${pills.join('')}</div>` : '') +
-    `<div class="sounding-tip" id="soundingTip" hidden></div>` +
-    (surfaceBits.length ? `<div class="sounding-surface">${surfaceBits.join(' · ')}</div>` : '') +
-    layerHtml +
-    `<div class="sounding-note">${esc(notes.join(' '))}</div>`;
 }
 
 const WIDE_VIEW_AREA = 100;
@@ -11937,7 +11930,7 @@ map.on('moveend', () => {
   clearTimeout(moveTimer);
   moveTimer = setTimeout(() => {
     if (replayActive) loadReplaySlice();
-    else { fetchLive(true); fetchThermals(); fetchSounding(); updateWindAloftLayer(); }
+    else { fetchLive(true); fetchThermals(); updateWindAloftLayer(); }
   }, 300);
 });
 
@@ -12431,7 +12424,7 @@ document.addEventListener('touchstart', (e) => {
   // Touches on form fields and open overlay panels are for editing/using those
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
-      el.closest('#shortcutsModal') || el.closest('#soundingPanel') || el.closest('#searchPanel')) return;
+      el.closest('#shortcutsModal') || el.closest('#searchPanel') || el.closest('#windAloftChip')) return;
   // In list mode the document is locked and only the list scrolls. Before
   // that, stop arming once the sidebar top is reached (8px tolerance).
   if (listMode) return;
@@ -12554,7 +12547,6 @@ document.addEventListener('touchcancel', finishListBackSwipe, { passive: true, c
 
 function openFilterPanel(focusFirst = true) {
   closeToolbarMenu(false);
-  if (soundingIsOpen()) setSoundingOpen(false);
   mapFilterPanel.hidden = false;
   bringToFront(mapFilterControl);
   mapFilterToggle.setAttribute('aria-expanded', 'true');
@@ -12701,6 +12693,19 @@ if (layersControlEl) {
     () => (layersControl._expandSafely || layersControl.expand).call(layersControl),
     () => layersControl.collapse(),
     { openTargets: [layersToggle].filter(Boolean) });
+
+  // Any tap/click away from the Layers control dismisses its panel, including
+  // clicks on the 2D map or the 3D canvas.
+  document.addEventListener('pointerdown', event => {
+    if (!layersControlEl.contains(event.target)) layersControl.collapse();
+  }, true);
+
+  // Choosing a base/overlay option also dismisses the panel. The toggle button
+  // is excluded so the normal Leaflet expand/collapse click still works.
+  layersControlEl.addEventListener('click', event => {
+    if (event.target.closest?.('.leaflet-control-layers-toggle')) return;
+    layersControl.collapse();
+  });
 }
 
 const shortcutsControl = $('shortcutsControl');
@@ -12986,7 +12991,6 @@ document.addEventListener('keydown', event => {
     if (!toolbarMenuPanel.hidden) { closeToolbarMenu(true); return; }
     if (measureMode) setMeasureMode(false);
     else if (!mapFilterPanel.hidden) closeFilterPanel(true);
-    else if (soundingIsOpen()) setSoundingOpen(false);
     else if ($('mapWrap').classList.contains('map-fullscreen')) toggleMapFullscreen();
     else if (selectedTracks.size > 0) { clearAllTracks(); render(); }
     return;
@@ -13190,44 +13194,6 @@ function syncClearAirspaceButton() {
   renderSavedAirspaces();
 }
 
-$('btnSounding').addEventListener('click', () => setSoundingOpen($('soundingPanel').hidden));
-$('soundingRefresh').addEventListener('click', () => fetchSounding(true));
-$('soundingClose').addEventListener('click', () => setSoundingOpen(false));
-
-const soundingPanel = $('soundingPanel');
-soundingPanel.addEventListener('pointerover', e => {
-  const pill = e.target.closest?.('.sounding-pill.has-tip');
-  if (pill && soundingPanel.contains(pill)) showSoundingTip(pill);
-});
-soundingPanel.addEventListener('pointerout', e => {
-  const pill = e.target.closest?.('.sounding-pill.has-tip');
-  if (!pill || pill.contains(e.relatedTarget)) return;
-  const next = e.relatedTarget?.closest?.('.sounding-pill.has-tip');
-  if (next && soundingPanel.contains(next)) {
-    showSoundingTip(next);
-    return;
-  }
-  if (document.activeElement === pill) return;
-  hideSoundingTip();
-});
-soundingPanel.addEventListener('focusin', e => {
-  const pill = e.target.closest?.('.sounding-pill.has-tip');
-  if (pill) showSoundingTip(pill);
-});
-soundingPanel.addEventListener('focusout', e => {
-  const pill = e.target.closest?.('.sounding-pill.has-tip');
-  if (!pill) return;
-  const next = e.relatedTarget?.closest?.('.sounding-pill.has-tip');
-  if (next && soundingPanel.contains(next)) showSoundingTip(next);
-  else hideSoundingTip();
-});
-soundingPanel.addEventListener('scroll', hideSoundingTip, { passive: true });
-document.addEventListener('click', e => {
-  const pill = e.target.closest?.('.sounding-pill.has-tip');
-  if (pill && soundingPanel.contains(pill)) showSoundingTip(pill);
-  else hideSoundingTip();
-});
-
 $('btnAirspace').addEventListener('click', () => $('airspaceFile').click());
 $('airspaceFile').addEventListener('change', async e => {
   const file = e.target.files[0];
@@ -13325,7 +13291,6 @@ setInterval(() => {
   if (!$('buddiesSummary').hidden) renderBuddiesSummary(now);
   updateStatusUpdated();
   renderFeedStatusBanner();
-  maybeRefreshSounding();
   maybeRefreshWindAloft();
 }, 1000);
 })();

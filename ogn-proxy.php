@@ -814,7 +814,7 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     $n02 = ceil($north * 5.0) / 5.0;
     $w02 = floor($w * 5.0) / 5.0;
     $e02 = ceil($e * 5.0) / 5.0;
-    $cacheKey = 'snd_v4_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02));
+    $cacheKey = 'snd_v6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02));
     if (($cached = cache_get($cacheDir, $cacheKey, SOUNDING_CACHE_TTL)) !== null) {
         echo $cached;
         exit;
@@ -1129,16 +1129,13 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
                     $elevM = round((int)$am[1] * 0.3048, 1);
                 }
                 $stationId = strtoupper((string)$wr['id']);
-                $stationUrl = 'https://ognrange.glidernet.org/?station=' . rawurlencode($stationId)
-                    . '&lat=' . sprintf('%.6f', (float)$wr['lat'])
-                    . '&lng=' . sprintf('%.6f', (float)$wr['lon'])
-                    . '&zoom=10';
                 $best = [
                     'distance' => $distance,
                     'surface' => [
                         'station' => (string)$wr['station_name'] !== '' ? (string)$wr['station_name'] : $stationId,
                         'station_id' => $stationId,
-                        'station_url' => $stationUrl,
+                        'station_lat' => round((float)$wr['lat'], 6),
+                        'station_lon' => round((float)$wr['lon'], 6),
                         'temp_c' => round($tempC, 1),
                         'humidity_pct' => (int)round((float)$humidity),
                         'wind_dir' => $dir,
