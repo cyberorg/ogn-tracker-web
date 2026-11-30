@@ -9844,15 +9844,12 @@ function windAloftCellStyle(cell, step = 0.5) {
 
 function windAloftBuildReadingsHtml(data, reason) {
   const layers = Array.isArray(data?.layers) ? data.layers : [];
-  if (!data || data.available === false || !layers.length) {
-    const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `<div class="wind-aloft-chip-title">🌬 Wind aloft <span>last hour</span></div><div class="wind-aloft-chip-empty">${esc(msg)}</div>`;
-  }
+  const hasSounding = !!data && data.available !== false;
   const headBits = [];
-  if (Number.isFinite(data.thermal_ceiling_m)) {
+  if (hasSounding && Number.isFinite(data.thermal_ceiling_m)) {
     headBits.push(`Thermal top ≈ ${fmtAltValue(data.thermal_ceiling_m)}`);
   }
-  const surface = data.surface || null;
+  const surface = hasSounding ? data.surface || null : null;
   const cloudAgl = surface && Number.isFinite(surface.lcl_agl_m) ? fmtAltValue(surface.lcl_agl_m) : null;
   const cloudMsl = surface && Number.isFinite(surface.lcl_msl_m) ? fmtAltValue(surface.lcl_msl_m) : null;
   if (cloudAgl || cloudMsl) {
@@ -9862,6 +9859,10 @@ function windAloftBuildReadingsHtml(data, reason) {
     headBits.push(`Cu base ≈ ${detail}`);
   }
   const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
+  if (!hasSounding || !layers.length) {
+    const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
+    return `<div class="wind-aloft-chip-title">🌬 Wind aloft <span>last hour</span></div>${head}<div class="wind-aloft-chip-empty">${esc(msg)}</div>`;
+  }
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
     const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}°` : '—';
