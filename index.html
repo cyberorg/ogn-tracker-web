@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202header1">
+<link rel="stylesheet" href="style.css?v=20261202install">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -125,6 +125,15 @@
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
+        <div class="shortcuts-control" id="installAppControl">
+          <button id="btnInstallApp" type="button" title="Install Paratracker" hidden>⬇ Install</button>
+          <div id="installAppModal" class="shortcuts-modal" role="dialog" aria-label="Install Paratracker" aria-modal="false" hidden>
+            <div class="shortcuts-head"><strong>Install Paratracker</strong><button type="button" id="installAppClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close install instructions">×</button></div>
+            <div style="font-size:12px;color:var(--muted-light);line-height:1.45">
+              On iOS: tap <strong>Share</strong> <span aria-hidden="true">⎋</span> in Safari, then <strong>Add to Home Screen</strong>.
+            </div>
+          </div>
+        </div>
         <div class="shortcuts-control" id="shortcutsControl">
           <button id="btnShortcuts" type="button" title="Keyboard shortcuts (?)" aria-label="Keyboard shortcuts" aria-expanded="false" aria-controls="shortcutsModal">?</button>
           <div id="shortcutsModal" class="shortcuts-modal" role="dialog" aria-label="Keyboard shortcuts" aria-modal="false" hidden>
@@ -262,6 +271,18 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="tz-lookup.js?v=20261201xxxxx"></script>
+<script>
+let __pwaInstallPrompt = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  __pwaInstallPrompt = e;
+  window.dispatchEvent(new Event('pwa-install-available'));
+});
+window.addEventListener('appinstalled', () => {
+  __pwaInstallPrompt = null;
+  window.dispatchEvent(new Event('pwa-installed'));
+});
+</script>
 <!-- MapLibre GL JS v6 and Three.js ship as ES modules; load both, set globals, then load app.js -->
 <script type="module">
   try {
@@ -272,7 +293,7 @@
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202safearea';
+    s.src = 'app.js?v=20261202install';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);

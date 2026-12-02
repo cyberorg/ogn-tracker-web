@@ -1,4 +1,4 @@
-const CACHE = 'ogn-shell-v8';
+const CACHE = 'ogn-shell-v9';
 const SHELL = [
   './',
   './index.html',

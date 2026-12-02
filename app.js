@@ -13485,8 +13485,66 @@ toolbarMenuToggle?.addEventListener('click', event => {
 toolbarMenuPanel?.addEventListener('click', event => {
   event.stopPropagation();
   const button = event.target.closest && event.target.closest('button');
-  if (button && !button.closest('#shortcutsControl')) closeToolbarMenu(false);
+  if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl')) closeToolbarMenu(false);
 });
+
+const btnInstallApp = $('btnInstallApp');
+const installAppModal = $('installAppModal');
+const installAppClose = $('installAppClose');
+function isStandalonePwa() {
+  return !!(window.matchMedia && window.matchMedia('(display-mode: standalone)').matches) || navigator.standalone === true;
+}
+function isIosDevice() {
+  const ua = navigator.userAgent || '';
+  return /iphone|ipad|ipod/i.test(ua) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+}
+function canShowIosInstall() {
+  return isIosDevice() && !isStandalonePwa();
+}
+function syncInstallAppButton() {
+  if (!btnInstallApp) return;
+  const canPrompt = !!window.__pwaInstallPrompt;
+  const canIos = canShowIosInstall();
+  const show = !isStandalonePwa() && (canPrompt || canIos);
+  btnInstallApp.hidden = !show;
+  if (canPrompt) {
+    btnInstallApp.textContent = '⬇ Install app';
+    btnInstallApp.title = 'Install Paratracker';
+  } else if (canIos) {
+    btnInstallApp.textContent = '⬇ Add to Home Screen';
+    btnInstallApp.title = 'Add Paratracker to Home Screen';
+  }
+  if (!show && installAppModal) installAppModal.hidden = true;
+}
+function closeInstallAppModal(restoreFocus = false) {
+  if (!installAppModal || installAppModal.hidden) return;
+  installAppModal.hidden = true;
+  if (restoreFocus) btnInstallApp?.focus();
+}
+btnInstallApp?.addEventListener('click', async (event) => {
+  event.stopPropagation();
+  if (window.__pwaInstallPrompt) {
+    const prompt = window.__pwaInstallPrompt;
+    window.__pwaInstallPrompt = null;
+    syncInstallAppButton();
+    try { prompt.prompt(); await prompt.userChoice; } catch (e) {}
+    syncInstallAppButton();
+    closeToolbarMenu(false);
+    return;
+  }
+  if (canShowIosInstall()) {
+    if (installAppModal) installAppModal.hidden = !installAppModal.hidden;
+  }
+});
+installAppClose?.addEventListener('click', (event) => {
+  event.stopPropagation();
+  closeInstallAppModal(true);
+});
+installAppModal?.addEventListener('click', event => event.stopPropagation());
+window.addEventListener('pwa-install-available', syncInstallAppButton);
+window.addEventListener('pwa-installed', syncInstallAppButton);
+window.matchMedia?.('(display-mode: standalone)')?.addEventListener?.('change', syncInstallAppButton);
+syncInstallAppButton();
 
 // On desktop the floating menus open after a short hover-intent delay.
 // Touch/mobile keeps the original click-only behavior.

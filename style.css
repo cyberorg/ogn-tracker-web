@@ -26,7 +26,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .toolbar-menu-panel[hidden]{display:none}
 .toolbar-menu-panel a.tool-link{display:block;text-align:center}
 .toolbar-menu-panel .shortcuts-control{display:flex}
-.toolbar-menu-panel .shortcuts-control>#btnShortcuts{width:100%}
+.toolbar-menu-panel .shortcuts-control>#btnShortcuts,.toolbar-menu-panel .shortcuts-control>#btnInstallApp{width:100%}
 .map-filter-control::before,.toolbar-menu-control::before{content:"";position:absolute;top:100%;left:0;width:30px;height:6px}
 .shortcuts-control{position:relative;display:inline-flex}
 #btnShortcuts{padding:7px 0;text-align:center;font-weight:800}
