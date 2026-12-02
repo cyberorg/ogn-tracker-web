@@ -951,6 +951,8 @@ let lowZoomNorthPitchApplied = false;
 // Replay-only third-person chase. It is declared with the 3D state so the
 // early startup toggle3DView() call can safely sync its button.
 let replayChaseActive = false;
+// Live follow can also use chase camera in 3D.
+let followChaseActive = false;
 let map3dBaseKey = BASE_TO_3D[savedBaseLayer] || 'liberty';
 
 // One attribution button serves both 2D and 3D. Its open panel always shows
@@ -3968,7 +3970,7 @@ function ensure3DMap() {
     map3dReady = true;
     resize3D();
     syncAll3DData();
-    syncReplayChaseButton();
+    syncReplayChaseButton(); syncFollowChaseButton();
     if (map3dActive) {
       const c = map.getCenter();
       const leafletZoom = map.getZoom();
@@ -4172,7 +4174,7 @@ function sync3DMapVisibility() {
   const running = map3dActive && !!el3d && !el3d.hidden &&
     !document.documentElement.classList.contains('list-mode');
   set3DMapPaused(!running);
-  syncReplayChaseButton();
+  syncReplayChaseButton(); syncFollowChaseButton();
 }
 
 function resize3D() {
@@ -4701,7 +4703,7 @@ function setViewMode(nextMode) {
   el3d.hidden = !map3dActive;
   $('mapWrap').classList.toggle('view3d', map3dActive);
   sync3DMapVisibility();
-  syncReplayChaseButton();
+  syncReplayChaseButton(); syncFollowChaseButton();
   syncMeasureCursor();
   renderMeasure();
 
@@ -4768,7 +4770,7 @@ function setViewMode(nextMode) {
       if (st.popup && st.popup.isOpen()) st.popup.remove();
     }
     disableReplayChase({ noCamera: true });
-    syncReplayChaseButton();
+    syncReplayChaseButton(); syncFollowChaseButton();
     if (replayActive) {
       if (!map.hasLayer(replayGroup)) replayGroup.addTo(map);
       if (!map.hasLayer(replayFocusGroup)) replayFocusGroup.addTo(map);
@@ -5120,6 +5122,7 @@ function applySavedLayers() {
     }
 
     const wanted = new Set(savedOverlays);
+    if (wanted.has('thermals') && wanted.has('thermals1h')) wanted.delete('thermals1h');
     for (const [key, layer] of Object.entries(OVERLAY_KEYS)) {
       const has = map.hasLayer(layer);
       if (wanted.has(key) && !has) map.addLayer(layer);
@@ -5954,7 +5957,9 @@ function toggleFollow(address) {
   address = canonicalAddress(address);
   if (!address) return;
   stop3DFollowAlign();
-  followedAddress = (followedAddress === address) ? null : address;
+  const turningOff = followedAddress === address;
+  if (turningOff) disableFollowChase({ noCamera: true });
+  followedAddress = turningOff ? null : address;
   // Follow owns centering; HUD styling comes from the shared selection state.
   document.querySelectorAll('.follow-btn[data-follow]').forEach(btn => {
     const active = btn.dataset.follow === followedAddress;
@@ -5967,6 +5972,7 @@ function toggleFollow(address) {
   updateListHint();
   followCenteringPaused = false;
   syncRecenterButton();
+  syncFollowChaseButton();
   if (followedAddress) {
     ensureFollowTrackSelected(followedAddress);
     focusFollowedOnMap(followedAddress);
@@ -6069,7 +6075,7 @@ function clearReplayFollowOffset() {
 }
 
 function beginReplayManualPan() {
-  if (!replayActive || !activeFollowAddress()) return false;
+  if (!activeFollowAddress()) return false;
   // A new pointer gesture supersedes a pending wheel timeout; otherwise the
   // timer could commit the offset in the middle of a drag.
   if (replayPanEndTimer !== null) {
@@ -6105,7 +6111,7 @@ function endReplayManualPan() {
 }
 
 function scheduleReplayPanEnd() {
-  if (!replayActive) return;
+  if (!activeFollowAddress()) return;
   if (replayPanEndTimer !== null) clearTimeout(replayPanEndTimer);
   replayPanEndTimer = setTimeout(() => {
     replayPanEndTimer = null;
@@ -6114,14 +6120,21 @@ function scheduleReplayPanEnd() {
 }
 
 function replayFocusCourse() {
-  if (!replayActive) return null;
-  // Chase keeps the camera bearing fixed: turning the map to follow the
-  // aircraft's heading is disorienting. With no course, lead framing falls
-  // back to a centred aircraft, which is always inside the allowed viewport.
-  if (typeof replayChaseActive !== 'undefined' && replayChaseActive) return null;
-  const p = replayPoints.find(x => x.id === replayFollowAddress);
-  const course = Number(p?.course);
-  if (!Number.isFinite(course) || p?.noFix) return null;
+  if (replayActive) {
+    // Chase keeps the camera bearing fixed: turning the map to follow the
+    // aircraft's heading is disorienting. With no course, lead framing falls
+    // back to a centred aircraft, which is always inside the allowed viewport.
+    if (typeof replayChaseActive !== 'undefined' && replayChaseActive) return null;
+    const p = replayPoints.find(x => x.id === replayFollowAddress);
+    const course = Number(p?.course);
+    if (!Number.isFinite(course) || p?.noFix) return null;
+    return ((course % 360) + 360) % 360;
+  }
+  if (typeof followChaseActive !== 'undefined' && followChaseActive) return null;
+  if (!followedAddress) return null;
+  const a = aircraft.find(x => x.address === followedAddress);
+  const course = Number(a?.course);
+  if (!Number.isFinite(course)) return null;
   return ((course % 360) + 360) % 360;
 }
 
@@ -6143,7 +6156,7 @@ function replayLeadScreenTarget(course, width, height, bearing = 0) {
  * is active, so this works at any zoom and in either 2D or 3D.
  */
 function replayLeadCameraCenter(base, course) {
-  if (!replayActive || !base || !Number.isFinite(course)) return base;
+  if (!activeFollowAddress() || !base || !Number.isFinite(course)) return base;
   if (!Number.isFinite(base.lat) || !Number.isFinite(base.lng)) return base;
   const use3D = map3dReady && map3dActive && !map3dPaused;
   const bearing = use3D ? (Number(map3d.getBearing?.()) || 0) : 0;
@@ -6357,7 +6370,8 @@ function syncRecenterButton() {
   if (!btn) return;
   const addr = activeFollowAddress();
   const nearEdge = focusNearMapEdge();
-  const liveLike = !replayActive || !replayChaseActive;
+  const chaseActive = replayActive ? !!replayChaseActive : (!!followChaseActive && !!followedAddress);
+  const liveLike = !chaseActive;
   const needsRecenter = !!addr && (liveLike ? (followCenteringPaused && nearEdge) : nearEdge);
   const sig = `${needsRecenter}:${addr || ''}:${replayActive ? 'replay' : 'live'}`;
   if (sig === recenterBtnSig) return;
@@ -6369,11 +6383,13 @@ function syncRecenterButton() {
     btn.title = replayActive ? `Recenter replay on ${name}` : `Center map on ${name}`;
     btn.setAttribute('aria-label', btn.title);
   }
+  syncFollowChaseButton();
 }
 
 function pauseFollowCentering() {
   if (!activeFollowAddress()) return;
-  if (replayActive && replayChaseActive) {
+  const chaseActive = replayActive ? !!replayChaseActive : (!!followChaseActive && !!followedAddress);
+  if (chaseActive) {
     // Chase keeps the aircraft in frame, so a gesture cannot leave a permanent
     // look-around offset. Suppress camera updates only while the gesture runs.
     clearReplayFollowOffset();
@@ -6382,6 +6398,7 @@ function pauseFollowCentering() {
     stop3DFollowAlign();
     return;
   }
+  beginReplayManualPan();
   if (followCenteringPaused) return;
   followCenteringPaused = true;
   stop3DFollowAlign();
@@ -6539,7 +6556,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // without rotating the bearing toward its course. A manual gesture suspends
   // camera updates until it ends; chase discards the gesture's offset so
   // follow resumes from a centred frame.
-  if (replayActive && !force && replayPanGestureActive) return false;
+  const chaseActive = replayActive ? !!replayChaseActive : (!!followChaseActive && !!followedAddress);
+  if (activeFollowAddress() && !force && replayPanGestureActive) return false;
   const use3D = map3dReady && map3dActive;
   if (use3D && force) {
     s3dReplayCenterSig = '';
@@ -6557,7 +6575,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         ? s3dReplayCameraCenter(lon, lat, alt)
         : s3dCameraCenterForPoint(lon, lat, alt)) || ground)
     : ground;
-  if (!force && !replayChaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
+  if (!force && !chaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
     // A ridge can appear while the replay map is intentionally fixed; update
     // only the pitch so the camera lifts over it without starting a pan.
     if (chasePitch != null && typeof map3d.easeTo === 'function') {
@@ -6580,7 +6598,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     replayLeadCenter = null;
   }
   let dest = baseCenter;
-  if (replayActive) {
+  if (activeFollowAddress() && !chaseActive) {
     const leadTarget = replayLeadCameraCenter(dest, replayFocusCourse());
     dest = replaySmoothedLeadCenter(leadTarget || dest) || dest;
     if (replayFollowOffset) {
@@ -6607,11 +6625,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     const ease3D = animate;
     const duration3D = force ? Math.round(panDuration * 1000) : Math.round(panDuration * 600);
     const orientation = {};
-    if (replayChaseActive) {
+    if (chaseActive) {
       const course = replayFocusCourse();
       orientation.pitch = REPLAY_CHASE_PITCH;
       if (course != null) orientation.bearing = course;
-      if (chasePitch != null) orientation.pitch = chasePitch;
+      if (replayChaseActive && chasePitch != null) orientation.pitch = chasePitch;
     }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
     else map3d.jumpTo({ center: [dest.lng, dest.lat], ...orientation });
@@ -10264,6 +10282,8 @@ map.on('overlayadd', e => {
   if (isThermalLayer(e.layer)) {
     const other = e.layer === thermal1hLayer ? thermalLayer : thermal1hLayer;
     if (map.hasLayer(other)) map.removeLayer(other);
+    // Leaflet layers control can miss nested overlay changes; enforce once more.
+    setTimeout(() => { if (map.hasLayer(other)) map.removeLayer(other); }, 0);
     fetchThermals(true, e.layer);
   }
   if (e.layer === coverageLayer) updateCoverageLayer();
@@ -11661,6 +11681,24 @@ function syncReplayChaseButton() {
   btn.setAttribute('aria-label', title);
 }
 
+function syncFollowChaseButton() {
+  const btn = $('followChaseBtn');
+  if (!btn) return;
+  const following = !!followedAddress && !replayActive;
+  const available = following && map3dReady && map3dActive && !map3dPaused;
+  if (followChaseActive && !available) followChaseActive = false;
+  btn.hidden = !available;
+  btn.disabled = !available;
+  btn.textContent = 'C';
+  btn.classList.toggle('active', !!followChaseActive && available);
+  btn.setAttribute('aria-pressed', String(!!followChaseActive && available));
+  const title = !available ? 'Chase requires 3D follow'
+    : followChaseActive ? 'Chase active — tap to deactivate'
+    : 'Chase inactive — tap to activate';
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+}
+
 /** Bearing when chase opens, so the camera starts directly behind the aircraft. */
 function replayChaseStartBearing() {
   const pos = interpolateReplayFocusPosition(replayTsMs);
@@ -11681,7 +11719,7 @@ function disableReplayChase(opts = {}) {
   clearReplayFollowOffset();
   replayLeadCenter = null;
   followCenteringPaused = false;
-  syncReplayChaseButton();
+  syncReplayChaseButton(); syncFollowChaseButton();
   syncRecenterButton();
   if (!opts.noCamera && map3dReady && map3dActive) {
     map3d.easeTo({ pitch: 58, bearing: 0, duration: 350 });
@@ -11696,7 +11734,7 @@ function setReplayChase(on) {
   replayChaseOverTerrain = false;
   replayChaseBasePitch = REPLAY_CHASE_PITCH;
   replayChasePitchEaseUntil = 0;
-  syncReplayChaseButton();
+  syncReplayChaseButton(); syncFollowChaseButton();
   followCenteringPaused = false;
   replayLeadCenter = null;
   clearReplayFollowOffset();
@@ -11708,6 +11746,45 @@ function setReplayChase(on) {
     arm3DCameraStop(before3D.lng, before3D.lat, zoom);
     // Set the behind-the-aircraft bearing only on entry. Turns keep this
     // bearing, so the view never swings with the course during playback.
+    map3d.jumpTo({
+      zoom,
+      pitch: REPLAY_CHASE_PITCH,
+      bearing: Number.isFinite(bearing) ? bearing : (Number(map3d.getBearing?.()) || 0)
+    });
+    const before2D = map.getCenter();
+    armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
+    map.setZoom(zoom - 1, { animate: false });
+  }
+  centerOnFollowed(true, true, 0.35, true);
+  return true;
+}
+
+function disableFollowChase(opts = {}) {
+  if (!followChaseActive) return false;
+  followChaseActive = false;
+  followCenteringPaused = false;
+  syncFollowChaseButton();
+  syncRecenterButton();
+  if (!opts.noCamera && map3dReady && map3dActive) {
+    map3d.easeTo({ pitch: 58, bearing: 0, duration: 350 });
+  }
+  return true;
+}
+
+function setFollowChase(on) {
+  if (replayActive || !followedAddress || !map3dReady || !map3dActive || map3dPaused) return false;
+  if (!on) return disableFollowChase();
+  followChaseActive = true;
+  followCenteringPaused = false;
+  syncFollowChaseButton();
+  syncRecenterButton();
+  if (map3dReady && map3dActive) {
+    const zoom = REPLAY_CHASE_START_ZOOM;
+    const a = aircraft.find(x => x.address === followedAddress);
+    const course = Number(a?.course);
+    const bearing = Number.isFinite(course) ? ((course % 360) + 360) % 360 : null;
+    const before3D = map3d.getCenter?.() || map.getCenter();
+    arm3DCameraStop(before3D.lng, before3D.lat, zoom);
     map3d.jumpTo({
       zoom,
       pitch: REPLAY_CHASE_PITCH,
@@ -12543,7 +12620,7 @@ function setReplayMode(on, opts = {}) {
     replayFocusGroup.addTo(map);
     replayTsMs = replayTsFromSlider();
     syncReplayFollowLabel();
-    syncReplayChaseButton();
+    syncReplayChaseButton(); syncFollowChaseButton();
     const startAddr = replayFollowAddress;
     replayTrackPromise = loadReplayTrack();
     if (opts.startAtTrackStart && replayFollowAddress) {
@@ -12579,7 +12656,7 @@ function setReplayMode(on, opts = {}) {
     disableReplayChase({ noCamera: true });
     replayLeadCenter = null;
     clearReplayFollowOffset();
-    syncReplayChaseButton();
+    syncReplayChaseButton(); syncFollowChaseButton();
     replayPoints = [];
     replayOnlyFocus = false;
     replayDirection = 1;
@@ -13488,6 +13565,7 @@ toolbarMenuPanel?.addEventListener('click', event => {
   if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl')) closeToolbarMenu(false);
 });
 
+const installAppControl = $('installAppControl');
 const btnInstallApp = $('btnInstallApp');
 const installAppModal = $('installAppModal');
 const installAppClose = $('installAppClose');
@@ -13506,6 +13584,7 @@ function syncInstallAppButton() {
   const canPrompt = !!window.__pwaInstallPrompt;
   const canIos = canShowIosInstall();
   const show = !isStandalonePwa() && (canPrompt || canIos);
+  if (installAppControl) installAppControl.hidden = !show;
   btnInstallApp.hidden = !show;
   if (canPrompt) {
     btnInstallApp.textContent = '⬇ Install app';
@@ -14086,6 +14165,7 @@ $('replayReverse').addEventListener('click', () => {
   syncReplayDirectionButton();
 });
 $('replayChase').addEventListener('click', () => setReplayChase(!replayChaseActive));
+$('followChaseBtn')?.addEventListener('click', () => setFollowChase(!followChaseActive));
 $('replayCollapse').addEventListener('click', () => setReplayBarCollapsed(!replayBarCollapsed));
 $('replayRange').addEventListener('click', () => {
   const anchorMs = replayTsMs || replayTsFromSlider();
@@ -14110,7 +14190,7 @@ syncReplaySpeedUi();
 syncReplayDirectionButton();
 syncReplayRangeButton();
 syncReplayFollowLabel();
-syncReplayChaseButton();
+syncReplayChaseButton(); syncFollowChaseButton();
 syncReplayCollapseButton();
 
 $('btnResetDefaults').addEventListener('click', () => resetFilters(true));

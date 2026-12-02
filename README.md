@@ -1,60 +1,42 @@
 # Paratracker
 
-A fast, self-hosted live tracker for OGN APRS-IS and Bircom Meshtastic feeds. It tracks aircraft, paragliders and ground stations on a map, keeps 24 hours of tracks and replay, and adds a genuinely useful **free 3D terrain view** — without API keys, paid tiles or a build step.
+Paratracker is a live map for pilots. See gliders, paragliders, and other aircraft around you, check what happened earlier in the day, and get a better feel for conditions before and during flying.
 
-- **Live demo:** [live.paratracker.in/](https://live.paratracker.in/)
+- **Live map:** [live.paratracker.in/](https://live.paratracker.in/)
+- **Insights:** [live.paratracker.in/insights.php](https://live.paratracker.in/insights.php)
 - **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)
-- **Insights dashboard:** [live.paratracker.in/insights.php](https://live.paratracker.in/insights.php)
 
 This codebase is **fully vibe-coded using Gemini and Opencode**.
 
 ---
 
-## Why it is useful
+## What you can do
 
-- **Live OGN tracking, refreshed every 5 seconds.** Viewport-filtered positions, telemetry, weather, signal strength, FANET statuses and emergency alerts, with aircraft names resolved from the OGN Devices Database, PureTrack labels and over-the-air names.
-- **2D/3D at the flip of a button.** The map button toggles `2D ↔ 3D`. In 3D, wide zooms auto-switch to globe view (zoom ≤5, exits ≥6) with a globe icon indicator; clicking the button returns to 2D. The 3D view uses real terrain, pitched camera, elevated aircraft markers, coloured tracks and arrowheads.
-- **Replay in both modes.** Scrub or animate the last 24 hours of flights with timestamp-synchronised gap bridging, active-window tracks, lead-space follow and a 3D chase camera. Replay popups are disabled; the focused HUD reports honest no-fix states.
-- **Flight analysis built in.** Select tracks, inspect altitude profiles, colour tracks by climb/sink, export `.igc` flight logs, view thermals and load local airspace or hazard files.
-- **Wind aloft chip.** A corner chip shows local wind layers, thermal ceiling/Cu base and area links. Sampling is point-based: 10 km in mountainous terrain, 25 km on flat land, and 10 km when terrain data is unavailable.
-- **Saved context.** Named map locations, Starred aircraft with their own notification toggle, inferred activity labels and approximate AGL in popups.
-- **Station reception.** Ground stations get reception circles, farthest-heard lines and last-seen freshness dots.
-- **Safety-aware UI.** Emergency aircraft pulse above other markers with a global alert banner; focus styling keeps the selected aircraft, name and metrics readable above the crowd.
-- **Mobile-first controls.** Large touch targets, a map-height layout that keeps the status line visible, swipe-to-list and swipe-back-to-map gestures, and metric/aviation/US unit presets.
-- **Shareable state.** Map centre, zoom, selected aircraft and mode persist in the URL hash and local preferences.
-
----
-
-## 3D implementation
-
-The 3D view is additive: Leaflet remains the source of truth for data, selection, replay and camera intent; [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) renders the pitched 3D/globe scene on top. Camera moves are sync-guarded in both directions (`MapLibre zoom = Leaflet zoom + 1`, clamped to the same usable range).
-
-The stack is deliberately free:
-
-| Component | Purpose |
-|---|---|
-| [MapLibre GL JS v6](https://maplibre.org/maplibre-gl-js/docs/) | 3D map, terrain, camera, globe and sky |
-| [OpenFreeMap Liberty](https://openfreemap.org/) | Vector basemap styles, no API key |
-| [AWS Terrarium Tiles](https://registry.opendata.aws/terrain-tiles/) | Elevation data for real terrain and hillshade |
-| [three.js 0.182.0](https://threejs.org/) | Custom WebGL layer for elevated markers, tube tracks and fixed-size arrowheads |
-
-`index.html` loads MapLibre and Three.js as ES modules from CDN, sets `window.maplibregl`/`window.THREE`, then injects `app.js`. For offline/self-hosted or strict CSP environments, host these assets locally and update the module imports/CSP accordingly.
-
-3D reuses the existing UI rather than forking it: aircraft list, filters, popups, focused HUD, replay timeline, attribution, airspace and thermal overlays all work in both modes. Tracks use true MSL altitudes with no exaggeration, with rounded corners, long reception gaps split, missing altitudes backfilled and alias spikes removed. Selected-track tubes ignore terrain depth so they stay visible over mountains; station rings still respect terrain. DEM misses retry automatically, and a clear daytime sky is applied after every style load/swap. The result is a lightweight viewer that runs on ordinary shared hosting.
+- **See who’s flying now.** Watch live aircraft and stations on the map, with updates every few seconds.
+- **Switch between 2D and 3D.** Flip to 3D for a terrain view that makes valleys, ridges, and flight paths easier to picture.
+- **Replay the day.** Go back and watch the last 24 hours of flights, like a time-lapse.
+- **Check wind at different altitudes.** Wind aloft shows wind speed and direction higher up — super handy when you’re planning a flight, choosing a launch time, or just curious what the air is doing up there.
+- **Look at thermals and airspace.** Turn on thermal and airspace layers to get more context on the map.
+- **Review flights.** Follow a track, see how a flight climbed or sank, and export a flight log if you want to keep it.
+- **Save places and aircraft.** Save your favourite locations and star aircraft you want to keep an eye on.
+- **Use it on your phone.** The map works well on mobile, and you can add it to your home screen for a quick app-like experience. On Android, tap **Install**; on iPhone/iPad, use **Add to Home Screen**.
+- **Share what you’re looking at.** The link keeps your map view and selected aircraft, so it’s easy to send to someone else.
 
 ---
+
+## 3D view
+
+The 3D view lets you see flights over real terrain. It’s great for getting a feel for where aircraft are in relation to ridges, valleys, and landing areas. You can switch back to 2D anytime with the same map button.
 
 ## 3D controls
 
-- **Map button**: toggles `2D ↔ 3D`. In 3D, auto-globe activates at wide zoom (≤5) and exits at ≥6; the button shows a globe icon while auto-globe is active. Clicking it returns to 2D.
-- **Compass**: native MapLibre compass resets north/pitch. Auto-globe entry also reorients to north-up.
-- **Replay**: works in 2D and 3D; chase camera is available in 3D replay.
+- **Map button:** Switch between `2D` and `3D`. When you zoom far out in 3D, the map can switch to a globe view; tap the button to go back to 2D.
+- **Compass:** Tap the compass to point north again and level the view.
+- **Replay:** Replay works in both 2D and 3D, with a chase view available in 3D.
 
 ## Wind aloft
 
-Wind aloft is sampled around one point (the map centre or chip anchor), not averaged across the whole viewport. The radius follows local terrain: **10 km** when the DEM(Digital Elevation Model) shows at least 300 m of relief at the point plus eight 10 km spokes, **25 km** on flat land, and **10 km** when DEM is unavailable. The reading is drawn as a circle at the anchor; the availability grid remains only as a faint background cue.
-
-Requests use a derived cache produced by `ogn-sounding-worker.php` every five minutes. If that cache is unavailable, `ogn-proxy.php` computes the same point-radius result on demand. Freshness is compared against server time, so browser clock skew cannot hide valid readings.
+Wind aloft shows you the wind speed and direction at different altitudes above a spot on the map. It’s a simple way to see what the wind is doing higher up — really useful when you’re planning a flight, choosing a launch time, or just wondering what conditions are like up there.
 
 ---
 

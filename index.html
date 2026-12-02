@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202install2">
+<link rel="stylesheet" href="style.css?v=20261202followchase">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -130,7 +130,7 @@
           <div id="installAppModal" class="shortcuts-modal" role="dialog" aria-label="Install Paratracker" aria-modal="false" hidden>
             <div class="shortcuts-head"><strong>Install Paratracker</strong><button type="button" id="installAppClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close install instructions">×</button></div>
             <div style="font-size:12px;color:var(--muted-light);line-height:1.45">
-              On iOS: tap <strong>Share</strong> <span aria-hidden="true">⎋</span> in Safari, then <strong>Add to Home Screen</strong>.
+              On iOS: tap <strong>Share</strong> <svg aria-hidden="true" focusable="false" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><path d="M12 3v12"/><path d="M8 7l4-4 4 4"/><path d="M4 14v5a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5"/></svg> in Safari or Chrome, then <strong>Add to Home Screen</strong>.
             </div>
           </div>
         </div>
@@ -162,7 +162,10 @@
       <span class="vario-legend-bar"></span>
       <span id="varioLegendHigh" class="vario-legend-label"></span>
     </div>
-    <button id="recenterBtn" class="recenter-btn" type="button" aria-label="Center map on followed aircraft" title="Center map on followed aircraft" hidden>◎ Recenter</button>
+    <div id="followControls" class="follow-controls">
+      <button id="recenterBtn" class="recenter-btn" type="button" aria-label="Center map on followed aircraft" title="Center map on followed aircraft" hidden>◎ Recenter</button>
+      <button id="followChaseBtn" class="recenter-btn follow-chase-btn" type="button" aria-label="Chase inactive — tap to activate" title="Chase inactive — tap to activate" aria-pressed="false" hidden>C</button>
+    </div>
     <button id="scrollToListBtn" class="scroll-to-list-btn" type="button" aria-label="Scroll to aircraft list" title="Scroll to aircraft list">↓</button>
     <div id="emergencyBanner" class="emerg-banner" role="status" aria-live="assertive" aria-atomic="true">
       <span id="emergencyBannerText">Emergency Alert</span>
@@ -293,7 +296,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202install2';
+    s.src = 'app.js?v=20261202followchase';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
