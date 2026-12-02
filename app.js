@@ -1730,6 +1730,8 @@ const S3D_ARROW_WIDTH = 9;
 const S3D_ARROW_HEIGHT = 3.5;
 const S3D_ARROW_PX = 30;        // on-screen aircraft marker size at every zoom
 const S3D_STATION_PX = 20;      // ground-station marker stays smaller
+const S3D_PARAGLIDER_PX = 72;   // paraglider marker size at every zoom
+const S3D_GLIDER_PX = 44;       // sailplane/glider marker size at every zoom
 const S3D_TRACK_PX = 2;                      // slim continuous track line (2 px)
 const S3D_PROGRESS_PX = S3D_TRACK_PX * 1.25; // replay progress is only slightly heavier
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
@@ -1763,7 +1765,10 @@ const s3dMarkerTemplates = new Map();
 
 function s3dTemplateKey(type, colorHex) {
   const color = s3dResolveColor(colorHex, THEME.accent);
-  return `${type === S3D_STATION_TYPE ? 'station' : 'dart'}|${color}`;
+  if (type === S3D_STATION_TYPE) return `station|${color}`;
+  if (type === 7) return `paraglider|${color}`;
+  if (type === 1) return `glider|${color}`;
+  return `dart|${color}`;
 }
 
 function s3dModelPalette(colorHex) {
@@ -1994,6 +1999,506 @@ function s3dFlattenModel(group) {
   return out;
 }
 
+
+function s3dParagliderModel(colorHex) {
+  const THREE = s3dThree();
+  if (!THREE) return null;
+  const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
+  // Canopy uses marker stripe/accent; rest keeps original colors.
+  const orange = accent;
+  const skyBlue = accent;
+  const white = new THREE.Color('#f8fafc');
+  const greenTrim = accent;
+  const darkPod = new THREE.Color('#18202a');
+  const pilotJacket = new THREE.Color('#dc2626');
+  const helmetColor = new THREE.Color('#e2e8f0');
+  const gloveColor = new THREE.Color('#111827');
+  const toggleColor = new THREE.Color('#facc15');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+
+  // Local orientation: +Y is forward (heading/course),
+  // +Z is up (altitude), and X is left/right.
+  const faces = [];
+  const lineSegs = [];
+
+  const spanHalf = 9.0;
+  const chordHalf = 1.75;
+  const arcRadius = 9.2;
+  const maxTheta = Math.PI * 0.42;
+  const canopyCenterZ = 11.8 - arcRadius;
+  const wingSegs = 256;
+
+  /**
+   * Parametric wing surface point:
+   * u in [-1, 1] across span (left to right)
+   * v in [-1, 1] along chord (-1 trailing edge, +1 leading edge)
+   */
+  const wingPoint = (u, v) => {
+    const clampedU = Math.max(-1, Math.min(1, u));
+    const absU = Math.abs(clampedU);
+
+    // Smooth elliptical chord taper towards u = ±1 for rounded wingtips
+    const chordFactor = Math.sqrt(Math.max(0, 1 - Math.pow(absU, 2.4)));
+    const localChord = chordHalf * chordFactor;
+
+    // Even circular arc across the span so curvature is uniform from center to tips
+    const theta = clampedU * maxTheta;
+    const x = Math.sin(theta) * arcRadius * (spanHalf / (Math.sin(maxTheta) * arcRadius));
+    const sweepBack = -1.25 * (clampedU * clampedU) + v * localChord;
+    const archZ = canopyCenterZ + Math.cos(theta) * arcRadius;
+    const camberZ = (1 - v * v) * 0.45 * chordFactor;
+    return [x, sweepBack, archZ + camberZ];
+  };
+
+  // 1. Curved ram-air canopy with color pattern and rib lines
+  for (let i = 0; i < wingSegs; i++) {
+    const u0 = -1 + (2 * i) / wingSegs;
+    const u1 = -1 + (2 * (i + 1)) / wingSegs;
+    const uMid = 0.5 * (u0 + u1);
+    const absU = Math.abs(uMid);
+
+    const colFront = absU > 0.78 ? greenTrim : (absU > 0.55 ? white : skyBlue);
+    const colMid = absU > 0.72 ? skyBlue : (absU > 0.48 ? accent : orange);
+    const colRear = orange;
+
+    const fTL = wingPoint(u0, 1);
+    const fTR = wingPoint(u1, 1);
+    const fML = wingPoint(u0, 0.15);
+    const fMR = wingPoint(u1, 0.15);
+    const fBR = wingPoint(u1, -1);
+    const fBL = wingPoint(u0, -1);
+
+    faces.push(
+      { points: [fTL, fML, fMR], color: [colFront, colMid, colMid] },
+      { points: [fTL, fMR, fTR], color: [colFront, colMid, colFront] },
+      { points: [fML, fBL, fBR], color: [colMid, colRear, colRear] },
+      { points: [fML, fBR, fMR], color: [colMid, colRear, colMid] }
+    );
+
+    // No canopy edge outlines for maximum smoothness.
+  }
+
+  // 2. Streamlined pod harness (+Y is forward nose/feet, shortened cleanly at the back)
+  const podNose = [0, 3.6, 0.35];
+  const podCockpit = [0, 0.6, 0.75];
+  const podStern = [0, -0.95, 0.88];
+  const podLeft = [-0.65, 0.2, 0.15];
+  const podRight = [0.65, 0.2, 0.15];
+  const podKeel = [0, 0.25, -0.45];
+
+  faces.push(
+    { points: [podNose, podLeft, podCockpit], color: darkPod },
+    { points: [podNose, podCockpit, podRight], color: darkPod },
+    { points: [podNose, podKeel, podLeft], color: darkPod },
+    { points: [podNose, podRight, podKeel], color: darkPod },
+    { points: [podCockpit, podLeft, podStern], color: darkPod },
+    { points: [podCockpit, podStern, podRight], color: darkPod },
+    { points: [podKeel, podStern, podLeft], color: darkPod },
+    { points: [podKeel, podRight, podStern], color: darkPod }
+  );
+  lineSegs.push(
+    [podNose, podCockpit], [podCockpit, podStern],
+    [podNose, podLeft], [podNose, podRight],
+    [podStern, podLeft], [podStern, podRight],
+    [podLeft, podCockpit], [podRight, podCockpit]
+  );
+
+  // 3. Pilot torso & helmet seated in pod
+  const torsoBase = [0, 0.1, 0.75];
+  const torsoTop = [0, -0.35, 1.85];
+  const shL = [-0.55, -0.2, 1.75];
+  const shR = [0.55, -0.2, 1.75];
+  const chestFront = [0, 0.25, 1.65];
+
+  const hFront = [0, 0.3, 2.35];
+  const hLeft = [-0.35, -0.15, 2.35];
+  const hRight = [0.35, -0.15, 2.35];
+  const hBack = [0, -0.55, 2.35];
+  const hTop = [0, -0.15, 2.75];
+
+  faces.push(
+    { points: [torsoBase, shL, torsoTop], color: pilotJacket },
+    { points: [torsoBase, torsoTop, shR], color: pilotJacket },
+    { points: [shL, chestFront, torsoTop], color: white },
+    { points: [shR, torsoTop, chestFront], color: white },
+    { points: [hFront, hLeft, hTop], color: helmetColor },
+    { points: [hFront, hTop, hRight], color: helmetColor },
+    { points: [hLeft, hBack, hTop], color: helmetColor },
+    { points: [hBack, hRight, hTop], color: helmetColor }
+  );
+
+  // 4. 3 sets of suspension lines per side (6 spanwise stations total)
+  const riserL = [-0.45, 0.35, 1.45];
+  const riserR = [0.45, 0.35, 1.45];
+  const lineTargets = [-0.82, -0.50, -0.18, 0.18, 0.50, 0.82];
+  for (const u of lineTargets) {
+    const anchor = u < 0 ? riserL : riserR;
+    lineSegs.push(
+      [anchor, wingPoint(u, 0.55)],
+      [anchor, wingPoint(u, -0.55)]
+    );
+  }
+  lineSegs.push([riserL, podCockpit], [riserR, podCockpit]);
+
+  // 5. Arms, gloved hands holding brake toggles, and brake lines going up to trailing edge
+  const elbowL = [-0.68, 0.12, 1.48];
+  const elbowR = [0.68, 0.12, 1.48];
+  const handL = [-0.52, 0.32, 1.88];
+  const handR = [0.52, 0.32, 1.88];
+
+  const addArmAndHand = (sh, elbow, hand, sideSign) => {
+    const s = sideSign * 0.12;
+    const shIn = [sh[0] - s, sh[1], sh[2]];
+    const elOut = [elbow[0] + s, elbow[1], elbow[2]];
+    const elIn = [elbow[0] - s, elbow[1], elbow[2]];
+    const hOut = [hand[0] + s * 0.8, hand[1], hand[2]];
+    const hIn = [hand[0] - s * 0.8, hand[1], hand[2]];
+
+    faces.push(
+      { points: [sh, elbow, shIn], color: pilotJacket },
+      { points: [shIn, elbow, elIn], color: pilotJacket },
+      { points: [elbow, hOut, elIn], color: pilotJacket },
+      { points: [elIn, hOut, hIn], color: pilotJacket }
+    );
+    lineSegs.push([sh, elbow], [elbow, hand]);
+
+    // Gloved hand gripping brake toggle
+    const gTop = [hand[0], hand[1] + 0.08, hand[2] + 0.12];
+    const gBot = [hand[0], hand[1] - 0.08, hand[2] - 0.12];
+    faces.push(
+      { points: [gTop, hOut, gBot], color: gloveColor },
+      { points: [gTop, gBot, hIn], color: gloveColor }
+    );
+
+    // Brake toggle and brake line extending up to canopy trailing edge
+    const toggleTop = [hand[0], hand[1], hand[2] + 0.18];
+    const toggleBot = [hand[0], hand[1], hand[2] - 0.16];
+    faces.push({
+      points: [
+        toggleTop,
+        [toggleBot[0] + s * 0.6, toggleBot[1], toggleBot[2]],
+        [toggleBot[0] - s * 0.6, toggleBot[1], toggleBot[2]]
+      ],
+      color: toggleColor
+    });
+    lineSegs.push(
+      [toggleTop, toggleBot],
+      [toggleTop, wingPoint(sideSign * 0.65, -0.95)]
+    );
+  };
+
+  addArmAndHand(shL, elbowL, handL, -1);
+  addArmAndHand(shR, elbowR, handR, 1);
+
+  group.add(s3dMeshFromFaces(faces));
+  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.62));
+  return group;
+}
+
+function s3dSailplaneModel(colorHex) {
+  const THREE = s3dThree();
+  if (!THREE) return null;
+  const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
+  const wingUpper = new THREE.Color('#f8fafc');
+  const wingMid = new THREE.Color('#e2e8f0');
+  const wingUnder = new THREE.Color('#cbd5e1');
+  const fuseTop = new THREE.Color('#f1f5f9');
+  const fuseBelly = new THREE.Color('#cbd5e1');
+  const canopyGlass = new THREE.Color('#0f172a');
+  const canopyTint = new THREE.Color('#1e293b');
+  const helmetColor = new THREE.Color('#e2e8f0');
+  const tireColor = new THREE.Color('#111827');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+
+  const faces = [];
+  const lineSegs = [];
+
+  const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    // Split into 4 triangles through centroid to avoid warped diagonals.
+    const pc = [(p0[0]+p1[0]+p2[0]+p3[0])/4, (p0[1]+p1[1]+p2[1]+p3[1])/4, (p0[2]+p1[2]+p2[2]+p3[2])/4];
+    const cc = c0.clone().add(c1).add(c2).add(c3).multiplyScalar(0.25);
+    faces.push(
+      { points: [p0, p1, pc], color: [c0, c1, cc] },
+      { points: [p1, p2, pc], color: [c1, c2, cc] },
+      { points: [p2, p3, pc], color: [c2, c3, cc] },
+      { points: [p3, p0, pc], color: [c3, c0, cc] }
+    );
+  };
+
+  // 1. High-aspect-ratio tapered composite wings with dihedral (+Z) & winglets
+  const spanHalf = 11.2;
+  const dihedralDeg = 3.8;
+  const dihedralSlope = Math.tan((dihedralDeg * Math.PI) / 180);
+
+  const wingStations = [
+    { yOff: 0.45, le: 1.15, te: -0.35, zThickness: 0.14 },
+    { yOff: 2.60, le: 1.10, te: -0.30, zThickness: 0.125 },
+    { yOff: 4.80, le: 1.02, te: -0.22, zThickness: 0.11 },
+    { yOff: 7.20, le: 0.88, te: -0.13, zThickness: 0.09 },
+    { yOff: 9.60, le: 0.72, te: -0.05, zThickness: 0.07 },
+    { yOff: 10.50, le: 0.58, te: -0.01, zThickness: 0.055 },
+    { yOff: spanHalf, le: 0.42, te: 0.02, zThickness: 0.04 }
+  ];
+
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < wingStations.length - 1; i++) {
+      const st0 = wingStations[i];
+      const st1 = wingStations[i + 1];
+
+      const x0 = side * st0.yOff;
+      const x1 = side * st1.yOff;
+      const zBase0 = 0.28 + st0.yOff * dihedralSlope;
+      const zBase1 = 0.28 + st1.yOff * dihedralSlope;
+
+      const mid0 = st0.te + (st0.le - st0.te) * 0.62;
+      const mid1 = st1.te + (st1.le - st1.te) * 0.62;
+
+      const le0 = [x0, st0.le, zBase0];
+      const le1 = [x1, st1.le, zBase1];
+      const top0 = [x0, mid0, zBase0 + st0.zThickness];
+      const top1 = [x1, mid1, zBase1 + st1.zThickness];
+      const bot0 = [x0, mid0, zBase0 - st0.zThickness * 0.45];
+      const bot1 = [x1, mid1, zBase1 - st1.zThickness * 0.45];
+      const te0 = [x0, st0.te, zBase0 + 0.01];
+      const te1 = [x1, st1.te, zBase1 + 0.01];
+
+      if (side === 1) {
+        addQuad(le0, le1, top1, top0, wingUpper, wingUpper, wingMid, wingMid);
+        addQuad(top0, top1, te1, te0, wingMid, wingMid, wingUpper, wingUpper);
+        addQuad(le1, le0, bot0, bot1, wingUnder);
+        addQuad(bot1, bot0, te0, te1, wingUnder);
+      } else {
+        addQuad(le1, le0, top0, top1, wingUpper, wingUpper, wingMid, wingMid);
+        addQuad(top1, top0, te0, te1, wingMid, wingMid, wingUpper, wingUpper);
+        addQuad(le0, le1, bot1, bot0, wingUnder);
+        addQuad(bot0, bot1, te1, te0, wingUnder);
+      }
+
+      lineSegs.push([le0, le1], [te0, te1]);
+    }
+
+    const tipSt = wingStations[wingStations.length - 1];
+    const xTip = side * tipSt.yOff;
+    const zTip = 0.28 + tipSt.yOff * dihedralSlope;
+    const wlLeBase = [xTip, tipSt.le, zTip];
+    const wlTeBase = [xTip, tipSt.te, zTip + 0.01];
+    const wlLeTop = [xTip + side * 0.24, tipSt.le - 0.26, zTip + 0.92];
+    const wlTeTop = [xTip + side * 0.24, tipSt.te - 0.14, zTip + 0.92];
+
+    if (side === 1) {
+      addQuad(wlLeBase, wlLeTop, wlTeTop, wlTeBase, accent, accent, wingUpper, wingUpper);
+    } else {
+      addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, accent, accent, wingUpper, wingUpper);
+    }
+    lineSegs.push([wlLeBase, wlLeTop], [wlLeTop, wlTeTop], [wlTeTop, wlTeBase]);
+
+    const abX0 = side * 3.2;
+    const abX1 = side * 4.6;
+    const abZ0 = 0.28 + 3.2 * dihedralSlope + 0.105;
+    const abZ1 = 0.28 + 4.6 * dihedralSlope + 0.095;
+    lineSegs.push(
+      [[abX0, 0.34, abZ0], [abX1, 0.31, abZ1]],
+      [[abX0, 0.22, abZ0], [abX1, 0.20, abZ1]],
+      [[abX0, 0.34, abZ0], [abX0, 0.22, abZ0]],
+      [[abX1, 0.31, abZ1], [abX1, 0.20, abZ1]]
+    );
+
+    const ailX0 = side * 5.6;
+    const ailX1 = side * 9.3;
+    const ailZ0 = 0.28 + 5.6 * dihedralSlope + 0.06;
+    const ailZ1 = 0.28 + 9.3 * dihedralSlope + 0.04;
+    lineSegs.push([[ailX0, 0.04, ailZ0], [ailX1, 0.12, ailZ1]]);
+  }
+
+  // 2. Streamlined teardrop fuselage pod & slender tailboom
+  const fuseRings = [
+    { y: 4.55, rx: 0.05, zTop: 0.02, zBot: -0.04, cTop: accent, cBot: accent },
+    { y: 3.95, rx: 0.28, zTop: 0.22, zBot: -0.24, cTop: fuseTop, cBot: fuseBelly },
+    { y: 2.65, rx: 0.44, zTop: 0.34, zBot: -0.38, cTop: fuseTop, cBot: fuseBelly },
+    { y: 1.90, rx: 0.47, zTop: 0.40, zBot: -0.40, cTop: fuseTop, cBot: fuseBelly },
+    { y: 1.15, rx: 0.48, zTop: 0.44, zBot: -0.40, cTop: fuseTop, cBot: fuseBelly },
+    { y: 0.40, rx: 0.43, zTop: 0.41, zBot: -0.34, cTop: fuseTop, cBot: fuseBelly },
+    { y: -0.35, rx: 0.36, zTop: 0.36, zBot: -0.26, cTop: fuseTop, cBot: fuseBelly },
+    { y: -1.40, rx: 0.28, zTop: 0.30, zBot: -0.18, cTop: fuseTop, cBot: fuseBelly },
+    { y: -2.40, rx: 0.20, zTop: 0.24, zBot: -0.10, cTop: fuseTop, cBot: fuseBelly },
+    { y: -3.90, rx: 0.14, zTop: 0.23, zBot: -0.03, cTop: fuseTop, cBot: fuseBelly },
+    { y: -5.35, rx: 0.11, zTop: 0.22, zBot: 0.02, cTop: fuseTop, cBot: fuseBelly }
+  ];
+
+  for (let i = 0; i < fuseRings.length - 1; i++) {
+    const r0 = fuseRings[i];
+    const r1 = fuseRings[i + 1];
+
+    const t0 = [0, r0.y, r0.zTop];
+    const t1 = [0, r1.y, r1.zTop];
+    const b0 = [0, r0.y, r0.zBot];
+    const b1 = [0, r1.y, r1.zBot];
+
+    const zMid0 = (r0.zTop + r0.zBot) * 0.45;
+    const zMid1 = (r1.zTop + r1.zBot) * 0.45;
+
+    const rgt0 = [r0.rx, r0.y, zMid0];
+    const rgt1 = [r1.rx, r1.y, zMid1];
+    const lft0 = [-r0.rx, r0.y, zMid0];
+    const lft1 = [-r1.rx, r1.y, zMid1];
+
+    addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+    addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+    addQuad(rgt0, b0, b1, rgt1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
+    addQuad(b0, lft0, lft1, b1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
+
+    lineSegs.push([rgt0, rgt1], [lft0, lft1]);
+  }
+
+  const noseApex = [0, 4.72, -0.01];
+  const f0 = fuseRings[0];
+  faces.push(
+    { points: [noseApex, [0, f0.y, f0.zTop], [f0.rx, f0.y, -0.01]], color: accent },
+    { points: [noseApex, [-f0.rx, f0.y, -0.01], [0, f0.y, f0.zTop]], color: accent },
+    { points: [noseApex, [f0.rx, f0.y, -0.01], [0, f0.y, f0.zBot]], color: accent },
+    { points: [noseApex, [0, f0.y, f0.zBot], [-f0.rx, f0.y, -0.01]], color: accent }
+  );
+
+  // 3. Bubble canopy & pilot helmet silhouette
+  const cFwd = [0, 3.55, 0.26];
+  const cPeak = [0, 1.95, 0.78];
+  const cAft = [0, 0.65, 0.52];
+  const cL1 = [-0.34, 2.75, 0.34];
+  const cR1 = [0.34, 2.75, 0.34];
+  const cL2 = [-0.40, 1.65, 0.42];
+  const cR2 = [0.40, 1.65, 0.42];
+
+  faces.push(
+    { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyGlass] },
+    { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyGlass, canopyTint] },
+    { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyGlass] },
+    { points: [cL2, cL1, cPeak], color: [canopyTint, canopyTint, canopyGlass] },
+    { points: [cPeak, cR2, cAft], color: [canopyGlass, canopyTint, canopyGlass] },
+    { points: [cL2, cPeak, cAft], color: [canopyTint, canopyGlass, canopyGlass] }
+  );
+  lineSegs.push(
+    [cFwd, cR1], [cR1, cR2], [cR2, cAft],
+    [cFwd, cL1], [cL1, cL2], [cL2, cAft],
+    [cFwd, cPeak], [cPeak, cAft]
+  );
+
+  const hFront = [0, 2.15, 0.56];
+  const hTop = [0, 1.85, 0.68];
+  const hBack = [0, 1.55, 0.55];
+  const hLeft = [-0.14, 1.85, 0.52];
+  const hRight = [0.14, 1.85, 0.52];
+  faces.push(
+    { points: [hFront, hRight, hTop], color: helmetColor },
+    { points: [hFront, hTop, hLeft], color: helmetColor },
+    { points: [hTop, hRight, hBack], color: helmetColor },
+    { points: [hLeft, hTop, hBack], color: helmetColor }
+  );
+
+  // 4. Semi-recessed main wheel belly fairing
+  const wFwd = [0, 1.65, -0.39];
+  const wAft = [0, 0.75, -0.37];
+  const wBotFwd = [0, 1.42, -0.52];
+  const wBotAft = [0, 0.98, -0.51];
+  const wL = [-0.13, 1.20, -0.43];
+  const wR = [0.13, 1.20, -0.43];
+  faces.push(
+    { points: [wFwd, wBotFwd, wR], color: tireColor },
+    { points: [wFwd, wL, wBotFwd], color: tireColor },
+    { points: [wBotFwd, wBotAft, wR], color: tireColor },
+    { points: [wL, wBotFwd, wBotAft], color: tireColor },
+    { points: [wBotAft, wAft, wR], color: tireColor },
+    { points: [wL, wBotAft, wAft], color: tireColor }
+  );
+
+  // 5. T-Tail vertical fin & high horizontal stabilizer
+  const finRootLe = [0, -4.45, 0.22];
+  const finRootTe = [0, -5.55, 0.14];
+  const finTipLe = [0, -5.15, 1.72];
+  const finTipTe = [0, -5.92, 1.72];
+  const finThickness = 0.055;
+
+  const finMidLe = [0, -4.80, 0.97];
+  const finMidTe = [0, -5.735, 0.93];
+  for (const side of [-1, 1]) {
+    const dx = side * finThickness;
+    const rLe = [dx, finRootLe[1], finRootLe[2]];
+    const rTe = [dx, finRootTe[1], finRootTe[2]];
+    const mLe = [dx, finMidLe[1], finMidLe[2]];
+    const mTe = [dx, finMidTe[1], finMidTe[2]];
+    const tLe = [dx, finTipLe[1], finTipLe[2]];
+    const tTe = [dx, finTipTe[1], finTipTe[2]];
+
+    if (side === 1) {
+      addQuad(rLe, mLe, mTe, rTe, fuseTop, fuseTop, accent, accent);
+      addQuad(mLe, tLe, tTe, mTe, fuseTop, accent, accent, accent);
+    } else {
+      addQuad(mLe, rLe, rTe, mTe, fuseTop, fuseTop, accent, accent);
+      addQuad(tLe, mLe, mTe, tTe, fuseTop, accent, accent, accent);
+    }
+  }
+  addQuad(
+    [-finThickness, finRootLe[1], finRootLe[2]],
+    [finThickness, finRootLe[1], finRootLe[2]],
+    [finThickness, finTipLe[1], finTipLe[2]],
+    [-finThickness, finTipLe[1], finTipLe[2]],
+    fuseTop
+  );
+  addQuad(
+    [finThickness, finRootTe[1], finRootTe[2]],
+    [-finThickness, finRootTe[1], finRootTe[2]],
+    [-finThickness, finTipTe[1], finTipTe[2]],
+    [finThickness, finTipTe[1], finTipTe[2]],
+    accent
+  );
+  lineSegs.push(
+    [finRootLe, finTipLe],
+    [finTipLe, finTipTe],
+    [finTipTe, finRootTe],
+    [[0, -5.32, 0.18], [0, -5.72, 1.72]]
+  );
+
+  const hSpanHalf = 2.65;
+  const hZ = 1.72;
+  const hRootLe = -5.12;
+  const hRootTe = -5.92;
+  const hTipLe = -5.34;
+  const hTipTe = -5.88;
+
+  for (const side of [-1, 1]) {
+    const x0 = 0;
+    const x1 = side * hSpanHalf;
+    const pLe0 = [x0, hRootLe, hZ + 0.03];
+    const pLe1 = [x1, hTipLe, hZ + 0.02];
+    const pTe1 = [x1, hTipTe, hZ + 0.02];
+    const pTe0 = [x0, hRootTe, hZ + 0.03];
+    const pBotLe0 = [x0, hRootLe, hZ - 0.03];
+    const pBotLe1 = [x1, hTipLe, hZ - 0.02];
+    const pBotTe1 = [x1, hTipTe, hZ - 0.02];
+    const pBotTe0 = [x0, hRootTe, hZ - 0.03];
+
+    if (side === 1) {
+      addQuad(pLe0, pLe1, pTe1, pTe0, wingUpper, wingUpper, wingMid, wingMid);
+      addQuad(pBotLe1, pBotLe0, pBotTe0, pBotTe1, wingUnder);
+    } else {
+      addQuad(pLe1, pLe0, pTe0, pTe1, wingUpper, wingUpper, wingMid, wingMid);
+      addQuad(pBotLe0, pBotLe1, pBotTe1, pBotTe0, wingUnder);
+    }
+    lineSegs.push(
+      [pLe0, pLe1],
+      [pLe1, pTe1],
+      [pTe1, pTe0],
+      [[x0, -5.68, hZ + 0.035], [x1, -5.72, hZ + 0.025]]
+    );
+  }
+
+  group.add(s3dMeshFromFaces(faces));
+  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.65));
+  return group;
+}
 function s3dBuildMarkerTemplate(type, colorHex) {
   const THREE = s3dThree();
   if (!THREE) return null;
@@ -2001,11 +2506,17 @@ function s3dBuildMarkerTemplate(type, colorHex) {
   const cached = s3dMarkerTemplates.get(key);
   if (cached) return cached;
   const isStation = key.startsWith('station|');
+  const isParaglider = key.startsWith('paraglider|');
+  const isGlider = key.startsWith('glider|');
   let built;
   if (isStation) {
     const palette = s3dModelPalette(key.slice(8));
     if (!palette) return null;
     built = s3dGroundStation(palette);
+  } else if (isParaglider) {
+    built = s3dParagliderModel(key.slice(11));
+  } else if (isGlider) {
+    built = s3dSailplaneModel(key.slice(7));
   } else {
     built = s3dDartModel(key.slice(5));
   }
@@ -2014,8 +2525,8 @@ function s3dBuildMarkerTemplate(type, colorHex) {
   s3dDisposeObject(built);
   if (!template) return null;
   template.userData.key = key;
-  template.userData.modelId = isStation ? 'station' : 'dart';
-  template.userData.markerPx = isStation ? S3D_STATION_PX : S3D_ARROW_PX;
+  template.userData.modelId = isStation ? 'station' : (isParaglider ? 'paraglider' : (isGlider ? 'glider' : 'dart'));
+  template.userData.markerPx = isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : S3D_ARROW_PX));
   s3dMarkerTemplates.set(key, template);
   return template;
 }
@@ -3372,6 +3883,13 @@ function s3dMarkerColor(item) {
   return s3dResolveColor(typeColor, s3dResolveColor(inline, THEME.accent));
 }
 
+function s3dMarkerPxForType(type) {
+  if (type === S3D_STATION_TYPE) return S3D_STATION_PX;
+  if (type === 7) return S3D_PARAGLIDER_PX;
+  if (type === 1) return S3D_GLIDER_PX;
+  return S3D_ARROW_PX;
+}
+
 function s3dRefreshMarkerStyle(item) {
   if (!item) return;
   const type = getResolvedType(item.popupData || {});
@@ -3379,6 +3897,9 @@ function s3dRefreshMarkerStyle(item) {
   item.s3dType = type;
   item.s3dColor = color;
   item.s3dTemplateKey = s3dTemplateKey(type, color);
+  const markerPx = s3dMarkerPxForType(type);
+  item.s3dMarkerPx = markerPx;
+  item.el?.style?.setProperty('--marker-px', markerPx + 'px');
 }
 
 function s3dMarkerGeometry() {
@@ -4067,16 +4588,16 @@ function ensure3DMap() {
     if (!measureMode && !item) {
       // The ground circle is small and sits below elevated 3D models. Fall back
       // to the nearest projected marker in screen space so clicks on the model
-      // still select/open it. Measure mode keeps using the unprojected ground
-      // point under the cursor.
-      let bestDist2 = 18 * 18;
+      // still select/open it. Use marker size for pick radius (paragliders are wider).
+      let bestDist2 = Infinity;
       for (const [markerKey, candidate] of map3dDomMarkers) {
         if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
         const pt = s3dProject3DPoint(candidate.lon, candidate.lat, candidate.alt);
         if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
         const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
         const dist2 = dx * dx + dy * dy;
-        if (dist2 <= bestDist2) {
+        const r = Math.max(18, ((candidate.s3dMarkerPx || s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.9);
+        if (dist2 <= r * r && dist2 < bestDist2) {
           bestDist2 = dist2;
           key = markerKey;
           item = candidate;

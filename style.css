@@ -294,8 +294,8 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .ogn-3d-dom-marker *{touch-action:none}
 .ogn-3d-camera-moving .ogn-3d-dom-marker{will-change:transform}
 .ogn-3d-dom-marker.focused{z-index:20!important}
-.ogn-3d-dom-marker .glider-wrap{background:transparent!important;border:0!important;box-shadow:none!important}
-.ogn-3d-dom-marker .glider-wrap::before{content:"";position:absolute;left:50%;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow);transform:scale(var(--halo-scale,1));transform-origin:center;pointer-events:none;opacity:0}
+.ogn-3d-dom-marker .glider-wrap{position:relative;width:var(--marker-px,30px);height:var(--marker-px,30px);background:transparent!important;border:0!important;box-shadow:none!important}
+.ogn-3d-dom-marker .glider-wrap::before{content:"";position:absolute;left:50%;top:50%;width:calc(var(--marker-px,30px) * 1.45);height:calc(var(--marker-px,30px) * 1.45);margin:calc(var(--marker-px,30px) * -0.725) 0 0 calc(var(--marker-px,30px) * -0.725);border-radius:50%;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow);transform:scale(var(--halo-scale,1));transform-origin:center;pointer-events:none;opacity:0}
 .ogn-3d-dom-marker .glider-wrap>svg,.ogn-3d-dom-marker .replay-dot{display:none!important}
 /* No WebGL 3D layer (three.js unavailable): show the DOM icon instead of an invisible hit-target */
 #map3d.no-3d-webgl .ogn-3d-dom-marker .glider-wrap>svg,#map3d.no-3d-webgl .ogn-3d-dom-marker .replay-dot{display:inline!important}
