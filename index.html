@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202install">
+<link rel="stylesheet" href="style.css?v=20261202install2">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -272,14 +272,14 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
 <script src="tz-lookup.js?v=20261201xxxxx"></script>
 <script>
-let __pwaInstallPrompt = null;
+window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
   e.preventDefault();
-  __pwaInstallPrompt = e;
+  window.__pwaInstallPrompt = e;
   window.dispatchEvent(new Event('pwa-install-available'));
 });
 window.addEventListener('appinstalled', () => {
-  __pwaInstallPrompt = null;
+  window.__pwaInstallPrompt = null;
   window.dispatchEvent(new Event('pwa-installed'));
 });
 </script>
@@ -293,7 +293,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202install';
+    s.src = 'app.js?v=20261202install2';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
