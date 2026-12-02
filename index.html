@@ -4,18 +4,23 @@
 <meta charset="utf-8">
 <meta http-equiv="Cache-Control" content="no-cache, no-store, must-revalidate">
 <meta http-equiv="Expires" content="0">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101923">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="OGN Tracker">
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon-180.png">
 <title>OGN Tracker</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261201fix1">
+<link rel="stylesheet" href="style.css?v=20261202header1">
 </head>
 <body>
 <div class="app header-collapsed">
 <header id="siteHeader" role="button" tabindex="0" aria-label="Expand header" aria-expanded="false" title="Expand header">
-  <div class="brand"><div class="logo">✈</div><div><h1>OGN Tracker</h1><div class="sub">Live APRS-IS feed · Open Glider Network</div></div></div>
+  <div class="brand"><div class="logo"><a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" aria-label="paratracker.in"><img src="icons/logo-dark.png" alt="OGN Tracker logo"></a></div><div><h1>OGN &amp; Bircom Tracker</h1><div class="sub">Live OGN APRS-IS &amp; Bircom Meshtastic feed</div></div></div>
 </header>
 <main>
   <div class="map-wrap" id="mapWrap">
@@ -234,6 +239,7 @@
       <div id="listFilterPanel" class="list-filter-panel" hidden>
         <div class="type-checklist" id="type" role="group" aria-label="Aircraft filter">
           <label class="type-option"><input type="checkbox" value="para" checked><span>Paragliders</span></label>
+          <label class="type-option"><input type="checkbox" value="bircom" checked><span>Bircom</span></label>
           <label class="type-option"><input type="checkbox" value="wx" checked><span>Wx</span></label>
           <label class="type-option"><input type="checkbox" value="glider"><span>Gliders/SP</span></label>
           <label class="type-option"><input type="checkbox" value="hang"><span>Hang gliders</span></label>
@@ -246,7 +252,7 @@
     </div>
     <div class="aircraft-list" id="aircraftList" role="listbox" aria-label="Aircraft and stations"><div class="empty">Waiting for live data...</div></div>
     <button id="scrollListTopBtn" class="scroll-list-top-btn" type="button" aria-label="Scroll aircraft list to top" title="Scroll aircraft list to top" hidden>↑</button>
-    <div class="footer">Data is collected from OGN APRS-IS. Updates every 5 seconds. Not for collision avoidance or in-flight separation. · <a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" class="footer-link">paratracker.in</a> · <a href="https://github.com/cyberorg/ogn-tracker" target="_blank" rel="noopener noreferrer" class="footer-link">GitHub</a></div>
+    <div class="footer">Data is collected from <a href="https://www.glidernet.org/" target="_blank" rel="noopener noreferrer" class="footer-link">OGN APRS-IS</a> and <a href="https://tracker.bircom.in" target="_blank" rel="noopener noreferrer" class="footer-link">Bircom Meshtastic</a>. Updates every 5 seconds. Not for collision avoidance or in-flight separation. · <a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" class="footer-link">paratracker.in</a> · <a href="https://github.com/cyberorg/ogn-tracker" target="_blank" rel="noopener noreferrer" class="footer-link">GitHub</a></div>
   </aside>
 </main>
 </div>
@@ -266,12 +272,21 @@
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202fog3';
+    s.src = 'app.js?v=20261202bircom6';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
     document.body.innerHTML = '<h1 style="color: red; padding: 20px; font-family: sans-serif;">Failed to load MapLibre GL JS or Three.js. Please check your internet connection.</h1>';
   }
+</script>
+<script>
+if ('serviceWorker' in navigator) {
+  window.addEventListener('load', () => {
+    navigator.serviceWorker.register('./sw.js').catch((err) => {
+      console.warn('Service worker registration failed:', err);
+    });
+  });
+}
 </script>
 </body>
 </html>

@@ -2,9 +2,9 @@
 
 A fast, self-hosted live radar and flight-history viewer for the [Open Glider Network](https://www.glidernet.org/) (OGN) APRS-IS feed. It tracks aircraft, paragliders and ground stations on a map, keeps 24 hours of tracks and replay, and adds a genuinely useful **free 3D terrain view** — without API keys, paid tiles or a build step.
 
-- **Live demo:** [paratracker.in/ogn/](https://paratracker.in/ogn/)
+- **Live demo:** [live.paratracker.in/](https://live.paratracker.in/)
 - **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)
-- **Insights dashboard:** [paratracker.in/ogn/insights.php](https://paratracker.in/ogn/insights.php)
+- **Insights dashboard:** [live.paratracker.in/insights.php](https://live.paratracker.in/insights.php)
 
 This codebase is **fully vibe-coded using Gemini and Opencode**.
 

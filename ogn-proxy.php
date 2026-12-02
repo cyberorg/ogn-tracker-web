@@ -1337,6 +1337,77 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     exit;
 }
 
+// --- 3d. Bircom Meshtastic Nodes Endpoint ---
+if (isset($_GET['bircom']) && $_GET['bircom'] === '1') {
+    header('Cache-Control: public, max-age=60');
+    $cacheKey = 'bircom_nodes_v1';
+    $cached = cache_get($cacheDir, $cacheKey, 60);
+    if ($cached !== null) { echo $cached; exit; }
+
+    $payload = null;
+    $url = 'https://tracker.bircom.in/api/nodes';
+    $ctx = stream_context_create(['http' => ['timeout' => 8, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
+    $raw = @file_get_contents($url, false, $ctx);
+    if ($raw !== false) {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) $payload = $decoded;
+    }
+    if ($payload === null && function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 8,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $raw = curl_exec($ch);
+        curl_close($ch);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $payload = $decoded;
+        }
+    }
+    if ($payload === null) {
+        $stale = cache_get($cacheDir, $cacheKey, 3600);
+        if ($stale !== null) { header('X-OGN-Stale: 1'); echo $stale; exit; }
+        echo json_encode(['nodes' => [], 'error' => 'Bircom fetch failed']);
+        exit;
+    }
+
+    $cutoff = time() - 86400;
+    $nodes = [];
+    foreach ($payload as $n) {
+        if (!is_array($n)) continue;
+        $lat = $n['latitude'] ?? null;
+        $lon = $n['longitude'] ?? null;
+        if (!is_numeric($lat) || !is_numeric($lon)) continue;
+        $lat = ((float)$lat) / 1e7;
+        $lon = ((float)$lon) / 1e7;
+        if ($lat < -90 || $lat > 90 || $lon < -180 || $lon > 180) continue;
+        if (abs($lat) < 0.0001 && abs($lon) < 0.0001) continue;
+        $ts = strtotime((string)($n['positionUpdatedAt'] ?? $n['updatedAt'] ?? ''));
+        if ($ts === false) $ts = 0;
+        if ($ts < $cutoff) continue;
+        $name = trim((string)($n['longName'] ?? ''));
+        if ($name === '') $name = trim((string)($n['shortName'] ?? ''));
+        if ($name === '') $name = 'Bircom ' . (string)($n['nodeId'] ?? '');
+        $nodes[] = [
+            'id' => (string)($n['nodeId'] ?? ''),
+            'name' => $name,
+            'lat' => $lat,
+            'lon' => $lon,
+            'alt' => is_numeric($n['altitude'] ?? null) ? (float)$n['altitude'] : null,
+            'agl' => is_numeric($n['aboveGroundLevel'] ?? null) ? (float)$n['aboveGroundLevel'] : null,
+            'ts' => $ts,
+        ];
+    }
+    $json = json_encode(['nodes' => $nodes, 'ts' => time()], JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json !== false) { cache_set($cacheDir, $cacheKey, $json); echo $json; }
+    else echo json_encode(['nodes' => []]);
+    exit;
+}
+
 // --- 4. 24-Hour Time-Lapse Replay Endpoint ---
 if (isset($_GET['replay']) && $_GET['replay'] === '1') {
     $bounds = parse_bounds();

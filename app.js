@@ -121,7 +121,7 @@ let windAloftChipEventsBound = false;
 let windAloftChipLauncherControl = null;
 let windAloftChipPos = null;
 let windAloftChipDrag = null;
-let savedTypes = ['para', 'wx'];
+let savedTypes = ['para', 'wx', 'bircom'];
 let savedMarkerWindow = '900';
 let savedTrackWindow = '900';
 let savedVarioTrackMode = false;
@@ -360,7 +360,7 @@ function resetFilters(restoreDefaults = false) {
   }
   $('search').value = '';
   clearSearch24h();
-  savedTypes = ['para', 'wx'];
+  savedTypes = ['para', 'wx', 'bircom'];
   savedMarkerWindow = '900';
   savedTrackWindow = '900';
   listSort = 'name';
@@ -2885,6 +2885,9 @@ function s3dBind2DPopupHandlers(popupEl, key, address) {
         const base = getShareUrl();
         const url = addr ? `${base.replace(/#.*/, '')}#${map.getCenter().lat.toFixed(4)},${map.getCenter().lng.toFixed(4)},${map.getZoom()},${encodeURIComponent(addr)}` : base;
         copyTextToClipboard(url, 'Link copied');
+      } else if (act === 'bircom') {
+        const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
+        if (nodeId) window.open(`https://tracker.bircom.in/?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener,noreferrer');
       } else if (act === 'sar') {
         const aa = findAircraftByAddress(addr);
         if (aa) copyTextToClipboard(buildSarText(aa), 'SAR info copied');
@@ -7786,9 +7789,12 @@ function parseAprsLine(line, timestampMs) {
   };
 }
 
+const BIRCOM_TYPE = 20;
+const BIRCOM_COLOR = '#67EA94';
 const OGN_TYPES = {
   1:'Glider', 2:'Towplane', 3:'Helicopter', 4:'Parachutist', 5:'Drop plane', 6:'Hang glider',
-  7:'Paraglider', 8:'Powered', 9:'Jet', 10:'UFO', 11:'Balloon', 12:'Airship', 13:'Drone', 15:'Ground Station', 16:'Ultralight'
+  7:'Paraglider', 8:'Powered', 9:'Jet', 10:'UFO', 11:'Balloon', 12:'Airship', 13:'Drone', 15:'Ground Station', 16:'Ultralight',
+  20:'Bircom'
 };
 
 // A distinct stripe colour per resolved OGN type; unknown/unresolved types use
@@ -7809,7 +7815,8 @@ const TYPE_COLORS = {
   12: 'var(--type-airship)',
   13: 'var(--type-drone)',
   15: 'var(--type-station)',
-  16: 'var(--type-ultralight)'
+  16: 'var(--type-ultralight)',
+  20: BIRCOM_COLOR
 };
 
 const ICONS = {
@@ -7820,7 +7827,8 @@ const ICONS = {
   hang: "M12 2L24 16L12 12L0 16ZM12 12L12 20M10 20h4",
   drone: "M5.5 3.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM18.5 3.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM5.5 16.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM18.5 16.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM12 9.3L14.7 12 12 14.7 9.3 12zM10.4 10.4L7.2 7.2M13.6 10.4L16.8 7.2M10.4 13.6L7.2 16.8M13.6 13.6L16.8 16.8",
   balloon: "M12 2C6 2 4 8 4 12C4 16 9 19 10 20L9 22h6L14 20C15 19 20 16 20 12C20 8 18 2 12 2Z",
-  tower: "M12 2L12 22M12 2L8 8h8zM6 22h12M8 16h8M9 10h6"
+  tower: "M12 2L12 22M12 2L8 8h8zM6 22h12M8 16h8M9 10h6",
+  bircom: "M12 2.2 20.49 7.1v9.8L12 21.8 3.51 16.9V7.1zM12 7.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zm0 2.2a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z"
 };
 
 function getResolvedType(a) {
@@ -8289,6 +8297,57 @@ function applyCachedAircraftMeta(a) {
   }
 }
 
+let bircomNodes = [];
+let bircomLastFetchAt = 0;
+
+function bircomToAircraft(node) {
+  const id = String(node.id || '').trim();
+  if (!id) return null;
+  const lat = Number(node.lat), lon = Number(node.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const tsMs = Number(node.ts) > 0 ? Number(node.ts) * 1000 : Date.now();
+  const name = String(node.name || `Bircom ${id}`).trim();
+  return {
+    lat, lon,
+    id: `bircom:${id}`,
+    liveLabel: name,
+    registration: '',
+    callsign: name,
+    model: '',
+    ddbAircraftType: '',
+    altitude: Number.isFinite(Number(node.alt)) ? Number(node.alt) : null,
+    speed: null, course: null, climb: null,
+    snr: null, weather: null,
+    type: BIRCOM_TYPE,
+    receiver: 'Bircom',
+    address: `bircom:${id}`,
+    ognId: '', ddbId: '', hexId: '',
+    receivedAtMs: tsMs,
+    aprsPacket: '',
+    aprsReceivedAt: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    bircom: true,
+    bircomNodeId: id
+  };
+}
+
+async function fetchBircomNodes(force = false) {
+  const now = Date.now();
+  if (!force && now - bircomLastFetchAt < 60000) return;
+  bircomLastFetchAt = now;
+  try {
+    const res = await fetch('ogn-proxy.php?bircom=1', { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    const nodes = Array.isArray(data.nodes) ? data.nodes : [];
+    const cutoff = Date.now() - 86400000;
+    bircomNodes = nodes.map(bircomToAircraft).filter(a => a && (a.receivedAtMs || 0) >= cutoff);
+    rebuildAircraftArray();
+    render();
+  } catch (err) {
+    console.warn('Bircom fetch failed', err);
+  }
+}
+
 function rebuildAircraftArray() {
   const now = serverNow();
   const maxAgeMs = (Number($('markerWindow').value) || 900) * 1000;
@@ -8458,6 +8517,15 @@ function rebuildAircraftArray() {
     } else {
       a.weather = sanitizeWeather(a.weather);
     }
+  }
+
+  // Merge Bircom Meshtastic nodes as a separate source.
+  for (const a of bircomNodes) {
+    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
+    activeCacheIds.add(a.address);
+    activeDeviceKeys.add(deviceGroupKey(a));
+    aircraft.push(a);
   }
 
   record24hAlerts(aircraft, now);
@@ -8752,7 +8820,8 @@ function markerColorStyle(color, haloColor = color) {
 const LIVE_SEEN_FRESH_MS = 180000;
 const STATION_SEEN_FRESH_MS = 600000;
 function liveSeenDotFreshMs(a) {
-  return getResolvedType(a) === 15 ? STATION_SEEN_FRESH_MS : LIVE_SEEN_FRESH_MS;
+  const t = getResolvedType(a);
+  return (t === 15 || t === BIRCOM_TYPE) ? STATION_SEEN_FRESH_MS : LIVE_SEEN_FRESH_MS;
 }
 function liveSeenDotClass(a) {
   const ts = Number(a?.receivedAtMs);
@@ -8802,6 +8871,7 @@ function markerIcon(a) {
     case 13: svgPath = ICONS.drone; break;
     case 11: case 12: svgPath = ICONS.balloon; break;
     case 15: svgPath = ICONS.tower; break;
+    case BIRCOM_TYPE: svgPath = ICONS.bircom; break;
   }
   return L.divIcon({
     className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
@@ -9037,9 +9107,14 @@ function popup(a) {
   const detailsBlock = (detailRows.replace(/\s+/g, '') || rawSection)
     ? `<details class="popup-details" data-popup-details="1"><summary>Details & raw packet</summary><div class="popup-grid">${detailRows}</div>${rawSection}</details>`
     : '';
+  const isBircom = getResolvedType(a) === BIRCOM_TYPE;
   const actionButtons = isStation
     ? `<button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
-    : `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
+    : isBircom
+      ? `<button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
+      <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
+      <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
+      : `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
       <button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>
@@ -9196,7 +9271,8 @@ function matchesSelectedTypes(a, selectedTypes) {
     (selectedTypes.has('hang') && rType === 6) ||
     (selectedTypes.has('para') && rType === 7) ||
     (selectedTypes.has('fanet') && isFanet(a) && rType !== 15) ||
-    (selectedTypes.has('other') && rType !== 1 && rType !== 6 && rType !== 7 && rType !== 15) ||
+    (selectedTypes.has('bircom') && rType === BIRCOM_TYPE) ||
+    (selectedTypes.has('other') && rType !== 1 && rType !== 6 && rType !== 7 && rType !== 15 && rType !== BIRCOM_TYPE) ||
     (selectedTypes.has('station') && rType === 15) ||
     (selectedTypes.has('wx') && Boolean(a.weather));
 }
@@ -10068,6 +10144,9 @@ document.addEventListener('click', e => {
     const base = getShareUrl();
     const url = addr ? `${base.replace(/#.*/, '')}#${map.getCenter().lat.toFixed(4)},${map.getCenter().lng.toFixed(4)},${map.getZoom()},${encodeURIComponent(addr)}` : base;
     copyTextToClipboard(url, 'Link copied');
+  } else if (act === 'bircom') {
+    const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
+    if (nodeId) window.open(`https://tracker.bircom.in/?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener,noreferrer');
   } else if (act === 'sar' && a) {
     const txt = buildSarText(a);
     navigator.clipboard.writeText(txt).then(() => { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = '📋 SAR'; }, 1500); }).catch(() => copyTextToClipboard(txt, 'SAR copied'));
@@ -13965,10 +14044,12 @@ syncUnitButtons();
 updateSearchUi();
 renderBookmarks();
 renderFeedStatusBanner();
-$('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); });
+$('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
 if (hashSelectAddress) loadHashAircraft(hashSelectAddress);
+fetchBircomNodes(true);
 fetchLive(true);
 setInterval(() => fetchLive(false), 5000);
+setInterval(() => fetchBircomNodes(false), 60000);
 
 setInterval(() => {
   if (document.hidden || replayActive) return;
