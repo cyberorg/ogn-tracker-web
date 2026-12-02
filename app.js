@@ -873,11 +873,11 @@ const MAP3D_BASE_STYLES = {
 // MapLibre resets sky with the style, so it is reapplied after each style load.
 const S3D_SKY = Object.freeze({
   'sky-color': '#5aa9e6',
-  'sky-horizon-blend': 0.35,
+  'sky-horizon-blend': 0.05,
   'horizon-color': '#eef5f8',
-  'horizon-fog-blend': 0.25,
+  'horizon-fog-blend': 0,
   'fog-color': '#dce9f0',
-  'fog-ground-blend': 0.15,
+  'fog-ground-blend': 0,
   'atmosphere-blend': 0
 });
 const S3D_DEM = 'ogn-3d-dem';
@@ -918,9 +918,6 @@ const S3D_GLOBE_SKY = Object.freeze({
   'sky-color': '#0b1a30',
   'sky-horizon-blend': 0.5,
   'horizon-color': '#5aa9e6',
-  'horizon-fog-blend': 0.4,
-  'fog-color': '#dce9f0',
-  'fog-ground-blend': 0.15,
   'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0]
 });
 const GLOBE_AUTO_MAX_ZOOM = 5;
