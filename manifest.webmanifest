@@ -1,7 +1,7 @@
 {
-  "name": "OGN Tracker",
-  "short_name": "OGN Tracker",
-  "description": "Live OGN aircraft tracker with 2D/3D map and replay.",
+  "name": "Paratracker",
+  "short_name": "Paratracker",
+  "description": "Live OGN APRS-IS & Bircom Meshtastic feed.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",

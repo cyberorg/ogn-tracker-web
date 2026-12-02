@@ -1,6 +1,6 @@
-# OGN Tracker
+# Paratracker
 
-A fast, self-hosted live radar and flight-history viewer for the [Open Glider Network](https://www.glidernet.org/) (OGN) APRS-IS feed. It tracks aircraft, paragliders and ground stations on a map, keeps 24 hours of tracks and replay, and adds a genuinely useful **free 3D terrain view** — without API keys, paid tiles or a build step.
+A fast, self-hosted live tracker for OGN APRS-IS and Bircom Meshtastic feeds. It tracks aircraft, paragliders and ground stations on a map, keeps 24 hours of tracks and replay, and adds a genuinely useful **free 3D terrain view** — without API keys, paid tiles or a build step.
 
 - **Live demo:** [live.paratracker.in/](https://live.paratracker.in/)
 - **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)

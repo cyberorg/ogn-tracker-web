@@ -2,7 +2,7 @@
 declare(strict_types=1);
 
 /*
- * OGN Tracker Insights — read-only rolling 24-hour statistics.
+ * Paratracker Insights — read-only rolling 24-hour statistics.
  * Regeneration is done by a 4-hourly cron job (php insights.php --generate).
  * Browser-triggered regeneration via ?fresh=1 is opt-in for local testing only.
  */
@@ -49,10 +49,10 @@ if (!$doGenerate) {
     }
     http_response_code(503);
     ?><!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>OGN Tracker — Insights</title>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paratracker — Insights</title>
 <link rel="stylesheet" href="style.css?v=20261130zzux129"></head><body>
 <div class="app"><header><div class="brand"><div class="logo">✈</div><div>
-<h1>OGN Tracker — Insights</h1><div class="sub">Waiting for the scheduled refresh</div>
+<h1>Paratracker — Insights</h1><div class="sub">Waiting for the scheduled refresh</div>
 </div></div></header><main><div class="ins-page">
 <div class="ins-error">No snapshot has been generated yet. The 4-hourly refresh job will create it shortly.</div>
 </div></main></div></body></html><?php
@@ -696,7 +696,7 @@ $genDuration = microtime(true) - $generationStarted;
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store">
-<title>OGN Tracker — Insights</title>
+<title>Paratracker — Insights</title>
 <link rel="stylesheet" href="style.css?v=20261130zzux129">
 <style>
   header{cursor:default}
@@ -797,7 +797,7 @@ $genDuration = microtime(true) - $generationStarted;
   <div class="brand">
     <div class="logo">✈</div>
     <div>
-      <h1>OGN Tracker — Insights</h1>
+      <h1>Paratracker — Insights</h1>
       <div class="sub">Rolling 24-hour snapshot · regenerated every 4 hours</div>
     </div>
   </div>
