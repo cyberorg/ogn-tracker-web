@@ -7790,7 +7790,7 @@ function parseAprsLine(line, timestampMs) {
 }
 
 const BIRCOM_TYPE = 20;
-const BIRCOM_COLOR = '#67EA94';
+const BIRCOM_COLOR = '#9CF2B8';
 const OGN_TYPES = {
   1:'Glider', 2:'Towplane', 3:'Helicopter', 4:'Parachutist', 5:'Drop plane', 6:'Hang glider',
   7:'Paraglider', 8:'Powered', 9:'Jet', 10:'UFO', 11:'Balloon', 12:'Airship', 13:'Drone', 15:'Ground Station', 16:'Ultralight',
