@@ -6033,7 +6033,7 @@ function focusAltitude() {
 const REPLAY_LEAD_FRACTION = 0.28;
 // Chase opens behind the aircraft at a wide view and a steep look-down angle.
 const REPLAY_CHASE_START_ZOOM = 11; // MapLibre zoom; the hidden Leaflet mirror is -1.
-const REPLAY_CHASE_PITCH = 70;
+const REPLAY_CHASE_PITCH = 55;
 // MapLibre pitch 0 looks straight down; lowering the chase angle lifts the
 // virtual camera so it clears a ridge between the camera and the aircraft.
 const REPLAY_CHASE_OVER_TERRAIN_PITCH = 42;
@@ -6430,8 +6430,14 @@ function align3DFollowedMarker(address) {
   }
   // Replay only corrects terrain projection during an edge-triggered pan. Once
   // the aircraft is back inside the band, stop instead of following it again.
-  // Chase is the exception: it keeps aligning at a fixed bearing so the
-  // aircraft never leaves view.
+  // Chase keeps aligning only in replay chase (legacy); for smooth chase camera,
+  // skip continuous alignment and rely on eased center updates.
+  const chaseActive = replayActive ? !!replayChaseActive : (!!followChaseActive && !!followedAddress);
+  if (chaseActive) {
+    stop3DFollowAlign();
+    syncLeafletFrom3D();
+    return;
+  }
   if (replayActive && !replayChaseActive && !focusNearMapEdge()) {
     stop3DFollowAlign();
     syncLeafletFrom3D();
@@ -6640,7 +6646,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const ca = aircraft.find(x => x.address === followedAddress);
         const c = Number(ca?.course);
         if (Number.isFinite(c)) course = ((c % 360) + 360) % 360;
-        orientation.pitch = 62;
+        orientation.pitch = REPLAY_CHASE_PITCH;
       } else {
         orientation.pitch = REPLAY_CHASE_PITCH;
       }
@@ -11824,7 +11830,7 @@ function setFollowChase(on) {
     arm3DCameraStop(before3D.lng, before3D.lat, zoom);
     map3d.jumpTo({
       zoom,
-      pitch: 62,
+      pitch: REPLAY_CHASE_PITCH,
       bearing: Number.isFinite(bearing) ? bearing : (Number(map3d.getBearing?.()) || 0)
     });
     const before2D = map.getCenter();
