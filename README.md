@@ -2,8 +2,9 @@
 
 A lightweight, self-hosted live aircraft and paraglider radar powered by the **Open Glider Network (OGN)** APRS-IS feed. Built to run reliably on standard shared PHP web hosting using **SQLite (WAL mode)** and a zero-build **Leaflet** frontend.
 
-* **Live Demo:** [paratracker.in/ogn/](https://paratracker.in/ogn/)
+* **Live Demo:** [live.paratracker.in/ogn/](https://live.paratracker.in/)
 * **Source:** [github.com/cyberorg/ogn-tracker-web](https://github.com/cyberorg/ogn-tracker-web)
+* **Source Full 3D implementation branch:** [github.com/cyberorg/ogn-tracker-web/tree/3d](https://github.com/cyberorg/ogn-tracker-web/tree/3d)
 
 ---
 
