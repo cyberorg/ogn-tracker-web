@@ -126,7 +126,7 @@ let savedMarkerWindow = '900';
 let savedTrackWindow = '900';
 let savedVarioTrackMode = false;
 let savedBaroEnabled = false;
-let savedView3d = false;
+let savedViewMode = '2d'; // '2d' | '3d' | 'globe'
 let savedBaseLayer = 'terrain';
 let savedOverlays = [];
 let listSort = 'name';
@@ -183,7 +183,8 @@ try {
     baroEnabled = prefs.baroEnabled;
   }
   if (typeof prefs.baseLayer === 'string' && prefs.baseLayer) savedBaseLayer = prefs.baseLayer;
-  if (typeof prefs.view3d === 'boolean') savedView3d = prefs.view3d;
+  if (prefs.viewMode === '3d' || prefs.viewMode === 'globe' || prefs.viewMode === '2d') savedViewMode = prefs.viewMode;
+  else if (typeof prefs.view3d === 'boolean') savedViewMode = prefs.view3d ? '3d' : '2d';
   if (Array.isArray(prefs.overlays)) savedOverlays = prefs.overlays.filter(v => typeof v === 'string');
   if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
@@ -300,6 +301,7 @@ function saveMenuPrefs() {
       trackWindow: $('trackWindow').value,
       varioTrackMode,
       baroEnabled,
+      viewMode: viewMode3D,
       view3d: map3dActive,
       baseLayer: savedBaseLayer,
       overlays: savedOverlays,
@@ -339,8 +341,8 @@ function applySavedMenuPrefs() {
   updateSearchUi();
   updateFilterBadge();
   // Restore the view mode on load and on reconnect (feed recovery, tab focus,
-  // online event) so a 3D selection survives disconnects and reloads.
-  if (savedView3d !== map3dActive) toggle3DView();
+  // online event) so a 3D or globe selection survives disconnects and reloads.
+  if (savedViewMode !== viewMode3D) setViewMode(savedViewMode);
 }
 
 function resetFilters(restoreDefaults = false) {
@@ -351,7 +353,7 @@ function resetFilters(restoreDefaults = false) {
     alertsEnabled = false;
     notifyPinnedEnabled = false;
     notifyStarredEnabled = false;
-    savedView3d = false;
+    savedViewMode = '2d';
     savedBaseLayer = 'terrain';
     savedOverlays = [];
     replayTimeMode = 'browser';
@@ -468,16 +470,56 @@ function distMeters(lat1, lon1, lat2, lon2) {
   return haversineKm(lat1, lon1, lat2, lon2) * 1000;
 }
 
-let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null;
+let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null;
+const HASH_VIEW_TOKENS = {
+  osm: { mode: '2d', base: 'osm' },
+  terrain: { mode: '2d', base: 'terrain' },
+  sat: { mode: '2d', base: 'satellite' },
+  liberty: { mode: '3d', base: 'osm' },
+  topo: { mode: '3d', base: 'terrain' },
+  sat3d: { mode: '3d', base: 'satellite' }
+};
+function parseHashViewToken(token) {
+  const key = String(token || '').trim().toLowerCase();
+  return HASH_VIEW_TOKENS[key] || null;
+}
+function getCurrentViewToken() {
+  const base = (typeof currentLayerSelection === 'function' ? currentLayerSelection().baseLayer : savedBaseLayer) || 'terrain';
+  const is3D = !!map3dActive || viewMode3D === '3d' || viewMode3D === 'globe';
+  if (is3D) return base === 'satellite' ? 'sat3d' : (base === 'osm' ? 'liberty' : 'topo');
+  return base === 'satellite' ? 'sat' : (base === 'osm' ? 'osm' : 'terrain');
+}
+function applyHashView() {
+  if (!pendingHashView) return;
+  const view = pendingHashView;
+  pendingHashView = null;
+  savedBaseLayer = view.base;
+  applySavedLayers();
+  if (map3dActive) set3DBaseStyle(BASE_TO_3D[view.base] || 'liberty');
+  const want3D = view.mode === '3d';
+  if (want3D !== map3dActive) {
+    setViewMode(want3D ? '3d' : '2d');
+  } else {
+    saveMenuPrefs();
+  }
+  updateUrlHash();
+}
 if (location.hash.length > 1) {
   const parts = location.hash.slice(1).split(',');
   const lat = parseFloat(parts[0]), lon = parseFloat(parts[1]), z = parseInt(parts[2], 10);
   if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(z)) {
     initialCenter = [lat, lon];
     initialZoom = Math.max(1, Math.min(16, z));
-    if (parts[3]) {
+    const p3 = parts[3] ?? '';
+    const p4 = parts[4] ?? '';
+    const p3View = parseHashViewToken(p3);
+    const p4View = parseHashViewToken(p4);
+    // Backward compat: #lat,lon,zoom,aircraft or #lat,lon,zoom,view
+    const aircraftToken = p4View ? p3 : (p3View ? '' : p3);
+    const viewToken = p4View ? p4 : (p3View ? p3 : '');
+    if (aircraftToken) {
       try {
-        const decoded = decodeURIComponent(parts[3]).toLowerCase();
+        const decoded = decodeURIComponent(aircraftToken).toLowerCase();
         if (decoded) {
           const canonical = canonicalAddress(decoded);
           pendingHashSelect = canonical;
@@ -487,6 +529,7 @@ if (location.hash.length > 1) {
         // Ignore malformed percent-encoding in a shared/bookmarked URL.
       }
     }
+    pendingHashView = parseHashViewToken(viewToken);
   }
 }
 
@@ -852,10 +895,12 @@ const S3D_ARROWHEADS = 'ogn-3d-arrowheads';
 // At wide zooms the bulk of the fleet is drawn as native clustered circles;
 // only priority aircraft keep the full 3D DOM/WebGL marker treatment.
 const S3D_BULK_MAX_ZOOM = 5;
-// Hysteresis keeps a fractional zoom hovering at 5 from repeatedly rebuilding
-// both the clustered source and the full DOM marker set.
-const S3D_BULK_EXIT_ZOOM = 5.5;
-const S3D_BULK_CLUSTER_MAX_ZOOM = 14;
+// Clear clustered bulk at zoom 5 (no hysteresis past the entry threshold).
+const S3D_BULK_EXIT_ZOOM = 5;
+// Full 3D markers are guaranteed at zoom 10+; bulk clustering never replaces them there.
+const S3D_FULL_MARKER_MIN_ZOOM = 10;
+// Recommended native clusterMaxZoom: match the bulk-entry zoom (clustering stops at zoom 5).
+const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 // Wide 3D views are easiest to read with a level, north-up camera.
 const AUTO_COMPASS_LOW_ZOOM = 3;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
@@ -868,8 +913,22 @@ const S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM = 11;
 const S3D_EMPTY_FC = Object.freeze({ type: 'FeatureCollection', features: [] });
 const s3dFeatureCollection = features => ({ type: 'FeatureCollection', features });
 
+const VIEW_MODES = ['2d', '3d', 'globe'];
+const S3D_GLOBE_SKY = Object.freeze({
+  'sky-color': '#0b1a30',
+  'sky-horizon-blend': 0.5,
+  'horizon-color': '#5aa9e6',
+  'horizon-fog-blend': 0.4,
+  'fog-color': '#dce9f0',
+  'fog-ground-blend': 0.15,
+  'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0]
+});
+const GLOBE_AUTO_MAX_ZOOM = 5;
+const GLOBE_AUTO_EXIT_ZOOM = 6;
 let map3d = null;
 let map3dReady = false;
+let viewMode3D = '2d'; // '2d' | '3d' | 'globe'
+let autoGlobeActive = false;
 let map3dActive = false;
 let map3dPaused = false;
 let lowZoomNorthPitchApplied = false;
@@ -884,8 +943,8 @@ let map3dBaseKey = BASE_TO_3D[savedBaseLayer] || 'liberty';
 const MAP_ATTRIBUTION_HTML = `
 <div class="ogn-attrib-line"><strong>Libraries:</strong>
   <a href="https://leafletjs.com/" target="_blank" rel="noopener">Leaflet</a> © 2010-2023 Vladimir Agafonkin, © 2010-2011 CloudMade (<a href="https://github.com/Leaflet/Leaflet/blob/v1.9.4/LICENSE" target="_blank" rel="noopener">BSD-2-Clause license</a>) |
-  <a href="https://maplibre.org/" target="_blank" rel="noopener">MapLibre GL JS</a> © 2023 MapLibre contributors (<a href="https://github.com/maplibre/maplibre-gl-js/blob/v5.6.1/LICENSE.txt" target="_blank" rel="noopener">BSD-3-Clause license</a>; includes <a href="https://github.com/mapbox/mapbox-gl-js/blob/v1.13.3/LICENSE.txt" target="_blank" rel="noopener">Mapbox GL JS</a> © 2020 Mapbox and <a href="https://github.com/evanw/glfx.js/blob/master/LICENSE" target="_blank" rel="noopener">glfx.js</a> © 2011 Evan Wallace) |
-  <a href="https://threejs.org/" target="_blank" rel="noopener">three.js</a> © 2010-2023 Three.js Authors (<a href="https://github.com/mrdoob/three.js/blob/r160/LICENSE" target="_blank" rel="noopener">MIT license</a>)
+  <a href="https://maplibre.org/" target="_blank" rel="noopener">MapLibre GL JS</a> © 2023 MapLibre contributors (<a href="https://github.com/maplibre/maplibre-gl-js/blob/v6.20.0/LICENSE.txt" target="_blank" rel="noopener">BSD-3-Clause license</a>; includes <a href="https://github.com/mapbox/mapbox-gl-js/blob/v1.13.3/LICENSE.txt" target="_blank" rel="noopener">Mapbox GL JS</a> © 2020 Mapbox and <a href="https://github.com/evanw/glfx.js/blob/master/LICENSE" target="_blank" rel="noopener">glfx.js</a> © 2011 Evan Wallace) |
+  <a href="https://threejs.org/" target="_blank" rel="noopener">three.js</a> © 2010-2026 Three.js Authors (<a href="https://github.com/mrdoob/three.js/blob/r182/LICENSE" target="_blank" rel="noopener">MIT license</a>)
 </div>
 <div class="ogn-attrib-line"><strong>Map data:</strong>
   © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> (<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">ODbL</a>) |
@@ -2183,6 +2242,13 @@ function s3dCreateArrowLayer() {
     },
     render(gl, args) {
       if (map3dPaused) return;
+      // Clustered bulk and full 3D markers are mutually exclusive; never render both.
+      if (s3dBulkZoomActive()) {
+        for (const m of this.models.values()) m.visible = false;
+        s3dUpdateDomMarkerPositions();
+        return;
+      }
+
       const matrix = args?.defaultProjectionData?.mainMatrix;
       if (!matrix || !this.renderer || !this.scene || !map3dDomMarkers) return;
       s3dResizeThreeLines(this.map.getZoom());
@@ -2191,24 +2257,30 @@ function s3dCreateArrowLayer() {
       // One frame token for every marker projected by this WebGL render, so the
       // DOM marker pass can reuse the exact same screen points.
       const projectionFrame = ++s3dProjectionFrame;
-      const transform = this.map.transform;
-      const pixelMatrix = transform?._pixelMatrix3D;
+      s3dLastMainMatrix = matrix;
       const Mc = window.maplibregl?.MercatorCoordinate;
+
+      // Render identical 3D WebGL models in both 3D terrain and globe modes.
       for (const [key, item] of map3dDomMarkers.entries()) {
         if (!Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
         seen.add(key);
-        const elevation = s3dRenderAltitude(item.lon, item.lat, item.alt);
+        const elevation = autoGlobeActive ? 0 : s3dRenderAltitude(item.lon, item.lat, item.alt);
         let projectedPt = null;
-        if (Mc && transform && typeof transform.coordinatePoint === 'function' && pixelMatrix) {
-          try {
-            const pt = transform.coordinatePoint(
-              Mc.fromLngLat([item.lon, item.lat]), elevation, pixelMatrix);
+        if (autoGlobeActive) {
+          projectedPt = map3d.project?.([item.lon, item.lat]);
+          if (projectedPt && Number.isFinite(projectedPt.x) && Number.isFinite(projectedPt.y)) {
+            s3dSetCachedScreenProjection(item, projectedPt, null, projectionFrame);
+          }
+        } else if (Mc && matrix) {
+          const mcTmp = Mc.fromLngLat([item.lon, item.lat], elevation);
+          const pt = s3dProjectMercatorWithMatrix(mcTmp.x, mcTmp.y, mcTmp.z, matrix);
+          if (pt) {
             projectedPt = pt;
-            s3dSetCachedScreenProjection(item, pt, pixelMatrix, projectionFrame);
-          } catch (err) {}
+            s3dSetCachedScreenProjection(item, pt, matrix, projectionFrame);
+          }
         }
         // Reuses the cached point above; falls back to its own projection if
-        // MapLibre's internal matrix is unavailable on this frame.
+        // the WebGL projection matrix is unavailable on this frame.
         s3dUpdateDomMarkerPosition(item);
         if (item.onScreen === false) {
           const hiddenModel = this.models.get(key);
@@ -2245,8 +2317,8 @@ function s3dCreateArrowLayer() {
           .multiply(this._scratchRotation.makeRotationZ(rot));
         model.matrixAutoUpdate = false;
         model.matrix.copy(m);
-        if (item.haloed) {
-          s3dUpdateHaloScale(item, projectedPt, elevation, pixelMatrix, mc, metersPerPixel, unit, markerPx);
+        if (item.haloed && !autoGlobeActive) {
+          s3dUpdateHaloScale(item, projectedPt, elevation, matrix, mc, metersPerPixel, unit, markerPx);
         }
       }
       for (const [key, model] of this.models) {
@@ -2436,11 +2508,7 @@ function s3dSyncThreeLines() {
       }
     }
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, otherTracks);
-    const color = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-    s3dReplaceThreeLines(s3dArrowLayer.lines.replay,
-      (replayRenderSegments || []).map(seg => ({
-        points: seg.points, color, opacity: 0.55, widthPx: S3D_TRACK_PX
-      })));
+    s3dReplaceThreeLines(s3dArrowLayer.lines.replay, []);
   }
   s3dReplaceThreeLines(s3dArrowLayer.lines.stations, stationRangeSegments());
 }
@@ -2497,16 +2565,21 @@ function s3dSetData(sourceId, data) {
   map3d.getSource(sourceId).setData(data);
 }
 
-// Wide 3D views swap the bulk of the fleet from per-aircraft DOM/WebGL markers
-// to one native clustered source. Priority aircraft keep the full treatment.
+// Wide 3D and globe views swap the bulk of the fleet from per-aircraft DOM/WebGL
+// markers to one native clustered source. Priority aircraft keep the full treatment.
 function s3dBulkZoomActive() {
-  if (!map3d || !map3dActive || map3dPaused || replayActive || s3dBulkFallback) return false;
+  if (!map3d || !map3dActive || map3dPaused || replayActive) return false;
   // Never drop full markers unless the replacement layers actually exist.
+  let hasBulkLayers = false;
   try {
-    if (!map3d.getLayer('ogn-3d-bulk-points') || !map3d.getLayer('ogn-3d-bulk-clusters')) return false;
+    hasBulkLayers = !!map3d.getLayer('ogn-3d-bulk-points') && !!map3d.getLayer('ogn-3d-bulk-clusters');
   } catch (err) {
-    return false;
+    hasBulkLayers = false;
   }
+  if (!hasBulkLayers) return false;
+  if (s3dBulkFallback) return false;
+  // Full 3D markers must always be present at zoom 10 and higher.
+  if (Number.isFinite(Number(map3d.getZoom?.())) && Number(map3d.getZoom()) >= S3D_FULL_MARKER_MIN_ZOOM) return false;
   const threshold = s3dBulkModeActive ? S3D_BULK_EXIT_ZOOM : S3D_BULK_MAX_ZOOM;
   return map3d.getZoom() <= threshold;
 }
@@ -2528,6 +2601,7 @@ function maybeResetNorthPitchForLowZoom() {
 }
 
 function s3dIsBulkPriority(a) {
+  if (s3dBulkZoomActive()) return false;
   const address = String(a?.address || '').toLowerCase();
   if (!address) return false;
   return isEmergency(a) ||
@@ -2544,6 +2618,8 @@ function s3dIsBulkPriority(a) {
 function s3dBulkReset() {
   s3dBulkSig = 'empty';
   s3dBulkClearLabels();
+  // Clear extra dot `ogn-3d-bulk-points` (non-clustered bulk on S3D_BULK).
+  // This is separate from `ogn-3d-marker-ground` on S3D_MARKERS.
   s3dSetData(S3D_BULK, S3D_EMPTY_FC);
 }
 
@@ -2614,10 +2690,18 @@ function s3dBulkScheduleVerify() {
     } catch (err) {
       rendered = 0;
     }
-    if (rendered > 0 || s3dBulkVerifyRetries >= 5) {
+    if (rendered > 0) {
       s3dBulkVerifyRetries = 0;
-      if (rendered > 0) return;
-    } else if (map3d.isStyleLoaded && !map3d.isStyleLoaded()) {
+      return;
+    }
+    if (s3dBulkVerifyRetries < 5) {
+      s3dBulkVerifyRetries++;
+      s3dBulkScheduleVerify();
+      return;
+    }
+    s3dBulkVerifyRetries = 0;
+    // Check if style is still loading before giving up
+    if (map3d.isStyleLoaded && !map3d.isStyleLoaded()) {
       s3dBulkVerifyRetries++;
       s3dBulkScheduleVerify();
       return;
@@ -2657,7 +2741,7 @@ function s3dBulkClearLabels() {
 
 function s3dBulkScheduleLabels() {
   if (!map3dReady || !map3dActive || map3dPaused || replayActive ||
-      !s3dBulkModeActive || s3dBulkFallback) {
+      !s3dBulkModeActive || s3dBulkFallback || !s3dBulkZoomActive()) {
     s3dBulkClearLabels();
     return;
   }
@@ -2670,7 +2754,7 @@ function s3dBulkScheduleLabels() {
 
 function s3dBulkUpdateLabels() {
   if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive ||
-      !s3dBulkModeActive || s3dBulkFallback) {
+      !s3dBulkModeActive || s3dBulkFallback || !s3dBulkZoomActive()) {
     s3dBulkClearLabels();
     return;
   }
@@ -2684,6 +2768,14 @@ function s3dBulkUpdateLabels() {
   } catch (err) {
     s3dBulkClearLabels();
     return;
+  }
+  // Globe projection can omit cluster features from queryRenderedFeatures at low zoom.
+  if (autoGlobeActive && clusters.length === 0) {
+    try {
+      const seen = new Set();
+      clusters = map3d.querySourceFeatures(S3D_BULK)
+        .filter(f => f?.properties?.cluster && !seen.has(f.properties.cluster_id) && seen.add(f.properties.cluster_id));
+    } catch (err) {}
   }
   const pane = s3dBulkLabelPane();
   if (!pane) return;
@@ -2701,11 +2793,24 @@ function s3dBulkUpdateLabels() {
     if (el.textContent !== text) el.textContent = text;
     const coords = f.geometry?.coordinates;
     const pt = Array.isArray(coords) && Number.isFinite(coords[0]) && Number.isFinite(coords[1])
-      ? s3dProject3DPoint(coords[0], coords[1], 0)
+      ? (autoGlobeActive ? map3d.project?.([coords[0], coords[1]]) : s3dProject3DPoint(coords[0], coords[1], 0))
       : null;
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       el.style.display = 'none';
       continue;
+    }
+    if (autoGlobeActive) {
+      const w = map3d.getCanvas().clientWidth, h = map3d.getCanvas().clientHeight;
+      if (pt.x < -20 || pt.y < -20 || pt.x > w + 20 || pt.y > h + 20) { el.style.display = 'none'; continue; }
+      try {
+        const back = map3d.unproject([pt.x, pt.y]);
+        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
+            Math.abs(back.lat - coords[1]) > 8 ||
+            Math.abs(s3dWrapLon(back.lng - coords[0])) > 8) {
+          el.style.display = 'none';
+          continue;
+        }
+      } catch (err) {}
     }
     el.style.display = '';
     el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
@@ -2928,33 +3033,69 @@ function s3dOpenPopupForKey(key, dataObj) {
   });
 }
 
+let s3dLastMainMatrix = null;
+
+function s3dViewportSize() {
+  const canvas = map3d?.getCanvas?.();
+  return {
+    width: canvas?.clientWidth || canvas?.width || 0,
+    height: canvas?.clientHeight || canvas?.height || 0
+  };
+}
+
+// Return the current 4x4 WebGL clip-space projection matrix MapLibre passes to
+// the custom layer: `args.defaultProjectionData.mainMatrix`, cached in
+// s3dLastMainMatrix. MapLibre GL JS v6 has no public `getFreeCameraOptions()`
+// (nor internal `map.transform`), so the matrix cannot be rebuilt by hand; use
+// exactly what the renderer used. `s3dProjectMercatorWithMatrix()` then projects
+// Mercator [0..1] + z-in-mercator-units to screen pixels. Null until the first
+// render; callers fall back to `map3d.project`.
+function s3dGetMainProjectionMatrix() {
+  if (!map3d) return null;
+  return s3dLastMainMatrix;
+}
+
+// Project Mercator [mx, my, mz] through a 4x4 WebGL clip-space matrix to screen pixels.
+function s3dProjectMercatorWithMatrix(mx, my, mz, m) {
+  if (!m || m.length < 16) return null;
+  const { width, height } = s3dViewportSize();
+  if (!width || !height) return null;
+  const clipX = m[0] * mx + m[4] * my + m[8] * mz + m[12];
+  const clipY = m[1] * mx + m[5] * my + m[9] * mz + m[13];
+  const clipW = m[3] * mx + m[7] * my + m[11] * mz + m[15];
+  if (!Number.isFinite(clipW) || clipW <= 1e-7) return null;
+  const ndcX = clipX / clipW;
+  const ndcY = clipY / clipW;
+  const x = (ndcX + 1) * 0.5 * width;
+  const y = (1 - ndcY) * 0.5 * height;
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return null;
+  return { x, y };
+}
+
 function s3dProject3DPoint(lng, lat, altMSL) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
-  const Mc = window.maplibregl?.MercatorCoordinate;
-  const transform = map3d.transform;
-  if (Mc && transform && typeof transform.coordinatePoint === 'function' && transform._pixelMatrix3D) {
-    // Keep the DOM marker, name and HUD above the DEM surface at the same
-    // screen position as the WebGL model. coordinatePoint() expects the
-    // elevation in metres and the 3D pixel matrix when the camera is pitched;
-    // the default pixel matrix puts labels far from elevated 3D markers.
-    const elevation = s3dRenderAltitude(lng, lat, altMSL);
-    try {
-      const pt = transform.coordinatePoint(
-        Mc.fromLngLat([lng, lat]),
-        elevation,
-        transform._pixelMatrix3D
-      );
-      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return pt;
-    } catch (err) {
-      // Fall through to the 2D projection if the internal matrix is unavailable.
+  if (!autoGlobeActive) {
+    const Mc = window.maplibregl?.MercatorCoordinate;
+    const m = s3dGetMainProjectionMatrix();
+    if (Mc && m) {
+      const elevation = s3dRenderAltitude(lng, lat, altMSL);
+      const mc = Mc.fromLngLat([lng, lat], elevation);
+      // Project at AIRCRAFT altitude (mc.z = elevation*meterInMercatorCoordinateUnits).
+      const pt = s3dProjectMercatorWithMatrix(mc.x, mc.y, mc.z, m);
+      if (pt) return pt;
     }
+    // Do NOT fall back to map3d.project([lng,lat]) ground here: halo, DOM hit-target
+    // and popup must sit on the 3D marker (altitude), not the marker's ground spot.
+    // Return null; s3dUpdateDomMarkerPosition hides/culls rather than mis-placing.
+    return null;
   }
+  // Globe projection has no altitude-aware mainMatrix; use MapLibre project().
   return map3d.project?.([lng, lat]) || null;
 }
 
 // The custom 3D layer already projects every marker for its WebGL transform.
 // Store that screen point so the DOM marker pass can reuse it instead of
-// running coordinatePoint() and s3dRenderAltitude() a second time per frame.
+// recomputing s3dRenderAltitude() and matrix projection a second time per frame.
 function s3dSetCachedScreenProjection(item, pt, matrix, frame) {
   if (!item || !pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
   item.s3dProjX = pt.x;
@@ -2972,19 +3113,14 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersP
   if (!item || !item.haloed || !centerPt || !matrix || !mercator ||
       !Number.isFinite(elevation) || !Number.isFinite(metersPerPixel) ||
       !Number.isFinite(unit) || !Number.isFinite(markerPx) || markerPx <= 0) return;
-  const transform = map3d?.transform;
-  if (!transform || typeof transform.coordinatePoint !== 'function') return;
   const span = unit * metersPerPixel * markerPx;
   if (!Number.isFinite(span) || span <= 0) return;
-  let eastPt, northPt;
-  try {
-    eastPt = transform.coordinatePoint({ x: mercator.x + span, y: mercator.y, z: 0 }, elevation, matrix);
-    northPt = transform.coordinatePoint({ x: mercator.x, y: mercator.y - span, z: 0 }, elevation, matrix);
-  } catch (err) {
-    return;
-  }
-  const eastPx = Math.hypot(eastPt?.x - centerPt.x, eastPt?.y - centerPt.y);
-  const northPx = Math.hypot(northPt?.x - centerPt.x, northPt?.y - centerPt.y);
+  const mz = Number.isFinite(mercator.z) ? mercator.z : elevation * unit;
+  const eastPt = s3dProjectMercatorWithMatrix(mercator.x + span, mercator.y, mz, matrix);
+  const northPt = s3dProjectMercatorWithMatrix(mercator.x, mercator.y - span, mz, matrix);
+  if (!eastPt || !northPt) return;
+  const eastPx = Math.hypot(eastPt.x - centerPt.x, eastPt.y - centerPt.y);
+  const northPx = Math.hypot(northPt.x - centerPt.x, northPt.y - centerPt.y);
   const apparentPx = Math.max(eastPx, northPx);
   if (!Number.isFinite(apparentPx) || apparentPx <= 0) return;
   const scale = Math.max(1, Math.min(4, Math.round((apparentPx / markerPx) * 20) / 20));
@@ -2993,24 +3129,29 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersP
   item.el?.style?.setProperty('--halo-scale', String(scale));
 }
 
-/** Inverse of s3dProject3DPoint for one fixed rendered altitude. */
+/** Inverse of s3dProject3DPoint for one fixed rendered altitude (in metres). */
 function s3dUnprojectAtElevation(px, py, elevation) {
   if (!map3d) return null;
   const Mc = window.maplibregl?.MercatorCoordinate;
-  const m = map3d.transform?._pixelMatrix3D;
-  const worldSize = map3d.transform?.worldSize;
-  if (!Mc || !m || m.length < 16 || !worldSize) return null;
+  const m = s3dGetMainProjectionMatrix();
+  const { width, height } = s3dViewportSize();
+  if (!Mc || !m || m.length < 16 || !width || !height) return null;
   try {
-    const a11 = m[0] - px * m[3];
-    const a12 = m[4] - px * m[7];
-    const a21 = m[1] - py * m[3];
-    const a22 = m[5] - py * m[7];
-    const b1 = px * (m[11] * elevation + m[15]) - (m[8] * elevation + m[12]);
-    const b2 = py * (m[11] * elevation + m[15]) - (m[9] * elevation + m[13]);
+    const ndcX = (px / width) * 2 - 1;
+    const ndcY = 1 - (py / height) * 2;
+    // Approximate Mercator z from elevation at current map latitude
+    const centerLat = map3d.getCenter?.()?.lat ?? 0;
+    const mz = elevation * Mc.fromLngLat([0, centerLat]).meterInMercatorCoordinateUnits();
+    const a11 = m[0] - ndcX * m[3];
+    const a12 = m[4] - ndcX * m[7];
+    const a21 = m[1] - ndcY * m[3];
+    const a22 = m[5] - ndcY * m[7];
+    const b1 = ndcX * (m[11] * mz + m[15]) - (m[8] * mz + m[12]);
+    const b2 = ndcY * (m[11] * mz + m[15]) - (m[9] * mz + m[13]);
     const det = a11 * a22 - a12 * a21;
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
-    const x = (b1 * a22 - a12 * b2) / det / worldSize;
-    const y = (a11 * b2 - b1 * a21) / det / worldSize;
+    if (!Number.isFinite(det) || Math.abs(det) < 1e-12) return null;
+    const x = (b1 * a22 - a12 * b2) / det;
+    const y = (a11 * b2 - b1 * a21) / det;
     const ll = new Mc(x, y, 0).toLngLat();
     if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) {
       return L.latLng(ll.lat, s3dWrapLon(ll.lng));
@@ -3032,7 +3173,6 @@ function s3dUnproject3DPoint(px, py) {
   try { ll = map3d.unproject?.([px, py]); } catch (err) {}
   if (!ll || !Number.isFinite(ll.lat) || !Number.isFinite(ll.lng)) return null;
   ll = L.latLng(ll.lat, s3dWrapLon(ll.lng));
-  if (!map3d.transform?._pixelMatrix3D) return ll;
 
   for (let iteration = 0; iteration < 4; iteration++) {
     const elevation = s3dQueryTerrainElevation(ll.lng, ll.lat) ?? 0;
@@ -3053,15 +3193,12 @@ function s3dUnproject3DPoint(px, py) {
 function s3dProjectGroundPoint(lng, lat) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   const Mc = window.maplibregl?.MercatorCoordinate;
-  const transform = map3d.transform;
-  if (Mc && transform && typeof transform.coordinatePoint === 'function' && transform._pixelMatrix3D) {
+  const m = s3dGetMainProjectionMatrix();
+  if (Mc && m) {
     const elevation = s3dQueryTerrainElevation(lng, lat) ?? 0;
-    try {
-      const pt = transform.coordinatePoint(Mc.fromLngLat([lng, lat]), elevation, transform._pixelMatrix3D);
-      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) return pt;
-    } catch (err) {
-      // Fall through to the flat projection.
-    }
+    const mc = Mc.fromLngLat([lng, lat], elevation);
+    const pt = s3dProjectMercatorWithMatrix(mc.x, mc.y, mc.z, m);
+    if (pt) return pt;
   }
   return map3d.project?.([lng, lat]) || null;
 }
@@ -3073,43 +3210,24 @@ function s3dProjectGroundPoint(lng, lat) {
 // centre; callers in 2D keep using the plain lat/lon.
 function s3dCameraCenterForPoint(lng, lat, altMSL = null) {
   if (!map3dReady || !map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
-  const Mc = window.maplibregl?.MercatorCoordinate;
-  const transform = map3d.transform;
-  const m = transform?._pixelMatrix3D;
-  const worldSize = transform?.worldSize;
-  const centerPoint = transform?.centerPoint;
-  if (!Mc || !m || m.length < 16 || !worldSize || !centerPoint) return null;
   try {
-    // Invert the *3D* pixel matrix at the aircraft's rendered elevation. The
-    // 2D screenPointToMercatorCoordinateAtZ() helper takes a normalised
-    // mercator z, while coordinatePoint() with _pixelMatrix3D takes metres, so
-    // it cannot be used for this correction.
+    // When looking along bearing B with pitch P, a point at altitude above
+    // terrain projects higher on screen; shifting the ground center along
+    // bearing by (elevation - ground) * tan(pitch) places the elevated point
+    // near the viewport center without over-shooting on steep terrain.
     const elevation = s3dRenderAltitude(lng, lat, altMSL);
-    const cx = centerPoint.x, cy = centerPoint.y;
-    const a11 = m[0] - cx * m[3];
-    const a12 = m[4] - cx * m[7];
-    const a21 = m[1] - cy * m[3];
-    const a22 = m[5] - cy * m[7];
-    const b1 = cx * (m[11] * elevation + m[15]) - (m[8] * elevation + m[12]);
-    const b2 = cy * (m[11] * elevation + m[15]) - (m[9] * elevation + m[13]);
-    const det = a11 * a22 - a12 * a21;
-    if (!Number.isFinite(det) || Math.abs(det) < 1e-9) return null;
-    const underX = (b1 * a22 - a12 * b2) / det / worldSize;
-    const underY = (a11 * b2 - b1 * a21) / det / worldSize;
-    const c = map3d.getCenter();
-    const current = Mc.fromLngLat([c.lng, c.lat]);
-    const aircraft = Mc.fromLngLat([lng, lat]);
-    if (![current, aircraft].every(v => v && Number.isFinite(v.x) && Number.isFinite(v.y))) return null;
-    const ll = new Mc(
-      current.x + aircraft.x - underX,
-      current.y + aircraft.y - underY,
-      0
-    ).toLngLat();
-    if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) return L.latLng(ll.lat, ll.lng);
-  } catch (err) {
-    // Fall through to the plain ground centre if MapLibre internals change.
-  }
-  return null;
+    const ground = s3dQueryTerrainElevation(lng, lat) ?? 0;
+    const deltaAltM = Math.max(0, elevation - ground);
+    const pitchRad = ((Number(map3d.getPitch?.()) || 0) * Math.PI) / 180;
+    const bearingDeg = Number(map3d.getBearing?.()) || 0;
+    const shiftM = Math.min(2000, deltaAltM * Math.tan(Math.min(pitchRad, (75 * Math.PI) / 180)));
+    if (!(shiftM > 0)) return L.latLng(lat, lng);
+    const [shiftedLat, shiftedLon] = stationRangePointKm(lat, lng, bearingDeg, shiftM / 1000);
+    if (Number.isFinite(shiftedLat) && Number.isFinite(shiftedLon)) {
+      return L.latLng(shiftedLat, s3dWrapLon(shiftedLon));
+    }
+  } catch (err) {}
+  return L.latLng(lat, lng);
 }
 
 // Replay updates the camera several times per second. Calling the matrix-based
@@ -3155,15 +3273,22 @@ function s3dReplayCameraCenter(lng, lat, altMSL) {
 
 function s3dUpdateDomMarkerPosition(item) {
   if (!item || !item.el || !map3d) return;
+  // Clustered bulk and full 3D markers are mutually exclusive; hide full 3D visuals when bulk is active.
+  if (s3dBulkZoomActive()) {
+    item.onScreen = false;
+    if (item.s3dLastDisplay !== 'none') { item.el.style.display = 'none'; item.s3dLastDisplay = 'none'; }
+    return;
+  }
   let px, py;
-  const matrix = map3d.transform?._pixelMatrix3D;
-  if (item.s3dProjFrame === s3dProjectionFrame && item.s3dProjMatrix === matrix &&
+  if (item.s3dProjFrame === s3dProjectionFrame &&
       Number.isFinite(item.s3dProjX) && Number.isFinite(item.s3dProjY)) {
-    // Same render frame and same 3D matrix: the WebGL layer already projected it.
+    // Same render frame: the WebGL layer already projected it.
     px = item.s3dProjX;
     py = item.s3dProjY;
   } else {
-    const pt = s3dProject3DPoint(item.lon, item.lat, item.alt);
+    const pt = autoGlobeActive
+      ? map3d.project?.([item.lon, item.lat])
+      : s3dProject3DPoint(item.lon, item.lat, item.alt);
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       item.onScreen = false;
       if (item.s3dLastDisplay !== 'none') {
@@ -3172,15 +3297,28 @@ function s3dUpdateDomMarkerPosition(item) {
       }
       return;
     }
+    if (autoGlobeActive && typeof map3d.unproject === 'function') {
+      try {
+        const back = map3d.unproject([pt.x, pt.y]);
+        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
+            Math.abs(back.lat - item.lat) > 60 ||
+            Math.abs(s3dWrapLon(back.lng - item.lon)) > 60) {
+          item.onScreen = false;
+          if (item.s3dLastDisplay !== 'none') {
+            item.el.style.display = 'none';
+            item.s3dLastDisplay = 'none';
+          }
+          return;
+        }
+      } catch (err) {}
+    }
     px = pt.x;
     py = pt.y;
   }
   // Leaflet culls outside markers in 2D. The 3D custom layer positions DOM and
   // WebGL markers itself, so cull them by projected screen position here too.
   // The margin covers the marker plus its name/HUD before hiding it.
-  const canvas = map3d.getCanvas?.();
-  const width = map3d.transform?.width || canvas?.clientWidth || 0;
-  const height = map3d.transform?.height || canvas?.clientHeight || 0;
+  const { width, height } = s3dViewportSize();
   const margin = S3D_MARKER_CULL_MARGIN_PX;
   item.onScreen = !width || !height ||
     (px >= -margin && px <= width + margin && py >= -margin && py <= height + margin);
@@ -3224,6 +3362,10 @@ function s3dRefreshMarkerStyle(item) {
 function s3dMarkerGeometry() {
   const features = [];
   if (!map3d || !map3dActive) return s3dFeatureCollection(features);
+  // Ground shadow (ogn-3d-marker-ground) must be visible. Do NOT clear it when
+  // clustered bulk is active. Clear only the separate extra dot, which is
+  // ogn-3d-bulk-points on S3D_BULK, not this S3D_MARKERS ground shadow.
+  if (!map3dDomMarkers.size) return s3dFeatureCollection(features);
   // Only a small ground shadow is native MapLibre geometry. The aircraft model
   // itself is drawn in the three.js custom layer at its true 3D altitude.
   for (const [key, item] of map3dDomMarkers.entries()) {
@@ -3248,6 +3390,15 @@ function s3dSyncMarkerGeometry() {
   if (!map3dReady || !map3dActive) return;
   const source = map3d.getSource(S3D_MARKERS);
   if (!source) return;
+  // Ground shadow (ogn-3d-marker-ground) must be visible. Only clear it when
+  // there are no full markers; never clear it because clustered bulk is active.
+  if (!map3dDomMarkers.size) {
+    if (s3dMarkerGeoJsonSig !== 'empty') {
+      s3dMarkerGeoJsonSig = 'empty';
+      source.setData(S3D_EMPTY_FC);
+    }
+    return;
+  }
   const data = s3dMarkerGeometry();
   const sig = JSON.stringify(data.features.map(f => [f.geometry.type, f.geometry.coordinates, f.properties]));
   if (sig === s3dMarkerGeoJsonSig) return;
@@ -3270,6 +3421,9 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     // zoom fail when fingers landed on the dense marker layer.
     (map3d.getCanvasContainer?.() || $('map3d') || map3d.getContainer()).appendChild(el);
     el.addEventListener('click', ev => {
+      // 3D marker owns the tap: don't let it fall through to the map/ground
+      // handler (ogn-3d-marker-ground), which would open popup on the ground spot.
+      ev.preventDefault();
       ev.stopPropagation();
       const currentLat = item && Number.isFinite(item.lat) ? item.lat : lat;
       const currentLon = item && Number.isFinite(item.lon) ? item.lon : lon;
@@ -3507,10 +3661,80 @@ function s3dSetCameraMoving(moving) {
   el.classList.toggle('ogn-3d-camera-moving', on);
 }
 
+function apply3DProjectionAndSky() {
+  if (!map3d) return;
+  const isGlobe = map3dActive && autoGlobeActive;
+  try {
+    map3d.setProjection?.({ type: isGlobe ? 'globe' : 'mercator' });
+  } catch (err) {}
+  try {
+    map3d.setSky?.(isGlobe ? S3D_GLOBE_SKY : S3D_SKY);
+  } catch (err) {}
+}
+
+function syncAutoGlobeProjection(zoomVal = null) {
+  if (!map3d || !map3dActive || map3dPaused) return;
+  if (viewMode3D === 'globe') {
+    if (!autoGlobeActive) {
+      autoGlobeActive = true;
+      apply3DProjectionAndSky();
+      $('mapWrap')?.classList.toggle('view-globe', true);
+      syncViewModeControl();
+      if (map3dReady) syncAll3DData();
+    }
+    return;
+  }
+  // `zoomVal` should be a number; null means use current zoom from map.
+  // Number(null) === 0, which would incorrectly force globe mode at zoom 0.
+  const z = zoomVal != null ? Number(zoomVal) : Number(map3d.getZoom?.());
+  if (!Number.isFinite(z)) return;
+  let nextGlobe = autoGlobeActive;
+  // Activate globe mode at low zooms, deactivate at high zooms.
+  // Globe mode provides a flat world view when zoomed out (<=5),
+  // and Mercator 3D mode when zoomed in (>=6).
+  if (z < GLOBE_AUTO_MAX_ZOOM) {
+    nextGlobe = true;
+  } else if (z >= GLOBE_AUTO_EXIT_ZOOM) {
+    nextGlobe = false;
+  }
+  if (nextGlobe === autoGlobeActive) return;
+  const enteringGlobe = nextGlobe && !autoGlobeActive;
+  autoGlobeActive = nextGlobe;
+  s3dBulkFallback = false;
+  s3dBulkModeActive = false;
+  s3dBulkSig = 'empty';
+  apply3DProjectionAndSky();
+  // Reorient to North on entering globe mode, matching the compass button:
+  // reset bearing to 0 and pitch to 0. `resetNorthPitch()` alone can be undone
+  // by Leaflet<->3D moveend sync on zoomend, so force via jumpTo too.
+  if (enteringGlobe) {
+    const reorientToNorth = () => {
+      try { map3d.jumpTo?.({ bearing: 0, pitch: 0 }); } catch (err) {}
+    };
+    try {
+      if (typeof map3d.resetNorthPitch === 'function') map3d.resetNorthPitch();
+      else if (typeof map3d.resetNorth === 'function') map3d.resetNorth();
+    } catch (err) {}
+    reorientToNorth();
+    // Re-apply after MapLibre finishes setProjection + moveend sync.
+    if (typeof requestAnimationFrame === 'function') requestAnimationFrame(reorientToNorth);
+    else reorientToNorth();
+    lowZoomNorthPitchApplied = true;
+  }
+  s3dInvalidateTerrainCaches();
+  $('mapWrap')?.classList.toggle('view-globe', autoGlobeActive);
+  syncViewModeControl();
+  if (map3dReady) {
+    syncAll3DData();
+    positionMeasure3D();
+    updateMeasureReadout();
+  }
+}
+
 function setup3DLayers() {
   // The initial load handler and a base-style swap can both finish after the
   // first 3D activation; add the custom sources only once per style.
-  try { map3d.setSky?.(S3D_SKY); } catch (err) {}
+  apply3DProjectionAndSky();
   s3dInvalidateTerrainCaches();
   if (s3dTerrainRetryTimer !== null) {
     clearTimeout(s3dTerrainRetryTimer);
@@ -3658,9 +3882,20 @@ function setup3DLayers() {
   });
   // Real 3D aircraft models and elevated track lines are drawn by a custom
   // WebGL layer; the plain circle above only marks the ground position.
+  // The DOM marker hides its svg in CSS while the WebGL model draws; if three.js
+  // is unavailable (s3dThree() null) no `s3dArrowLayer` is added, so flag the
+  // container and let CSS un-hide the DOM icon as a visible fallback.
+  const map3dEl = $('map3d');
   if (s3dThree()) {
     s3dArrowLayer = s3dCreateArrowLayer();
-    if (s3dArrowLayer) map3d.addLayer(s3dArrowLayer);
+    if (s3dArrowLayer) {
+      map3d.addLayer(s3dArrowLayer);
+      if (map3dEl) map3dEl.classList.remove('no-3d-webgl');
+    } else if (map3dEl) {
+      map3dEl.classList.add('no-3d-webgl');
+    }
+  } else if (map3dEl) {
+    map3dEl.classList.add('no-3d-webgl');
   }
   // Keep the availability outline visible above dense marker/cluster layers;
   // the translucent fill stays below them.
@@ -3705,6 +3940,9 @@ function ensure3DMap() {
   // it sits directly under the 2D/3D toggle instead of at the map's bottom-left.
   const compassControl = new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true, showZoom: false });
   compass3DControl.getContainer().appendChild(compassControl.onAdd(map3d));
+  map3d.on('style.load', () => {
+    apply3DProjectionAndSky();
+  });
   map3d.on('load', () => {
     setup3DLayers();
     map3dReady = true;
@@ -3721,6 +3959,7 @@ function ensure3DMap() {
       }
       restoreLeafletZoomFor3DActivation(leafletZoom);
       maybeResetNorthPitchForLowZoom();
+      syncAutoGlobeProjection();
     } else {
       pending3DFocusZoom = null;
       pending3DFocusAddress = null;
@@ -3755,8 +3994,19 @@ function ensure3DMap() {
     if (s3dIsDemErrorEvent(e)) s3dMarkTerrainDegraded();
   });
   map3d.on('click', e => {
+    const origEvent = e?.originalEvent;
+    const domTarget = origEvent?.target;
+    // A tap on a full 3D marker is handled by the marker's own click listener;
+    // don't also fire map/ground handling or query the ground spot.
+    if (domTarget && typeof domTarget.closest === 'function' && domTarget.closest('.ogn-3d-dom-marker')) {
+      origEvent.stopPropagation?.();
+      return;
+    }
+    // Popup targets the 3D marker, NOT the separate ground shadow
+    // (ogn-3d-marker-ground). Query only bulk layers here; full markers
+    // come from map3dDomMarkers + altitude-aware s3dProject3DPoint.
     const hit = map3d.queryRenderedFeatures(e.point, {
-      layers: ['ogn-3d-marker-ground', 'ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
+      layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
     })[0];
     const hitLayer = hit?.layer?.id;
     if (hitLayer === 'ogn-3d-bulk-clusters') {
@@ -3782,9 +4032,12 @@ function ensure3DMap() {
         if (ll) addMeasurePoint(ll.lat, ll.lng);
         return;
       }
+      // Extra dot `ogn-3d-bulk-points` should not be there / should not open popup.
+      // Don't reset bulk data for single points - just select the aircraft.
+      // The bulk layer will be refreshed on next sync.
       const address = String(hit.properties?.address || '').toLowerCase();
       if (address) toggleSelection(address, true);
-      return;
+      return;   // never fall through to s3dOpenPopupForKey / never open popup here
     }
     let key = hit?.properties?.id;
     let item = key ? map3dDomMarkers.get(key) : null;
@@ -3834,13 +4087,17 @@ function ensure3DMap() {
   // may not run again until the next live packet arrives.
   map3d.on('zoom', () => {
     if (!map3dActive || map3dPaused || replayActive) return;
+    syncAutoGlobeProjection();
     const active = s3dBulkZoomActive();
     if (active === s3dBulkModeActive) return;
     s3dBulkModeActive = active;
     const list = s3dBulkLastList || filtered();
     sync3DLive(list);
   });
-  map3d.on('zoomend', () => { maybeResetNorthPitchForLowZoom(); });
+  map3d.on('zoomend', () => {
+    syncAutoGlobeProjection();
+    maybeResetNorthPitchForLowZoom();
+  });
   map3d.on('render', () => {
     if (map3dPaused) return;
     s3dScheduleLabelUpdate();
@@ -4156,14 +4413,7 @@ function sync3DReplayTrack() {
     s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
     return;
   }
-  const features = [];
-  const color = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-  if (!s3dArrowLayer) {
-    for (const seg of replayRenderSegments || []) {
-      features.push(...s3dTrackLineFeatures(seg.points, color));
-    }
-  }
-  s3dSetData(S3D_REPLAY_TRACK, s3dFeatureCollection(features));
+  s3dSetData(S3D_REPLAY_TRACK, S3D_EMPTY_FC);
   s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
 }
 
@@ -4337,8 +4587,8 @@ const ViewModeControl = L.Control.extend({
     const container = L.DomUtil.create('div', 'leaflet-control-view3d');
     const button = L.DomUtil.create('button', 'leaflet-control-view3d-btn', container);
     button.type = 'button';
-    button.textContent = map3dActive ? '3D' : '2D';
-    button.title = map3dActive ? '3D terrain view active' : '2D map active';
+    button.textContent = '2D';
+    button.title = '2D map active — tap for 3D terrain';
     button.setAttribute('aria-label', button.title);
     button.setAttribute('aria-pressed', 'false');
     L.DomEvent.disableClickPropagation(container);
@@ -4354,7 +4604,7 @@ const ViewModeControl = L.Control.extend({
 const view3DModeControl = new ViewModeControl().addTo(map);
 
 // The native MapLibre compass is appended here when the 3D map is created, so
-// it stacks immediately below the 2D/3D toggle and is hidden in 2D mode.
+// it stacks immediately below the 2D/3D/Globe toggle and is hidden in 2D mode.
 const Compass3DControl = L.Control.extend({
   options: { position: 'topright' },
   onAdd: function () {
@@ -4392,64 +4642,128 @@ const mapUnselectAllControl = new MapUnselectAllControl().addTo(map);
 function syncViewModeControl() {
   const button = view3DModeControl?._button;
   if (!button) return;
-  button.textContent = map3dActive ? '3D' : '2D';
-  const title = map3dActive ? '3D terrain view active' : '2D map active';
-  button.title = title;
-  button.setAttribute('aria-label', title);
-  button.setAttribute('aria-pressed', String(map3dActive));
-  button.classList.toggle('active', map3dActive);
+  const is3D = map3dActive;
+  const isGlobe = is3D && autoGlobeActive;
+  button.textContent = is3D ? '3D' : '2D';
+  button.title = isGlobe
+    ? 'Globe view (auto) active — tap for 2D map'
+    : is3D ? '3D terrain view active — tap for 2D map' : '2D map active — tap for 3D terrain';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', String(is3D ? '3d' : '2d'));
+  button.classList.toggle('active', is3D);
+  button.classList.toggle('globe', isGlobe);
+
   const compass = compass3DControl.getContainer();
-  if (compass) compass.hidden = !map3dActive;
+  if (compass) compass.hidden = !is3D;
 }
 
-function toggle3DView() {
-  const turningOn = !map3dActive;
+function setViewMode(nextMode) {
+  const normalizedMode = nextMode === 'globe' ? 'globe'
+    : (nextMode === '3d' || nextMode === true) ? '3d' : '2d';
+  const turningOn = normalizedMode === '3d' || normalizedMode === 'globe';
+  if (turningOn === map3dActive && viewMode3D === normalizedMode) return;
   const el3d = $('map3d');
+
   // MapLibre measures its container on init, so reveal it before creating the map.
   if (turningOn && !map3d) el3d.hidden = false;
-  if (!ensure3DMap()) {
-    if (turningOn && !map3d) el3d.hidden = true;
+  if (turningOn && !ensure3DMap()) {
+    if (!map3d) el3d.hidden = true;
     return;
   }
+
+  const was3D = map3dActive;
+  viewMode3D = normalizedMode;
   map3dActive = turningOn;
-  savedView3d = map3dActive;
+  savedViewMode = viewMode3D;
   saveMenuPrefs();
+
   el3d.hidden = !map3dActive;
   $('mapWrap').classList.toggle('view3d', map3dActive);
   sync3DMapVisibility();
-  syncViewModeControl();
   syncReplayChaseButton();
   syncMeasureCursor();
   renderMeasure();
+
   if (map3dActive) {
-    // Leaflet's popup pane is reparented above the map, so hiding the map pane
-    // alone would leave 2D popups floating over the 3D canvas.
-    for (const popup of [...openPopups]) {
-      try { map.closePopup(popup); } catch (err) {}
+    if (!was3D) {
+      // Leaflet's popup pane is reparented above the map, so hiding the map pane
+      // alone would leave 2D popups floating over the 3D canvas.
+      for (const popup of [...openPopups]) {
+        try { map.closePopup(popup); } catch (err) {}
+      }
+      openPopups.clear();
+      popupMoveSnapshot = null;
+      set3DBaseStyle(BASE_TO_3D[currentLayerSelection().baseLayer] || 'liberty');
+      resize3D();
     }
-    openPopups.clear();
-    popupMoveSnapshot = null;
-    set3DBaseStyle(BASE_TO_3D[currentLayerSelection().baseLayer] || 'liberty');
-    resize3D();
-    if (map3dReady) {
+    let activeZoom = Number.isFinite(Number(pending3DFocusZoom))
+      ? Math.max(2, Math.min(16, Number(pending3DFocusZoom)))
+      : (Number.isFinite(Number(map3d?.getZoom?.()))
+          ? Number(map3d.getZoom())
+          : Math.max(2, Math.min(16, map.getZoom() + 1)));
+    if (map3dReady && !was3D) {
       const c = map.getCenter();
       const leafletZoom = map.getZoom();
       if (!applyPending3DFocus(true)) {
         const zoom = consume3DActivationZoom();
+        activeZoom = zoom;
         arm3DCameraStop(c.lng, c.lat, zoom, true);
         map3d.jumpTo({ center: [c.lng, c.lat], zoom });
+      } else {
+        activeZoom = map3d.getZoom?.() ?? activeZoom;
       }
       restoreLeafletZoomFor3DActivation(leafletZoom);
       maybeResetNorthPitchForLowZoom();
     }
-    syncAll3DData();
+    autoGlobeActive = normalizedMode === 'globe' ||
+      (Number.isFinite(Number(activeZoom)) && Number(activeZoom) <= GLOBE_AUTO_MAX_ZOOM);
+    s3dBulkFallback = false;
+    s3dBulkModeActive = false;
+    s3dBulkSig = 'empty';
+    s3dInvalidateTerrainCaches();
+    $('mapWrap').classList.toggle('view-globe', autoGlobeActive);
+    syncViewModeControl();
+    apply3DProjectionAndSky();
+    // Defer expensive operations to avoid UI lag during rapid toggling
+    if (viewModeSwitchTimer) {
+      clearTimeout(viewModeSwitchTimer);
+    }
+    viewModeSwitchPending = true;
+    viewModeSwitchTimer = setTimeout(() => {
+      viewModeSwitchPending = false;
+      if (map3dActive && map3dReady) {
+        syncAll3DData();
+        positionMeasure3D();
+        updateMeasureReadout();
+      }
+      s3dInvalidateTerrainCaches();
+    }, 100);  // Debounce by 100ms
   } else {
+    autoGlobeActive = false;
+    $('mapWrap').classList.remove('view-globe');
+    syncViewModeControl();
+    apply3DProjectionAndSky();
     for (const st of map3dDomPopupState.values()) {
       if (st.popup && st.popup.isOpen()) st.popup.remove();
     }
     disableReplayChase({ noCamera: true });
     syncReplayChaseButton();
+    if (replayActive) {
+      if (!map.hasLayer(replayGroup)) replayGroup.addTo(map);
+      if (!map.hasLayer(replayFocusGroup)) replayFocusGroup.addTo(map);
+      if (tracksVisible && !map.hasLayer(replayTrackGroup)) replayTrackGroup.addTo(map);
+      updateReplayFocusMarker();
+    }
     requestAnimationFrame(() => map.invalidateSize({ pan: false, animate: false }));
+  }
+}
+
+function toggle3DView() {
+  // Button toggles 2D <-> 3D only. Auto globe in 3D is preserved by zoom logic.
+  if (viewMode3D === '2d') {
+    setViewMode('3d');
+  } else {
+    setViewMode('2d');
   }
 }
 
@@ -4458,6 +4772,9 @@ window.addEventListener('resize', resize3D);
 let lastBottomBarSpace = -1;
 let lastPopupMaxH = null;
 let emergencyBannerDismissedSig = null;
+// Debounce view mode switches to avoid excessive data re-sync
+let viewModeSwitchPending = false;
+let viewModeSwitchTimer = null;
 
 function syncBottomBarOffset() {
   const wrap = $('mapWrap');
@@ -5321,8 +5638,9 @@ async function loadHashAircraft(id) {
 
 function updateUrlHash() {
   const c = map.getCenter();
-  const sel = activeTrackAddress ? `,${encodeURIComponent(activeTrackAddress)}` : '';
-  const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()}${sel}`;
+  const aircraft = activeTrackAddress ? encodeURIComponent(activeTrackAddress) : '';
+  const view = typeof getCurrentViewToken === 'function' ? getCurrentViewToken() : '';
+  const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}`;
   // Preserve any list-mode history marker when the map hash changes.
   if (location.hash !== hash) history.replaceState(history.state, '', hash);
 }
@@ -5646,6 +5964,10 @@ let recenterBtnSig = '';
 
 function focusLatLng() {
   if (replayActive) {
+    const pos = interpolateReplayFocusPosition(replayTsMs);
+    if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+      return L.latLng(pos.lat, pos.lon);
+    }
     if (replayFocusMarker?.getLatLng) {
       const ll = replayFocusMarker.getLatLng();
       if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) return ll;
@@ -5661,6 +5983,8 @@ function focusLatLng() {
 
 function focusAltitude() {
   if (replayActive) {
+    const pos = interpolateReplayFocusPosition(replayTsMs);
+    if (pos && Number.isFinite(pos.alt)) return pos.alt;
     const p = replayPoints.find(x => x.id === replayFollowAddress);
     return Number.isFinite(p?.alt) ? p.alt : null;
   }
@@ -5797,10 +6121,10 @@ function replayLeadCameraCenter(base, course) {
   const use3D = map3dReady && map3dActive && !map3dPaused;
   const bearing = use3D ? (Number(map3d.getBearing?.()) || 0) : 0;
   const size = use3D
-    ? (map3d.transform || map3d.getCanvas?.() || {})
+    ? s3dViewportSize()
     : (map.getSize?.() || {});
-  const width = size.width || size.clientWidth || size.x || 0;
-  const height = size.height || size.clientHeight || size.y || 0;
+  const width = size.width || size.x || 0;
+  const height = size.height || size.y || 0;
   const lead = replayLeadScreenTarget(course, width, height, bearing);
   if (!lead.leadPx) return base;
   const delta = (course - bearing) * Math.PI / 180;
@@ -5844,16 +6168,53 @@ function replayChasePitchTarget() {
 
 /** Camera position/altitude from MapLibre's public free-camera API. */
 function replayChaseCameraPose() {
-  if (!map3d || typeof map3d.getFreeCameraOptions !== 'function') return null;
+  if (!map3d) return null;
+  // MapLibre v5 public free-camera API (not present in v6); prefer it when available.
+  if (typeof map3d.getFreeCameraOptions === 'function') {
+    try {
+      const pose = map3d.getFreeCameraOptions();
+      const ll = pose?.position?.toLngLat?.();
+      const alt = pose?.position?.toAltitude?.();
+      if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng) && Number.isFinite(alt)) {
+        return { lat: ll.lat, lng: s3dWrapLon(ll.lng), alt };
+      }
+    } catch (err) {}
+  }
+  // MapLibre v6 has no `getFreeCameraOptions()`. Derive camera pose from native
+  // v6 APIs + MapLibre's own camera model (vertical FOV = 2*atan(3/4);
+  // cameraToCenterDistance = 0.5/tan(fov/2)*height; altitude =
+  // targetElevation + cos(pitch)*cameraToCenterDistance). Used for replay-chase
+  // terrain-obstruction; approximate lng/lat is acceptable. Returns null if no pose.
   try {
-    const pose = map3d.getFreeCameraOptions();
-    const ll = pose?.position?.toLngLat?.();
-    const alt = pose?.position?.toAltitude?.();
-    if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng) && Number.isFinite(alt)) {
-      return { lat: ll.lat, lng: s3dWrapLon(ll.lng), alt };
+    const c = map3d.getCenter?.();
+    if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return null;
+    const pitchDeg = Number(map3d.getPitch?.()) || 0;
+    const bearingDeg = Number(map3d.getBearing?.()) || 0;
+    const zoom = Number(map3d.getZoom?.()) || 0;
+    const canvas = map3d.getCanvas?.();
+    const heightPx = canvas?.clientHeight || canvas?.height || 0;
+    let targetElev = null;
+    if (typeof map3d.getCameraTargetElevation === 'function') targetElev = map3d.getCameraTargetElevation();
+    if (targetElev == null && typeof map3d.getCenterElevation === 'function') targetElev = map3d.getCenterElevation();
+    if (targetElev == null && typeof map3d.getElevation === 'function') targetElev = map3d.getElevation(c);
+    if (!Number.isFinite(targetElev)) targetElev = 0;
+    const halfFovTan = Math.tan(Math.atan(3 / 4));
+    const cameraToCenterDistancePx = (0.5 / halfFovTan) * heightPx;
+    const metersPerPixel = 40075016.686 * Math.max(0.01, Math.cos(c.lat * Math.PI / 180)) / (512 * Math.pow(2, zoom));
+    const cameraToCenterM = cameraToCenterDistancePx * metersPerPixel;
+    const pitchRad = pitchDeg * Math.PI / 180;
+    const alt = targetElev + Math.cos(pitchRad) * cameraToCenterM;
+    const shiftM = Math.sin(pitchRad) * cameraToCenterM;
+    let lat = c.lat, lng = s3dWrapLon(c.lng);
+    if (shiftM > 0 && typeof stationRangePointKm === 'function') {
+      const shifted = stationRangePointKm(c.lat, c.lng, (bearingDeg + 180) % 360, shiftM / 1000);
+      if (shifted && Number.isFinite(shifted[0]) && Number.isFinite(shifted[1])) {
+        lat = shifted[0]; lng = s3dWrapLon(shifted[1]);
+      }
     }
-  } catch (err) {}
-  return null;
+    if (!Number.isFinite(alt)) return null;
+    return { lat, lng, alt };
+  } catch (err) { return null; }
 }
 
 /**
@@ -5912,19 +6273,16 @@ function syncReplayChaseTerrainPitch(lat, lon, alt) {
 function pointOutsideFollowBand(lat, lon, alt = null) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
   if (map3dReady && map3dActive) {
-    const canvas = map3d.getCanvas?.();
-    const width = map3d.transform?.width || canvas?.clientWidth || 0;
-    const height = map3d.transform?.height || canvas?.clientHeight || 0;
+    const { width, height } = s3dViewportSize();
     if (width && height) {
       // Projected coordinates keep working after the marker element is hidden
       // off-screen, so Recenter and auto-recenter still see the edge crossing.
       const pt = s3dProject3DPoint(lon, lat, alt);
-      if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
-        return pt.x < width * FOLLOW_EDGE_MARGIN ||
-          pt.x > width * (1 - FOLLOW_EDGE_MARGIN) ||
-          pt.y < height * FOLLOW_EDGE_MARGIN ||
-          pt.y > height * (1 - FOLLOW_EDGE_MARGIN);
-      }
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return true;
+      return pt.x < width * FOLLOW_EDGE_MARGIN ||
+        pt.x > width * (1 - FOLLOW_EDGE_MARGIN) ||
+        pt.y < height * FOLLOW_EDGE_MARGIN ||
+        pt.y > height * (1 - FOLLOW_EDGE_MARGIN);
     }
   }
   const size = map.getSize?.();
@@ -5936,10 +6294,32 @@ function pointOutsideFollowBand(lat, lon, alt = null) {
     p.y > size.y * (1 - FOLLOW_EDGE_MARGIN);
 }
 
+function pointOutsideViewport(lat, lon, alt = null) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  if (map3dReady && map3dActive) {
+    const { width, height } = s3dViewportSize();
+    if (width && height) {
+      const pt = s3dProject3DPoint(lon, lat, alt);
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return true;
+      return pt.x < 0 || pt.x > width || pt.y < 0 || pt.y > height;
+    }
+  }
+  const size = map.getSize?.();
+  if (!size || !size.x || !size.y) return false;
+  const p = map.latLngToContainerPoint(L.latLng(lat, lon));
+  return p.x < 0 || p.x > size.x || p.y < 0 || p.y > size.y;
+}
+
 function focusNearMapEdge() {
   if (!activeFollowAddress()) return false;
   const ll = focusLatLng();
   return ll ? pointOutsideFollowBand(ll.lat, ll.lng, focusAltitude()) : false;
+}
+
+function focusOutsideViewport() {
+  if (!activeFollowAddress()) return false;
+  const ll = focusLatLng();
+  return ll ? pointOutsideViewport(ll.lat, ll.lng, focusAltitude()) : false;
 }
 
 // Live follow resumes only after the aircraft reaches the outer 20% band.
@@ -6019,9 +6399,7 @@ function align3DFollowedMarker(address) {
     return;
   }
   const pt = s3dProject3DPoint(item.lon, item.lat, item.alt);
-  const canvas = map3d.getCanvas?.();
-  const width = map3d.transform?.width || canvas?.clientWidth || 0;
-  const height = map3d.transform?.height || canvas?.clientHeight || 0;
+  const { width, height } = s3dViewportSize();
   if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !width || !height) {
     stop3DFollowAlign();
     return;
@@ -6117,7 +6495,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   }
   let lat, lon, alt = null;
   if (replayActive) {
-    const p = replayPoints.find(x => x.id === addr);
+    const pos = interpolateReplayFocusPosition(replayTsMs);
+    const p = pos || replayPoints.find(x => x.id === addr);
     if (!p) return false;
     lat = p.lat; lon = p.lon; alt = p.alt ?? null;
   } else {
@@ -6576,7 +6955,7 @@ async function downloadIgc(address) {
 
 const ALERT_FOCUS_ZOOM = 12;
 const SELECT_FOCUS_ZOOM = 12;
-const SELECT_FOCUS_ZOOM_3D = 11;
+const SELECT_FOCUS_ZOOM_3D = 13;
 
 // A list selection made in 2D carries its 3D focus into the next 3D activation.
 // Without this, toggle3DView() re-derives the camera from the 2D zoom and opens
@@ -6900,8 +7279,7 @@ function positionMeasure3D() {
     return;
   }
   measure3dLayer.hidden = false;
-  const width = map3d.transform?.width || map3d.getContainer?.()?.clientWidth || 0;
-  const height = map3d.transform?.height || map3d.getContainer?.()?.clientHeight || 0;
+  const { width, height } = s3dViewportSize();
   const svg = measure3dLayer.querySelector('svg');
   if (svg && width && height) {
     const viewBox = `0 0 ${width} ${height}`;
@@ -7542,9 +7920,7 @@ function s3dProjectedPointVisible(lng, lat, altMSL = null) {
   if (!map3dActive || !map3dReady || !map3d) return null;
   const pt = s3dProject3DPoint(lng, lat, altMSL);
   if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return false;
-  const canvas = map3d.getCanvas?.();
-  const width = map3d.transform?.width || canvas?.clientWidth || 0;
-  const height = map3d.transform?.height || canvas?.clientHeight || 0;
+  const { width, height } = s3dViewportSize();
   if (!width || !height) return true;
   const margin = S3D_MARKER_CULL_MARGIN_PX;
   return pt.x >= -margin && pt.x <= width + margin && pt.y >= -margin && pt.y <= height + margin;
@@ -11543,12 +11919,13 @@ function updateReplayFocusMarker() {
   const metricsText = replayFocusMetricsText(pos);
   const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}`;
   const hudSig = metricsText;
+  const replayColor = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
   const isNew = !replayFocusMarker;
   if (isNew) {
     replayFocusMarker = L.marker([pos.lat, pos.lon], {
       icon: L.divIcon({
         className: `glider-icon replay-icon focused${pos.noFix ? ' no-replay-fix' : ''}`,
-        html: `<div class="replay-dot focused"></div><div class="glider-label" title="${esc(label)}">` +
+        html: `<div class="replay-dot focused" style="${markerColorStyle(replayColor)}"></div><div class="glider-label" title="${esc(label)}">` +
           `${esc(label)}</div>${focusHudHtml(metricsText)}`,
         iconSize: [16, 16], iconAnchor: [8, 8]
       }),
@@ -11563,6 +11940,8 @@ function updateReplayFocusMarker() {
     replayFocusMarker._hudSig = hudSig;
   } else {
     replayFocusMarker.setLatLng([pos.lat, pos.lon]);
+    const dot = replayFocusMarker.getElement?.()?.querySelector('.replay-dot.focused');
+    if (dot) dot.setAttribute('style', markerColorStyle(replayColor));
     replayFocusMarker.getElement?.()?.classList.toggle('no-replay-fix', !!pos.noFix);
     replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
     if (replayFocusMarker._tooltipSig !== tooltip) {
@@ -11575,6 +11954,7 @@ function updateReplayFocusMarker() {
     }
   }
   if (isNew) scheduleMarkerLabelUpdate(true);
+  syncRecenterButton();
 }
 
 function stopReplayPlayback() {
@@ -11718,12 +12098,7 @@ function rebuildReplayTrackBase() {
     syncVarioLegend();
     return;
   }
-  const segments = replayRenderSegments;
-  for (const seg of segments) {
-    const valid = (seg.points || []).filter(p =>
-      Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]));
-    replayTrackLayers(valid, 2, 0.25, true).forEach(l => l.addTo(replayTrackBaseGroup));
-  }
+  // Keep future track ahead of the replay aircraft hidden; only progress is drawn.
   sync3DReplayTrack();
   syncVarioLegend();
 }
@@ -12144,6 +12519,180 @@ $('listFilterPill').addEventListener('click', e => {
   listHintExpanded = !listHintExpanded;
   syncListFilterPill();
 });
+function enhanceSelect(select) {
+  if (!select || select.dataset.enhanced === '1') return;
+  const wrap = document.createElement('div');
+  wrap.className = 'custom-select';
+  if (select.id) wrap.dataset.for = select.id;
+  select.parentNode.insertBefore(wrap, select);
+  wrap.appendChild(select);
+  select.dataset.enhanced = '1';
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'custom-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  if (select.id) trigger.id = select.id + 'Trigger';
+  const valueEl = document.createElement('span');
+  valueEl.className = 'custom-select-value';
+  const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  arrow.setAttribute('class', 'custom-select-arrow');
+  arrow.setAttribute('viewBox', '0 0 10 10');
+  arrow.setAttribute('aria-hidden', 'true');
+  arrow.innerHTML = '<path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
+  trigger.append(valueEl, arrow);
+
+  const menu = document.createElement('div');
+  menu.className = 'custom-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.hidden = true;
+  if (select.id) menu.id = select.id + 'Menu';
+  trigger.setAttribute('aria-controls', menu.id || '');
+
+  function optionLabel(opt) { return (opt.textContent || '').trim(); }
+  function selectedOption() {
+    return select.options[select.selectedIndex] || select.options[0] || null;
+  }
+  function buildMenu() {
+    menu.innerHTML = '';
+    [...select.options].forEach((opt, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'custom-select-option';
+      btn.setAttribute('role', 'option');
+      btn.dataset.value = opt.value;
+      btn.dataset.index = String(i);
+      const check = document.createElement('span');
+      check.className = 'custom-select-check';
+      check.textContent = '✓';
+      const text = document.createElement('span');
+      text.textContent = optionLabel(opt);
+      btn.append(check, text);
+      const sel = opt.value === select.value;
+      btn.classList.toggle('selected', sel);
+      btn.setAttribute('aria-selected', String(sel));
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setValue(opt.value, true);
+        closeMenu();
+        trigger.focus();
+      });
+      menu.appendChild(btn);
+    });
+  }
+  function syncUI() {
+    const sel = selectedOption();
+    valueEl.textContent = sel ? optionLabel(sel) : '';
+    menu.querySelectorAll('.custom-select-option').forEach((btn) => {
+      const on = btn.dataset.value === select.value;
+      btn.classList.toggle('selected', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+  function openMenu() {
+    closeAllCustomSelects(wrap);
+    buildMenu();
+    syncUI();
+    menu.hidden = false;
+    wrap.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const active = menu.querySelector('.custom-select-option.selected') || menu.querySelector('.custom-select-option');
+    active?.classList.add('highlighted');
+    active?.scrollIntoView({ block: 'nearest' });
+  }
+  function closeMenu() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    wrap.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    menu.querySelectorAll('.highlighted').forEach(el => el.classList.remove('highlighted'));
+  }
+  function setValue(val, fromUser) {
+    if (select.value === val) { syncUI(); return; }
+    select.value = val;
+    syncUI();
+    if (fromUser) select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  // Keep custom UI in sync when code sets select.value programmatically.
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  if (desc && desc.get && desc.set) {
+    Object.defineProperty(select, 'value', {
+      get() { return desc.get.call(this); },
+      set(v) { desc.set.call(this, v); syncUI(); },
+      configurable: true,
+      enumerable: true
+    });
+  }
+
+  trigger.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    menu.hidden ? openMenu() : closeMenu();
+  });
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (menu.hidden) { openMenu(); return; }
+      const opts = [...menu.querySelectorAll('.custom-select-option')];
+      let idx = opts.findIndex(o => o.classList.contains('highlighted'));
+      if (idx < 0) idx = opts.findIndex(o => o.classList.contains('selected'));
+      idx = e.key === 'ArrowDown' ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
+      opts.forEach(o => o.classList.remove('highlighted'));
+      opts[idx]?.classList.add('highlighted');
+      opts[idx]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      if (!menu.hidden) {
+        e.preventDefault();
+        const hl = menu.querySelector('.custom-select-option.highlighted') || menu.querySelector('.custom-select-option.selected');
+        if (hl) { setValue(hl.dataset.value, true); closeMenu(); trigger.focus(); }
+      }
+    } else if (e.key === 'Escape') {
+      if (!menu.hidden) { e.preventDefault(); closeMenu(); trigger.focus(); }
+    } else if (e.key === 'Tab') {
+      closeMenu();
+    }
+  });
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); trigger.focus(); }
+  });
+
+  select.addEventListener('change', syncUI);
+  wrap.append(trigger, menu);
+  buildMenu();
+  syncUI();
+  const label = select.id ? document.querySelector(`label[for="${CSS.escape(select.id)}"]`) : null;
+  if (label) {
+    label.addEventListener('click', (e) => {
+      e.preventDefault();
+      trigger.focus();
+      trigger.click();
+    });
+  }
+}
+
+function closeAllCustomSelects(exceptWrap = null) {
+  document.querySelectorAll('.custom-select.open').forEach(wrap => {
+    if (wrap === exceptWrap) return;
+    wrap.classList.remove('open');
+    const t = wrap.querySelector('.custom-select-trigger');
+    const m = wrap.querySelector('.custom-select-menu');
+    if (t) t.setAttribute('aria-expanded', 'false');
+    if (m) m.hidden = true;
+  });
+}
+
+document.addEventListener('click', (e) => {
+  if (!e.target.closest('.custom-select')) closeAllCustomSelects();
+});
+document.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeAllCustomSelects();
+});
+
+['markerWindow', 'trackWindow', 'listSort'].forEach(id => enhanceSelect($(id)));
+
 $('listSort').addEventListener('change', () => {
   closeSearchPanel(false);
   listSort = $('listSort').value;
@@ -12177,6 +12726,7 @@ applySavedLayers();
 updateMapAttribution();
 bringToFront($('mapFilterControl'));
 applySavedMenuPrefs();
+applyHashView();
 syncListFilterPill();
 syncUnitButtons();
 
@@ -13071,10 +13621,9 @@ $('savedAirspaceList').addEventListener('click', e => {
   e.stopPropagation();
   const entry = savedAirspaces.find(a => a.id === pill.dataset.airspace);
   if (!entry) return;
-  airspaceLayer.clearLayers();
-  airspaceLayer.addData(entry.geojson);
-  sync3DAirspace();
-  if (!map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  renderAirspaceLayer();
+  const layerBounds = L.geoJSON(entry.geojson).getBounds();
+  if (layerBounds.isValid()) map.fitBounds(layerBounds.pad(0.15), { maxZoom: 13 });
   showToast(`Showing "${entry.name}"`, 2200);
 });
 

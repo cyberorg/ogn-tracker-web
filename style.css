@@ -105,6 +105,34 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .section-head h2{font-size:13px;margin:0}.muted{color:var(--muted)}
 .list-head-actions{position:relative;display:flex;align-items:center;gap:7px;min-width:0}
 .list-head-actions select{padding:4px 6px;font-size:11px;border-radius:6px;max-width:120px}
+/* Custom dropdown: wraps a native select, keeps it for value/a11y, renders a consistent UI. */
+.custom-select{position:relative;display:inline-flex;min-width:0}
+.custom-select>select{position:absolute!important;width:1px!important;height:1px!important;padding:0!important;margin:-1px!important;overflow:hidden!important;clip:rect(0,0,0,0)!important;white-space:nowrap!important;border:0!important;opacity:0!important;pointer-events:none!important}
+.custom-select-trigger{display:inline-flex;align-items:center;justify-content:space-between;gap:8px;width:100%;min-width:0;padding:7px 10px;background:var(--control-bg);border:1px solid var(--line);border-radius:8px;color:var(--text);font:inherit;font-size:13px;line-height:1.2;cursor:pointer;user-select:none;white-space:nowrap}
+.custom-select-trigger:hover{border-color:var(--accent);background:var(--hover)}
+.custom-select.open .custom-select-trigger,.custom-select-trigger:focus-visible{border-color:var(--focus);outline:2px solid var(--focus);outline-offset:1px}
+.custom-select-value{overflow:hidden;text-overflow:ellipsis}
+.custom-select-arrow{flex:0 0 auto;width:10px;height:10px;color:var(--muted);transition:transform .15s ease}
+.custom-select.open .custom-select-arrow{transform:rotate(180deg);color:var(--accent)}
+.custom-select-menu{position:absolute;top:calc(100% + 4px);left:0;z-index:1200;min-width:100%;max-height:240px;overflow:auto;padding:3px;background:#17232ff7;border:1px solid var(--focus);border-radius:9px;box-shadow:0 6px 20px #000b}
+.custom-select-menu[hidden]{display:none}
+.custom-select-option{display:flex;align-items:center;width:100%;padding:4px 8px;border:0;border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:13px;line-height:1.2;text-align:left;cursor:pointer;white-space:nowrap}
+.custom-select-option:hover,.custom-select-option.highlighted{background:var(--hover);color:var(--text)}
+.custom-select-option.selected{background:#23465c;color:#fff}
+.custom-select-option.selected .custom-select-check{opacity:1}
+.custom-select-check{width:14px;flex:0 0 14px;margin-right:6px;color:var(--accent);opacity:0;font-size:12px;line-height:1}
+.list-head-actions .custom-select-trigger{padding:4px 6px;font-size:11px;border-radius:6px;gap:4px}
+.list-head-actions .custom-select-menu{right:0;left:auto;min-width:max-content}
+.list-head-actions .custom-select-option{padding:3px 8px;font-size:11px}
+.sort-control .custom-select{position:absolute;inset:0;width:100%;height:100%}
+.sort-control .custom-select-trigger{width:100%;height:100%;padding:0;border:0;border-radius:5px;background:transparent;gap:0;justify-content:center}
+.sort-control .custom-select-trigger:hover{background:transparent;border:0}
+.sort-control .custom-select.open .custom-select-trigger,.sort-control .custom-select-trigger:focus-visible{border:0;outline:none}
+.sort-control .custom-select-value,.sort-control .custom-select-arrow{display:none}
+.sort-control .custom-select-menu{right:0;left:auto;min-width:max-content}
+.window-grid .custom-select{flex:1;min-width:60px}
+.window-grid .custom-select-trigger{width:100%;padding:4px 6px;gap:4px;font-size:12px}
+.window-grid .custom-select-arrow{width:8px;height:8px}
 .search-toggle{position:relative;display:grid;width:22px;height:22px;padding:0;place-items:center;border-radius:5px;background:var(--control-bg);border:1px solid var(--line);color:var(--muted);line-height:1;white-space:nowrap}
 .search-toggle svg{display:block;width:14px;height:14px}
 .search-toggle:hover,.search-toggle[aria-expanded="true"],.search-toggle.has-query{background:var(--hover);border-color:var(--accent);color:var(--accent)}
@@ -268,6 +296,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .ogn-3d-dom-marker .glider-wrap{background:transparent!important;border:0!important;box-shadow:none!important}
 .ogn-3d-dom-marker .glider-wrap::before{content:"";position:absolute;left:50%;top:50%;width:30px;height:30px;margin:-15px 0 0 -15px;border-radius:50%;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow);transform:scale(var(--halo-scale,1));transform-origin:center;pointer-events:none;opacity:0}
 .ogn-3d-dom-marker .glider-wrap>svg,.ogn-3d-dom-marker .replay-dot{display:none!important}
+/* No WebGL 3D layer (three.js unavailable): show the DOM icon instead of an invisible hit-target */
+#map3d.no-3d-webgl .ogn-3d-dom-marker .glider-wrap>svg,#map3d.no-3d-webgl .ogn-3d-dom-marker .replay-dot{display:inline!important}
+/* Halo (::before on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused */
+#map3d.no-3d-webgl .ogn-3d-dom-marker.focused .glider-wrap::before,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected .glider-wrap::before{opacity:1}
 .ogn-3d-dom-marker .glider-label{top:calc(100% + 4px);transform:translateX(-50%);opacity:0;visibility:hidden}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
@@ -323,6 +355,8 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .leaflet-control-view3d-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--line);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);font:700 18px/1 system-ui,sans-serif;cursor:pointer}
 /* The label itself (3D/2D) is the mode indicator; no separate selected styling. */
 .leaflet-control-view3d-btn.active{background:var(--control-bg);color:var(--text);border-color:var(--line)}
+.leaflet-control-view3d-btn.globe{font-size:0;color:var(--text)}
+.leaflet-control-view3d-btn.globe::before{content:"";display:block;width:18px;height:18px;margin:auto;background:currentColor;-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cellipse cx='12' cy='12' rx='4.2' ry='9' stroke-width='1.6'/%3E%3Cpath d='M3.5 9h17M3.5 15h17' stroke-width='1.6'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2'%3E%3Ccircle cx='12' cy='12' r='9'/%3E%3Cellipse cx='12' cy='12' rx='4.2' ry='9' stroke-width='1.6'/%3E%3Cpath d='M3.5 9h17M3.5 15h17' stroke-width='1.6'/%3E%3C/svg%3E") center/contain no-repeat}
 @media (hover:hover){.leaflet-control-view3d-btn:hover{background:var(--hover);color:var(--accent)}}
 /* Touch taps leave :hover stuck, so never keep the highlight on a touch screen. */
 @media (hover:none){
@@ -388,7 +422,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .list-back-to-map{display:none;margin-left:auto;width:24px;height:24px;padding:0;place-items:center;border:1px solid var(--line);border-radius:6px;background:var(--control-bg);color:var(--accent);font-size:18px;line-height:1;box-shadow:0 1px 5px #0009}
 html.list-mode .list-back-to-map{display:grid}
 .list-back-to-map:hover{background:var(--hover);border-color:var(--line)}
-.map-filter-panel{width:254px;max-height:calc(100dvh - 110px);overflow-y:auto}
+.map-filter-panel{width:280px;max-height:calc(100dvh - 110px);overflow-y:auto}
 .map-filter-panel[hidden]{display:none}
 .menu-section{margin-bottom:10px;padding-bottom:0;border-bottom:0}
 .menu-inline-head{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px}
@@ -510,7 +544,7 @@ html.list-mode .list-back-to-map{display:grid}
   .toolbar-menu-panel{width:min(220px,calc(100vw - 46px));max-height:calc(100dvh - 78px);overflow:auto}
   .map-filter-control{top:var(--edge-gutter);left:var(--edge-gutter)}
   .toolbar-menu-control{top:var(--edge-gutter);left:38px}
-  .map-filter-panel{left:0;width:min(248px,calc(100vw - 16px));max-height:calc(82dvh - 56px)}
+  .map-filter-panel{left:0;width:min(280px,calc(100vw - 16px));max-height:calc(82dvh - 56px)}
   .measure-readout{top:52px;max-width:calc(100% - 20px);font-size:10px}
   .wind-aloft-chip{top:52px;max-width:min(280px,calc(100% - 16px));font-size:10px}
   .wind-aloft-chip.has-readings{max-height:46vh}

@@ -6,14 +6,14 @@ A fast, self-hosted live radar and flight-history viewer for the [Open Glider Ne
 - **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)
 - **Insights dashboard:** [paratracker.in/ogn/insights.php](https://paratracker.in/ogn/insights.php)
 
-This codebase is **fully vibe-coded using Gemini and opencode Big Pickle**.
+This codebase is **fully vibe-coded using Gemini and Opencode**.
 
 ---
 
 ## Why it is useful
 
 - **Live OGN tracking, refreshed every 5 seconds.** Viewport-filtered positions, telemetry, weather, signal strength, FANET statuses and emergency alerts, with aircraft names resolved from the OGN Devices Database, PureTrack labels and over-the-air names.
-- **2D/3D at the flip of a button.** The toggle label shows the current mode (`2D` or `3D`). The 3D view uses real terrain, pitched camera, elevated aircraft markers, coloured tracks and arrowheads — not a decorative globe.
+- **2D/3D at the flip of a button.** The map button toggles `2D ↔ 3D`. In 3D, wide zooms auto-switch to globe view (zoom ≤5, exits ≥6) with a globe icon indicator; clicking the button returns to 2D. The 3D view uses real terrain, pitched camera, elevated aircraft markers, coloured tracks and arrowheads.
 - **Replay in both modes.** Scrub or animate the last 24 hours of flights with timestamp-synchronised gap bridging, active-window tracks, lead-space follow and a 3D chase camera. Replay popups are disabled; the focused HUD reports honest no-fix states.
 - **Flight analysis built in.** Select tracks, inspect altitude profiles, colour tracks by climb/sink, export `.igc` flight logs, view thermals and load local airspace or hazard files.
 - **Wind aloft chip.** A corner chip shows local wind layers, thermal ceiling/Cu base and area links. Sampling is point-based: 10 km in mountainous terrain, 25 km on flat land, and 10 km when terrain data is unavailable.
@@ -27,24 +27,32 @@ This codebase is **fully vibe-coded using Gemini and opencode Big Pickle**.
 
 ## 3D implementation
 
-The 3D view is additive: Leaflet remains the source of truth for data, selection, replay and camera intent; [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) renders the pitched 3D scene on top. Camera moves are sync-guarded in both directions (`MapLibre zoom = Leaflet zoom + 1`, clamped to the same usable range).
+The 3D view is additive: Leaflet remains the source of truth for data, selection, replay and camera intent; [MapLibre GL JS](https://maplibre.org/maplibre-gl-js/docs/) renders the pitched 3D/globe scene on top. Camera moves are sync-guarded in both directions (`MapLibre zoom = Leaflet zoom + 1`, clamped to the same usable range).
 
 The stack is deliberately free:
 
 | Component | Purpose |
 |---|---|
-| [MapLibre GL JS 5.6.1](https://maplibre.org/maplibre-gl-js/docs/) | 3D map, terrain, camera and sky |
+| [MapLibre GL JS v6](https://maplibre.org/maplibre-gl-js/docs/) | 3D map, terrain, camera, globe and sky |
 | [OpenFreeMap Liberty](https://openfreemap.org/) | Vector basemap styles, no API key |
 | [AWS Terrarium Tiles](https://registry.opendata.aws/terrain-tiles/) | Elevation data for real terrain and hillshade |
-| [three.js 0.160.0](https://threejs.org/) | Custom layer for elevated markers, tube tracks and fixed-size arrowheads |
+| [three.js 0.182.0](https://threejs.org/) | Custom WebGL layer for elevated markers, tube tracks and fixed-size arrowheads |
+
+`index.html` loads MapLibre and Three.js as ES modules from CDN, sets `window.maplibregl`/`window.THREE`, then injects `app.js`. For offline/self-hosted or strict CSP environments, host these assets locally and update the module imports/CSP accordingly.
 
 3D reuses the existing UI rather than forking it: aircraft list, filters, popups, focused HUD, replay timeline, attribution, airspace and thermal overlays all work in both modes. Tracks use true MSL altitudes with no exaggeration, with rounded corners, long reception gaps split, missing altitudes backfilled and alias spikes removed. Selected-track tubes ignore terrain depth so they stay visible over mountains; station rings still respect terrain. DEM misses retry automatically, and a clear daytime sky is applied after every style load/swap. The result is a lightweight viewer that runs on ordinary shared hosting.
 
 ---
 
+## 3D controls
+
+- **Map button**: toggles `2D ↔ 3D`. In 3D, auto-globe activates at wide zoom (≤5) and exits at ≥6; the button shows a globe icon while auto-globe is active. Clicking it returns to 2D.
+- **Compass**: native MapLibre compass resets north/pitch. Auto-globe entry also reorients to north-up.
+- **Replay**: works in 2D and 3D; chase camera is available in 3D replay.
+
 ## Wind aloft
 
-Wind aloft is sampled around one point (the map centre or chip anchor), not averaged across the whole viewport. The radius follows local terrain: **10 km** when the DEM shows at least 300 m of relief at the point plus eight 10 km spokes, **25 km** on flat land, and **10 km** when DEM is unavailable. The reading is drawn as a circle at the anchor; the availability grid remains only as a faint background cue.
+Wind aloft is sampled around one point (the map centre or chip anchor), not averaged across the whole viewport. The radius follows local terrain: **10 km** when the DEM(Digital Elevation Model) shows at least 300 m of relief at the point plus eight 10 km spokes, **25 km** on flat land, and **10 km** when DEM is unavailable. The reading is drawn as a circle at the anchor; the availability grid remains only as a faint background cue.
 
 Requests use a derived cache produced by `ogn-sounding-worker.php` every five minutes. If that cache is unavailable, `ogn-proxy.php` computes the same point-radius result on demand. Freshness is compared against server time, so browser clock skew cannot hide valid readings.
 
@@ -52,7 +60,7 @@ Requests use a derived cache produced by `ogn-sounding-worker.php` every five mi
 
 ## Quick start
 
-Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, and a writable directory for the SQLite database and cache.
+Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, and a writable directory for the SQLite database and cache. A modern browser with ES module support is required for the 3D stack; for strict CSP or offline/self-hosted setups, host the MapLibre/Three.js assets locally and adjust imports/CSP.
 
 1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`.
 2. Start the collector every minute:

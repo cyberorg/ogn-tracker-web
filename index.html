@@ -9,8 +9,8 @@
 <title>OGN Tracker</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261130zzux129">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
+<link rel="stylesheet" href="style.css?v=20261201fix1">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -251,12 +251,27 @@
 </main>
 </div>
 
+<!-- Classic scripts first (order preserved; these are not ES modules) -->
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
-<script src="https://unpkg.com/maplibre-gl@5.6.1/dist/maplibre-gl.js"></script>
-<script src="https://unpkg.com/three@0.160.0/build/three.min.js"></script>
-<script src="tz-lookup.js?v=20261130zzux129"></script>
-<script src="app.js?v=20261130zzux129"></script>
+<script src="tz-lookup.js?v=20261201xxxxx"></script>
+<!-- MapLibre GL JS v6 and Three.js ship as ES modules; load both, set globals, then load app.js -->
+<script type="module">
+  try {
+    const [maplibregl, THREE] = await Promise.all([
+      import('https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.mjs'),
+      import('https://unpkg.com/three@0.182.0/build/three.module.js')
+    ]);
+    window.maplibregl = maplibregl.default || maplibregl;
+    window.THREE = THREE;
+    const s = document.createElement('script');
+    s.src = 'app.js?v=20261202fix6';
+    document.body.appendChild(s);
+  } catch (err) {
+    console.error('Failed to load 3D libraries:', err);
+    document.body.innerHTML = '<h1 style="color: red; padding: 20px; font-family: sans-serif;">Failed to load MapLibre GL JS or Three.js. Please check your internet connection.</h1>';
+  }
+</script>
 </body>
 </html>
