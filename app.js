@@ -953,6 +953,7 @@ let lowZoomNorthPitchApplied = false;
 let replayChaseActive = false;
 // Live follow can also use chase camera in 3D.
 let followChaseActive = false;
+let chaseSmoothedBearing = null;
 let map3dBaseKey = BASE_TO_3D[savedBaseLayer] || 'liberty';
 
 // One attribution button serves both 2D and 3D. Its open panel always shows
@@ -6623,17 +6624,34 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // replay keeps a shorter duration so the animation lands before its next
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     const ease3D = animate;
-    const duration3D = force ? Math.round(panDuration * 1000) : Math.round(panDuration * 600);
+    const duration3D = force
+      ? Math.round(panDuration * 1000)
+      : (chaseActive ? 280 : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
-      const course = replayFocusCourse();
-      orientation.pitch = REPLAY_CHASE_PITCH;
-      if (course != null) orientation.bearing = course;
-      if (replayChaseActive && chasePitch != null) orientation.pitch = chasePitch;
+      let course = replayFocusCourse();
+      if (replayActive && replayChaseActive) {
+        const p = replayPoints.find(x => x.id === replayFollowAddress);
+        const c = Number(p?.course);
+        if (Number.isFinite(c) && !p?.noFix) course = ((c % 360) + 360) % 360;
+        orientation.pitch = REPLAY_CHASE_PITCH;
+        if (chasePitch != null) orientation.pitch = chasePitch;
+      } else if (followChaseActive && !replayActive) {
+        const ca = aircraft.find(x => x.address === followedAddress);
+        const c = Number(ca?.course);
+        if (Number.isFinite(c)) course = ((c % 360) + 360) % 360;
+        orientation.pitch = 62;
+      } else {
+        orientation.pitch = REPLAY_CHASE_PITCH;
+      }
+      if (course != null) {
+        const smoothed = smoothChaseBearing(course);
+        orientation.bearing = Number.isFinite(smoothed) ? smoothed : course;
+      }
     }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
     else map3d.jumpTo({ center: [dest.lng, dest.lat], ...orientation });
-    if (align3D) start3DFollowAlign(addr, ease3D ? Math.round(panDuration * 1000) + 60 : 60);
+    if (align3D && !(chaseActive && !force)) start3DFollowAlign(addr, ease3D ? Math.round(panDuration * 1000) + 60 : 60);
   }
   return true;
 }
@@ -11681,6 +11699,21 @@ function syncReplayChaseButton() {
   btn.setAttribute('aria-label', title);
 }
 
+function smoothChaseBearing(target) {
+  if (!Number.isFinite(target)) return null;
+  const t = ((target % 360) + 360) % 360;
+  if (!Number.isFinite(chaseSmoothedBearing)) {
+    chaseSmoothedBearing = t;
+    return chaseSmoothedBearing;
+  }
+  let delta = ((t - chaseSmoothedBearing + 540) % 360) - 180;
+  const maxStep = 18; // degrees per update, keeps turns smooth
+  if (delta > maxStep) delta = maxStep;
+  if (delta < -maxStep) delta = -maxStep;
+  chaseSmoothedBearing = ((chaseSmoothedBearing + delta) % 360 + 360) % 360;
+  return chaseSmoothedBearing;
+}
+
 function syncFollowChaseButton() {
   const btn = $('followChaseBtn');
   if (!btn) return;
@@ -11711,6 +11744,7 @@ function replayChaseStartBearing() {
 function disableReplayChase(opts = {}) {
   if (!replayChaseActive) return false;
   replayChaseActive = false;
+  chaseSmoothedBearing = null;
   replayChaseOverTerrain = false;
   replayChaseBasePitch = REPLAY_CHASE_PITCH;
   replayChasePitchEaseUntil = 0;
@@ -11742,6 +11776,7 @@ function setReplayChase(on) {
   if (map3dReady && map3dActive) {
     const zoom = REPLAY_CHASE_START_ZOOM;
     const bearing = replayChaseStartBearing();
+    chaseSmoothedBearing = Number.isFinite(bearing) ? ((bearing % 360) + 360) % 360 : null;
     const before3D = map3d.getCenter?.() || map.getCenter();
     arm3DCameraStop(before3D.lng, before3D.lat, zoom);
     // Set the behind-the-aircraft bearing only on entry. Turns keep this
@@ -11762,6 +11797,7 @@ function setReplayChase(on) {
 function disableFollowChase(opts = {}) {
   if (!followChaseActive) return false;
   followChaseActive = false;
+  chaseSmoothedBearing = null;
   followCenteringPaused = false;
   syncFollowChaseButton();
   syncRecenterButton();
@@ -11783,11 +11819,12 @@ function setFollowChase(on) {
     const a = aircraft.find(x => x.address === followedAddress);
     const course = Number(a?.course);
     const bearing = Number.isFinite(course) ? ((course % 360) + 360) % 360 : null;
+    chaseSmoothedBearing = Number.isFinite(bearing) ? bearing : null;
     const before3D = map3d.getCenter?.() || map.getCenter();
     arm3DCameraStop(before3D.lng, before3D.lat, zoom);
     map3d.jumpTo({
       zoom,
-      pitch: REPLAY_CHASE_PITCH,
+      pitch: 62,
       bearing: Number.isFinite(bearing) ? bearing : (Number(map3d.getBearing?.()) || 0)
     });
     const before2D = map.getCenter();
