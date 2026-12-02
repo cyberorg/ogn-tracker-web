@@ -128,7 +128,7 @@ let savedVarioTrackMode = false;
 let savedBaroEnabled = false;
 let savedViewMode = '2d'; // '2d' | '3d' | 'globe'
 let savedBaseLayer = 'terrain';
-let savedOverlays = [];
+let savedOverlays = ['atmosphere'];
 let listSort = 'name';
 let search24hResults = [];   // aircraft found outside the viewport via the 24h search fallback
 let search24hSeq = 0;
@@ -185,7 +185,10 @@ try {
   if (typeof prefs.baseLayer === 'string' && prefs.baseLayer) savedBaseLayer = prefs.baseLayer;
   if (prefs.viewMode === '3d' || prefs.viewMode === 'globe' || prefs.viewMode === '2d') savedViewMode = prefs.viewMode;
   else if (typeof prefs.view3d === 'boolean') savedViewMode = prefs.view3d ? '3d' : '2d';
-  if (Array.isArray(prefs.overlays)) savedOverlays = prefs.overlays.filter(v => typeof v === 'string');
+  if (Array.isArray(prefs.overlays)) {
+    savedOverlays = prefs.overlays.filter(v => typeof v === 'string');
+    if (!savedOverlays.includes('atmosphere')) savedOverlays.push('atmosphere');
+  }
   if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
 } catch (e) {}
@@ -355,7 +358,7 @@ function resetFilters(restoreDefaults = false) {
     notifyStarredEnabled = false;
     savedViewMode = '2d';
     savedBaseLayer = 'terrain';
-    savedOverlays = [];
+    savedOverlays = ['atmosphere'];
     replayTimeMode = 'browser';
   }
   $('search').value = '';
@@ -873,8 +876,17 @@ const MAP3D_BASE_STYLES = {
 // MapLibre resets sky with the style, so it is reapplied after each style load.
 const S3D_SKY = Object.freeze({
   'sky-color': '#5aa9e6',
-  'sky-horizon-blend': 0.05,
+  'sky-horizon-blend': 0.2,
   'horizon-color': '#eef5f8',
+  'horizon-fog-blend': 0.12,
+  'fog-color': '#dce9f0',
+  'fog-ground-blend': 0.05,
+  'atmosphere-blend': 0
+});
+const S3D_SKY_CLEAR = Object.freeze({
+  'sky-color': '#5aa9e6',
+  'sky-horizon-blend': 0,
+  'horizon-color': '#5aa9e6',
   'horizon-fog-blend': 0,
   'fog-color': '#dce9f0',
   'fog-ground-blend': 0,
@@ -902,7 +914,8 @@ const S3D_FULL_MARKER_MIN_ZOOM = 10;
 // Recommended native clusterMaxZoom: match the bulk-entry zoom (clustering stops at zoom 5).
 const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 // Wide 3D views are easiest to read with a level, north-up camera.
-const AUTO_COMPASS_LOW_ZOOM = 3;
+// Reorient to north and level pitch when zoomed out to this level or lower.
+const AUTO_COMPASS_LOW_ZOOM = 6;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
 const S3D_MARKER_CLEARANCE_M = 12;
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
@@ -919,6 +932,12 @@ const S3D_GLOBE_SKY = Object.freeze({
   'sky-horizon-blend': 0.5,
   'horizon-color': '#5aa9e6',
   'atmosphere-blend': ['interpolate', ['linear'], ['zoom'], 0, 1, 5, 1, 7, 0]
+});
+const S3D_GLOBE_SKY_CLEAR = Object.freeze({
+  'sky-color': '#0b1a30',
+  'sky-horizon-blend': 0,
+  'horizon-color': '#0b1a30',
+  'atmosphere-blend': 0
 });
 const GLOBE_AUTO_MAX_ZOOM = 5;
 const GLOBE_AUTO_EXIT_ZOOM = 6;
@@ -3668,7 +3687,8 @@ function apply3DProjectionAndSky() {
     map3d.setProjection?.({ type: isGlobe ? 'globe' : 'mercator' });
   } catch (err) {}
   try {
-    map3d.setSky?.(isGlobe ? S3D_GLOBE_SKY : S3D_SKY);
+    if (atmosphereEnabled) map3d.setSky?.(isGlobe ? S3D_GLOBE_SKY : S3D_SKY);
+    else map3d.setSky?.(isGlobe ? S3D_GLOBE_SKY_CLEAR : S3D_SKY_CLEAR);
   } catch (err) {}
 }
 
@@ -4266,7 +4286,8 @@ function sync3DAirspace() {
 
 function sync3DThermals(points) {
   if (!map3dReady) return;
-  if (!map.hasLayer(thermalLayer) || !Array.isArray(points) || !points.length) {
+  const anyActive = map.hasLayer(thermalLayer) || map.hasLayer(thermal1hLayer);
+  if (!anyActive || !Array.isArray(points) || !points.length) {
     s3dSetData(S3D_THERMALS, S3D_EMPTY_FC);
     return;
   }
@@ -4459,7 +4480,7 @@ function syncAll3DData() {
   if (map3dReady) {
     sync3DAirspace();
     sync3DWindAloft();
-    if (map.hasLayer(thermalLayer)) sync3DThermals(thermalLayer._latlngs || []);
+    sync3DThermalsFromActive();
   }
   if (replayActive) {
     s3dClearDomMarkers('live:');
@@ -4935,7 +4956,13 @@ map.on('popupclose', e => {
 });
 
 const thermalLayer = L.heatLayer([], { radius: 18, blur: 14, maxZoom: 14, gradient: {0.2:'#38bdf8', 0.5:THEME.yellow, 0.8:'#f97316', 1.0:'#ef4444'} });
+thermalLayer._thermalHours = 6;
+const thermal1hLayer = L.heatLayer([], { radius: 18, blur: 14, maxZoom: 14, gradient: {0.2:'#38bdf8', 0.5:THEME.yellow, 0.8:'#f97316', 1.0:'#ef4444'} });
+thermal1hLayer._thermalHours = 1;
 const coverageLayer = L.layerGroup();
+// Dummy layer for 3D atmosphere/fog toggle in Layers control.
+const atmosphereLayer = L.layerGroup();
+let atmosphereEnabled = true;
 // Selected-station reception circle + farthest-heard line. Kept separate from
 // track layers so clearing a track also clears its station decoration.
 const stationRangeLayer = L.layerGroup().addTo(map);
@@ -4982,7 +5009,7 @@ const baseMaps = {
   "Terrain": terrainLayer,
   "Satellite": satelliteLayer
 };
-const overlayMaps = { "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer };
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -5072,7 +5099,7 @@ function syncScaleControl() {
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
-const OVERLAY_KEYS = { thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer };
+const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer };
 
 function currentLayerSelection() {
   const baseLayer = Object.keys(BASE_LAYER_KEYS).find(key => map.hasLayer(BASE_LAYER_KEYS[key])) || 'terrain';
@@ -10157,7 +10184,6 @@ document.addEventListener('click', e => {
   }
 });
 
-let lastThermalBoundsKey = '';
 
 function thermalNormLon(lon) {
   let v = lon % 360;
@@ -10189,40 +10215,65 @@ function thermalParamsForBounds(b) {
   } else {
     west = thermalNormLon(wRaw); east = thermalNormLon(eRaw);
   }
-  return new URLSearchParams({
-    thermals: '1',
-    south: south.toFixed(1), north: north.toFixed(1),
-    west: west.toFixed(1), east: east.toFixed(1)
-  });
+  return { south, north, west, east };
 }
 
-async function fetchThermals(force = false) {
-  if (!map.hasLayer(thermalLayer)) return;
-  const params = thermalParamsForBounds(map.getBounds());
-  const key = params.toString();
-  if (!force && key === lastThermalBoundsKey) return;
-  lastThermalBoundsKey = key;
+function isThermalLayer(layer) {
+  return layer === thermalLayer || layer === thermal1hLayer;
+}
 
-  try {
-    const res = await fetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
-    if (res.ok) {
-      const data = await res.json();
-      const pts = Array.isArray(data.points) ? data.points : [];
-      thermalLayer.setLatLngs(pts);
-      sync3DThermals(pts);
-    }
-  } catch (e) {}
+function sync3DThermalsFromActive() {
+  const points = [];
+  for (const layer of [thermal1hLayer, thermalLayer]) {
+    if (!map.hasLayer(layer)) continue;
+    const pts = Array.isArray(layer._thermalPoints) ? layer._thermalPoints : [];
+    for (const p of pts) points.push(p);
+  }
+  sync3DThermals(points);
+}
+
+async function fetchThermals(force = false, layer = null) {
+  const layers = layer ? [layer] : [thermal1hLayer, thermalLayer];
+  const b = thermalParamsForBounds(map.getBounds());
+  for (const l of layers) {
+    if (!isThermalLayer(l) || !map.hasLayer(l)) continue;
+    const hours = Number(l._thermalHours) === 1 ? 1 : 6;
+    const params = new URLSearchParams({
+      thermals: '1', hours: String(hours),
+      south: b.south.toFixed(1), north: b.north.toFixed(1),
+      west: b.west.toFixed(1), east: b.east.toFixed(1)
+    });
+    const key = params.toString();
+    if (!force && key === l._thermalBoundsKey) continue;
+    l._thermalBoundsKey = key;
+    try {
+      const res = await fetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
+      if (res.ok) {
+        const data = await res.json();
+        const pts = Array.isArray(data.points) ? data.points : [];
+        l._thermalPoints = pts;
+        l.setLatLngs(pts);
+        sync3DThermalsFromActive();
+      }
+    } catch (e) {}
+  }
 }
 
 map.on('overlayadd', e => {
-  if (e.layer === thermalLayer) fetchThermals(true);
+  if (e.layer === atmosphereLayer) { atmosphereEnabled = true; apply3DProjectionAndSky(); }
+  if (isThermalLayer(e.layer)) {
+    const other = e.layer === thermal1hLayer ? thermalLayer : thermal1hLayer;
+    if (map.hasLayer(other)) map.removeLayer(other);
+    fetchThermals(true, e.layer);
+  }
   if (e.layer === coverageLayer) updateCoverageLayer();
   if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); }
   if (e.layer === airspaceLayer) sync3DAirspace();
 });
 
 map.on('overlayremove', e => {
-  if (e.layer === thermalLayer) { lastThermalBoundsKey = ''; sync3DThermals([]); }
+  if (e.layer === atmosphereLayer) { atmosphereEnabled = false; apply3DProjectionAndSky(); }
+  if (isThermalLayer(e.layer)) { e.layer._thermalBoundsKey = ''; e.layer._thermalPoints = []; sync3DThermalsFromActive(); }
   if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); updateWindAloftChip([]); }
   if (e.layer === airspaceLayer) sync3DAirspace();
 });
@@ -10371,6 +10422,29 @@ function windAloftBoundsArea(bounds) {
   return spanLat * spanLon;
 }
 
+function windAloftBoundsContainsPoint(bounds, lat, lon) {
+  if (!bounds || !Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  const latOk = lat >= bounds.south && lat <= bounds.north;
+  if (!latOk) return false;
+  const w = bounds.west, e = bounds.east;
+  const nlon = thermalNormLon(lon);
+  if (w <= e) return nlon >= w && nlon <= e;
+  return nlon >= w || nlon <= e;
+}
+
+function windAloftHasCenterCell() {
+  if (map.getZoom() < 9) return false;
+  const center = map.getCenter();
+  const lat = center.lat, lon = center.lng;
+  const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
+  return cells.some(cell =>
+    cell &&
+    Number.isFinite(cell.south) && Number.isFinite(cell.west) &&
+    Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
+    windAloftBoundsContainsPoint(cell, lat, lon)
+  );
+}
+
 function windAloftBoundsIntersects(a, b) {
   const latOk = a.south < b.north && a.north > b.south;
   if (!latOk) return false;
@@ -10511,7 +10585,7 @@ function windAloftBuildSurfaceHtml(surface) {
   }
   if (Number.isFinite(surface.wind_dir) && Number.isFinite(surface.wind_kmh)) {
     const spd = fmtWindSpeed(surface.wind_kmh);
-    if (spd) bits.push(`${soundingWindArrow(surface.wind_dir)} ${Math.round(surface.wind_dir)}° from ${spd}`);
+    if (spd) bits.push(`${soundingWindArrow(surface.wind_dir)} ${Math.round(surface.wind_dir)}° ${spd}`);
   }
   return bits.length ? `<div class="wind-aloft-chip-surface">${bits.join(' · ')}</div>` : '';
 }
@@ -10568,7 +10642,7 @@ function windAloftBuildReadingsHtml(data, reason) {
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
     const arrow = Number.isFinite(l.dir_deg) ? soundingWindArrow(l.dir_deg) : '·';
-    const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}° from` : '—';
+    const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}°` : '—';
     const spd = Number.isFinite(l.spd_kmh) ? fmtWindSpeed(l.spd_kmh) : '—';
     const alt = Number.isFinite(l.alt_m) ? fmtAltCompact(l.alt_m) : '—';
     const aircraft = Math.max(0, Math.round(l.aircraft || 0));
@@ -10843,7 +10917,7 @@ function updateWindAloftChip(regions = null, data = undefined) {
   }
   syncWindAloftChipLauncher(false);
   const bounds = map.getBounds();
-  const zoomedIn = windAloftBoundsArea(bounds) <= 25.0;
+  const zoomedIn = windAloftHasCenterCell();
   // Once we are in a region, show its readings instead of jump links/hints.
   if (zoomedIn) {
     el.classList.add('has-readings');
@@ -10879,7 +10953,7 @@ async function updateWindAloftLayer(force = false) {
   if (!windAloftOverlayEnabled()) return;
   await fetchWindAloftGrid(force);
   const bounds = map.getBounds();
-  const zoomedIn = windAloftBoundsArea(bounds) <= 25.0;
+  const zoomedIn = windAloftHasCenterCell();
   const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
 
   // Local readings are anchored at the map centre. Terrain relief picks the
@@ -10940,6 +11014,33 @@ async function updateWindAloftLayer(force = false) {
     }
   }
 
+  const drawGridCircles = map.getZoom() >= 11;
+  if (drawGridCircles) {
+    for (const cell of visibleCells) {
+      const bands = Array.isArray(cell?.bands) ? cell.bands : [];
+      if (!bands.length) continue;
+      const lat = (Number(cell.south) + Number(cell.north)) / 2;
+      const lon = (Number(cell.west) + Number(cell.east)) / 2;
+      const radiusKm = 20;
+      const lowOnly = bands.every(b => b?.confidence === 'low' || b?.single_aircraft === true);
+      const style = lowOnly
+        ? { color: '#d97706', weight: 1.1, opacity: 0.5, fillColor: '#d97706', fillOpacity: 0.05, dashArray: '5 4' }
+        : { color: '#38bdf8', weight: 1.1, opacity: 0.42, fillColor: '#38bdf8', fillOpacity: 0.06 };
+      L.circle([lat, lon], { radius: radiusKm * 1000, ...style, interactive: false }).addTo(windAloftLayer);
+      L.circle([lat, lon], {
+        radius: radiusKm * 1000,
+        color: style.color, weight: Math.max(2, style.weight || 1.1), opacity: Math.max(0.55, style.opacity || 0.4),
+        dashArray: style.dashArray, fill: false, interactive: false,
+        pane: windAloftOutlinePaneName()
+      }).addTo(windAloftLayer);
+      features.push({
+        type: 'Feature',
+        geometry: { type: 'Polygon', coordinates: [windAloftCircleRing(lat, lon, radiusKm)] },
+        properties: { fillColor: style.fillColor, fillOpacity: Math.max(style.fillOpacity, 0.08), lineColor: style.color }
+      });
+    }
+  }
+
   if (zoomedIn) {
     const params = soundingPointParams(point.lat, point.lng, windAloftLastPointRadius);
     let data = detailStale ? null : lastSoundingData;
@@ -10953,8 +11054,24 @@ async function updateWindAloftLayer(force = false) {
         }
       } catch (e) {}
     }
-    updateWindAloftChip(regions, data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] });
-    if (data?.available && Array.isArray(data.layers) && data.layers.length) {
+    const drawGridCircles = map.getZoom() >= 11;
+    let chipData = data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] };
+    if (drawGridCircles && (!chipData?.available || !Array.isArray(chipData.layers) || !chipData.layers.length)) {
+      const centerCell = visibleCells.find(c => windAloftBoundsContainsPoint(c, point.lat, point.lng));
+      const bands = Array.isArray(centerCell?.bands) ? centerCell.bands : [];
+      if (bands.length) {
+        chipData = {
+          ...chipData,
+          available: true,
+          reason: null,
+          radius_km: 20,
+          layers: bands.map(b => ({ ...b }))
+        };
+      }
+    }
+    updateWindAloftChip(regions, chipData);
+
+    if (!drawGridCircles && data?.available && Array.isArray(data.layers) && data.layers.length) {
       const lat = Number.isFinite(data.center_lat) ? data.center_lat : point.lat;
       const lon = Number.isFinite(data.center_lon) ? data.center_lon : point.lng;
       const radiusKm = Number.isFinite(data.radius_km) ? data.radius_km : windAloftLastPointRadius;
@@ -10992,7 +11109,7 @@ function maybeRefreshWindAloft() {
   // The chip's detailed sounding has its own 5-minute clock, independent of
   // the coarse grid refresh, so an open local view keeps its readings current.
   const bounds = map.getBounds();
-  if (windAloftBoundsArea(bounds) <= 25.0 &&
+  if (windAloftHasCenterCell() &&
       !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForView(), 5 * 60 * 1000)) {
     updateWindAloftLayer();
   }

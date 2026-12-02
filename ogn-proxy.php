@@ -783,8 +783,10 @@ if (isset($_GET['thermals']) && $_GET['thermals'] === '1') {
     }
     [$south, $north, $w, $e, $fullWorld] = $bounds;
 
+    $hours = filter_input(INPUT_GET, 'hours', FILTER_VALIDATE_INT);
+    if ($hours !== 1 && $hours !== 6) $hours = 6;
     header('Cache-Control: public, max-age=' . THERMAL_CACHE_TTL);
-    $cacheKey = 'thm_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0));
+    $cacheKey = 'thm_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_h%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $hours));
     if (($cached = cache_get($cacheDir, $cacheKey, THERMAL_CACHE_TTL)) !== null) {
         echo $cached;
         exit;
@@ -797,7 +799,7 @@ if (isset($_GET['thermals']) && $_GET['thermals'] === '1') {
 
     try {
         $pdo = open_db($dbFile);
-        $cutoff = time() - 21600;
+        $cutoff = time() - ($hours * 3600);
         $params = [':south' => $south, ':north' => $north, ':cutoff' => $cutoff];
         if ($fullWorld) {
             $lonClause = '1=1';

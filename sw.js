@@ -1,11 +1,11 @@
-const CACHE = 'ogn-shell-v2';
+const CACHE = 'ogn-shell-v7';
 const SHELL = [
   './',
   './index.html',
   './style.css',
   './app.js',
   './tz-lookup.js',
-  './manifest.webmanifest',
+  './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
   './icons/icon-512-maskable.png',

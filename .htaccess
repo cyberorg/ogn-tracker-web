@@ -2,6 +2,9 @@
   Require all denied
 </FilesMatch>
 
+<Files "manifest.webmanifest">
+  ForceType application/manifest+json
+</Files>
 AddType application/manifest+json .webmanifest
 AddType image/png .png
 
