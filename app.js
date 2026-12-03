@@ -5887,6 +5887,10 @@ function sync3DTracks() {
 
 function sync3DAirspace() {
   if (!map3dReady) return;
+  if (!map.hasLayer(airspaceLayer)) {
+    s3dSetData(S3D_AIRSPACE, S3D_EMPTY_FC);
+    return;
+  }
   const gj = airspaceLayer.toGeoJSON();
   s3dSetData(S3D_AIRSPACE, gj && Array.isArray(gj.features) ? gj : S3D_EMPTY_FC);
 }
