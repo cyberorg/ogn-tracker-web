@@ -2020,7 +2020,7 @@ function s3dParagliderModel(colorHex) {
   const orange = accent;
   const skyBlue = accent;
   const white = accent.clone().lerp(new THREE.Color('#ffffff'), 0.35);
-  const greenTrim = accent;
+  const tipColor = new THREE.Color('#F4A698'); // soft coral wingtips
   const darkPod = new THREE.Color('#18202a');
   const pilotJacket = new THREE.Color('#dc2626');
   const helmetColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.45);
@@ -2071,9 +2071,9 @@ function s3dParagliderModel(colorHex) {
     const uMid = 0.5 * (u0 + u1);
     const absU = Math.abs(uMid);
 
-    const colFront = absU > 0.78 ? greenTrim : (absU > 0.55 ? white : skyBlue);
-    const colMid = absU > 0.72 ? skyBlue : (absU > 0.48 ? accent : orange);
-    const colRear = orange;
+    const colFront = absU > 0.78 ? tipColor : (absU > 0.55 ? white : skyBlue);
+    const colMid = absU > 0.72 ? tipColor : (absU > 0.48 ? accent : orange);
+    const colRear = absU > 0.78 ? tipColor : orange;
 
     const fTL = wingPoint(u0, 1);
     const fTR = wingPoint(u1, 1);
@@ -9429,7 +9429,7 @@ function parseAprsLine(line, timestampMs) {
 }
 
 const BIRCOM_TYPE = 20;
-const BIRCOM_COLOR = '#9CF2B8';
+const BIRCOM_COLOR = '#CFFADE';
 const OGN_TYPES = {
   1:'Glider', 2:'Towplane', 3:'Helicopter', 4:'Parachutist', 5:'Drop plane', 6:'Hang glider',
   7:'Paraglider', 8:'Powered', 9:'Jet', 10:'UFO', 11:'Balloon', 12:'Airship', 13:'Drone', 15:'Ground Station', 16:'Ultralight',
