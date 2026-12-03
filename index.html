@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202windfb">
+<link rel="stylesheet" href="style.css?v=20261202airlink">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -100,6 +100,7 @@
           <summary class="group-label"><span class="saved-airspace-heading"><span class="airspaces-icon" aria-hidden="true">🗺</span> Airspaces</span></summary>
           <div id="savedAirspaceList" class="bookmark-list saved-airspace-list" aria-label="Airspaces"></div>
           <button type="button" class="menu-compact-btn" id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">+ Add airspace</button>
+          <a class="airspace-browse-link" href="https://flybrief.app/Airspace/EU/" target="_blank" rel="noopener noreferrer" title="Browse and download OpenAir airspace files on Flybrief">Browse airspace files (Flybrief) ↗</a>
           <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
         </details>
 
@@ -298,7 +299,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202windfb';
+    s.src = 'app.js?v=20261202airlink';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
