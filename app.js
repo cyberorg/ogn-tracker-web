@@ -289,6 +289,11 @@ function saveMenuPrefs() {
   const layers = currentLayerSelection();
   savedBaseLayer = layers.baseLayer;
   savedOverlays = layers.overlays;
+  savedTypes = getCurrentTypesArray();
+  savedMarkerWindow = $('markerWindow').value;
+  savedTrackWindow = $('trackWindow').value;
+  savedVarioTrackMode = varioTrackMode;
+  savedBaroEnabled = baroEnabled;
   alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
   try {
     localStorage.setItem(MENU_PREFS_STORAGE_KEY, JSON.stringify({
@@ -299,9 +304,9 @@ function saveMenuPrefs() {
       alertsEnabled,
       notifyPinnedEnabled,
       notifyStarredEnabled,
-      types: getCurrentTypesArray(),
-      markerWindow: $('markerWindow').value,
-      trackWindow: $('trackWindow').value,
+      types: savedTypes,
+      markerWindow: savedMarkerWindow,
+      trackWindow: savedTrackWindow,
       varioTrackMode,
       baroEnabled,
       viewMode: viewMode3D,
@@ -1136,6 +1141,7 @@ let s3dReplaySmoothSig = '';
 let s3dReplaySmoothAlt = null;
 let s3dDomMarkerSyncRaf = null;
 let s3dDeferredSyncTimer = null;
+let s3dCameraMoving = false;
 let s3dProjectionFrame = 0;
 const S3D_LABEL_DEFER_MS = 120;
 let s3dTerrainRefreshRaf = null;
@@ -1729,7 +1735,7 @@ const S3D_ARROW_LEN = 12;       // dart length in model units; also size fallbac
 const S3D_ARROW_WIDTH = 9;
 const S3D_ARROW_HEIGHT = 3.5;
 const S3D_ARROW_PX = 72;        // on-screen aircraft marker size at every zoom
-const S3D_STATION_PX = 72;      // ground-station marker size
+const S3D_STATION_PX = 30;      // ground-station marker size
 const S3D_PARAGLIDER_PX = 72;   // paraglider marker size at every zoom
 const S3D_GLIDER_PX = 72;       // sailplane/glider marker size at every zoom
 const S3D_HANG_GLIDER_PX = 72;   // hang glider marker size at every zoom
@@ -5246,9 +5252,10 @@ function s3dScheduleLabelUpdate() {
 // Only promote DOM markers to their own compositing layers while the camera is
 // actually moving; static markers otherwise pay for hundreds of layers.
 function s3dSetCameraMoving(moving) {
+  const on = !!moving;
+  s3dCameraMoving = on;
   const el = $('map3d');
   if (!el) return;
-  const on = !!moving;
   if (el.classList.contains('ogn-3d-camera-moving') === on) return;
   el.classList.toggle('ogn-3d-camera-moving', on);
 }
@@ -5573,6 +5580,7 @@ function ensure3DMap() {
   map3d.on('moveend', () => {
     s3dSetCameraMoving(false);
     s3dRunDeferredLabelSync();
+    s3dBulkScheduleLabels();
   });
   map3d.on('move', () => {
     s3dSetCameraMoving(true);
@@ -5693,9 +5701,16 @@ function ensure3DMap() {
   });
   map3d.on('render', () => {
     if (map3dPaused) return;
-    s3dScheduleLabelUpdate();
-    s3dBulkScheduleLabels();
-    positionMeasure3D();
+    if (s3dCameraMoving) {
+      // During active camera motion, keep markers attached but skip expensive
+      // collision/bulk-label work; moveend performs the full sync.
+      s3dScheduleMarkerMotion();
+      positionMeasure3D();
+    } else {
+      s3dScheduleLabelUpdate();
+      s3dBulkScheduleLabels();
+      positionMeasure3D();
+    }
   });
   map3d.on('dragstart', () => { pauseFollowCentering(); });
   map3d.on('dragend', () => { endReplayManualPan(); });
