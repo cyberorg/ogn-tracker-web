@@ -9553,6 +9553,7 @@ function parseAprsLine(line, timestampMs) {
 
 const BIRCOM_TYPE = 20;
 const BIRCOM_COLOR = '#9CF2B8';
+const BIRCOM_STATION_IDS = new Set(['1129937008','1129866660','3943999485']);
 const OGN_TYPES = {
   1:'Glider', 2:'Towplane', 3:'Helicopter', 4:'Parachutist', 5:'Drop plane', 6:'Hang glider',
   7:'Paraglider', 8:'Powered', 9:'Jet', 10:'UFO', 11:'Balloon', 12:'Airship', 13:'Drone', 15:'Ground Station', 16:'Ultralight',
@@ -9676,6 +9677,7 @@ function getInferredStatus(a) {
 }
 function typeStripeColor(a) {
   if (isEmergency(a)) return 'var(--red)';
+  if (a?.bircomStation || (a?.bircom && BIRCOM_STATION_IDS.has(String(a.bircomNodeId || a.address || '').replace(/^bircom:/i, '')))) return BIRCOM_COLOR;
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
 }
 
@@ -10073,6 +10075,7 @@ function bircomToAircraft(node) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
   const tsMs = Number(node.ts) > 0 ? Number(node.ts) * 1000 : Date.now();
   const name = String(node.name || `Bircom ${id}`).trim();
+  const isBircomStation = BIRCOM_STATION_IDS.has(id);
   return {
     lat, lon,
     id: `bircom:${id}`,
@@ -10084,7 +10087,7 @@ function bircomToAircraft(node) {
     altitude: Number.isFinite(Number(node.alt)) ? Number(node.alt) : null,
     speed: null, course: null, climb: null,
     snr: null, weather: null,
-    type: BIRCOM_TYPE,
+    type: isBircomStation ? 15 : BIRCOM_TYPE,
     receiver: 'Bircom',
     address: `bircom:${id}`,
     ognId: '', ddbId: '', hexId: '',
@@ -10092,6 +10095,7 @@ function bircomToAircraft(node) {
     aprsPacket: '',
     aprsReceivedAt: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
     bircom: true,
+    bircomStation: isBircomStation,
     bircomNodeId: id
   };
 }
@@ -10859,7 +10863,7 @@ function popup(a) {
   }
 
   const isTracked = selectedTracks.has(a.address);
-  const baro = baroEnabled ? barogramChart(a.address) : null;
+  const baro = (!isStation && baroEnabled) ? barogramChart(a.address) : null;
   const baroVisible = !!baro;
   const detailRows = [
     popupRow('Aircraft type', typeName(a)),
