@@ -12778,7 +12778,7 @@ async function updateWindAloftLayer(force = false) {
     }
     const drawGridCircles = map.getZoom() >= 11;
     let chipData = data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] };
-    if (drawGridCircles && (!chipData?.available || !Array.isArray(chipData.layers) || !chipData.layers.length)) {
+    if ((!chipData?.available || !Array.isArray(chipData.layers) || !chipData.layers.length)) {
       const centerCell = visibleCells.find(c => windAloftBoundsContainsPoint(c, point.lat, point.lng));
       const bands = Array.isArray(centerCell?.bands) ? centerCell.bands : [];
       if (bands.length) {
@@ -12793,11 +12793,12 @@ async function updateWindAloftLayer(force = false) {
     }
     updateWindAloftChip(regions, chipData);
 
-    if (!drawGridCircles && data?.available && Array.isArray(data.layers) && data.layers.length) {
-      const lat = Number.isFinite(data.center_lat) ? data.center_lat : point.lat;
-      const lon = Number.isFinite(data.center_lon) ? data.center_lon : point.lng;
-      const radiusKm = Number.isFinite(data.radius_km) ? data.radius_km : windAloftLastPointRadius;
-      const lowOnly = data.layers.every(l => l.confidence === 'low' || l.single_aircraft === true);
+    const circleData = (data?.available && Array.isArray(data.layers) && data.layers.length) ? data : chipData;
+    if (!drawGridCircles && circleData?.available && Array.isArray(circleData.layers) && circleData.layers.length) {
+      const lat = Number.isFinite(circleData.center_lat) ? circleData.center_lat : point.lat;
+      const lon = Number.isFinite(circleData.center_lon) ? circleData.center_lon : point.lng;
+      const radiusKm = Number.isFinite(circleData.radius_km) ? circleData.radius_km : windAloftLastPointRadius;
+      const lowOnly = circleData.layers.every(l => l.confidence === 'low' || l.single_aircraft === true);
       const style = lowOnly
         ? { color: '#d97706', weight: 1.2, opacity: 0.55, fillColor: '#d97706', fillOpacity: 0.06, dashArray: '5 4' }
         : { color: '#38bdf8', weight: 1.2, opacity: 0.45, fillColor: '#38bdf8', fillOpacity: 0.07 };
