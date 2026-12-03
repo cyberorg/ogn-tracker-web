@@ -315,6 +315,7 @@ function saveMenuPrefs() {
       view3d: map3dActive,
       baseLayer: savedBaseLayer,
       overlays: savedOverlays,
+      satLabelsKnown: true,
       listSort,
       replayTimeMode
     }));
@@ -549,6 +550,9 @@ const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.p
 });
 const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
   maxZoom: 16, attribution: 'Tiles &copy; Esri'
+});
+const satelliteLabelsLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
+  maxZoom: 16, attribution: 'Labels &copy; Esri'
 });
 const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 16, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
@@ -880,9 +884,19 @@ const MAP3D_BASE_STYLES = {
         tileSize: 256,
         maxzoom: 19,
         attribution: 'Tiles &copy; Esri'
+      },
+      esriLabels: {
+        type: 'raster',
+        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
+        tileSize: 256,
+        maxzoom: 19,
+        attribution: 'Labels &copy; Esri'
       }
     },
-    layers: [{ id: 'esri-sat', type: 'raster', source: 'esri' }]
+    layers: [
+      { id: 'esri-sat', type: 'raster', source: 'esri' },
+      { id: 'esri-labels', type: 'raster', source: 'esriLabels', layout: { visibility: 'none' } }
+    ]
   },
   topo: {
     version: 8,
@@ -6484,12 +6498,23 @@ function sync3DReplayMode(on) {
   }
 }
 
+function sync3DSatLabels() {
+  if (!map3d || !map3dReady) return;
+  const on = typeof satelliteLabelsLayer !== 'undefined' && map.hasLayer(satelliteLabelsLayer);
+  try {
+    if (map3d.getLayer('esri-labels')) {
+      map3d.setLayoutProperty('esri-labels', 'visibility', on ? 'visible' : 'none');
+    }
+  } catch (_) {}
+}
+
 function syncAll3DData() {
   if (map3dPaused || !map3d || !map3dActive) return;
   if (map3dReady) {
     sync3DAirspace();
     sync3DWindAloft();
     sync3DThermalsFromActive();
+    sync3DSatLabels();
   }
   if (replayActive) {
     s3dClearDomMarkers('live:');
@@ -7211,7 +7236,7 @@ const baseMaps = {
   "Terrain": terrainLayer,
   "Satellite": satelliteLayer
 };
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer };
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Satellite Labels": satelliteLabelsLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -7301,7 +7326,7 @@ function syncScaleControl() {
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
-const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer };
+const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer, satelliteLabels: satelliteLabelsLayer };
 
 function currentLayerSelection() {
   const baseLayer = Object.keys(BASE_LAYER_KEYS).find(key => map.hasLayer(BASE_LAYER_KEYS[key])) || 'terrain';
@@ -13153,6 +13178,7 @@ map.on('overlayadd', e => {
   if (e.layer === coverageLayer) updateCoverageLayer();
   if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); }
   if (e.layer === airspaceLayer) sync3DAirspace();
+  if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
 });
 
 map.on('overlayremove', e => {
@@ -13160,6 +13186,7 @@ map.on('overlayremove', e => {
   if (isThermalLayer(e.layer)) { e.layer._thermalBoundsKey = ''; e.layer._thermalPoints = []; sync3DThermalsFromActive(); }
   if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); updateWindAloftChip([]); }
   if (e.layer === airspaceLayer) sync3DAirspace();
+  if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
 });
 
 setInterval(() => fetchThermals(true), 600000);
