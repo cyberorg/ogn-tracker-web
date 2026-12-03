@@ -14128,6 +14128,21 @@ toolbarMenuPanel?.addEventListener('click', event => {
   const button = event.target.closest && event.target.closest('button');
   if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl')) closeToolbarMenu(false);
 });
+$('btnHardRefresh')?.addEventListener('click', async (event) => {
+  event.preventDefault();
+  closeToolbarMenu(false);
+  try {
+    if ('serviceWorker' in navigator) {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    }
+    if (window.caches) {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    }
+  } catch (_) {}
+  window.location.reload();
+});
 
 const installAppControl = $('installAppControl');
 const btnInstallApp = $('btnInstallApp');

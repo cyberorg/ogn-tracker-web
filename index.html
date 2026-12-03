@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202pgnoedge">
+<link rel="stylesheet" href="style.css?v=20261202refresh">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -125,6 +125,7 @@
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
+        <button id="btnHardRefresh" type="button" title="Clear cache and reload">↻ Refresh</button>
         <div class="shortcuts-control" id="installAppControl">
           <button id="btnInstallApp" type="button" title="Install Paratracker" hidden>⬇ Install</button>
           <div id="installAppModal" class="shortcuts-modal" role="dialog" aria-label="Install Paratracker" aria-modal="false" hidden>
@@ -296,7 +297,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202pgnoedge';
+    s.src = 'app.js?v=20261202refresh';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
