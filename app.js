@@ -5683,7 +5683,7 @@ function ensure3DMap() {
         const aKey = '__airspace__';
         let st = map3dDomPopupState.get(aKey) || { popup: null, detailsOpen: false, data: null };
         if (!st.popup) st.popup = s3dCreatePopupController(aKey);
-        st.data = null;
+        st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
         const html = `<b>${esc(String(airName))}</b>`;
         st.popup.setHTML(html, html);
         st.popup.addTo(map3d);
