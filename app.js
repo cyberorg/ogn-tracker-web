@@ -15215,6 +15215,14 @@ $('btnHardRefresh')?.addEventListener('click', async (event) => {
   } catch (_) {}
   window.location.reload();
 });
+$('btnExitPwa')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  closeToolbarMenu(false);
+  window.close();
+  setTimeout(() => {
+    if (!window.closed) showToast('If the app did not close, use your device app switcher to exit.');
+  }, 300);
+});
 
 const installAppControl = $('installAppControl');
 const btnInstallApp = $('btnInstallApp');
@@ -15231,6 +15239,8 @@ function canShowIosInstall() {
   return isIosDevice() && !isStandalonePwa();
 }
 function syncInstallAppButton() {
+  const btnExitPwa = $('btnExitPwa');
+  if (btnExitPwa) btnExitPwa.hidden = !isStandalonePwa();
   if (!btnInstallApp) return;
   const canPrompt = !!window.__pwaInstallPrompt;
   const canIos = canShowIosInstall();
