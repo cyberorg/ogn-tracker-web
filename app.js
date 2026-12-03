@@ -5173,9 +5173,15 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
     item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused');
   }
+  const posChanged = item.lat !== lat || item.lon !== lon || item.alt !== alt;
   item.lat = lat;
   item.lon = lon;
   item.alt = alt;
+  if (posChanged) {
+    item.s3dProjFrame = -1;
+    item.s3dProjX = undefined;
+    item.s3dProjY = undefined;
+  }
   s3dRefreshMarkerStyle(item);
   s3dUpdateDomMarkerPosition(item);
   // Live ticks usually produce identical popup HTML; refresh3DPopup() skips
