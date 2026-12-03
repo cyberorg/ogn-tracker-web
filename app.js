@@ -9,6 +9,7 @@ const NAME_CACHE_STORAGE_KEY = 'ogn_name_cache';
 const DDB_CACHE_STORAGE_KEY = 'ogn_ddb_cache';
 const AIRSPACE_STORAGE_KEY = 'ogn_custom_airspace_geojson';
 const SAVED_AIRSPACES_STORAGE_KEY = 'ogn_saved_airspaces';
+const AIRSPACE_PREFS_STORAGE_KEY = 'ogn_airspace_prefs';
 const BOOKMARKS_STORAGE_KEY = 'ogn_map_bookmarks';
 const WIND_CHIP_POS_STORAGE_KEY = 'ogn_wind_aloft_chip_pos';
 const NAME_CACHE_MAX = 1000;
@@ -227,6 +228,7 @@ try {
         return {
           id: typeof a.id === 'string' && a.id ? a.id : `as${i + 1}`,
           name: cleanName(a.name).slice(0, 32) || `Airspace ${i + 1}`,
+          enabled: a.enabled !== false,
           geojson
         };
       })
@@ -3860,12 +3862,15 @@ function s3dCreateArrowLayer() {
     progress: new THREE.Group(),
     stations: new THREE.Group()
   };
+  const airspaceGroup = new THREE.Group();
+  airspaceGroup.name = 'airspace';
   return {
     id: S3D_ARROWHEADS,
     type: 'custom',
     renderingMode: '3d',
     models: new Map(),
     lines,
+    airspaceGroup,
     // Reused every frame: MapLibre renders continuously, so allocating these
     // per marker/frame is avoidable garbage collection pressure.
     _scratchMatrix: new THREE.Matrix4(),
@@ -3877,7 +3882,7 @@ function s3dCreateArrowLayer() {
       this.map = map;
       this.camera = new THREE.Camera();
       this.scene = new THREE.Scene();
-      this.scene.add(lines.tracks, lines.replay, lines.progress, lines.stations);
+      this.scene.add(lines.tracks, lines.replay, lines.progress, lines.stations, airspaceGroup);
       this.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
       this.renderer.autoClear = false;
     },
@@ -3997,6 +4002,7 @@ function s3dCreateArrowLayer() {
         s3dDisposeObject(group);
         group.clear?.();
       }
+      if (this.airspaceGroup) { s3dDisposeObject(this.airspaceGroup); this.airspaceGroup.clear?.(); }
       for (const model of this.models.values()) s3dDisposeObject(model);
       this.models.clear();
       this.scene?.clear?.();
@@ -5477,11 +5483,11 @@ function setup3DLayers() {
   });
   map3d.addLayer({
     id: 'ogn-3d-airspace-fill', type: 'fill', source: S3D_AIRSPACE,
-    paint: { 'fill-color': THEME.yellow, 'fill-opacity': 0.14 }
+    paint: { 'fill-color': ['coalesce', ['get', '__color'], THEME.yellow], 'fill-opacity': 0.12 }
   });
   map3d.addLayer({
     id: 'ogn-3d-airspace-line', type: 'line', source: S3D_AIRSPACE,
-    paint: { 'line-color': THEME.yellow, 'line-width': 2 }
+    paint: { 'line-color': ['coalesce', ['get', '__color'], THEME.yellow], 'line-width': 2, 'line-opacity': 0.7 }
   });
   map3d.addLayer({
     id: 'ogn-3d-wind-fill', type: 'fill', source: S3D_WIND,
@@ -5807,8 +5813,45 @@ function ensure3DMap() {
       const airspaceHit = map3d.queryRenderedFeatures(e.point, {
         layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => map3d.getLayer(id))
       })[0];
-      const airName = airspaceHit?.properties?.name || airspaceHit?.properties?.title;
-      if (airName) {
+      const airHits = [];
+      const seenAir = new Set();
+      const addAirHit = (p) => {
+        if (!p) return;
+        const name = p.name || p.title;
+        if (!name) return;
+        const k = `${name}|${airspaceClassRaw(p)}|${p.floorLabel||p.floorM||''}|${p.ceilingLabel||p.ceilingM||''}`;
+        if (seenAir.has(k)) return;
+        seenAir.add(k);
+        airHits.push(p);
+      };
+      const renderedAir = map3d.queryRenderedFeatures(e.point, {
+        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => map3d.getLayer(id))
+      });
+      for (const h of renderedAir) addAirHit(h?.properties);
+      if (!airHits.length && airspacePrefs.mode3d !== 'flat' && s3dArrowLayer?.airspaceGroup?.children?.length) {
+        try {
+          const THREE = s3dThree();
+          const canvas = map3d.getCanvas();
+          const rect = canvas.getBoundingClientRect();
+          const x = ((e.point.x) / rect.width) * 2 - 1;
+          const y = -((e.point.y) / rect.height) * 2 + 1;
+          if (THREE && s3dLastMainMatrix && s3dArrowLayer.camera) {
+            s3dArrowLayer.camera.projectionMatrix.fromArray(s3dLastMainMatrix);
+            s3dArrowLayer.camera.projectionMatrixInverse.copy(s3dArrowLayer.camera.projectionMatrix).invert();
+            const ray = new THREE.Raycaster();
+            ray.params.Line.threshold = 0.00005;
+            const cam = s3dArrowLayer.camera;
+            // mainMatrix is VP (view baked into projection, matrixWorld identity).
+            const near = new THREE.Vector3(x, y, -1).unproject(cam);
+            const far = new THREE.Vector3(x, y, 1).unproject(cam);
+            ray.set(near, far.sub(near).normalize());
+            const targets = s3dArrowLayer.airspaceGroup.children.filter(c => c.isMesh);
+            const hits = ray.intersectObjects(targets, false);
+            for (const hit of hits) addAirHit(hit?.object?.userData?.airspaceProps);
+          }
+        } catch (_) {}
+      }
+      if (airHits.length) {
         for (const [otherKey, st] of map3dDomPopupState.entries()) {
           if (st.popup && st.popup.isOpen()) st.popup.remove();
         }
@@ -5816,12 +5859,17 @@ function ensure3DMap() {
         let st = map3dDomPopupState.get(aKey) || { popup: null, detailsOpen: false, data: null };
         if (!st.popup) st.popup = s3dCreatePopupController(aKey);
         st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        const html = `<b>${esc(String(airName))}</b>`;
+        const show = airHits.slice(0, 5);
+        const html = show.map(airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
+          (airHits.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${airHits.length - show.length} more</div>` : '');
         st.popup.setHTML(html, html);
         st.popup.addTo(map3d);
         map3dDomPopupState.set(aKey, st);
         requestAnimationFrame(() => s3dPositionPopup(st.popup.getElement()));
         return;
+      }
+      if (airspacePrefs.mode3d !== 'flat' && map.hasLayer(airspaceLayer)) {
+        console.debug('[airspace3d] no hit', { children: s3dArrowLayer?.airspaceGroup?.children?.length || 0, hasMatrix: !!s3dLastMainMatrix });
       }
       return;
     }
@@ -6020,14 +6068,216 @@ function sync3DTracks() {
   s3dSetData(S3D_CURTAINS, S3D_EMPTY_FC);
 }
 
+function airspaceFilteredGeoJSON() {
+  const gj = airspaceLayer.toGeoJSON();
+  const features = Array.isArray(gj?.features) ? gj.features : [];
+  const out = [];
+  for (const f of features) {
+    if (!f || f.type !== 'Feature' || !f.geometry) continue;
+    const props = { ...(f.properties || {}) };
+    const gid = airspaceGroupId(props);
+    props.__gid = gid;
+    props.__color = airspaceGroupColor(gid);
+    const floorM = airspaceAltMeters(props, 'floorM', 0);
+    const ceilM = airspaceAltMeters(props, 'ceilingM', 60000);
+    props.__floorM = floorM;
+    props.__ceilM = ceilM;
+    const vis = airspaceFeatureVisible(props);
+    props.__visible = vis ? 1 : 0;
+    if (!vis) continue;
+    out.push({ type: 'Feature', properties: props, geometry: f.geometry });
+  }
+  return { type: 'FeatureCollection', features: out };
+}
+
+function s3dClearAirspaceGroup() {
+  const g = s3dArrowLayer?.airspaceGroup;
+  if (!g) return;
+  while (g.children.length) {
+    const c = g.children.pop();
+    s3dDisposeObject(c);
+  }
+}
+
+function s3dAirspaceTerrainFloor(lon, lat, floorM, ref) {
+  const base = Number.isFinite(floorM) ? floorM : 0;
+  if (ref === 'AGL') {
+    const t = s3dTerrainMaxM(lon, lat);
+    return (Number.isFinite(t) ? t : 0) + Math.max(0, base);
+  }
+  if (ref === 'GND' || ref === 'SFC' || base <= 0) {
+    const t = s3dTerrainMaxM(lon, lat);
+    if (Number.isFinite(t)) return Math.max(base, t);
+  }
+  return Math.max(0, base);
+}
+
+function s3dBuildAirspaceVolumes(fc) {
+  const THREE = s3dThree();
+  const Mc = window.maplibregl?.MercatorCoordinate;
+  const group = s3dArrowLayer?.airspaceGroup;
+  if (!THREE || !Mc || !group) return;
+  s3dClearAirspaceGroup();
+  const features = Array.isArray(fc?.features) ? fc.features.slice() : [];
+  const prio = { controlled: 0, restricted: 1, glider: 2, other: 3 };
+  features.sort((a,b) => (prio[a?.properties?.__gid] ?? 9) - (prio[b?.properties?.__gid] ?? 9));
+  const maxFeatures = 400;
+  let count = 0;
+  for (const f of features) {
+    if (count >= maxFeatures) break;
+    const geom = f?.geometry;
+    const props = f?.properties || {};
+    if (!geom) continue;
+    const polys = geom.type === 'Polygon' ? [geom.coordinates]
+      : geom.type === 'MultiPolygon' ? geom.coordinates
+      : [];
+    const color = new THREE.Color(s3dResolveColor(props.__color || airspaceFeatureColor(props), THEME.yellow));
+    const baseAlpha = Math.max(0.02, Math.min(0.35, Number(airspacePrefs.fillOpacity) || 0.12));
+    const outlineAlpha = Math.max(0.05, Math.min(1, Number(airspacePrefs.outlineOpacity) || 0.7));
+    const floorRef = String(props.floorRef || (props.__floorM <= 0 ? 'GND' : 'MSL')).toUpperCase();
+    const ceilM = Math.max(0, Number(props.__ceilM ?? props.ceilingM ?? 3000));
+    let floorM = Math.max(0, Number(props.__floorM ?? props.floorM ?? 0));
+    for (const poly of polys) {
+      if (!Array.isArray(poly) || !poly.length) continue;
+      const outer = Array.isArray(poly[0]) ? poly[0] : [];
+      if (outer.length < 3) continue;
+      count++;
+      // simplify ring for perf
+      const step = outer.length > 120 ? Math.ceil(outer.length / 120) : 1;
+      const ring = [];
+      for (let i = 0; i < outer.length; i += step) {
+        const p = outer[i];
+        if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])) ring.push([p[0], p[1]]);
+      }
+      if (ring.length < 3) continue;
+      const first = ring[0], last = ring[ring.length - 1];
+      if (first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]]);
+      const n = ring.length - 1; // excluding duplicate
+      if (n < 3) continue;
+
+      // build top and bottom vertices in mercator
+      const top = new Array(n);
+      const bot = new Array(n);
+      let ok = true;
+      for (let i = 0; i < n; i++) {
+        const lon = ring[i][0], lat = ring[i][1];
+        const fM = s3dAirspaceTerrainFloor(lon, lat, floorM, floorRef);
+        const cM = Math.max(fM + 10, ceilM);
+        const mcB = Mc.fromLngLat([lon, lat], fM);
+        const mcT = Mc.fromLngLat([lon, lat], cM);
+        if (!mcB || !mcT) { ok = false; break; }
+        bot[i] = [mcB.x, mcB.y, mcB.z];
+        top[i] = [mcT.x, mcT.y, mcT.z];
+      }
+      if (!ok) continue;
+
+      // walls
+      const wallPos = [];
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        const b0 = bot[i], b1 = bot[j], t1 = top[j], t0 = top[i];
+        wallPos.push(
+          b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2],
+          b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2]
+        );
+      }
+      if (wallPos.length) {
+        const wallGeom = new THREE.BufferGeometry();
+        wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+        wallGeom.computeVertexNormals();
+        const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.7, side: THREE.DoubleSide, depthWrite: false });
+        const wallMesh = new THREE.Mesh(wallGeom, wallMat);
+        wallMesh.renderOrder = -0.5;
+        wallMesh.userData.airspaceProps = props;
+        wallMesh.userData.airspaceKind = 'wall';
+        group.add(wallMesh);
+      }
+
+      // top cap triangulation in local 2D (lon,lat)
+      try {
+        const pts2 = ring.slice(0, n).map(p => new THREE.Vector2(p[0], p[1]));
+        const tris = THREE.ShapeUtils.triangulateShape(pts2, []);
+        if (Array.isArray(tris) && tris.length) {
+          const capPos = [];
+          for (const tri of tris) {
+            for (const idx of tri) {
+              const t = top[idx];
+              if (t) capPos.push(t[0], t[1], t[2]);
+            }
+          }
+          if (capPos.length) {
+            const capGeom = new THREE.BufferGeometry();
+            capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
+            capGeom.computeVertexNormals();
+            const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
+            const capMesh = new THREE.Mesh(capGeom, capMat);
+            capMesh.renderOrder = -0.5;
+            capMesh.userData.airspaceProps = props;
+            capMesh.userData.airspaceKind = 'cap';
+            group.add(capMesh);
+          }
+        }
+      } catch (_) {}
+
+      // outline (top and bottom)
+      const outlinePos = [];
+      for (let i = 0; i < n; i++) {
+        const j = (i + 1) % n;
+        outlinePos.push(top[i][0],top[i][1],top[i][2], top[j][0],top[j][1],top[j][2]);
+        outlinePos.push(bot[i][0],bot[i][1],bot[i][2], bot[j][0],bot[j][1],bot[j][2]);
+      }
+      // vertical edges at a few points
+      const edgeStep = Math.max(1, Math.floor(n / 8));
+      for (let i = 0; i < n; i += edgeStep) {
+        outlinePos.push(bot[i][0],bot[i][1],bot[i][2], top[i][0],top[i][1],top[i][2]);
+      }
+      if (outlinePos.length) {
+        const lineGeom = new THREE.BufferGeometry();
+        lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
+        const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
+        const line = new THREE.LineSegments(lineGeom, lineMat);
+        line.renderOrder = -0.4;
+        line.userData.airspaceProps = props;
+        group.add(line);
+      }
+      if (count >= maxFeatures) break;
+    }
+  }
+}
+
 function sync3DAirspace() {
   if (!map3dReady) return;
-  if (!map.hasLayer(airspaceLayer)) {
+  const active = map.hasLayer(airspaceLayer);
+  if (!active) {
     s3dSetData(S3D_AIRSPACE, S3D_EMPTY_FC);
+    s3dClearAirspaceGroup();
     return;
   }
-  const gj = airspaceLayer.toGeoJSON();
-  s3dSetData(S3D_AIRSPACE, gj && Array.isArray(gj.features) ? gj : S3D_EMPTY_FC);
+  const fc = airspaceFilteredGeoJSON();
+  const mode = airspacePrefs.mode3d === 'flat' ? 'flat' : 'volumes';
+  if (mode === 'flat') {
+    s3dClearAirspaceGroup();
+    s3dSetData(S3D_AIRSPACE, fc);
+    try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-opacity', Math.max(0, airspacePrefs.fillOpacity)); } catch(_) {}
+    try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-color', ['coalesce', ['get','__color'], THEME.yellow]); } catch(_) {}
+    try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-opacity', Math.max(0, airspacePrefs.outlineOpacity)); } catch(_) {}
+    try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-width', Math.max(0.5, airspacePrefs.outlineWidth)); } catch(_) {}
+    try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-color', ['coalesce', ['get','__color'], THEME.yellow]); } catch(_) {}
+  } else {
+    const canBuild = !!(s3dThree() && window.maplibregl?.MercatorCoordinate && s3dArrowLayer?.airspaceGroup);
+    if (!canBuild) {
+      // Fallback to flat if three.js layer not ready.
+      s3dSetData(S3D_AIRSPACE, fc);
+      try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-opacity', Math.max(0, airspacePrefs.fillOpacity)); } catch(_) {}
+      try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-color', ['coalesce', ['get','__color'], THEME.yellow]); } catch(_) {}
+      try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-opacity', Math.max(0, airspacePrefs.outlineOpacity)); } catch(_) {}
+      try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-width', Math.max(0.5, airspacePrefs.outlineWidth)); } catch(_) {}
+      try { if (map3d.getLayer('ogn-3d-airspace-line')) map3d.setPaintProperty('ogn-3d-airspace-line', 'line-color', ['coalesce', ['get','__color'], THEME.yellow]); } catch(_) {}
+    } else {
+      s3dSetData(S3D_AIRSPACE, S3D_EMPTY_FC);
+      s3dBuildAirspaceVolumes(fc);
+    }
+  }
 }
 
 function sync3DThermals(points) {
@@ -6747,25 +6997,205 @@ const WIND_LOCAL_RELIEF_M = 300;
 const WIND_TERRAIN_SAMPLE_KM = 10;
 const windAloftTerrainCache = new Map();
 let windAloftLastPointRadius = 10;
-const airspaceLayer = L.geoJSON(null, {
-  style: { color: THEME.yellow, weight: 2, fillOpacity: 0.12 },
-  onEachFeature: (f, l) => {
-    if (f.properties && (f.properties.name || f.properties.title)) {
-      l.bindPopup(`<b>${esc(f.properties.name || f.properties.title)}</b>`, { ...POPUP_OPTIONS });
+const AIRSPACE_CLASS_GROUPS = [
+  { id: 'controlled', label: 'CTR/TMA/CTA', color: '#f5c451', classes: ['CTR','TMA','CTA','ATZ','RMZ','TMZ'] },
+  { id: 'restricted', label: 'Restricted/Danger/Prohibited', color: '#ef4444', classes: ['R','D','P','Q','W','GP','TRA','TSA','FIR','UIR','PROHIBITED','RESTRICTED','DANGER'] },
+  { id: 'glider', label: 'Glider/Wave/Sport', color: '#c084fc', classes: ['WAVE','GLD','GLIDING','GSEC','SPORT'] },
+  { id: 'other', label: 'Airway/FIS/Other', color: '#60a5fa', classes: ['AWY','FIS','FIS_SECTOR','A','B','C','E','F','G','OTHER'] }
+];
+const AIRSPACE_GROUP_BY_CLASS = (() => {
+  const m = new Map();
+  for (const g of AIRSPACE_CLASS_GROUPS) for (const c of g.classes) m.set(c.toUpperCase(), g.id);
+  return m;
+})();
+const AIRSPACE_DEFAULT_PREFS = {
+  mode3d: 'volumes', // 'flat' | 'volumes'
+  fillOpacity: 0.12,
+  outlineOpacity: 0.7,
+  outlineWidth: 2,
+  labels: 'select', // 'off'|'select'|'always'
+  minAltM: 0,
+  maxAltM: 3810, // FL125
+  groups: { controlled: true, restricted: true, glider: true, other: true },
+  classes: {} // per-class override: { 'TMA': true/false }
+};
+function loadAirspacePrefs() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(AIRSPACE_PREFS_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return { ...AIRSPACE_DEFAULT_PREFS, groups: { ...AIRSPACE_DEFAULT_PREFS.groups } };
+    const groups = { ...AIRSPACE_DEFAULT_PREFS.groups };
+    if (raw.groups && typeof raw.groups === 'object') {
+      for (const k of Object.keys(groups)) if (typeof raw.groups[k] === 'boolean') groups[k] = raw.groups[k];
     }
+    const classes = {};
+    if (raw.classes && typeof raw.classes === 'object') {
+      for (const [k,v] of Object.entries(raw.classes)) {
+        const key = String(k).trim().toUpperCase();
+        if (key && typeof v === 'boolean') classes[key] = v;
+      }
+    }
+    return {
+      mode3d: raw.mode3d === 'flat' ? 'flat' : 'volumes',
+      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(0.6, Number(raw.fillOpacity))) : AIRSPACE_DEFAULT_PREFS.fillOpacity,
+      outlineOpacity: Number.isFinite(Number(raw.outlineOpacity)) ? Math.max(0, Math.min(1, Number(raw.outlineOpacity))) : AIRSPACE_DEFAULT_PREFS.outlineOpacity,
+      outlineWidth: Number.isFinite(Number(raw.outlineWidth)) ? Math.max(0.5, Math.min(5, Number(raw.outlineWidth))) : AIRSPACE_DEFAULT_PREFS.outlineWidth,
+      labels: ['off','select','always'].includes(raw.labels) ? raw.labels : AIRSPACE_DEFAULT_PREFS.labels,
+      minAltM: Number.isFinite(Number(raw.minAltM)) ? Math.max(0, Math.min(20000, Number(raw.minAltM))) : AIRSPACE_DEFAULT_PREFS.minAltM,
+      maxAltM: Number.isFinite(Number(raw.maxAltM)) ? Math.max(0, Math.min(30000, Number(raw.maxAltM))) : AIRSPACE_DEFAULT_PREFS.maxAltM,
+      groups,
+      classes
+    };
+  } catch (_) {
+    return { ...AIRSPACE_DEFAULT_PREFS, groups: { ...AIRSPACE_DEFAULT_PREFS.groups } };
+  }
+}
+let airspacePrefs = loadAirspacePrefs();
+function saveAirspacePrefs() {
+  try { localStorage.setItem(AIRSPACE_PREFS_STORAGE_KEY, JSON.stringify(airspacePrefs)); } catch (_) {}
+}
+
+function airspaceClassRaw(props) {
+  return String(props?.airspaceClass || props?.class || props?.category || props?.type || '').trim().toUpperCase();
+}
+function airspaceGroupId(props) {
+  const ac = airspaceClassRaw(props);
+  if (AIRSPACE_GROUP_BY_CLASS.has(ac)) return AIRSPACE_GROUP_BY_CLASS.get(ac);
+  // heuristic
+  if (/^(CTR|TMA|CTA|ATZ|RMZ|TMZ)/.test(ac)) return 'controlled';
+  if (/^(R|D|P|Q|W|GP|TRA|TSA|PROHIB|RESTRICT|DANGER)/.test(ac)) return 'restricted';
+  if (/(WAVE|GLID|GSEC|SPORT)/.test(ac)) return 'glider';
+  return 'other';
+}
+function airspaceGroupColor(groupId) {
+  return AIRSPACE_CLASS_GROUPS.find(g => g.id === groupId)?.color || THEME.yellow;
+}
+function airspaceFeatureColor(props) {
+  return airspaceGroupColor(airspaceGroupId(props));
+}
+function parseAirspaceAltToken(raw) {
+  const s = String(raw || '').trim().toUpperCase().replace(/\s+/g, ' ');
+  if (!s) return null;
+  if (s === 'GND' || s === 'SFC' || s === 'MSL' || s === '0') return { m: 0, ref: 'GND' };
+  let m = s.match(/^FL\s*(\d+(?:\.\d+)?)$/);
+  if (m) return { m: Number(m[1]) * 100 * 0.3048, ref: 'FL' };
+  m = s.match(/^(\d+(?:\.\d+)?)\s*(FT|F)\s*(AMSL|MSL)?$/);
+  if (m) return { m: Number(m[1]) * 0.3048, ref: 'MSL' };
+  m = s.match(/^(\d+(?:\.\d+)?)\s*(FT|F)\s*AGL$/);
+  if (m) return { m: Number(m[1]) * 0.3048, ref: 'AGL' };
+  m = s.match(/^(\d+(?:\.\d+)?)\s*M\s*(AMSL|MSL)?$/);
+  if (m) return { m: Number(m[1]), ref: 'MSL' };
+  m = s.match(/^(\d+(?:\.\d+)?)\s*M\s*AGL$/);
+  if (m) return { m: Number(m[1]), ref: 'AGL' };
+  m = s.match(/^(\d+(?:\.\d+)?)$/);
+  if (m) return { m: Number(m[1]) * 0.3048, ref: 'MSL' }; // assume ft
+  if (s.includes('GND') || s.includes('SFC')) return { m: 0, ref: 'GND' };
+  return null;
+}
+function airspaceAltMeters(props, key, fallback) {
+  const m = Number(props?.[key]);
+  if (Number.isFinite(m)) return m;
+  const ref = parseAirspaceAltToken(props?.[key === 'floorM' ? 'floor' : 'ceiling'] || props?.[key === 'floorM' ? 'lower' : 'upper']);
+  return ref ? ref.m : fallback;
+}
+function airspaceClassEnabled(props) {
+  const ac = airspaceClassRaw(props);
+  if (ac && airspacePrefs.classes && Object.prototype.hasOwnProperty.call(airspacePrefs.classes, ac)) {
+    return !!airspacePrefs.classes[ac];
+  }
+  const gid = airspaceGroupId(props);
+  return airspacePrefs.groups[gid] !== false;
+}
+function airspaceFeatureVisible(props) {
+  if (!airspaceClassEnabled(props)) return false;
+  const floor = airspaceAltMeters(props, 'floorM', 0);
+  const ceil = airspaceAltMeters(props, 'ceilingM', 3000);
+  const minA = Math.min(airspacePrefs.minAltM, airspacePrefs.maxAltM);
+  const maxA = Math.max(airspacePrefs.minAltM, airspacePrefs.maxAltM);
+  return ceil >= minA && floor <= maxA;
+}
+function airspaceStyleFeature(f) {
+  const props = f?.properties || {};
+  const color = airspaceFeatureColor(props);
+  const visible = airspaceFeatureVisible(props);
+  return {
+    color,
+    weight: airspacePrefs.outlineWidth,
+    opacity: visible ? airspacePrefs.outlineOpacity : 0,
+    fillColor: color,
+    fillOpacity: visible ? airspacePrefs.fillOpacity : 0,
+    interactive: visible
+  };
+}
+function airspacePopupHtml(props) {
+  const p = props || {};
+  const name = esc(p.name || p.title || 'Airspace');
+  const cls = esc(airspaceClassRaw(p) || '—');
+  const floor = esc(p.floorLabel || p.floor || p.lower || 'GND');
+  const ceil = esc(p.ceilingLabel || p.ceiling || p.upper || '—');
+  return `<b>${name}</b><br><span style="color:var(--muted)">Class ${cls}</span><br>${floor} – ${ceil}`;
+}
+
+function airspaceFeaturesAtLatLng(latlng) {
+  const hits = [];
+  const seen = new Set();
+  const lat = latlng.lat, lon = latlng.lng;
+  airspaceLayer.eachLayer(l => {
+    const gj = l.toGeoJSON?.();
+    const f = gj?.type === 'Feature' ? gj : (gj?.features?.[0] || null);
+    const p = f?.properties || l.feature?.properties || {};
+    const name = p.name || p.title;
+    if (!name) return;
+    // simple point-in-bounds then point-in-polygon
+    const bounds = l.getBounds?.();
+    if (bounds && !bounds.contains(latlng)) return;
+    let inside = false;
+    try {
+      const geom = f?.geometry || l.feature?.geometry;
+      const polys = geom?.type === 'Polygon' ? [geom.coordinates] : geom?.type === 'MultiPolygon' ? geom.coordinates : [];
+      for (const poly of polys) {
+        const ring = poly?.[0];
+        if (!Array.isArray(ring)) continue;
+        // ray casting
+        let x = lon, y = lat, inPoly = false;
+        for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+          const xi = ring[i][0], yi = ring[i][1], xj = ring[j][0], yj = ring[j][1];
+          const intersect = ((yi > y) !== (yj > y)) && (x < (xj - xi) * (y - yi) / ((yj - yi) || 1e-12) + xi);
+          if (intersect) inPoly = !inPoly;
+        }
+        if (inPoly) { inside = true; break; }
+      }
+    } catch (_) {}
+    if (!inside) return;
+    const k = `${name}|${airspaceClassRaw(p)}|${p.floorLabel||p.floorM||''}|${p.ceilingLabel||p.ceilingM||''}`;
+    if (seen.has(k)) return;
+    seen.add(k);
+    hits.push(p);
+  });
+  return hits;
+}
+
+const airspaceLayer = L.geoJSON(null, {
+  style: airspaceStyleFeature,
+  onEachFeature: (f, l) => {
+    l.on('click', (e) => {
+      L.DomEvent.stopPropagation(e.originalEvent || e);
+      const hits = airspaceFeaturesAtLatLng(e.latlng);
+      const list = hits.length ? hits : [f.properties || {}];
+      const show = list.slice(0, 6);
+      const html = show.map(airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
+        (list.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${list.length - show.length} more</div>` : '');
+      L.popup({ ...POPUP_OPTIONS }).setLatLng(e.latlng).setContent(html).openOn(map);
+    });
   }
 });
 // Restore saved airspaces/hazards without asking the user again.
-// Adding the layer programmatically does not fire Leaflet's overlayadd event, so
-// also record it in the saved selection or applySavedLayers() would hide it again.
-let restoredAirspace = false;
 if (savedAirspaces.length) {
-  for (const entry of savedAirspaces) airspaceLayer.addData(entry.geojson);
-  restoredAirspace = airspaceLayer.getLayers().length > 0;
-}
-if (restoredAirspace) {
-  if (!savedOverlays.includes('airspace')) savedOverlays.push('airspace');
-  if (!map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  renderSavedAirspaces();
+  renderAirspaceLayer({ autoAdd: false });
+  if (airspaceLayer.getLayers().length > 0) {
+    if (!savedOverlays.includes('airspace')) savedOverlays.push('airspace');
+    if (!map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  }
 }
 syncClearAirspaceButton();
 
@@ -15355,19 +15785,33 @@ function setReplayMode(on, opts = {}) {
 
 function parseOpenAirToGeoJson(text) {
   const features = [];
-  let name = 'Airspace', coords = [];
+  let name = 'Airspace', cls = '', floor = null, ceiling = null, floorLabel = '', ceilingLabel = '', coords = [];
   const flush = () => {
     if (coords.length >= 3) {
-      coords.push(coords[0]);
-      features.push({ type: 'Feature', properties: { name }, geometry: { type: 'Polygon', coordinates: [coords] } });
+      const ring = coords.slice();
+      const first = ring[0], last = ring[ring.length - 1];
+      if (!first || !last || first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]]);
+      const props = { name, airspaceClass: cls };
+      if (floorLabel) props.floorLabel = floorLabel;
+      if (ceilingLabel) props.ceilingLabel = ceilingLabel;
+      if (floor) { props.floorM = floor.m; props.floorRef = floor.ref; if (!props.floorLabel) props.floorLabel = floorLabel || ''; }
+      if (ceiling) { props.ceilingM = ceiling.m; props.ceilingRef = ceiling.ref; if (!props.ceilingLabel) props.ceilingLabel = ceilingLabel || ''; }
+      features.push({ type: 'Feature', properties: props, geometry: { type: 'Polygon', coordinates: [ring] } });
     }
     coords = [];
   };
   for (const rawLine of text.split(/\r?\n/)) {
     const line = rawLine.trim();
     if (!line || line.startsWith('*')) continue;
-    if (line.startsWith('AC ')) { flush(); name = line.slice(3).trim(); }
-    else if (line.startsWith('AN ')) { name = line.slice(3).trim(); }
+    if (line.startsWith('AC ')) {
+      flush();
+      cls = line.slice(3).trim().toUpperCase();
+      name = cls || 'Airspace';
+      floor = null; ceiling = null; floorLabel = ''; ceilingLabel = '';
+    }
+    else if (line.startsWith('AN ')) { name = line.slice(3).trim() || name; }
+    else if (line.startsWith('AL ')) { floorLabel = line.slice(3).trim(); floor = parseAirspaceAltToken(floorLabel); }
+    else if (line.startsWith('AH ')) { ceilingLabel = line.slice(3).trim(); ceiling = parseAirspaceAltToken(ceilingLabel); }
     else if (line.startsWith('DP ')) {
       const m = line.match(/DP\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([NS])\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([EW])/i);
       if (m) {
@@ -16626,12 +17070,29 @@ function saveSavedAirspaces() {
   }
 }
 
-function renderAirspaceLayer() {
+function airspaceVisibleFeatureCollection(geojson) {
+  const features = Array.isArray(geojson?.features) ? geojson.features : [];
+  const out = [];
+  for (const f of features) {
+    if (!f || f.type !== 'Feature' || !f.geometry) continue;
+    if (!airspaceFeatureVisible(f.properties || {})) continue;
+    out.push(f);
+  }
+  return { type: 'FeatureCollection', features: out };
+}
+
+function renderAirspaceLayer(opts = {}) {
   airspaceLayer.clearLayers();
-  for (const entry of savedAirspaces) airspaceLayer.addData(entry.geojson);
+  const enabledEntries = savedAirspaces.filter(a => a && a.enabled !== false);
+  for (const entry of enabledEntries) airspaceLayer.addData(airspaceVisibleFeatureCollection(entry.geojson));
   sync3DAirspace();
-  if (savedAirspaces.length && !map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
+  const autoAdd = opts.autoAdd !== undefined ? !!opts.autoAdd : map.hasLayer(airspaceLayer);
+  if (autoAdd && enabledEntries.length && !map.hasLayer(airspaceLayer)) airspaceLayer.addTo(map);
   syncClearAirspaceButton();
+  renderAirspaceClassList();
+  if (opts.autoAdd && enabledEntries.length && airspaceLayer.getLayers().length === 0) {
+    showToast('Airspace loaded but hidden by current class/altitude filters', 3000);
+  }
 }
 
 function renderSavedAirspaces() {
@@ -16642,7 +17103,8 @@ function renderSavedAirspaces() {
     return;
   }
   list.innerHTML = savedAirspaces.map(a =>
-    `<span class="bookmark-item">` +
+    `<span class="bookmark-item airspace-item${a.enabled === false ? ' is-disabled' : ''}">` +
+    `<input type="checkbox" class="airspace-toggle" data-airspace-toggle="${esc(a.id)}" ${a.enabled !== false ? 'checked' : ''} title="${a.enabled !== false ? 'Hide' : 'Show'} ${esc(a.name)}" aria-label="Toggle ${esc(a.name)}">` +
     `<button type="button" class="bookmark-pill" data-airspace="${esc(a.id)}" title="Show ${esc(a.name)}">${esc(a.name)}</button>` +
     `<button type="button" class="bookmark-delete icon-close" data-airspace-delete="${esc(a.id)}" title="Delete ${esc(a.name)}" aria-label="Delete ${esc(a.name)}">×</button>` +
     `</span>`
@@ -16650,12 +17112,24 @@ function renderSavedAirspaces() {
 }
 
 $('savedAirspaceList').addEventListener('click', e => {
+  const toggle = e.target.closest('[data-airspace-toggle]');
+  if (toggle) {
+    e.stopPropagation();
+    const entry = savedAirspaces.find(a => a.id === toggle.dataset.airspaceToggle);
+    if (!entry) return;
+    entry.enabled = !toggle.checked ? false : !!toggle.checked;
+    saveSavedAirspaces();
+    renderSavedAirspaces();
+    renderAirspaceLayer();
+    return;
+  }
   const del = e.target.closest('[data-airspace-delete]');
   if (del) {
     e.stopPropagation();
     const entry = savedAirspaces.find(a => a.id === del.dataset.airspaceDelete);
     savedAirspaces = savedAirspaces.filter(a => a.id !== del.dataset.airspaceDelete);
     saveSavedAirspaces();
+    renderSavedAirspaces();
     renderAirspaceLayer();
     if (entry) showToast(`Removed airspace "${entry.name}"`, 2200);
     return;
@@ -16665,11 +17139,129 @@ $('savedAirspaceList').addEventListener('click', e => {
   e.stopPropagation();
   const entry = savedAirspaces.find(a => a.id === pill.dataset.airspace);
   if (!entry) return;
-  renderAirspaceLayer();
+  if (entry.enabled === false) { entry.enabled = true; saveSavedAirspaces(); renderSavedAirspaces(); }
+  renderAirspaceLayer({ autoAdd: true });
   const layerBounds = L.geoJSON(entry.geojson).getBounds();
   if (layerBounds.isValid()) map.fitBounds(layerBounds.pad(0.15), { maxZoom: 13 });
   showToast(`Showing "${entry.name}"`, 2200);
 });
+
+function syncAirspaceSettingsUI() {
+  const flat = document.getElementById('airspaceModeFlat');
+  const vol = document.getElementById('airspaceModeVolumes');
+  if (flat) { flat.classList.toggle('active', airspacePrefs.mode3d === 'flat'); flat.setAttribute('aria-pressed', String(airspacePrefs.mode3d === 'flat')); }
+  if (vol) { vol.classList.toggle('active', airspacePrefs.mode3d !== 'flat'); vol.setAttribute('aria-pressed', String(airspacePrefs.mode3d !== 'flat')); }
+  const op = document.getElementById('airspaceOpacity');
+  if (op) op.value = String(Math.round((airspacePrefs.fillOpacity || 0.12) * 100));
+  const maxAlt = document.getElementById('airspaceMaxAlt');
+  const maxAltM = airspacePrefs.maxAltM || 3810;
+  const maxAltVal = document.getElementById('airspaceMaxAltVal');
+  if (maxAltM >= 95000) {
+    if (maxAlt) maxAlt.value = '305';
+    if (maxAltVal) maxAltVal.textContent = 'All';
+  } else {
+    const maxVal = Math.round(maxAltM / 0.3048 / 100);
+    const clamped = Math.max(50, Math.min(300, maxVal));
+    if (maxAlt) maxAlt.value = String(clamped);
+    if (maxAltVal) maxAltVal.textContent = String(clamped);
+  }
+  const g = airspacePrefs.groups || {};
+  const setC = (id, key) => { const el = document.getElementById(id); if (el) el.checked = g[key] !== false; };
+  setC('asClassControlled', 'controlled');
+  setC('asClassRestricted', 'restricted');
+  setC('asClassGlider', 'glider');
+  setC('asClassOther', 'other');
+  renderAirspaceClassList();
+}
+function getLoadedAirspaceClasses() {
+  const set = new Set();
+  for (const entry of savedAirspaces || []) {
+    const features = Array.isArray(entry?.geojson?.features) ? entry.geojson.features : [];
+    for (const f of features) {
+      const ac = airspaceClassRaw(f?.properties || {});
+      if (ac) set.add(ac);
+    }
+  }
+  for (const k of Object.keys(airspacePrefs.classes || {})) if (k) set.add(k.toUpperCase());
+  return [...set].sort((a,b) => a.localeCompare(b));
+}
+function renderAirspaceClassList() {
+  const list = document.getElementById('airspaceClassList');
+  if (!list) return;
+  const classes = getLoadedAirspaceClasses();
+  if (!classes.length) {
+    list.innerHTML = '<span class="airspace-empty">No classes loaded</span>';
+    return;
+  }
+  list.innerHTML = classes.map(ac => {
+    const enabled = airspaceClassEnabled({ airspaceClass: ac });
+    const gid = airspaceGroupId({ airspaceClass: ac });
+    const color = airspaceGroupColor(gid);
+    return `<label title="${esc(gid)}"><input type="checkbox" data-as-class="${esc(ac)}" ${enabled ? 'checked' : ''}><span style="color:${esc(color)}">●</span> ${esc(ac)}</label>`;
+  }).join('');
+}
+function refreshAirspaceDisplay() {
+  renderAirspaceLayer();
+  renderAirspaceClassList();
+}
+function initAirspaceSettingsUI() {
+  syncAirspaceSettingsUI();
+  document.getElementById('airspaceModeFlat')?.addEventListener('click', () => {
+    airspacePrefs.mode3d = 'flat'; saveAirspacePrefs(); syncAirspaceSettingsUI(); refreshAirspaceDisplay();
+  });
+  document.getElementById('airspaceModeVolumes')?.addEventListener('click', () => {
+    airspacePrefs.mode3d = 'volumes'; saveAirspacePrefs(); syncAirspaceSettingsUI(); refreshAirspaceDisplay();
+  });
+  let airspaceRefreshTimer = null;
+  const scheduleAirspaceRefresh = (ms = 150) => { clearTimeout(airspaceRefreshTimer); airspaceRefreshTimer = setTimeout(() => { airspaceRefreshTimer = null; refreshAirspaceDisplay(); }, ms); };
+  const applyAirspaceOpacityLive = () => {
+    const baseAlpha = Math.max(0.02, Math.min(0.35, Number(airspacePrefs.fillOpacity) || 0.12));
+    const g = s3dArrowLayer?.airspaceGroup;
+    if (g && airspacePrefs.mode3d !== 'flat') {
+      for (const c of g.children) {
+        const m = c.material; if (!m) continue;
+        const kind = c.userData?.airspaceKind;
+        if (kind === 'cap') m.opacity = baseAlpha;
+        else if (kind === 'wall') m.opacity = baseAlpha * 0.7;
+      }
+    }
+    try { if (map3d?.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-opacity', Math.max(0, airspacePrefs.fillOpacity)); } catch(_) {}
+  };
+  document.getElementById('airspaceOpacity')?.addEventListener('input', e => {
+    airspacePrefs.fillOpacity = Math.max(0, Math.min(0.4, Number(e.target.value) / 100));
+    saveAirspacePrefs(); applyAirspaceOpacityLive();
+  });
+  document.getElementById('airspaceMaxAlt')?.addEventListener('input', e => {
+    const raw = Math.max(50, Math.min(305, Number(e.target.value) || 125));
+    const v = document.getElementById('airspaceMaxAltVal');
+    if (raw >= 305) {
+      airspacePrefs.maxAltM = 999999;
+      if (v) v.textContent = 'All';
+    } else {
+      airspacePrefs.maxAltM = raw * 100 * 0.3048;
+      if (v) v.textContent = String(raw);
+    }
+    saveAirspacePrefs(); scheduleAirspaceRefresh(180);
+  });
+  const bindG = (id, key) => document.getElementById(id)?.addEventListener('change', e => {
+    airspacePrefs.groups[key] = !!e.target.checked;
+    // clear per-class overrides in this group so group toggle takes effect
+    for (const ac of Object.keys(airspacePrefs.classes || {})) {
+      if (airspaceGroupId({ airspaceClass: ac }) === key) delete airspacePrefs.classes[ac];
+    }
+    saveAirspacePrefs(); syncAirspaceSettingsUI(); refreshAirspaceDisplay();
+  });
+  bindG('asClassControlled','controlled'); bindG('asClassRestricted','restricted'); bindG('asClassGlider','glider'); bindG('asClassOther','other');
+  document.getElementById('airspaceClassList')?.addEventListener('change', e => {
+    const cb = e.target.closest('[data-as-class]');
+    if (!cb) return;
+    const ac = String(cb.dataset.asClass || '').toUpperCase();
+    if (!ac) return;
+    airspacePrefs.classes[ac] = !!cb.checked;
+    saveAirspacePrefs(); refreshAirspaceDisplay();
+  });
+}
+initAirspaceSettingsUI();
 
 function goToSavedLocation(b) {
   if (!b) return;
@@ -16952,7 +17544,8 @@ $('airspaceFile').addEventListener('change', async e => {
       transient
     });
     const saved = saveSavedAirspaces();
-    renderAirspaceLayer();
+    renderSavedAirspaces();
+    renderAirspaceLayer({ autoAdd: true });
     if (transient || !saved) showToast('Airspace loaded (too large to save across reloads)', 3200);
     else showToast(`Saved airspace "${name}"`, 2600);
   } catch (err) {

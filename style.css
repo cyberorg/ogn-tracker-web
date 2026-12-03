@@ -508,6 +508,22 @@ html.list-mode .list-back-to-map{display:grid}
 .airspace-empty{font-size:10px;color:var(--muted-dim)}
 .airspace-browse-link{display:inline-block;margin-top:4px;font-size:11px;color:var(--muted-light);text-decoration:none}
 .airspace-browse-link:hover{color:var(--text);text-decoration:underline}
+.airspace-settings{margin-top:8px;padding-top:8px;border-top:1px solid var(--line,#2a3a4a);display:flex;flex-direction:column;gap:6px;font-size:11px}
+.airspace-setting-row{display:flex;align-items:center;gap:8px}
+.airspace-setting-label{min-width:42px;color:var(--muted-light);font-size:11px}
+.airspace-setting-val{min-width:28px;color:var(--muted-light);font-size:11px;text-align:right}
+.airspace-setting-row input[type="range"]{flex:1;min-width:0}
+.airspace-class-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;color:var(--muted-light);font-size:11px}
+.airspace-class-grid label{display:flex;align-items:center;gap:4px;white-space:nowrap}
+.airspace-class-grid input{margin:0}
+.airspace-item{gap:2px;padding-left:4px}
+.airspace-toggle{margin:0;flex:0 0 auto;width:14px;height:14px;accent-color:var(--accent)}
+.airspace-item.is-disabled .bookmark-pill{opacity:.45}
+.airspace-classes-details{font-size:11px;color:var(--muted-light)}
+.airspace-classes-details summary{cursor:pointer;user-select:none}
+.airspace-class-list{display:grid;grid-template-columns:1fr 1fr;gap:4px 8px;margin-top:6px;max-height:180px;overflow:auto;padding-right:2px}
+.airspace-class-list label{display:flex;align-items:center;gap:4px;white-space:nowrap}
+.airspace-class-list input{margin:0}
 .map-filter-panel .unit-btn,
 .map-filter-panel .menu-compact-btn,
 .map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:24px;min-height:24px;padding:0 8px;font-size:11px;line-height:1}

@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202follseq">
+<link rel="stylesheet" href="style.css?v=20261202airray2">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -102,6 +102,34 @@
           <button type="button" class="menu-compact-btn" id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">+ Add airspace</button>
           <a class="airspace-browse-link" href="https://flybrief.app/Airspace/EU/" target="_blank" rel="noopener noreferrer" title="Browse and download OpenAir airspace files on Flybrief">Browse airspace files (Flybrief) ↗</a>
           <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
+          <div class="airspace-settings" id="airspaceSettings" aria-label="Airspace settings">
+            <div class="airspace-setting-row">
+              <span class="airspace-setting-label">3D</span>
+              <div class="preset-row" role="group" aria-label="Airspace 3D mode">
+                <button type="button" class="menu-compact-btn" id="airspaceModeFlat">Flat</button>
+                <button type="button" class="menu-compact-btn" id="airspaceModeVolumes">Volumes</button>
+              </div>
+            </div>
+            <div class="airspace-setting-row">
+              <label class="airspace-setting-label" for="airspaceOpacity">Opacity</label>
+              <input id="airspaceOpacity" type="range" min="0" max="40" step="1" value="12">
+            </div>
+            <div class="airspace-setting-row">
+              <label class="airspace-setting-label" for="airspaceMaxAlt">Max FL</label>
+              <input id="airspaceMaxAlt" type="range" min="50" max="305" step="5" value="125">
+              <span id="airspaceMaxAltVal" class="airspace-setting-val">125</span>
+            </div>
+            <div class="airspace-class-grid" role="group" aria-label="Airspace classes">
+              <label><input type="checkbox" id="asClassControlled" checked> CTR/TMA</label>
+              <label><input type="checkbox" id="asClassRestricted" checked> R/D/P</label>
+              <label><input type="checkbox" id="asClassGlider" checked> Glider/Wave</label>
+              <label><input type="checkbox" id="asClassOther" checked> Airway/FIS</label>
+            </div>
+            <details class="airspace-classes-details">
+              <summary class="airspace-setting-label">Classes</summary>
+              <div id="airspaceClassList" class="airspace-class-list" aria-label="Airspace classes"></div>
+            </details>
+          </div>
         </details>
 
         <div class="menu-section">
@@ -308,7 +336,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202follseq';
+    s.src = 'app.js?v=20261202airray2';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
