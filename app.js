@@ -10998,16 +10998,20 @@ function windAloftBoundsContainsPoint(bounds, lat, lon) {
 }
 
 function windAloftHasCenterCell() {
-  if (map.getZoom() < 9) return false;
+  const zoom = map.getZoom();
+  if (zoom < 9) return false;
   const center = map.getCenter();
   const lat = center.lat, lon = center.lng;
   const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
-  return cells.some(cell =>
+  const inCell = cells.some(cell =>
     cell &&
     Number.isFinite(cell.south) && Number.isFinite(cell.west) &&
     Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
     windAloftBoundsContainsPoint(cell, lat, lon)
   );
+  if (inCell) return true;
+  // At local zoom, allow on-demand point sounding even when grid has no cell.
+  return zoom >= 11;
 }
 
 function windAloftBoundsIntersects(a, b) {
