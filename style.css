@@ -154,6 +154,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .section-meta{display:inline-flex;align-items:center;gap:8px}
 .section-caret{color:var(--muted);font-size:11px;transition:transform .15s ease;line-height:1}
 .section-head.collapsed .section-caret{transform:rotate(-90deg)}
+#alertsSectionHead .section-toggle-btn{color:var(--red)}
 .list-hint{padding:0 14px 8px;color:var(--muted-soft);font-size:11px;min-height:0}
 .list-hint[hidden],.list-hint:empty{display:none}
 .list-filter-panel{padding:0 14px 8px}

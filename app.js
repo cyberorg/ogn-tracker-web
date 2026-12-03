@@ -8424,6 +8424,24 @@ function endReplayManualPan() {
     clearTimeout(replayPanEndTimer);
     replayPanEndTimer = null;
   }
+  // In CC mode, preserve user-changed pitch as the new chase baseline.
+  // Terrain safety may temporarily override it, but the base is restored when clear.
+  const ccActive = replayActive
+    ? (!!replayChaseActive && !replayFpvActive)
+    : (!!followChaseActive && !followFpvActive && !!followedAddress);
+  if (ccActive && map3d && map3dReady && map3dActive) {
+    const p = Number(map3d.getPitch?.());
+    if (Number.isFinite(p)) {
+      const clamped = Math.max(0, Math.min(85, p));
+      if (replayActive) {
+        replayChaseBasePitch = clamped;
+        replayChaseOverTerrain = false;
+      } else {
+        followChaseBasePitch = clamped;
+        followChaseOverTerrain = false;
+      }
+    }
+  }
   syncRecenterButton();
   return true;
 }
@@ -8989,7 +9007,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // follow resumes from a centred frame.
   const cameraModeActive = replayActive ? (!!replayChaseActive || !!replayFpvActive) : ((!!followChaseActive || !!followFpvActive) && !!followedAddress);
   const chaseActive = cameraModeActive;
-  if (activeFollowAddress() && !force && replayPanGestureActive) return false;
+  const ccOnlyActive = chaseActive && !(replayActive ? !!replayFpvActive : !!followFpvActive);
+  // In CC mode keep following during user pitch/zoom gestures; only suppress for
+  // normal follow panning or FPV gestures where programmatic updates would fight.
+  if (activeFollowAddress() && !force && replayPanGestureActive && !ccOnlyActive) return false;
   const use3D = map3dReady && map3dActive;
   if (use3D && force) {
     s3dReplayCenterSig = '';
@@ -9092,17 +9113,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const p = replayPoints.find(x => x.id === replayFollowAddress);
         const c = Number(p?.course);
         if (Number.isFinite(c) && !p?.noFix) course = ((c % 360) + 360) % 360;
-        orientation.pitch = REPLAY_CHASE_PITCH;
-        if (chasePitch != null) orientation.pitch = chasePitch;
       } else if (followChaseActive && !replayActive) {
         const ca = aircraft.find(x => x.address === followedAddress);
         const c = Number(ca?.course);
         if (Number.isFinite(c)) course = ((c % 360) + 360) % 360;
-        orientation.pitch = REPLAY_CHASE_PITCH;
-        if (chasePitch != null) orientation.pitch = chasePitch;
-      } else {
-        orientation.pitch = REPLAY_CHASE_PITCH;
-        if (chasePitch != null) orientation.pitch = chasePitch;
+      }
+      if (!(replayPanGestureActive && ccOnlyActive)) {
+        orientation.pitch = chasePitch != null ? chasePitch : REPLAY_CHASE_PITCH;
       }
       if (course != null) {
         const smoothed = smoothChaseBearing(course);
