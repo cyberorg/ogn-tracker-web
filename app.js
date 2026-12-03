@@ -1736,6 +1736,7 @@ const S3D_HANG_GLIDER_PX = 72;   // hang glider marker size at every zoom
 const S3D_HELICOPTER_PX = 72;    // helicopter marker size at every zoom
 const S3D_JET_PX = 72;           // jet/passenger aircraft marker size at every zoom
 const S3D_POWERED_PX = 72;       // powered/propeller aircraft marker size at every zoom
+const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 2;                      // slim continuous track line (2 px)
 const S3D_PROGRESS_PX = S3D_TRACK_PX * 1.25; // replay progress is only slightly heavier
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
@@ -1770,12 +1771,13 @@ const s3dMarkerTemplates = new Map();
 function s3dTemplateKey(type, colorHex) {
   const color = s3dResolveColor(colorHex, THEME.accent);
   if (type === S3D_STATION_TYPE) return `station|${color}`;
-  if (type === 7) return `paraglider|${color}`;
+  if (type === 7 || type === 20) return `paraglider|${color}`; // Bircom are paragliders
   if (type === 1) return `glider|${color}`;
   if (type === 6) return `hangglider|${color}`;
   if (type === 3) return `helicopter|${color}`;
   if (type === 9) return `jet|${color}`;
   if (type === 2 || type === 5 || type === 8) return `powered|${color}`;
+  if (type === 13) return `drone|${color}`;
   return `dart|${color}`;
 }
 
@@ -1791,7 +1793,7 @@ function s3dModelPalette(colorHex) {
     pale: base.clone().lerp(white, 0.55),
     pink: base.clone(),
     dark: new THREE.Color('#0b121a'),
-    white: white.clone()
+    white: base.clone().lerp(white, 0.35)
   };
 }
 
@@ -2014,16 +2016,16 @@ function s3dParagliderModel(colorHex) {
   const THREE = s3dThree();
   if (!THREE) return null;
   const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
-  // Canopy uses marker stripe/accent; rest keeps original colors.
+  // Canopy and light details use marker stripe/accent.
   const orange = accent;
   const skyBlue = accent;
-  const white = new THREE.Color('#f8fafc');
+  const white = accent.clone().lerp(new THREE.Color('#ffffff'), 0.35);
   const greenTrim = accent;
   const darkPod = new THREE.Color('#18202a');
   const pilotJacket = new THREE.Color('#dc2626');
-  const helmetColor = new THREE.Color('#e2e8f0');
+  const helmetColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.45);
   const gloveColor = new THREE.Color('#111827');
-  const toggleColor = new THREE.Color('#facc15');
+  const toggleColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.4);
 
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
@@ -2211,14 +2213,14 @@ function s3dSailplaneModel(colorHex) {
   const THREE = s3dThree();
   if (!THREE) return null;
   const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
-  const wingUpper = new THREE.Color('#f8fafc');
-  const wingMid = new THREE.Color('#e2e8f0');
-  const wingUnder = new THREE.Color('#cbd5e1');
-  const fuseTop = new THREE.Color('#f1f5f9');
-  const fuseBelly = new THREE.Color('#cbd5e1');
+  const wingUpper = accent.clone();
+  const wingMid = accent.clone().multiplyScalar(0.88);
+  const wingUnder = accent.clone().multiplyScalar(0.72);
+  const fuseTop = accent.clone();
+  const fuseBelly = accent.clone().multiplyScalar(0.72);
   const canopyGlass = new THREE.Color('#0f172a');
   const canopyTint = new THREE.Color('#1e293b');
-  const helmetColor = new THREE.Color('#e2e8f0');
+  const helmetColor = accent.clone().multiplyScalar(0.9);
   const tireColor = new THREE.Color('#111827');
 
   const group = new THREE.Group();
@@ -2305,23 +2307,6 @@ function s3dSailplaneModel(colorHex) {
       addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, accent, accent, wingUpper, wingUpper);
     }
     lineSegs.push([wlLeBase, wlLeTop], [wlLeTop, wlTeTop], [wlTeTop, wlTeBase]);
-
-    const abX0 = side * 3.2;
-    const abX1 = side * 4.6;
-    const abZ0 = 0.28 + 3.2 * dihedralSlope + 0.105;
-    const abZ1 = 0.28 + 4.6 * dihedralSlope + 0.095;
-    lineSegs.push(
-      [[abX0, 0.34, abZ0], [abX1, 0.31, abZ1]],
-      [[abX0, 0.22, abZ0], [abX1, 0.20, abZ1]],
-      [[abX0, 0.34, abZ0], [abX0, 0.22, abZ0]],
-      [[abX1, 0.31, abZ1], [abX1, 0.20, abZ1]]
-    );
-
-    const ailX0 = side * 5.6;
-    const ailX1 = side * 9.3;
-    const ailZ0 = 0.28 + 5.6 * dihedralSlope + 0.06;
-    const ailZ1 = 0.28 + 9.3 * dihedralSlope + 0.04;
-    lineSegs.push([[ailX0, 0.04, ailZ0], [ailX1, 0.12, ailZ1]]);
   }
 
   // 2. Streamlined teardrop fuselage pod & slender tailboom
@@ -2514,14 +2499,14 @@ function s3dHangGliderModel(colorHex) {
   const THREE = s3dThree();
   if (!THREE) return null;
   const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
-  const sailWhite = new THREE.Color('#f8fafc');
-  const sailMid = new THREE.Color('#e2e8f0');
-  const sailUnder = new THREE.Color('#cbd5e1');
+  const sailWhite = accent.clone();
+  const sailMid = accent.clone().multiplyScalar(0.88);
+  const sailUnder = accent.clone().multiplyScalar(0.72);
   const leadingEdgeDark = new THREE.Color('#1e293b');
-  const aluminumTube = new THREE.Color('#94a3b8');
+  const aluminumTube = accent.clone().multiplyScalar(0.55);
   const harnessBody = new THREE.Color('#18202a');
   const harnessStripe = accent.clone().multiplyScalar(0.85);
-  const helmetColor = new THREE.Color('#f1f5f9');
+  const helmetColor = accent.clone().multiplyScalar(0.9);
   const visorColor = new THREE.Color('#0f172a');
   const gloveColor = new THREE.Color('#111827');
 
@@ -2787,13 +2772,13 @@ function s3dHelicopterModel(colorHex) {
   if (!THREE) return null;
   const primary = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
   const secondary = primary.clone().multiplyScalar(0.62);
-  const stripeAccent = new THREE.Color('#f8fafc');
+  const stripeAccent = primary.clone().lerp(new THREE.Color('#ffffff'), 0.35);
   const canopyGlass = new THREE.Color('#0f172a');
-  const canopyHighlight = new THREE.Color('#38bdf8');
+  const canopyHighlight = primary.clone().lerp(new THREE.Color('#ffffff'), 0.45);
   const darkMetal = new THREE.Color('#1e293b');
-  const rotorDiskFill = new THREE.Color('#cbd5e1');
-  const rotorDiskInner = new THREE.Color('#94a3b8');
-  const streakColor = new THREE.Color('#f8fafc');
+  const rotorDiskFill = primary.clone().lerp(new THREE.Color('#ffffff'), 0.55);
+  const rotorDiskInner = primary.clone().lerp(new THREE.Color('#ffffff'), 0.3);
+  const streakColor = primary.clone().lerp(new THREE.Color('#ffffff'), 0.7);
 
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
@@ -2998,10 +2983,10 @@ function s3dPassengerJetModel(colorHex) {
   if (!THREE) return null;
   const primary = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
   const secondary = primary.clone().multiplyScalar(0.68);
-  const fuseTop = new THREE.Color('#f8fafc');
-  const fuseBelly = new THREE.Color('#cbd5e1');
-  const wingUpper = new THREE.Color('#f1f5f9');
-  const wingUnder = new THREE.Color('#94a3b8');
+  const fuseTop = primary.clone().lerp(new THREE.Color('#ffffff'), 0.25);
+  const fuseBelly = primary.clone().multiplyScalar(0.78);
+  const wingUpper = primary.clone().lerp(new THREE.Color('#ffffff'), 0.2);
+  const wingUnder = primary.clone().multiplyScalar(0.7);
   const windshield = new THREE.Color('#0f172a');
   const nacelleDark = new THREE.Color('#1e293b');
   const darkOutline = new THREE.Color('#0b121a');
@@ -3186,12 +3171,12 @@ function s3dPropellerPlaneModel(colorHex) {
   if (!THREE) return null;
   const primary = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
   const secondary = primary.clone().multiplyScalar(0.68);
-  const fuseTop = new THREE.Color('#f8fafc');
-  const fuseBelly = new THREE.Color('#cbd5e1');
-  const wingUpper = new THREE.Color('#f1f5f9');
-  const wingUnder = new THREE.Color('#94a3b8');
+  const fuseTop = primary.clone().lerp(new THREE.Color('#ffffff'), 0.25);
+  const fuseBelly = primary.clone().multiplyScalar(0.78);
+  const wingUpper = primary.clone().lerp(new THREE.Color('#ffffff'), 0.2);
+  const wingUnder = primary.clone().multiplyScalar(0.7);
   const windshield = new THREE.Color('#0f172a');
-  const propDiskColor = new THREE.Color('#cbd5e1');
+  const propDiskColor = primary.clone().lerp(new THREE.Color('#ffffff'), 0.45);
   const propStreakColor = new THREE.Color('#0f172a');
   const tireColor = new THREE.Color('#111827');
   const darkOutline = new THREE.Color('#0b121a');
@@ -3370,12 +3355,172 @@ function s3dPropellerPlaneModel(colorHex) {
     const p0 = [Math.cos(a0) * propR, propY, propZ + Math.sin(a0) * propR];
     const p1 = [Math.cos(a1) * propR, propY, propZ + Math.sin(a1) * propR];
 
-    const isStreak = (i >= 2 && i <= 4) || (i >= 14 && i <= 16);
     propDiskFaces.push({
       points: [propCenter, p0, p1],
-      color: isStreak ? propStreakColor : propDiskColor
+      color: propDiskColor
     });
-    lineSegs.push([p0, p1]);
+  }
+
+  group.add(s3dMeshFromFaces(faces, 1.0));
+  group.add(s3dMeshFromFaces(propDiskFaces, 0.34));
+  group.add(s3dLinesFromSegments(lineSegs, darkOutline, 0.85));
+  return group;
+}
+
+function s3dDroneModel(colorHex) {
+  const THREE = s3dThree();
+  if (!THREE) return null;
+  const primary = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
+  const secondary = primary.clone().multiplyScalar(0.68);
+  const bodyTop = primary.clone().lerp(new THREE.Color('#ffffff'), 0.25);
+  const bodyBelly = primary.clone().multiplyScalar(0.45);
+  const armColor = new THREE.Color('#1e293b');
+  const gimbalGlass = new THREE.Color('#0f172a');
+  const propDiskColor = primary.clone().lerp(new THREE.Color('#ffffff'), 0.45);
+  const propStreakColor = new THREE.Color('#0f172a');
+  const rearLed = new THREE.Color('#ef4444');
+  const darkOutline = new THREE.Color('#0b121a');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+
+  const faces = [];
+  const propDiskFaces = [];
+  const lineSegs = [];
+
+  const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    faces.push(
+      { points: [p0, p1, p2], color: [c0, c1, c2] },
+      { points: [p0, p2, p3], color: [c0, c2, c3] }
+    );
+  };
+
+  // 1. Compact Central Quadcopter Body (+Y forward, -Y aft)
+  const noseTop = [0, 1.55, 0.30];
+  const noseBot = [0, 1.48, -0.24];
+  const noseL = [-0.46, 1.40, 0.04];
+  const noseR = [0.46, 1.40, 0.04];
+
+  const midTop = [0, 0.10, 0.50];
+  const midBot = [0, 0.10, -0.40];
+  const midL = [-0.68, 0.10, 0.06];
+  const midR = [0.68, 0.10, 0.06];
+
+  const tailTop = [0, -1.55, 0.34];
+  const tailBot = [0, -1.48, -0.22];
+  const tailL = [-0.40, -1.42, 0.06];
+  const tailR = [0.40, -1.42, 0.06];
+
+  addQuad(noseTop, noseL, midL, midTop, bodyTop, primary, primary, bodyTop);
+  addQuad(noseTop, midTop, midR, noseR, bodyTop, bodyTop, primary, primary);
+  addQuad(noseL, noseBot, midBot, midL, primary, bodyBelly, bodyBelly, primary);
+  addQuad(noseR, midR, midBot, noseBot, primary, primary, bodyBelly, bodyBelly);
+
+  addQuad(midTop, midL, tailL, tailTop, bodyTop, primary, primary, bodyTop);
+  addQuad(midTop, tailTop, tailR, midR, bodyTop, bodyTop, primary, primary);
+  addQuad(midL, midBot, tailBot, tailL, primary, bodyBelly, bodyBelly, primary);
+  addQuad(midR, tailR, tailBot, midBot, primary, primary, bodyBelly, bodyBelly);
+
+  faces.push(
+    { points: [noseTop, noseL, noseBot], color: gimbalGlass },
+    { points: [noseTop, noseBot, noseR], color: gimbalGlass },
+    { points: [tailTop, tailBot, tailL], color: rearLed },
+    { points: [tailTop, tailR, tailBot], color: rearLed }
+  );
+
+  // Compact under-belly camera gimbal pod
+  const gFwd = [0, 1.25, -0.48];
+  const gAft = [0, 0.55, -0.44];
+  const gL = [-0.24, 0.90, -0.46];
+  const gR = [0.24, 0.90, -0.46];
+  const gTop = [0, 0.90, -0.32];
+  faces.push(
+    { points: [gFwd, gL, gTop], color: gimbalGlass },
+    { points: [gFwd, gTop, gR], color: gimbalGlass },
+    { points: [gFwd, gR, gL], color: gimbalGlass },
+    { points: [gAft, gR, gTop], color: armColor },
+    { points: [gAft, gTop, gL], color: armColor },
+    { points: [gAft, gL, gR], color: armColor }
+  );
+
+  // 2. Four X-Configuration Arms, Motor Pods & Rotor Disks
+  const rotors = [
+    { sx: -1, sy: 1, x: -3.55, y: 3.15, z: 0.45, front: true },
+    { sx: 1,  sy: 1, x: 3.55,  y: 3.15, z: 0.45, front: true },
+    { sx: -1, sy: -1, x: -3.45, y: -3.05, z: 0.35, front: false },
+    { sx: 1,  sy: -1, x: 3.45,  y: -3.05, z: 0.35, front: false }
+  ];
+
+  const propR = 2.05;
+  const propSegs = 24;
+
+  for (const r of rotors) {
+    const rootX = r.sx * 0.46;
+    const rootY = r.sy * 0.75;
+    const rootZ = 0.06;
+
+    const armW = 0.22;
+    const armH = 0.14;
+    const dx = -r.sy * armW * 0.7;
+    const dy = r.sx * armW * 0.7;
+
+    const rTopA = [rootX - dx, rootY - dy, rootZ + armH];
+    const rTopB = [rootX + dx, rootY + dy, rootZ + armH];
+    const tTopA = [r.x - dx * 0.75, r.y - dy * 0.75, r.z + armH * 0.85];
+    const tTopB = [r.x + dx * 0.75, r.y + dy * 0.75, r.z + armH * 0.85];
+
+    const rBotA = [rootX - dx, rootY - dy, rootZ - armH];
+    const rBotB = [rootX + dx, rootY + dy, rootZ - armH];
+    const tBotA = [r.x - dx * 0.75, r.y - dy * 0.75, r.z - armH * 0.85];
+    const tBotB = [r.x + dx * 0.75, r.y + dy * 0.75, r.z - armH * 0.85];
+
+    addQuad(rTopA, tTopA, tTopB, rTopB, armColor);
+    addQuad(rBotB, tBotB, tBotA, rBotA, armColor);
+    lineSegs.push([rTopA, tTopA], [rTopB, tTopB]);
+
+    const hubTopZ = r.z + 0.32;
+    const hubBotZ = r.z - 0.28;
+    const mR = 0.28;
+    const mColor = r.front ? primary : secondary;
+
+    faces.push(
+      { points: [[r.x, r.y, hubTopZ], [r.x - mR, r.y, r.z], [r.x, r.y + mR, r.z]], color: mColor },
+      { points: [[r.x, r.y, hubTopZ], [r.x, r.y + mR, r.z], [r.x + mR, r.y, r.z]], color: mColor },
+      { points: [[r.x, r.y, hubTopZ], [r.x + mR, r.y, r.z], [r.x, r.y - mR, r.z]], color: mColor },
+      { points: [[r.x, r.y, hubTopZ], [r.x, r.y - mR, r.z], [r.x - mR, r.y, r.z]], color: mColor }
+    );
+
+    if (r.front) {
+      lineSegs.push([[r.x, r.y, hubBotZ], [r.x, r.y, -0.58]]);
+    }
+
+    const diskZ = hubTopZ + 0.04;
+    const diskCenter = [r.x, r.y, diskZ];
+    const phaseOffset = r.sx === r.sy ? 0 : 4;
+
+    for (let i = 0; i < propSegs; i++) {
+      const idx = (i + phaseOffset) % propSegs;
+      const isStreak = (idx >= 2 && idx <= 4) || (idx >= 14 && idx <= 16);
+      if (!isStreak) continue;
+      const a0 = (i / propSegs) * Math.PI * 2;
+      const a1 = ((i + 1) / propSegs) * Math.PI * 2;
+      const p0 = [r.x + Math.cos(a0) * propR, r.y + Math.sin(a0) * propR, diskZ];
+      const p1 = [r.x + Math.cos(a1) * propR, r.y + Math.sin(a1) * propR, diskZ];
+      propDiskFaces.push({
+        points: [diskCenter, p0, p1],
+        color: propDiskColor
+      });
+    }
+  }
+
+  // 3. Lower Landing Skid Rails
+  for (const side of [-1, 1]) {
+    const sx = side * 0.52;
+    lineSegs.push(
+      [[sx, 0.92, -0.58], [sx, -0.92, -0.58]],
+      [[side * 0.38, 0.65, -0.32], [sx, 0.65, -0.58]],
+      [[side * 0.38, -0.65, -0.32], [sx, -0.65, -0.58]]
+    );
   }
 
   group.add(s3dMeshFromFaces(faces, 1.0));
@@ -3396,6 +3541,7 @@ function s3dBuildMarkerTemplate(type, colorHex) {
   const isHelicopter = key.startsWith('helicopter|');
   const isJet = key.startsWith('jet|');
   const isPowered = key.startsWith('powered|');
+  const isDrone = key.startsWith('drone|');
   let built;
   if (isStation) {
     const palette = s3dModelPalette(key.slice(8));
@@ -3413,6 +3559,8 @@ function s3dBuildMarkerTemplate(type, colorHex) {
     built = s3dPassengerJetModel(key.slice(4));
   } else if (isPowered) {
     built = s3dPropellerPlaneModel(key.slice(8));
+  } else if (isDrone) {
+    built = s3dDroneModel(key.slice(6));
   } else {
     built = s3dDartModel(key.slice(5));
   }
@@ -3421,8 +3569,8 @@ function s3dBuildMarkerTemplate(type, colorHex) {
   s3dDisposeObject(built);
   if (!template) return null;
   template.userData.key = key;
-  template.userData.modelId = isStation ? 'station' : (isParaglider ? 'paraglider' : (isGlider ? 'glider' : (isHangGlider ? 'hangglider' : (isHelicopter ? 'helicopter' : (isJet ? 'jet' : (isPowered ? 'powered' : 'dart'))))));
-  template.userData.markerPx = isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : S3D_ARROW_PX))))));
+  template.userData.modelId = isStation ? 'station' : (isParaglider ? 'paraglider' : (isGlider ? 'glider' : (isHangGlider ? 'hangglider' : (isHelicopter ? 'helicopter' : (isJet ? 'jet' : (isPowered ? 'powered' : (isDrone ? 'drone' : 'dart')))))));
+  template.userData.markerPx = isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : (isDrone ? S3D_DRONE_PX : S3D_ARROW_PX)))))));
   s3dMarkerTemplates.set(key, template);
   return template;
 }
@@ -4781,12 +4929,13 @@ function s3dMarkerColor(item) {
 
 function s3dMarkerPxForType(type) {
   if (type === S3D_STATION_TYPE) return S3D_STATION_PX;
-  if (type === 7) return S3D_PARAGLIDER_PX;
+  if (type === 7 || type === 20) return S3D_PARAGLIDER_PX; // Bircom are paragliders
   if (type === 1) return S3D_GLIDER_PX;
   if (type === 6) return S3D_HANG_GLIDER_PX;
   if (type === 3) return S3D_HELICOPTER_PX;
   if (type === 9) return S3D_JET_PX;
   if (type === 2 || type === 5 || type === 8) return S3D_POWERED_PX;
+  if (type === 13) return S3D_DRONE_PX;
   return S3D_ARROW_PX;
 }
 
@@ -9322,8 +9471,12 @@ const ICONS = {
 };
 
 function getResolvedType(a) {
-  if (a.type != null && a.type > 0) return a.type;
-  if (a.ddbAircraftType != null && String(a.ddbAircraftType).trim() !== '' && Number(a.ddbAircraftType) > 0) return Number(a.ddbAircraftType);
+  const aprsType = (a.type != null && a.type > 0) ? Number(a.type) : 0;
+  const ddbType = (a.ddbAircraftType != null && String(a.ddbAircraftType).trim() !== '' && Number(a.ddbAircraftType) > 0)
+    ? Number(a.ddbAircraftType) : 0;
+  if (aprsType > 0 && OGN_TYPES[aprsType]) return aprsType;
+  if (ddbType > 0) return ddbType;
+  if (aprsType > 0) return aprsType;
   return 0;
 }
 function isFanet(a) {
