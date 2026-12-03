@@ -620,7 +620,7 @@ html.list-mode .list-back-to-map{display:grid}
   html.list-mode:is(.list-enter,.list-exit) .sidebar{transform:translateY(100%)}
   html.list-mode.list-exit .map-wrap{visibility:visible;transition:none}
   .list-snap .sidebar{transition:none}
-  html.list-mode .sidebar-chrome{position:static;top:auto;flex:0 0 auto}
+  html.list-mode .sidebar-chrome{position:static;top:auto;flex:0 0 auto;padding-top:env(safe-area-inset-top, 0px)}
   html.list-mode .aircraft-list{flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch}
   html.list-mode .alerts-list{max-height:30dvh;overflow:auto}
   html.list-mode .footer{flex:0 0 auto}
