@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202trackgap15">
+<link rel="stylesheet" href="style.css?v=20261202follseq">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -160,14 +160,23 @@
     <div id="map" aria-label="Map showing live OGN aircraft"></div>
     <div id="map3d" aria-label="3D map showing live OGN aircraft" hidden></div>
     <div id="measureReadout" class="measure-readout" role="status" aria-live="polite" hidden></div>
-    <div id="varioLegend" class="vario-legend" role="img" aria-label="Vario colour scale from sink to climb" hidden>
-      <span id="varioLegendLow" class="vario-legend-label"></span>
-      <span class="vario-legend-bar"></span>
-      <span id="varioLegendHigh" class="vario-legend-label"></span>
+    <div id="mapTopStack" class="map-top-stack">
+      <div id="varioLegend" class="vario-legend" role="img" aria-label="Vario colour scale from sink to climb" hidden>
+        <span id="varioLegendLow" class="vario-legend-label"></span>
+        <span class="vario-legend-bar"></span>
+        <span id="varioLegendHigh" class="vario-legend-label"></span>
+      </div>
+      <div id="followControls" class="follow-controls">
+        <button id="recenterBtn" class="recenter-btn" type="button" aria-label="Center map on followed aircraft" title="Center map on followed aircraft" hidden>◎ Recenter</button>
+        <button id="followChaseBtn" class="recenter-btn follow-chase-btn follow-mode-btn" type="button" aria-label="Follow inactive — tap to follow" title="Follow inactive — tap to follow" aria-pressed="false" hidden>F</button>
+      </div>
     </div>
-    <div id="followControls" class="follow-controls">
-      <button id="recenterBtn" class="recenter-btn" type="button" aria-label="Center map on followed aircraft" title="Center map on followed aircraft" hidden>◎ Recenter</button>
-      <button id="followChaseBtn" class="recenter-btn follow-chase-btn" type="button" aria-label="Chase inactive — tap to activate" title="Chase inactive — tap to activate" aria-pressed="false" hidden>C</button>
+    <div id="fpvHud" class="fpv-hud" aria-live="polite" hidden>
+      <div class="fpv-hud-row"><span class="fpv-k">HDG</span><span class="fpv-hdg-wrap"><span id="fpvHdgArrow" class="fpv-hdg-arrow" aria-hidden="true">➤</span><span id="fpvHdg">--</span></span></div>
+      <div class="fpv-hud-row"><span class="fpv-k">SPD</span><span id="fpvSpd">--</span></div>
+      <div class="fpv-hud-row"><span class="fpv-k">ALT</span><span id="fpvAlt">--</span></div>
+      <div class="fpv-hud-row"><span class="fpv-k">AGL</span><span id="fpvAgl">--</span></div>
+      <div class="fpv-hud-row"><span class="fpv-k">VAR</span><span id="fpvVar">--</span></div>
     </div>
     <button id="scrollToListBtn" class="scroll-to-list-btn" type="button" aria-label="Scroll to aircraft list" title="Scroll to aircraft list">↓</button>
     <div id="emergencyBanner" class="emerg-banner" role="status" aria-live="assertive" aria-atomic="true">
@@ -178,7 +187,7 @@
     <div id="replayBar" class="replay-bar" role="region" aria-label="Replay controls">
       <button id="replayPlay" type="button" aria-label="Play replay">▶</button>
       <button id="replayReverse" type="button" aria-label="Rewind replay" aria-pressed="false" title="Rewind replay">⏪</button>
-      <button id="replayChase" type="button" aria-pressed="false" aria-label="Chase inactive — tap to activate" title="Chase inactive — tap to activate">C</button>
+      <button id="replayChase" type="button" class="replay-mode-btn" aria-pressed="false" aria-label="Replay camera mode — tap to cycle" title="Replay camera mode — tap to cycle">F</button>
       <button id="replayRange" type="button" aria-label="Replay window: 15m" title="Replay window: 15 minutes from slider (click to cycle)">15m</button>
       <button id="replaySpeedValue" class="replay-speed-readout" type="button" aria-label="Replay speed: 1×, tap to cycle speeds" title="Replay speed: 1× — tap to cycle 1× / 10× / 20× / 30× / 50×">1×</button>
       <button id="replayTrackCycle" type="button" title="Next track" aria-label="Next track" hidden>1/1</button>
@@ -299,7 +308,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202trackgap15';
+    s.src = 'app.js?v=20261202follseq';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
