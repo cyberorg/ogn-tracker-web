@@ -1410,6 +1410,57 @@ if (isset($_GET['bircom']) && $_GET['bircom'] === '1') {
     exit;
 }
 
+// --- 3e. Bircom Meshtastic Node Track Endpoint ---
+if (isset($_GET['bircom_track']) && $_GET['bircom_track'] === '1') {
+    header('Cache-Control: public, max-age=60');
+    $nodeId = preg_replace('/[^a-zA-Z0-9_-]/', '', (string)($_GET['id'] ?? ''));
+    if ($nodeId === '') {
+        http_response_code(400);
+        echo json_encode(['points' => [], 'error' => 'Missing id']);
+        exit;
+    }
+    $since = trim((string)($_GET['since'] ?? ''));
+    $cacheKey = 'bircom_track_v1_' . sha1($nodeId . '|' . $since);
+    $cached = cache_get($cacheDir, $cacheKey, 60);
+    if ($cached !== null) { echo $cached; exit; }
+
+    $url = 'https://tracker.bircom.in/api/node/' . rawurlencode($nodeId) . '/positions';
+    if ($since !== '') $url .= '?since=' . rawurlencode($since);
+    $payload = null;
+    $ctx = stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
+    $raw = @file_get_contents($url, false, $ctx);
+    if ($raw !== false) {
+        $decoded = json_decode($raw, true);
+        if (is_array($decoded)) $payload = $decoded;
+    }
+    if ($payload === null && function_exists('curl_init')) {
+        $ch = curl_init($url);
+        curl_setopt_array($ch, [
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_TIMEOUT => 10,
+            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_FOLLOWLOCATION => true,
+            CURLOPT_HTTPHEADER => ['Accept: application/json'],
+        ]);
+        $raw = curl_exec($ch);
+        curl_close($ch);
+        if (is_string($raw) && $raw !== '') {
+            $decoded = json_decode($raw, true);
+            if (is_array($decoded)) $payload = $decoded;
+        }
+    }
+    if ($payload === null) {
+        $stale = cache_get($cacheDir, $cacheKey, 3600);
+        if ($stale !== null) { header('X-OGN-Stale: 1'); echo $stale; exit; }
+        echo json_encode(['points' => [], 'error' => 'Bircom track fetch failed']);
+        exit;
+    }
+    $json = json_encode(['points' => $payload, 'ts' => time()], JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json !== false) { cache_set($cacheDir, $cacheKey, $json); echo $json; }
+    else echo json_encode(['points' => []]);
+    exit;
+}
+
 // --- 4. 24-Hour Time-Lapse Replay Endpoint ---
 if (isset($_GET['replay']) && $_GET['replay'] === '1') {
     $bounds = parse_bounds();

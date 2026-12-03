@@ -2219,9 +2219,9 @@ function s3dSailplaneModel(colorHex) {
   const THREE = s3dThree();
   if (!THREE) return null;
   const accent = new THREE.Color(s3dResolveColor(colorHex, THEME.accent));
-  const wingUpper = accent.clone();
-  const wingMid = accent.clone().multiplyScalar(0.88);
-  const wingUnder = accent.clone().multiplyScalar(0.72);
+  const wingUpper = new THREE.Color('#f8fafc');
+  const wingMid = new THREE.Color('#e2e8f0');
+  const wingUnder = new THREE.Color('#cbd5e1');
   const fuseTop = accent.clone();
   const fuseBelly = accent.clone().multiplyScalar(0.72);
   const canopyGlass = new THREE.Color('#0f172a');
@@ -2308,11 +2308,10 @@ function s3dSailplaneModel(colorHex) {
     const wlTeTop = [xTip + side * 0.24, tipSt.te - 0.14, zTip + 0.92];
 
     if (side === 1) {
-      addQuad(wlLeBase, wlLeTop, wlTeTop, wlTeBase, accent, accent, wingUpper, wingUpper);
+      addQuad(wlLeBase, wlLeTop, wlTeTop, wlTeBase, wingMid, wingUpper, wingUpper, wingMid);
     } else {
-      addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, accent, accent, wingUpper, wingUpper);
+      addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, wingUpper, wingMid, wingMid, wingUpper);
     }
-    lineSegs.push([wlLeBase, wlLeTop], [wlLeTop, wlTeTop], [wlTeTop, wlTeBase]);
   }
 
   // 2. Streamlined teardrop fuselage pod & slender tailboom
@@ -2497,7 +2496,6 @@ function s3dSailplaneModel(colorHex) {
   }
 
   group.add(s3dMeshFromFaces(faces));
-  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.65));
   return group;
 }
 
@@ -8390,6 +8388,81 @@ function trackWindowCutoffSec(nowMs = serverNow()) {
   return Math.floor(nowMs / 1000) - (Number.isFinite(seconds) && seconds > 0 ? seconds : 900);
 }
 
+function isBircomAddress(address) {
+  return String(address || '').toLowerCase().startsWith('bircom:');
+}
+
+function bircomNodeIdFromAddress(address) {
+  return String(address || '').replace(/^bircom:/i, '').trim();
+}
+
+function normalizeBircomTrackPoints(rawPoints) {
+  if (!Array.isArray(rawPoints)) return [];
+  const pts = [];
+  let lastTs = -Infinity;
+  for (const p of rawPoints) {
+    if (!p || typeof p !== 'object') continue;
+    let lat = Number(p.latitude);
+    let lon = Number(p.longitude);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    // Meshtastic positions are scaled by 1e7.
+    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
+      lat /= 1e7;
+      lon /= 1e7;
+    }
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
+    if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) continue;
+    const tsRaw = p.time ?? p.createdAt ?? p.timestamp ?? p.ts;
+    let tsSec = NaN;
+    if (typeof tsRaw === 'number') tsSec = tsRaw > 1e12 ? tsRaw / 1000 : (tsRaw > 1e10 ? tsRaw / 1000 : tsRaw);
+    else if (typeof tsRaw === 'string') {
+      const parsed = Date.parse(tsRaw);
+      if (Number.isFinite(parsed)) tsSec = parsed / 1000;
+    }
+    tsSec = Math.floor(Number(tsSec));
+    if (!Number.isFinite(tsSec) || tsSec <= 0) continue;
+    const alt = Number.isFinite(Number(p.altitude)) ? Number(p.altitude) : null;
+    pts.push([lat, lon, alt, tsSec]);
+  }
+  pts.sort((a, b) => a[3] - b[3]);
+  // Dedupe identical timestamps and drop obvious teleport outliers.
+  const out = [];
+  for (const p of pts) {
+    if (p[3] === lastTs) continue;
+    const prev = out[out.length - 1];
+    if (prev) {
+      const dt = p[3] - prev[3];
+      if (dt > 0) {
+        const meters = distMeters(prev[0], prev[1], p[0], p[1]);
+        const speed = meters / dt;
+        if (Number.isFinite(speed) && speed > 120) continue; // >432 km/h, likely bad fix
+      }
+    }
+    out.push(p);
+    lastTs = p[3];
+  }
+  return out;
+}
+
+async function fetchBircomTrackPoints(address, { sinceSec = null, windowSec = null, full = false } = {}) {
+  const nodeId = bircomNodeIdFromAddress(address);
+  if (!nodeId) return [];
+  const params = new URLSearchParams({ bircom_track: '1', id: nodeId });
+  if (Number.isFinite(sinceSec) && sinceSec > 0) params.set('since', new Date(sinceSec * 1000).toISOString());
+  const res = await fetch(`ogn-proxy.php?${params.toString()}`, { cache: 'no-store' });
+  if (!res.ok) return [];
+  const data = await res.json();
+  let pts = normalizeBircomTrackPoints(data.points);
+  if (!full) {
+    const nowSec = Math.floor(serverNow() / 1000);
+    const win = Number.isFinite(windowSec) ? Number(windowSec) : Number($('trackWindow')?.value || 86400);
+    const cutoff = nowSec - (Number.isFinite(win) ? win : 86400);
+    pts = pts.filter(p => Number(p[3]) >= cutoff);
+  }
+  return pts;
+}
+
 function buildTrackQuery(address) {
   const val = $('trackWindow').value;
   return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=${encodeURIComponent(val)}`;
@@ -8403,13 +8476,20 @@ async function loadTrack(address) {
   entry.reqId = reqId;
 
   try {
-    const res = await fetch(buildTrackQuery(address));
-    if (!res.ok) return false;
-    const data = await res.json();
+    let points = [];
+    if (isBircomAddress(address)) {
+      const win = Number($('trackWindow')?.value || 86400);
+      points = await fetchBircomTrackPoints(address, { windowSec: Number.isFinite(win) ? win : 86400 });
+    } else {
+      const res = await fetch(buildTrackQuery(address));
+      if (!res.ok) return false;
+      const data = await res.json();
+      points = Array.isArray(data.points) ? data.points : [];
+    }
     const current = selectedTracks.get(address);
     if (!current || current.reqId !== reqId) return false;
 
-    current.points = Array.isArray(data.points) ? data.points : [];
+    current.points = points;
     current.layer = buildTrackLayer(current.points, current.color);
     addTrackLayerIfVisible(address, current);
     sync3DTracks();
@@ -8495,6 +8575,9 @@ function buildIgcText(points, name) {
 }
 
 async function fetchFullTrackPoints(address) {
+  if (isBircomAddress(address)) {
+    return fetchBircomTrackPoints(address, { windowSec: 86400, full: false });
+  }
   const res = await fetch(`ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=86400&full=1`, { cache: 'no-store' });
   if (!res.ok) return [];
   const data = await res.json();
@@ -10769,7 +10852,9 @@ function popup(a) {
   const actionButtons = isStation
     ? `<button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
     : isBircom
-      ? `<button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
+      ? `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
+      <button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      <button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
       : `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
@@ -14092,20 +14177,30 @@ async function loadReplayTrack() {
   // Always load the full 24h so every distinct track is available, regardless
   // of the replay window selected with the range button.
   const since = Math.floor(serverNow() / 1000) - 86400;
-  const params = new URLSearchParams({ track: '1', id: replayFollowAddress, since: String(since), full: '1' });
   if (replayTrackAbort) replayTrackAbort.abort();
   replayTrackAbort = new AbortController();
   const signal = replayTrackAbort.signal;
   const seq = ++replayTrackSeq;
   try {
-    const res = await fetch(`ogn-proxy.php?${params}`, { signal });
-    if (!res.ok || seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
-    const data = await res.json();
-    if (seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
-    const fixes = (Array.isArray(data.points) ? data.points : [])
-      .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
-      .slice()
-      .sort((a, b) => a[3] - b[3]);
+    let fixes = [];
+    if (isBircomAddress(replayFollowAddress)) {
+      const pts = await fetchBircomTrackPoints(replayFollowAddress, { sinceSec: since, full: true });
+      if (signal.aborted || seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
+      fixes = pts
+        .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+        .slice()
+        .sort((a, b) => a[3] - b[3]);
+    } else {
+      const params = new URLSearchParams({ track: '1', id: replayFollowAddress, since: String(since), full: '1' });
+      const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+      if (!res.ok || seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
+      const data = await res.json();
+      if (seq !== replayTrackSeq || !replayActive || replayFollowAddress !== addrAtRequest) return;
+      fixes = (Array.isArray(data.points) ? data.points : [])
+        .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+        .slice()
+        .sort((a, b) => a[3] - b[3]);
+    }
     replayTrackSegments = computeReplayTrackSegments(fixes, true);
     replayTrackPoints = replayTrackSegments.flatMap(s => s.points);
     replayRenderSegments = computeReplayRenderSegments(replayTrackPoints);
