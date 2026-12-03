@@ -1750,6 +1750,7 @@ const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot b
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
 const S3D_TRACK_CORNER_TRIM_MIN_M = 5;
 const S3D_TRACK_CORNER_TRIM_MAX_M = 400;
+const S3D_TRACK_MARKER_GAP_PX = 15;          // screen-px gap between 3D marker and track endpoint
 
 function trackMetersPerPixel(lat, zoom) {
   return 40075016.686 * Math.cos((Number.isFinite(lat) ? lat : 0) * Math.PI / 180) /
@@ -1760,6 +1761,37 @@ function trackCornerTrimMeters(lat, zoom, trimPx = S3D_TRACK_CORNER_TRIM_PX) {
   const meters = trackMetersPerPixel(lat, zoom) * trimPx;
   return Math.max(S3D_TRACK_CORNER_TRIM_MIN_M,
     Math.min(S3D_TRACK_CORNER_TRIM_MAX_M, meters));
+}
+
+function trimTrackEndByPx(points, gapPx = S3D_TRACK_MARKER_GAP_PX) {
+  if (!Array.isArray(points) || points.length < 2 || !(gapPx > 0)) return points;
+  const zoom = (typeof s3dTerrainZoomBucket === 'function')
+    ? s3dTerrainZoomBucket()
+    : (map3d?.getZoom?.() ?? map?.getZoom?.() ?? 12);
+  const end = points[points.length - 1];
+  let remaining = trackMetersPerPixel(end?.[0], zoom) * gapPx;
+  if (!(remaining > 0)) return points;
+  const out = points.map(p => Array.isArray(p) ? p.slice() : p);
+  while (out.length >= 2 && remaining > 0) {
+    const a = out[out.length - 2], b = out[out.length - 1];
+    if (!Array.isArray(a) || !Array.isArray(b)) { out.pop(); continue; }
+    const d = distMeters(a[0], a[1], b[0], b[1]);
+    if (!(d > 0)) { out.pop(); continue; }
+    if (d > remaining) {
+      const t = (d - remaining) / d;
+      out[out.length - 1] = [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        Number.isFinite(a[2]) && Number.isFinite(b[2]) ? a[2] + (b[2] - a[2]) * t : b[2],
+        Number.isFinite(a[3]) && Number.isFinite(b[3]) ? a[3] + (b[3] - a[3]) * t : b[3]
+      ];
+      remaining = 0;
+    } else {
+      out.pop();
+      remaining -= d;
+    }
+  }
+  return out.length >= 2 ? out : [];
 }
 
 function s3dThree() {
@@ -4069,8 +4101,11 @@ function s3dSyncThreeLines() {
   if (!replayActive) {
     const liveSegments = [];
     for (const entry of selectedTracks.values()) {
-      for (const points of splitTrackSegments(entry.points)) {
-        liveSegments.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
+      const segs = splitTrackSegments(entry.points);
+      for (let i = 0; i < segs.length; i++) {
+        const isLast = i === segs.length - 1;
+        const points = isLast ? trimTrackEndByPx(segs[i]) : segs[i];
+        if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
       }
     }
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, liveSegments);
@@ -4081,8 +4116,11 @@ function s3dSyncThreeLines() {
     for (const [address, entry] of selectedTracks.entries()) {
       // Only the replay aircraft's live track is replaced by the replay line.
       if (address === replayFollowAddress) continue;
-      for (const points of splitTrackSegments(entry.points)) {
-        otherTracks.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
+      const segs = splitTrackSegments(entry.points);
+      for (let i = 0; i < segs.length; i++) {
+        const isLast = i === segs.length - 1;
+        const points = isLast ? trimTrackEndByPx(segs[i]) : segs[i];
+        if (points.length >= 2) otherTracks.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
       }
     }
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, otherTracks);
@@ -4114,9 +4152,12 @@ function s3dTrackLineFeature(points, color) {
 
 // Fallback for browsers without the three.js custom layer. In vario mode each
 // fix pair gets the same climb bucket colour used by the flat 2D track.
-function s3dTrackLineFeatures(points, color) {
+function s3dTrackLineFeatures(points, color, trimEnd = true) {
   const features = [];
-  for (const segment of splitTrackSegments(points)) {
+  const segments = splitTrackSegments(points);
+  for (let si = 0; si < segments.length; si++) {
+    let segment = segments[si];
+    if (trimEnd && si === segments.length - 1) segment = trimTrackEndByPx(segment);
     const valid = s3dSimplifyPoints(segment, 220);
     if (valid.length < 2) continue;
     const filled = fillTrackAltitudes(valid);
@@ -5706,8 +5747,10 @@ function ensure3DMap() {
   // Crossing the LOD threshold must rebuild the marker set; a plain render()
   // may not run again until the next live packet arrives.
   map3d.on('zoom', () => {
-    if (!map3dActive || map3dPaused || replayActive) return;
+    if (!map3dActive || map3dPaused) return;
     syncAutoGlobeProjection();
+    sync3DTracks();
+    if (replayActive) return;
     const active = s3dBulkZoomActive();
     if (active === s3dBulkModeActive) return;
     s3dBulkModeActive = active;
@@ -6051,7 +6094,14 @@ function sync3DReplayTrack() {
 
 function sync3DReplayProgress(perSegment) {
   if (map3dPaused || !map3dReady) return;
-  s3dSyncThreeProgress(perSegment);
+  const segs = Array.isArray(perSegment) ? perSegment.map(pts => Array.isArray(pts) ? pts.slice() : pts) : [];
+  for (let i = segs.length - 1; i >= 0; i--) {
+    if (Array.isArray(segs[i]) && segs[i].length >= 2) {
+      segs[i] = trimTrackEndByPx(segs[i]);
+      break;
+    }
+  }
+  s3dSyncThreeProgress(segs);
   if (!tracksVisible) {
     s3dSetData(S3D_REPLAY_PROGRESS, S3D_EMPTY_FC);
     return;
@@ -6059,8 +6109,8 @@ function sync3DReplayProgress(perSegment) {
   const features = [];
   if (!s3dArrowLayer) {
     const color = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-    for (const pts of perSegment || []) {
-      features.push(...s3dTrackLineFeatures(pts, color));
+    for (const pts of segs) {
+      features.push(...s3dTrackLineFeatures(pts, color, false));
     }
   }
   s3dSetData(S3D_REPLAY_PROGRESS, s3dFeatureCollection(features));
