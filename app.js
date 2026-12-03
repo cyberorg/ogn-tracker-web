@@ -5671,7 +5671,28 @@ function ensure3DMap() {
       if (key.startsWith('rpts:')) focusReplayAircraft(item?.popupData?.address || key.slice(5));
       return;
     }
-    if (!item?.popupData) return;
+    if (!item?.popupData) {
+      const airspaceHit = map3d.queryRenderedFeatures(e.point, {
+        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => map3d.getLayer(id))
+      })[0];
+      const airName = airspaceHit?.properties?.name || airspaceHit?.properties?.title;
+      if (airName) {
+        for (const [otherKey, st] of map3dDomPopupState.entries()) {
+          if (st.popup && st.popup.isOpen()) st.popup.remove();
+        }
+        const aKey = '__airspace__';
+        let st = map3dDomPopupState.get(aKey) || { popup: null, detailsOpen: false, data: null };
+        if (!st.popup) st.popup = s3dCreatePopupController(aKey);
+        st.data = null;
+        const html = `<b>${esc(String(airName))}</b>`;
+        st.popup.setHTML(html, html);
+        st.popup.addTo(map3d);
+        map3dDomPopupState.set(aKey, st);
+        requestAnimationFrame(() => s3dPositionPopup(st.popup.getElement()));
+        return;
+      }
+      return;
+    }
     const popupAddress = canonicalAddress(item.popupData.address);
     if (popupAddress && !selectedTracks.has(popupAddress)) {
       toggleSelection(popupAddress, false);
