@@ -15,7 +15,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261202station30">
+<link rel="stylesheet" href="style.css?v=20261202pwaup">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -297,7 +297,7 @@ window.addEventListener('appinstalled', () => {
     window.maplibregl = maplibregl.default || maplibregl;
     window.THREE = THREE;
     const s = document.createElement('script');
-    s.src = 'app.js?v=20261202station30';
+    s.src = 'app.js?v=20261202pwaup';
     document.body.appendChild(s);
   } catch (err) {
     console.error('Failed to load 3D libraries:', err);
@@ -307,7 +307,46 @@ window.addEventListener('appinstalled', () => {
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
-    navigator.serviceWorker.register('./sw.js').catch((err) => {
+    let refreshing = false;
+    const hadController = !!navigator.serviceWorker.controller;
+    const showUpdateBanner = (worker) => {
+      if (!worker || document.getElementById('pwaUpdateBanner')) return;
+      const banner = document.createElement('div');
+      banner.id = 'pwaUpdateBanner';
+      banner.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:10050;display:flex;gap:10px;align-items:center;justify-content:space-between;padding:10px 12px;border-radius:12px;background:#0c1620f2;color:#edf4f8;border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 24px rgba(0,0,0,.4);font:600 13px/1.3 system-ui,sans-serif';
+      const msg = document.createElement('span');
+      msg.textContent = 'Update available';
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.textContent = 'Refresh';
+      btn.style.cssText = 'border:0;border-radius:999px;padding:8px 12px;background:#57d3b0;color:#0b121a;font:700 12px/1 system-ui,sans-serif;cursor:pointer';
+      btn.onclick = () => worker.postMessage({ type: 'SKIP_WAITING' });
+      banner.append(msg, btn);
+      document.body.appendChild(banner);
+    };
+    const watchWaiting = (reg) => {
+      if (reg.waiting && navigator.serviceWorker.controller) showUpdateBanner(reg.waiting);
+      reg.addEventListener('updatefound', () => {
+        const nw = reg.installing;
+        if (!nw) return;
+        nw.addEventListener('statechange', () => {
+          if (nw.state === 'installed' && navigator.serviceWorker.controller) showUpdateBanner(nw);
+        });
+      });
+    };
+    navigator.serviceWorker.addEventListener('controllerchange', () => {
+      if (!hadController || refreshing) return;
+      refreshing = true;
+      window.location.reload();
+    });
+    navigator.serviceWorker.register('./sw.js').then((reg) => {
+      watchWaiting(reg);
+      reg.update().catch(() => {});
+      document.addEventListener('visibilitychange', () => {
+        if (!document.hidden) reg.update().catch(() => {});
+      });
+      setInterval(() => reg.update().catch(() => {}), 60 * 60 * 1000);
+    }).catch((err) => {
       console.warn('Service worker registration failed:', err);
     });
   });
