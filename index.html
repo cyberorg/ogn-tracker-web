@@ -347,7 +347,7 @@ window.addEventListener('appinstalled', () => {
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     let refreshing = false;
-    const hadController = !!navigator.serviceWorker.controller;
+    let hadController = !!navigator.serviceWorker.controller;
     const showUpdateBanner = (worker) => {
       if (!worker || document.getElementById('pwaUpdateBanner')) return;
       const banner = document.createElement('div');
@@ -359,7 +359,14 @@ if ('serviceWorker' in navigator) {
       btn.type = 'button';
       btn.textContent = 'Refresh';
       btn.style.cssText = 'border:0;border-radius:999px;padding:8px 12px;background:#57d3b0;color:#0b121a;font:700 12px/1 system-ui,sans-serif;cursor:pointer';
-      btn.onclick = () => worker.postMessage({ type: 'SKIP_WAITING' });
+      btn.onclick = () => {
+        btn.disabled = true;
+        btn.textContent = 'Refreshing…';
+        btn.style.opacity = '0.7';
+        btn.style.cursor = 'default';
+        worker.postMessage({ type: 'SKIP_WAITING' });
+        setTimeout(() => { if (!refreshing) { refreshing = true; window.location.reload(); } }, 4000);
+      };
       banner.append(msg, btn);
       document.body.appendChild(banner);
     };
@@ -374,7 +381,8 @@ if ('serviceWorker' in navigator) {
       });
     };
     navigator.serviceWorker.addEventListener('controllerchange', () => {
-      if (!hadController || refreshing) return;
+      if (!hadController) { hadController = true; return; }
+      if (refreshing) return;
       refreshing = true;
       window.location.reload();
     });
