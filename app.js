@@ -6994,12 +6994,10 @@ function syncRecenterButton() {
   const btn = $('recenterBtn');
   if (!btn) return;
   const addr = activeFollowAddress();
-  const fpvActive = replayActive ? !!replayFpvActive : (!!followFpvActive && !!followedAddress);
-  const nearEdge = fpvActive ? false : focusNearMapEdge();
   const cameraModeActive = replayActive ? (!!replayChaseActive || !!replayFpvActive) : ((!!followChaseActive || !!followFpvActive) && !!followedAddress);
-  const chaseActive = cameraModeActive;
-  const liveLike = !chaseActive;
-  const needsRecenter = !fpvActive && !!addr && (liveLike ? (followCenteringPaused && nearEdge) : nearEdge);
+  const nearEdge = cameraModeActive ? false : focusNearMapEdge();
+  // Chase/FPV camera modes keep the aircraft in frame; recenter is for normal follow only.
+  const needsRecenter = !cameraModeActive && !!addr && followCenteringPaused && nearEdge;
   const sig = `${needsRecenter}:${addr || ''}:${replayActive ? 'replay' : 'live'}`;
   if (sig === recenterBtnSig) return;
   recenterBtnSig = sig;
@@ -7375,7 +7373,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     const ease3D = animate;
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : (chaseActive ? 280 : Math.round(panDuration * 600));
+      : (chaseActive ? 140 : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
       let course = replayFocusCourse();
@@ -8263,10 +8261,22 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       arm3DCameraStop(before.lng, before.lat, zoom3D);
       map3d.jumpTo({ zoom: zoom3D });
       dest = s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;
+      const course = Number(a.course ?? a.track);
+      const camOpts = { center: [dest.lng, dest.lat] };
+      if (Number.isFinite(course)) {
+        const normCourse = ((course % 360) + 360) % 360;
+        const backBearing = (normCourse + 180) % 360;
+        const backM = 350;
+        const dLat = (backM / 111320) * Math.cos(backBearing * Math.PI / 180);
+        const dLng = (backM / (111320 * Math.max(0.2, Math.cos(dest.lat * Math.PI / 180)))) * Math.sin(backBearing * Math.PI / 180);
+        dest = L.latLng(dest.lat + dLat, s3dWrapLon(dest.lng + dLng));
+        camOpts.center = [dest.lng, dest.lat];
+        camOpts.bearing = normCourse;
+      }
       armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
       arm3DCameraStop(dest.lng, dest.lat, zoom3D);
       map.setView(dest, map.getZoom(), { animate: false });
-      map3d.jumpTo({ center: [dest.lng, dest.lat] });
+      map3d.jumpTo(camOpts);
     } else {
       map.setView(ground, map.getZoom(), { animate: false });
     }
