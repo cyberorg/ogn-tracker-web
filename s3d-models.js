@@ -62,7 +62,7 @@ function s3dModelPalette(colorHex) {
   };
 }
 
-function s3dMeshFromFaces(faces, opacity = 1.0) {
+function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
   const THREE = _THREE();
   if (!THREE) return null;
   const positions = [], colors = [];
@@ -81,7 +81,10 @@ function s3dMeshFromFaces(faces, opacity = 1.0) {
   const isTransparent = opacity < 1.0;
   const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
     vertexColors: true, side: THREE.DoubleSide, depthTest: true, depthWrite: !isTransparent,
-    transparent: isTransparent, opacity
+    transparent: isTransparent, opacity,
+    polygonOffset: !!opts.polygonOffset,
+    polygonOffsetFactor: opts.polygonOffsetFactor ?? 0,
+    polygonOffsetUnits: opts.polygonOffsetUnits ?? 0
   }));
   mesh.frustumCulled = false;
   return mesh;
@@ -492,6 +495,7 @@ function s3dSailplaneModel(colorHex) {
   group.rotation.order = 'ZYX';
 
   const faces = [];
+  const canopyFaces = [];
   const lineSegs = [];
 
   const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
@@ -631,7 +635,7 @@ function s3dSailplaneModel(colorHex) {
   const cL2 = [-0.40, 1.65, 0.42];
   const cR2 = [0.40, 1.65, 0.42];
 
-  faces.push(
+  canopyFaces.push(
     { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyGlass] },
     { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyGlass, canopyTint] },
     { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyGlass] },
@@ -650,7 +654,7 @@ function s3dSailplaneModel(colorHex) {
   const hBack = [0, 1.55, 0.55];
   const hLeft = [-0.14, 1.85, 0.52];
   const hRight = [0.14, 1.85, 0.52];
-  faces.push(
+  canopyFaces.push(
     { points: [hFront, hRight, hTop], color: helmetColor },
     { points: [hFront, hTop, hLeft], color: helmetColor },
     { points: [hTop, hRight, hBack], color: helmetColor },
@@ -755,6 +759,7 @@ function s3dSailplaneModel(colorHex) {
   }
 
   group.add(s3dMeshFromFaces(faces));
+  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
   return group;
 }
 
