@@ -7252,12 +7252,22 @@ function stepLiveFollowSmooth(nowMs) {
     s.lastPacketCourse = pktCourse;
     s.packetCount = (s.packetCount || 0) + 1;
 
-    // Correction blend toward packet truth (prevents jump on arrival).
+    // Correct toward packet-predicted current position, not raw packet position,
+    // to avoid pulling the extrapolated aircraft backward on each update.
+    const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
+    let targetLat = pktLat, targetLon = pktLon, targetAlt = pktAlt;
+    if (ageSec < 15 && pktSpeedMps > 0.5 && Number.isFinite(pktCourse)) {
+      const dist = pktSpeedMps * ageSec;
+      const rad = pktCourse * Math.PI / 180;
+      targetLat = pktLat + (dist / 111320) * Math.cos(rad);
+      targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
+      if (pktAlt != null) targetAlt = pktAlt + pktClimbMps * ageSec;
+    }
     const corrTau = (followChaseActive || followFpvActive) ? 350 : 500;
-    const corrAlpha = 1 - Math.exp(-Math.min(dtPkt, 2) / (corrTau / 1000));
-    s.lat += (pktLat - s.lat) * Math.min(1, corrAlpha);
-    s.lon = s3dWrapLon(s.lon + s3dWrapLon(pktLon - s.lon) * Math.min(1, corrAlpha));
-    if (pktAlt != null) s.alt = (s.alt == null) ? pktAlt : s.alt + (pktAlt - s.alt) * Math.min(1, corrAlpha);
+    const corrAlpha = Math.min(1, 1 - Math.exp(-Math.min(dtPkt, 2) / (corrTau / 1000)));
+    s.lat += (targetLat - s.lat) * corrAlpha;
+    s.lon = s3dWrapLon(s.lon + s3dWrapLon(targetLon - s.lon) * corrAlpha);
+    if (targetAlt != null) s.alt = (s.alt == null) ? targetAlt : s.alt + (targetAlt - s.alt) * corrAlpha;
   }
 
   // Update target motion from latest packet fields.
