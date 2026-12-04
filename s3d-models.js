@@ -627,13 +627,15 @@ function s3dSailplaneModel(colorHex) {
   );
 
   // 3. Bubble canopy & pilot helmet silhouette
-  const cFwd = [0, 3.55, 0.26];
-  const cPeak = [0, 1.95, 0.78];
-  const cAft = [0, 0.65, 0.52];
-  const cL1 = [-0.34, 2.75, 0.34];
-  const cR1 = [0.34, 2.75, 0.34];
-  const cL2 = [-0.40, 1.65, 0.42];
-  const cR2 = [0.40, 1.65, 0.42];
+  // Slight lift avoids coplanar z-fighting with the fuselage top in chase/CC view.
+  const canopyLift = 0.03;
+  const cFwd = [0, 3.55, 0.26 + canopyLift];
+  const cPeak = [0, 1.95, 0.78 + canopyLift];
+  const cAft = [0, 0.65, 0.52 + canopyLift];
+  const cL1 = [-0.34, 2.75, 0.34 + canopyLift];
+  const cR1 = [0.34, 2.75, 0.34 + canopyLift];
+  const cL2 = [-0.40, 1.65, 0.42 + canopyLift];
+  const cR2 = [0.40, 1.65, 0.42 + canopyLift];
 
   canopyFaces.push(
     { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyGlass] },
@@ -649,11 +651,11 @@ function s3dSailplaneModel(colorHex) {
     [cFwd, cPeak], [cPeak, cAft]
   );
 
-  const hFront = [0, 2.15, 0.56];
-  const hTop = [0, 1.85, 0.68];
-  const hBack = [0, 1.55, 0.55];
-  const hLeft = [-0.14, 1.85, 0.52];
-  const hRight = [0.14, 1.85, 0.52];
+  const hFront = [0, 2.15, 0.56 + canopyLift];
+  const hTop = [0, 1.85, 0.68 + canopyLift];
+  const hBack = [0, 1.55, 0.55 + canopyLift];
+  const hLeft = [-0.14, 1.85, 0.52 + canopyLift];
+  const hRight = [0.14, 1.85, 0.52 + canopyLift];
   canopyFaces.push(
     { points: [hFront, hRight, hTop], color: helmetColor },
     { points: [hFront, hTop, hLeft], color: helmetColor },
@@ -759,7 +761,7 @@ function s3dSailplaneModel(colorHex) {
   }
 
   group.add(s3dMeshFromFaces(faces));
-  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -1, polygonOffsetUnits: -1 }));
+  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
   return group;
 }
 
