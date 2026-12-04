@@ -87,6 +87,7 @@ function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
     polygonOffsetUnits: opts.polygonOffsetUnits ?? 0
   }));
   mesh.frustumCulled = false;
+  if (opts.renderOrder != null) mesh.renderOrder = opts.renderOrder;
   return mesh;
 }
 
@@ -628,7 +629,7 @@ function s3dSailplaneModel(colorHex) {
 
   // 3. Bubble canopy & pilot helmet silhouette
   // Slight lift avoids coplanar z-fighting with the fuselage top in chase/CC view.
-  const canopyLift = 0.03;
+  const canopyLift = 0.05;
   const cFwd = [0, 3.55, 0.26 + canopyLift];
   const cPeak = [0, 1.95, 0.78 + canopyLift];
   const cAft = [0, 0.65, 0.52 + canopyLift];
@@ -761,7 +762,7 @@ function s3dSailplaneModel(colorHex) {
   }
 
   group.add(s3dMeshFromFaces(faces));
-  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2 }));
+  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, renderOrder: 1 }));
   return group;
 }
 
