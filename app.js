@@ -3632,7 +3632,7 @@ function syncAutoGlobeProjection(zoomVal = null) {
   autoGlobeActive = nextGlobe;
   s3dBulkFallback = false;
   s3dBulkModeActive = false;
-  s3dBulkSig = 'empty';
+  s3dBulkReset();
   apply3DProjectionAndSky();
   // Reorient to North on entering globe mode, matching the compass button:
   // reset bearing to 0 and pitch to 0. `resetNorthPitch()` alone can be undone
@@ -5022,7 +5022,7 @@ async function setViewMode(nextMode) {
       (Number.isFinite(Number(activeZoom)) && Number(activeZoom) <= GLOBE_AUTO_MAX_ZOOM);
     s3dBulkFallback = false;
     s3dBulkModeActive = false;
-    s3dBulkSig = 'empty';
+    s3dBulkReset();
     s3dInvalidateTerrainCaches();
     $('mapWrap').classList.toggle('view-globe', autoGlobeActive);
     syncViewModeControl();
