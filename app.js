@@ -2183,7 +2183,8 @@ function s3dCreateArrowLayer() {
         const unit = mc.meterInMercatorCoordinateUnits();
         const markerPx = model.userData.markerPx ?? S3D_ARROW_PX;
         const scaleFactor = metersPerPixel * markerPx / model.userData.modelSize;
-        const course = Number(item.popupData?.course);
+        const smoothCourse = (smooth && Number.isFinite(smooth.courseDeg)) ? smooth.courseDeg : null;
+        const course = smoothCourse ?? (Number.isFinite(Number(item.popupData?.course)) ? Number(item.popupData?.course) : NaN);
         const rot = Number.isFinite(course) ? -course * Math.PI / 180 : 0;
         const m = this._scratchMatrix
           .makeTranslation(mc.x, mc.y, mc.z)
@@ -6729,8 +6730,8 @@ function focusCourseRaw() {
     return ((course % 360) + 360) % 360;
   }
   if (!followedAddress) return null;
-  const a = aircraft.find(x => x.address === followedAddress);
-  const course = Number(a?.course);
+  const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
+  const course = Number.isFinite(s?.courseDeg) ? s.courseDeg : Number(aircraft.find(x => x.address === followedAddress)?.course);
   if (!Number.isFinite(course)) return null;
   return ((course % 360) + 360) % 360;
 }
@@ -7163,14 +7164,47 @@ function focusFollowedOnMap(address) {
   return true;
 }
 
+function liveFollowExtrapMaxAgeMs(a) {
+  const type = typeof getResolvedType === 'function' ? getResolvedType(a || {}) : Number(a?.type);
+  if (type === 1) return 10000; // glider: p90 ~10s
+  if (type === 7 || type === 20 || type === 6) return 12000; // paraglider/hang
+  if (type === 9) return 8000; // jet
+  if (type === 2 || type === 3 || type === 5 || type === 8) return 12000; // powered/heli/tow/drop
+  return 10000;
+}
+
+function liveFollowTurnRateCap(a) {
+  const type = typeof getResolvedType === 'function' ? getResolvedType(a || {}) : Number(a?.type);
+  if (type === 1) return 25; // glider
+  if (type === 7 || type === 20 || type === 6) return 35; // paraglider/hang can turn tight
+  if (type === 3) return 40; // helicopter
+  return 25;
+}
+
 function resetLiveFollowSmooth(addr) {
   liveFollowSmooth = null;
-  if (addr) {
-    const a = findAircraftByAddress(addr);
-    if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
-      liveFollowSmooth = { addr: canonicalAddress(addr), lat: a.lat, lon: a.lon, alt: Number.isFinite(a.altitude) ? a.altitude : null, ts: performance.now() };
-    }
-  }
+  if (!addr) return;
+  const a = findAircraftByAddress(addr);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
+  const nowMs = performance.now();
+  const pktMs = Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : serverNow();
+  const course = Number(a.course);
+  const speedMps = Number.isFinite(a.speed) ? Math.max(0, a.speed / 3.6) : 0;
+  liveFollowSmooth = {
+    addr: canonicalAddress(addr),
+    lat: a.lat, lon: a.lon,
+    alt: Number.isFinite(a.altitude) ? a.altitude : null,
+    speedMps,
+    courseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    climbMps: Number.isFinite(a.climb) ? a.climb : 0,
+    turnRateDps: 0,
+    lastPacketMs: pktMs,
+    lastPacketLat: a.lat, lastPacketLon: a.lon,
+    lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
+    lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    lastStepMs: nowMs,
+    packetCount: 1
+  };
 }
 
 function stepLiveFollowSmooth(nowMs) {
@@ -7178,27 +7212,102 @@ function stepLiveFollowSmooth(nowMs) {
   const addr = canonicalAddress(followedAddress);
   const a = findAircraftByAddress(addr);
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return liveFollowSmooth;
-  const tAlt = Number.isFinite(a.altitude) ? a.altitude : null;
+
+  const pktMs = Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : 0;
+  const pktLat = a.lat, pktLon = a.lon;
+  const pktAlt = Number.isFinite(a.altitude) ? a.altitude : null;
+  const pktCourse = Number.isFinite(a.course) ? ((a.course % 360) + 360) % 360 : null;
+  const pktSpeedMps = Number.isFinite(a.speed) ? Math.max(0, a.speed / 3.6) : 0;
+  const pktClimbMps = Number.isFinite(a.climb) ? a.climb : 0;
+
   if (!liveFollowSmooth || liveFollowSmooth.addr !== addr) {
-    liveFollowSmooth = { addr, lat: a.lat, lon: a.lon, alt: tAlt, ts: nowMs };
+    resetLiveFollowSmooth(addr);
     return liveFollowSmooth;
   }
-  const jumpM = distMeters(liveFollowSmooth.lat, liveFollowSmooth.lon, a.lat, a.lon);
+
+  const s = liveFollowSmooth;
+  const jumpM = distMeters(s.lat, s.lon, pktLat, pktLon);
   if (Number.isFinite(jumpM) && jumpM > 5000) {
-    liveFollowSmooth.lat = a.lat; liveFollowSmooth.lon = a.lon; liveFollowSmooth.alt = tAlt; liveFollowSmooth.ts = nowMs;
+    resetLiveFollowSmooth(addr);
     return liveFollowSmooth;
   }
-  const dt = Math.max(0, Math.min(500, nowMs - (liveFollowSmooth.ts || nowMs)));
-  liveFollowSmooth.ts = nowMs;
-  const tau = (followChaseActive || followFpvActive) ? 220 : 320;
-  const alpha = 1 - Math.exp(-dt / Math.max(1, tau));
-  liveFollowSmooth.lat += (a.lat - liveFollowSmooth.lat) * alpha;
-  const dLon = s3dWrapLon(a.lon - liveFollowSmooth.lon);
-  liveFollowSmooth.lon = s3dWrapLon(liveFollowSmooth.lon + dLon * alpha);
-  if (tAlt != null) {
-    liveFollowSmooth.alt = (liveFollowSmooth.alt == null) ? tAlt : liveFollowSmooth.alt + (tAlt - liveFollowSmooth.alt) * alpha;
+
+  // New packet: update velocity/turn rate and correct display position.
+  if (pktMs > (s.lastPacketMs || 0)) {
+    const dtPkt = Math.max(0.5, (pktMs - (s.lastPacketMs || pktMs)) / 1000);
+    if (s.lastPacketLat != null && dtPkt < 120) {
+      if (Number.isFinite(s.lastPacketCourse) && Number.isFinite(pktCourse) && pktSpeedMps > 0.5) {
+        let dCourse = ((pktCourse - s.lastPacketCourse + 540) % 360) - 180;
+        const rawTurn = dCourse / dtPkt;
+        const cap = liveFollowTurnRateCap(a);
+        s.turnRateDps = Math.max(-cap, Math.min(cap, rawTurn));
+      } else {
+        s.turnRateDps *= 0.5;
+      }
+    } else {
+      s.turnRateDps = 0;
+    }
+    s.lastPacketMs = pktMs;
+    s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
+    s.lastPacketCourse = pktCourse;
+    s.packetCount = (s.packetCount || 0) + 1;
+
+    // Correction blend toward packet truth (prevents jump on arrival).
+    const corrTau = (followChaseActive || followFpvActive) ? 350 : 500;
+    const corrAlpha = 1 - Math.exp(-Math.min(dtPkt, 2) / (corrTau / 1000));
+    s.lat += (pktLat - s.lat) * Math.min(1, corrAlpha);
+    s.lon = s3dWrapLon(s.lon + s3dWrapLon(pktLon - s.lon) * Math.min(1, corrAlpha));
+    if (pktAlt != null) s.alt = (s.alt == null) ? pktAlt : s.alt + (pktAlt - s.alt) * Math.min(1, corrAlpha);
   }
-  return liveFollowSmooth;
+
+  // Update target motion from latest packet fields.
+  s.speedMps = pktSpeedMps;
+  s.climbMps = pktClimbMps;
+  if (Number.isFinite(pktCourse)) s.courseDeg = pktCourse;
+
+  const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
+  s.lastStepMs = nowMs;
+  if (dt <= 0) return s;
+
+  const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  const maxAge = liveFollowExtrapMaxAgeMs(a);
+  const confidence = ageMs <= 2000 ? 1 : Math.max(0, 1 - (ageMs - 2000) / Math.max(1000, maxAge - 2000));
+  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
+
+  if (moving && confidence > 0) {
+    // Dead reckoning: advance by velocity; turn rate gives smoother circling.
+    if (Math.abs(s.turnRateDps) > 0.5) {
+      s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
+    } else {
+      s.turnRateDps *= Math.exp(-dt / 2);
+    }
+    const dist = s.speedMps * dt * confidence;
+    const rad = s.courseDeg * Math.PI / 180;
+    const dLat = (dist / 111320) * Math.cos(rad);
+    const dLng = (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad);
+    s.lat += dLat;
+    s.lon = s3dWrapLon(s.lon + dLng);
+    if (s.alt != null) s.alt += s.climbMps * dt * confidence;
+  } else {
+    // Stale/slow: gently settle to last known packet.
+    const tau = (followChaseActive || followFpvActive) ? 0.5 : 0.8;
+    const alpha = 1 - Math.exp(-dt / tau);
+    s.lat += (pktLat - s.lat) * alpha;
+    s.lon = s3dWrapLon(s.lon + s3dWrapLon(pktLon - s.lon) * alpha);
+    if (pktAlt != null) s.alt = (s.alt == null) ? pktAlt : s.alt + (pktAlt - s.alt) * alpha;
+    s.turnRateDps *= Math.exp(-dt / 1.5);
+  }
+
+  // Safety: don't drift too far from last packet (bad extrapolation).
+  const driftM = distMeters(s.lat, s.lon, pktLat, pktLon);
+  const maxDriftM = Math.max(250, s.speedMps * (maxAge / 1000) * 1.2);
+  if (Number.isFinite(driftM) && driftM > maxDriftM) {
+    const ratio = maxDriftM / driftM;
+    s.lat = pktLat + (s.lat - pktLat) * ratio;
+    s.lon = s3dWrapLon(pktLon + s3dWrapLon(s.lon - pktLon) * ratio);
+  }
+
+  return s;
 }
 
 function liveFollowDisplayPos(addr) {
@@ -7208,7 +7317,9 @@ function liveFollowDisplayPos(addr) {
   const s = liveFollowSmooth;
   if (s && s.addr === key && Number.isFinite(s.lat) && Number.isFinite(s.lon)) return s;
   const a = findAircraftByAddress(key);
-  if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) return { addr: key, lat: a.lat, lon: a.lon, alt: Number.isFinite(a.altitude) ? a.altitude : null };
+  if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
+    return { addr: key, lat: a.lat, lon: a.lon, alt: Number.isFinite(a.altitude) ? a.altitude : null, courseDeg: Number.isFinite(a.course) ? a.course : null };
+  }
   return null;
 }
 
@@ -7220,7 +7331,7 @@ function ensureLiveFollowSmoothRaf() {
     if (replayActive || !followedAddress) { liveFollowSmooth = null; return; }
     stepLiveFollowSmooth(nowMs);
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
-    const interval = followFpvActive ? 33 : (followChaseActive ? 50 : (map3dActive && map3dReady ? 66 : 100));
+    const interval = followFpvActive ? 33 : (followChaseActive ? 33 : (map3dActive && map3dReady ? 66 : 100));
     if (nowMs - lastCamMs >= interval) {
       lastCamMs = nowMs;
       if (followChaseActive || followFpvActive) {
@@ -7370,10 +7481,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // Edge corrections now ease exactly like explicit recenters; non-chase
     // replay keeps a shorter duration so the animation lands before its next
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
-    const ease3D = animate;
+    // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
+    const ease3D = animate && !(chaseActive && !force);
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : (chaseActive ? 140 : Math.round(panDuration * 600));
+      : Math.round(panDuration * 600);
     const orientation = {};
     if (chaseActive) {
       let course = replayFocusCourse();
@@ -7382,8 +7494,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const c = Number(p?.course);
         if (Number.isFinite(c) && !p?.noFix) course = ((c % 360) + 360) % 360;
       } else if (followChaseActive && !replayActive) {
-        const ca = aircraft.find(x => x.address === followedAddress);
-        const c = Number(ca?.course);
+        const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
+        const c = Number.isFinite(s?.courseDeg) ? s.courseDeg : Number(aircraft.find(x => x.address === followedAddress)?.course);
         if (Number.isFinite(c)) course = ((c % 360) + 360) % 360;
       }
       if (!(replayPanGestureActive && ccOnlyActive)) {
@@ -12875,7 +12987,7 @@ function syncReplayModeButton() {
 }
 function syncReplayChaseButton() { syncReplayModeButton(); }
 
-function smoothChaseBearing(target) {
+function smoothChaseBearing(target, dtMs = 50) {
   if (!Number.isFinite(target)) return null;
   const t = ((target % 360) + 360) % 360;
   if (!Number.isFinite(chaseSmoothedBearing)) {
@@ -12883,7 +12995,7 @@ function smoothChaseBearing(target) {
     return chaseSmoothedBearing;
   }
   let delta = ((t - chaseSmoothedBearing + 540) % 360) - 180;
-  const maxStep = 18; // degrees per update, keeps turns smooth
+  const maxStep = 360 * (Math.max(16, dtMs) / 1000); // deg/s, responsive for circling
   if (delta > maxStep) delta = maxStep;
   if (delta < -maxStep) delta = -maxStep;
   chaseSmoothedBearing = ((chaseSmoothedBearing + delta) % 360 + 360) % 360;
