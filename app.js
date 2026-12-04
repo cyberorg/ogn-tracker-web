@@ -1796,7 +1796,7 @@ const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot b
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
 const S3D_TRACK_CORNER_TRIM_MIN_M = 5;
 const S3D_TRACK_CORNER_TRIM_MAX_M = 400;
-const S3D_TRACK_MARKER_GAP_PX = 15;          // screen-px gap between 3D marker and track endpoint
+const S3D_TRACK_MARKER_GAP_PX = 40;          // screen-px gap between 3D marker and track endpoint
 
 function trackMetersPerPixel(lat, zoom) {
   return 40075016.686 * Math.cos((Number.isFinite(lat) ? lat : 0) * Math.PI / 180) /
@@ -2378,6 +2378,7 @@ function s3dSyncThreeLines() {
           const last = points[points.length - 1];
           const smoothed = [smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null];
           points = points.length > 1 ? points.slice(0, -1).concat([smoothed]) : [smoothed];
+          points = trimTrackEndByPx(points);
         }
         if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
       }
