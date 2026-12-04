@@ -610,9 +610,20 @@ function s3dSailplaneModel(colorHex) {
     const lft0 = [-r0.rx, r0.y, zMid0];
     const lft1 = [-r1.rx, r1.y, zMid1];
 
-    // Omit top quads under the canopy to prevent z-fighting/bleed-through.
+    // Recess top quads under the canopy to prevent z-fighting/bleed-through
+    // while keeping the fuselage sides sealed (no yellow gaps).
     const underCanopy = Math.min(r0.y, r1.y) < 3.6 && Math.max(r0.y, r1.y) > 0.3;
-    if (!underCanopy) {
+    if (underCanopy) {
+      const d = 0.12;
+      const ct0 = [t0[0], t0[1], t0[2] - d];
+      const ct1 = [t1[0], t1[1], t1[2] - d];
+      const cr0 = [rgt0[0], rgt0[1], rgt0[2] - d];
+      const cr1 = [rgt1[0], rgt1[1], rgt1[2] - d];
+      const cl0 = [lft0[0], lft0[1], lft0[2] - d];
+      const cl1 = [lft1[0], lft1[1], lft1[2] - d];
+      addQuad(ct0, cr0, cr1, ct1, canopyTint, canopyTint, canopyTint, canopyTint);
+      addQuad(cl0, ct0, ct1, cl1, canopyTint, canopyTint, canopyTint, canopyTint);
+    } else {
       addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
       addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
     }
