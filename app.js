@@ -7263,8 +7263,8 @@ function stepLiveFollowSmooth(nowMs) {
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
       if (pktAlt != null) targetAlt = pktAlt + pktClimbMps * ageSec;
     }
-    const corrTau = (followChaseActive || followFpvActive) ? 350 : 500;
-    const corrAlpha = Math.min(1, 1 - Math.exp(-Math.min(dtPkt, 2) / (corrTau / 1000)));
+    // Gentle correction only; large alpha snaps backward when extrapolation ran ahead.
+    const corrAlpha = (followChaseActive || followFpvActive) ? 0.18 : 0.25;
     s.lat += (targetLat - s.lat) * corrAlpha;
     s.lon = s3dWrapLon(s.lon + s3dWrapLon(targetLon - s.lon) * corrAlpha);
     if (targetAlt != null) s.alt = (s.alt == null) ? targetAlt : s.alt + (targetAlt - s.alt) * corrAlpha;
