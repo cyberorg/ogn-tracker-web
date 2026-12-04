@@ -6,6 +6,7 @@
 <meta http-equiv="Expires" content="0">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#101923">
+<meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
 <meta name="apple-mobile-web-app-title" content="Paratracker">
@@ -326,23 +327,26 @@ window.addEventListener('appinstalled', () => {
   window.dispatchEvent(new Event('pwa-installed'));
 });
 </script>
-<!-- MapLibre GL JS v6 and Three.js ship as ES modules; load both, set globals, then load app.js -->
-<script type="module">
-  try {
-    const [maplibregl, THREE] = await Promise.all([
+<!-- App loads immediately for fast 2D startup; 3D libs load on demand. -->
+<script>
+  window.__load3DLibs = (() => {
+    let p;
+    return () => (p ||= Promise.all([
       import('https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.mjs'),
       import('https://unpkg.com/three@0.182.0/build/three.module.js')
-    ]);
-    window.maplibregl = maplibregl.default || maplibregl;
-    window.THREE = THREE;
-    const s = document.createElement('script');
-    s.src = 'app.js?v=20261202airray2';
-    document.body.appendChild(s);
-  } catch (err) {
-    console.error('Failed to load 3D libraries:', err);
-    document.body.innerHTML = '<h1 style="color: red; padding: 20px; font-family: sans-serif;">Failed to load MapLibre GL JS or Three.js. Please check your internet connection.</h1>';
-  }
+    ]).then(([m, t]) => {
+      window.maplibregl = m.default || m;
+      window.THREE = t;
+    }).catch(err => { p = null; throw err; }));
+  })();
+  try {
+    const p = JSON.parse(localStorage.getItem('ogn_menu_prefs') || '{}');
+    if (p.view3d || p.viewMode === '3d' || p.viewMode === 'globe') {
+      (window.requestIdleCallback || (cb => setTimeout(cb, 1500)))(() => window.__load3DLibs().catch(() => {}));
+    }
+  } catch {}
 </script>
+<script type="module" src="app.js?v=20261202split1"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

@@ -1,9 +1,10 @@
-const CACHE = 'ogn-shell-v127';
+const CACHE = 'ogn-shell-v130';
 const SHELL = [
   './',
   './index.html',
   './style.css',
   './app.js',
+  './s3d-models.js',
   './tz-lookup.js',
   './manifest.json',
   './icons/icon-192.png',
