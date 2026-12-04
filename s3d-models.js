@@ -610,8 +610,12 @@ function s3dSailplaneModel(colorHex) {
     const lft0 = [-r0.rx, r0.y, zMid0];
     const lft1 = [-r1.rx, r1.y, zMid1];
 
-    addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
-    addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+    // Omit top quads under the canopy to prevent z-fighting/bleed-through.
+    const underCanopy = Math.min(r0.y, r1.y) < 3.6 && Math.max(r0.y, r1.y) > 0.3;
+    if (!underCanopy) {
+      addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+      addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+    }
     addQuad(rgt0, b0, b1, rgt1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
     addQuad(b0, lft0, lft1, b1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
 
