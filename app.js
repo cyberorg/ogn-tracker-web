@@ -2365,12 +2365,20 @@ function s3dSyncThreeLines() {
   }
   if (!replayActive) {
     const liveSegments = [];
+    const smoothFollow = (!replayActive && followedAddress && !followFpvActive) ? liveFollowSmooth : null;
+    const smoothAddr = smoothFollow && Number.isFinite(smoothFollow.lat) && Number.isFinite(smoothFollow.lon)
+      ? canonicalAddress(followedAddress) : '';
     for (const [address, entry] of selectedTracks.entries()) {
       if (followFpvActive && followedAddress && address === followedAddress) continue;
       const segs = splitTrackSegments(entry.points);
       for (let i = 0; i < segs.length; i++) {
         const isLast = i === segs.length - 1;
-        const points = isLast ? trimTrackEndByPx(segs[i]) : segs[i];
+        let points = isLast ? trimTrackEndByPx(segs[i]) : segs[i];
+        if (isLast && smoothAddr && address === smoothAddr && points.length > 0) {
+          const last = points[points.length - 1];
+          const smoothed = [smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null];
+          points = points.length > 1 ? points.slice(0, -1).concat([smoothed]) : [smoothed];
+        }
         if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX });
       }
     }
@@ -4294,9 +4302,17 @@ function sync3DTracks() {
   const features = [];
   if (!s3dArrowLayer) {
     // Fallback for browsers without three.js.
+    const smoothFollow = (!replayActive && followedAddress && !followFpvActive) ? liveFollowSmooth : null;
+    const smoothAddr = smoothFollow && Number.isFinite(smoothFollow.lat) && Number.isFinite(smoothFollow.lon)
+      ? canonicalAddress(followedAddress) : '';
     for (const [address, entry] of selectedTracks.entries()) {
       if (followFpvActive && followedAddress && address === followedAddress) continue;
-      features.push(...s3dTrackLineFeatures(entry.points, entry.color));
+      let pts = entry.points;
+      if (smoothAddr && address === smoothAddr && pts.length > 0) {
+        const last = pts[pts.length - 1];
+        pts = pts.slice(0, -1).concat([[smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
+      }
+      features.push(...s3dTrackLineFeatures(pts, entry.color));
     }
   }
   s3dSetData(S3D_TRACKS, s3dFeatureCollection(features));
@@ -7213,6 +7229,10 @@ function ensureLiveFollowSmoothRaf() {
         centerOnFollowed(false, !followFpvActive, followFpvActive ? 0 : 0.28, false);
       } else {
         centerOnFollowed(false, true, 0.25, false);
+      }
+      // Keep 3D track head attached to the smoothed followed marker between data syncs.
+      if (map3dActive && map3dReady && !replayActive && tracksVisible && followedAddress && !followFpvActive) {
+        s3dSyncThreeLines();
       }
     }
     liveFollowSmoothRaf = requestAnimationFrame(tick);
