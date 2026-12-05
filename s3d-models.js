@@ -33,17 +33,22 @@ const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once full
 const S3D_STATION_TYPE = 15;
 const s3dMarkerTemplates = new Map();
 
-function s3dTemplateKey(type, colorHex) {
+function s3dLodSuffix(lod) {
+  return lod === 'selected' ? '|s' : lod === 'selectedHi' ? '|s2' : lod === 'high' ? '|h' : '';
+}
+
+function s3dTemplateKey(type, colorHex, lod = 'low') {
   const color = _resolveColor(colorHex, _theme().accent);
-  if (type === S3D_STATION_TYPE) return `station|${color}`;
-  if (type === 7 || type === 20) return `paraglider|${color}`; // Bircom are paragliders
-  if (type === 1) return `glider|${color}`;
-  if (type === 6) return `hangglider|${color}`;
-  if (type === 3) return `helicopter|${color}`;
-  if (type === 9) return `jet|${color}`;
-  if (type === 2 || type === 5 || type === 8) return `powered|${color}`;
-  if (type === 13) return `drone|${color}`;
-  return `dart|${color}`;
+  const sfx = s3dLodSuffix(lod);
+  if (type === S3D_STATION_TYPE) return `station|${color}${sfx}`;
+  if (type === 7 || type === 20) return `paraglider|${color}${sfx}`; // Bircom are paragliders
+  if (type === 1) return `glider|${color}${sfx}`;
+  if (type === 6) return `hangglider|${color}${sfx}`;
+  if (type === 3) return `helicopter|${color}${sfx}`;
+  if (type === 9) return `jet|${color}${sfx}`;
+  if (type === 2 || type === 5 || type === 8) return `powered|${color}${sfx}`;
+  if (type === 13) return `drone|${color}${sfx}`;
+  return `dart|${color}${sfx}`;
 }
 
 function s3dModelPalette(colorHex) {
@@ -62,33 +67,214 @@ function s3dModelPalette(colorHex) {
   };
 }
 
+function s3dSmoothNormalData(faces) {
+  // Average face normals per welded position so a dense low-poly surface reads
+  // as a smooth shell under real lighting.
+  const keyOf = p => `${Math.round(p[0] * 1e4)},${Math.round(p[1] * 1e4)},${Math.round(p[2] * 1e4)}`;
+  let cx = 0, cy = 0, cz = 0, count = 0;
+  for (const face of faces) {
+    for (const p of face.points) { cx += p[0]; cy += p[1]; cz += p[2]; count++; }
+  }
+  cx /= count || 1; cy /= count || 1; cz /= count || 1;
+  const sums = new Map();
+  for (const face of faces) {
+    const a = face.points[0], b = face.points[1], c = face.points[2];
+    const ux = b[0] - a[0], uy = b[1] - a[1], uz = b[2] - a[2];
+    const vx = c[0] - a[0], vy = c[1] - a[1], vz = c[2] - a[2];
+    let nx = uy * vz - uz * vy, ny = uz * vx - ux * vz, nz = ux * vy - uy * vx;
+    const len = Math.hypot(nx, ny, nz) || 1;
+    nx /= len; ny /= len; nz /= len;
+    const o = face.center || [cx, cy, cz];
+    const gx = (a[0] + b[0] + c[0]) / 3 - o[0];
+    const gy = (a[1] + b[1] + c[1]) / 3 - o[1];
+    const gz = (a[2] + b[2] + c[2]) / 3 - o[2];
+    if (nx * gx + ny * gy + nz * gz < 0) { nx = -nx; ny = -ny; nz = -nz; }
+    for (const p of face.points) {
+      const k = keyOf(p);
+      const s = sums.get(k);
+      if (s) { s[0] += nx; s[1] += ny; s[2] += nz; }
+      else sums.set(k, [nx, ny, nz]);
+    }
+  }
+  for (const s of sums.values()) {
+    const l = Math.hypot(s[0], s[1], s[2]) || 1;
+    s[0] /= l; s[1] /= l; s[2] /= l;
+  }
+  return { keyOf, sums };
+}
+
 function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
   const THREE = _THREE();
   if (!THREE) return null;
-  const positions = [], colors = [];
-  for (const face of faces) {
-    for (let i = 0; i < face.points.length; i++) {
-      const point = face.points[i];
-      const color = Array.isArray(face.color) ? face.color[i] : face.color;
-      positions.push(...point);
-      colors.push(color.r, color.g, color.b);
+  const positions = [], colors = [], normals = [];
+  const smooth = opts.pbr || opts.lit;
+  const normalData = smooth ? s3dSmoothNormalData(faces) : null;
+  if (opts.pbr) {
+    // Real lighting: keep the base colours and hand the smooth normals to the
+    // lit material so highlights and shading follow the camera and sun.
+    const { keyOf, sums } = normalData;
+    for (const face of faces) {
+      for (let i = 0; i < face.points.length; i++) {
+        const p = face.points[i];
+        const color = Array.isArray(face.color) ? face.color[i] : face.color;
+        const n = sums.get(keyOf(p)) || [0, 0, 1];
+        positions.push(p[0], p[1], p[2]);
+        colors.push(color.r, color.g, color.b);
+        normals.push(n[0], n[1], n[2]);
+      }
+    }
+  } else if (opts.lit) {
+    // Baked fallback used if a lit material is unavailable.
+    const { keyOf, sums } = normalData;
+    const L = opts.light || [0.12, -0.18, 0.976];
+    const ll = Math.hypot(L[0], L[1], L[2]) || 1;
+    const lx = L[0] / ll, ly = L[1] / ll, lz = L[2] / ll;
+    for (const face of faces) {
+      for (let i = 0; i < face.points.length; i++) {
+        const p = face.points[i];
+        const color = Array.isArray(face.color) ? face.color[i] : face.color;
+        const s = sums.get(keyOf(p)) || [0, 0, 1];
+        const d = Math.max(0, s[0] * lx + s[1] * ly + s[2] * lz);
+        const spec = Math.pow(d, 20) * 0.10;
+        const shade = Math.min(1.3, 0.58 + 0.52 * d + spec);
+        positions.push(p[0], p[1], p[2]);
+        colors.push(color.r * shade, color.g * shade, color.b * shade);
+      }
+    }
+  } else {
+    // Baked vertical shading for the unlit low-detail models.
+    let minZ = Infinity, maxZ = -Infinity;
+    for (const face of faces) {
+      for (const point of face.points) {
+        if (Number.isFinite(point[2])) {
+          if (point[2] < minZ) minZ = point[2];
+          if (point[2] > maxZ) maxZ = point[2];
+        }
+      }
+    }
+    const zSpan = Number.isFinite(minZ) && Number.isFinite(maxZ) && maxZ > minZ ? maxZ - minZ : 0;
+    const shadeFloor = Number.isFinite(opts.shadeFloor) ? opts.shadeFloor : 0.62;
+    const shadeRange = Number.isFinite(opts.shadeRange) ? opts.shadeRange : 0.36;
+    for (const face of faces) {
+      for (let i = 0; i < face.points.length; i++) {
+        const point = face.points[i];
+        const color = Array.isArray(face.color) ? face.color[i] : face.color;
+        const zNorm = zSpan > 0 ? (point[2] - minZ) / zSpan : 0.6;
+        const shade = shadeFloor + shadeRange * Math.max(0, Math.min(1, zNorm));
+        positions.push(...point);
+        colors.push(color.r * shade, color.g * shade, color.b * shade);
+      }
     }
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.Float32BufferAttribute(positions, 3));
   geom.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  geom.computeVertexNormals();
-  const isTransparent = opacity < 1.0;
-  const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({
-    vertexColors: true, side: THREE.DoubleSide, depthTest: true, depthWrite: !isTransparent,
+  if (normals.length) geom.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
+  else geom.computeVertexNormals();
+  const isTransparent = opacity < 1.0 || !!opts.transparent;
+  const common = {
+    vertexColors: true, side: THREE.DoubleSide,
+    depthTest: opts.depthTest !== false,
+    depthWrite: opts.depthWrite !== false && !isTransparent,
     transparent: isTransparent, opacity,
     polygonOffset: !!opts.polygonOffset,
     polygonOffsetFactor: opts.polygonOffsetFactor ?? 0,
     polygonOffsetUnits: opts.polygonOffsetUnits ?? 0
-  }));
+  };
+  let material;
+  if (opts.material === 'body') {
+    material = new THREE.MeshPhysicalMaterial({
+      ...common,
+      roughness: opts.roughness ?? 0.45,
+      metalness: opts.metalness ?? 0.0,
+      clearcoat: opts.clearcoat ?? 0.35,
+      clearcoatRoughness: opts.clearcoatRoughness ?? 0.3,
+      envMapIntensity: opts.envMapIntensity ?? 0.35
+    });
+  } else if (opts.material === 'canopy') {
+    material = new THREE.MeshPhysicalMaterial({
+      ...common,
+      roughness: 0.05,
+      metalness: 0.15,
+      clearcoat: 1.0,
+      clearcoatRoughness: 0.03,
+      envMapIntensity: 1.5,
+      transparent: true,
+      opacity,
+      depthWrite: false
+    });
+  } else if (opts.material === 'wing') {
+    // Keep glider wings clean white. Lit clearcoat/env reflections produced a
+    // wavy sheen across the low-poly wing surface when zoomed in.
+    material = new THREE.MeshBasicMaterial(common);
+  } else if (opts.material === 'fabric') {
+    material = new THREE.MeshStandardMaterial({
+      ...common,
+      roughness: opts.roughness ?? 0.82,
+      metalness: 0.0,
+      envMapIntensity: opts.envMapIntensity ?? 0.35
+    });
+  } else if (opts.material === 'metal') {
+    material = new THREE.MeshStandardMaterial({
+      ...common,
+      roughness: opts.roughness ?? 0.32,
+      metalness: opts.metalness ?? 0.65,
+      envMapIntensity: opts.envMapIntensity ?? 1.2
+    });
+  } else {
+    material = new THREE.MeshBasicMaterial(common);
+  }
+  const mesh = new THREE.Mesh(geom, material);
   mesh.frustumCulled = false;
   if (opts.renderOrder != null) mesh.renderOrder = opts.renderOrder;
   return mesh;
+}
+
+// Build a smooth elliptical tube from a list of rings. Used by the hi-detail
+// aircraft fuselages; each ring is { y, rx, zTop, zBot } and colorAt(ring, k)
+// returns the vertex colour at angular index k.
+function s3dTubeFaces(rings, sides, colorAt) {
+  const faces = [];
+  if (!rings || rings.length < 2) return faces;
+  const ringPts = rings.map(r => {
+    const zc = (r.zTop + r.zBot) / 2;
+    const rz = (r.zTop - r.zBot) / 2;
+    const pts = [];
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * Math.PI * 2;
+      pts.push([(r.x || 0) + r.rx * Math.sin(a), r.y, zc + rz * Math.cos(a)]);
+    }
+    return pts;
+  });
+  for (let i = 0; i < rings.length - 1; i++) {
+    const r0 = rings[i], r1 = rings[i + 1];
+    const center = [(r0.x || 0), (r0.y + r1.y) / 2, 0];
+    for (let k = 0; k < sides; k++) {
+      const k2 = (k + 1) % sides;
+      const p00 = ringPts[i][k], p10 = ringPts[i + 1][k];
+      const p11 = ringPts[i + 1][k2], p01 = ringPts[i][k2];
+      const c00 = colorAt(r0, k), c10 = colorAt(r1, k);
+      const c11 = colorAt(r1, k2), c01 = colorAt(r0, k2);
+      faces.push(
+        { points: [p00, p10, p11], color: [c00, c10, c11], center },
+        { points: [p00, p11, p01], color: [c00, c11, c01], center }
+      );
+    }
+  }
+  // Nose and tail caps.
+  const first = rings[0], last = rings[rings.length - 1];
+  const noseCenter = [(first.x || 0), first.y + (first.noseExt ?? 0.18), (first.zTop + first.zBot) / 2];
+  const tailCenter = [(last.x || 0), last.y - (last.tailExt ?? 0.12), (last.zTop + last.zBot) / 2];
+  for (let k = 0; k < sides; k++) {
+    const k2 = (k + 1) % sides;
+    faces.push({ points: [noseCenter, ringPts[0][k], ringPts[0][k2]],
+      color: [colorAt(first, k), colorAt(first, k), colorAt(first, k2)],
+      center: [0, first.y, 0] });
+    faces.push({ points: [tailCenter, ringPts[rings.length - 1][k2], ringPts[rings.length - 1][k]],
+      color: [colorAt(last, k), colorAt(last, k2), colorAt(last, k2)],
+      center: [0, last.y, 0] });
+  }
+  return faces;
 }
 
 function s3dLinesFromSegments(segments, color, opacity) {
@@ -113,9 +299,10 @@ function s3dLinesFromSegments(segments, color, opacity) {
   return line;
 }
 
-function s3dDartModel(colorHex) {
+function s3dDartModel(colorHex, quality = 1) {
   const THREE = _THREE();
   if (!THREE) return null;
+  const hi = quality >= 2;
   // Same proportions as the original arrowhead, so the shared dart keeps the
   // familiar on-screen shape while picking up each aircraft's stripe colour.
   const halfLen = S3D_ARROW_LEN / 2, halfWidth = S3D_ARROW_WIDTH / 2;
@@ -136,24 +323,30 @@ function s3dDartModel(colorHex) {
   const face = points => ({ points, color: gradient(points) });
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
-  group.add(s3dMeshFromFaces([
+  const dartFaces = [
     face([tip, bl, ridge]),
     face([tip, ridge, br]),
     face([tip, br, bl]),
     { points: [bl, br, ridge], color: backColor }
-  ]));
-  group.add(s3dLinesFromSegments([
-    [tip, bl], [bl, br], [br, tip], [tip, ridge], [bl, ridge], [br, ridge]
-  ], 0x0b121a, 0.78));
+  ];
+  if (hi) {
+    group.add(s3dMeshFromFaces(s3dSubdivideFaces(dartFaces, 2), 1, { pbr: true, material: 'body' }));
+  } else {
+    group.add(s3dMeshFromFaces(dartFaces));
+    group.add(s3dLinesFromSegments([
+      [tip, bl], [bl, br], [br, tip], [tip, ridge], [bl, ridge], [br, ridge]
+    ], 0x0b121a, 0.78));
+  }
   group.add(s3dLinesFromSegments([
     [tip, [0, -halfLen, 0.2]]
   ], 0xffffff, 0.55));
   return group;
 }
 
-function s3dGroundStation(palette) {
+function s3dGroundStation(palette, quality = 1) {
   const THREE = _THREE();
   if (!THREE) return null;
+  const hi = quality >= 2;
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
   const faces = [], pale = [], dark = [];
@@ -198,9 +391,10 @@ function s3dGroundStation(palette) {
   }
   faces.push({ points: [[-0.25, 0, 17.2], [0.25, 0, 17.2], [0, 0.35, 17.2]], color: palette.pink });
 
-  group.add(s3dMeshFromFaces(faces));
+  group.add(s3dMeshFromFaces(hi ? s3dSubdivideFaces(faces, 1) : faces, 1,
+    hi ? { pbr: true, material: 'metal' } : undefined));
   group.add(s3dLinesFromSegments(pale, palette.pale.getHex(), 0.85));
-  group.add(s3dLinesFromSegments(dark, 0x0b121a, 0.78));
+  if (!hi) group.add(s3dLinesFromSegments(dark, 0x0b121a, 0.78));
   return group;
 }
 
@@ -281,9 +475,10 @@ function s3dFlattenModel(group) {
 }
 
 
-function s3dParagliderModel(colorHex) {
+function s3dParagliderModel(colorHex, quality = 1) {
   const THREE = _THREE();
   if (!THREE) return null;
+  const hi = quality >= 2;
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
   // Canopy and light details use marker stripe/accent.
   const orange = accent;
@@ -333,32 +528,33 @@ function s3dParagliderModel(colorHex) {
     return [x, sweepBack, archZ + camberZ];
   };
 
-  // 1. Curved ram-air canopy with color pattern and rib lines
+  // 1. Curved ram-air canopy. The hi-detail version uses a denser chordwise
+  // grid so the canopy reads as a smooth fabric surface.
+  const chordVals = hi
+    ? [1, 0.74, 0.46, 0.15, -0.22, -0.58, -1]
+    : [1, 0.15, -1];
   for (let i = 0; i < wingSegs; i++) {
     const u0 = -1 + (2 * i) / wingSegs;
     const u1 = -1 + (2 * (i + 1)) / wingSegs;
     const uMid = 0.5 * (u0 + u1);
     const absU = Math.abs(uMid);
-
     const colFront = absU > 0.78 ? tipColor : (absU > 0.55 ? white : skyBlue);
     const colMid = absU > 0.72 ? tipColor : (absU > 0.48 ? accent : orange);
     const colRear = absU > 0.78 ? tipColor : orange;
-
-    const fTL = wingPoint(u0, 1);
-    const fTR = wingPoint(u1, 1);
-    const fML = wingPoint(u0, 0.15);
-    const fMR = wingPoint(u1, 0.15);
-    const fBR = wingPoint(u1, -1);
-    const fBL = wingPoint(u0, -1);
-
-    faces.push(
-      { points: [fTL, fML, fMR], color: [colFront, colMid, colMid] },
-      { points: [fTL, fMR, fTR], color: [colFront, colMid, colFront] },
-      { points: [fML, fBL, fBR], color: [colMid, colRear, colRear] },
-      { points: [fML, fBR, fMR], color: [colMid, colRear, colMid] }
-    );
-
-    // No canopy edge outlines for maximum smoothness.
+    const colAt = v => v > 0.42 ? colFront : (v > -0.55 ? colMid : colRear);
+    for (let j = 0; j < chordVals.length - 1; j++) {
+      const v0 = chordVals[j];
+      const v1 = chordVals[j + 1];
+      const p00 = wingPoint(u0, v0);
+      const p10 = wingPoint(u1, v0);
+      const p11 = wingPoint(u1, v1);
+      const p01 = wingPoint(u0, v1);
+      const c00 = colAt(v0), c10 = colAt(v0), c11 = colAt(v1), c01 = colAt(v1);
+      faces.push(
+        { points: [p00, p10, p11], color: [c00, c10, c11] },
+        { points: [p00, p11, p01], color: [c00, c11, c01] }
+      );
+    }
   }
 
   // 2. Streamlined pod harness (+Y is forward nose/feet, shortened cleanly at the back)
@@ -473,24 +669,32 @@ function s3dParagliderModel(colorHex) {
   addArmAndHand(shL, elbowL, handL, -1);
   addArmAndHand(shR, elbowR, handR, 1);
 
-  group.add(s3dMeshFromFaces(faces));
-  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.62));
+  if (hi) {
+    group.add(s3dMeshFromFaces(faces, 1, { pbr: true, material: 'fabric' }));
+  } else {
+    group.add(s3dMeshFromFaces(faces));
+  }
+  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.42 : 0.62));
   return group;
 }
 
-function s3dSailplaneModel(colorHex) {
+function s3dSailplaneModel(colorHex, highDetail = false) {
   const THREE = _THREE();
   if (!THREE) return null;
+  // Whole sailplane in the aircraft's original type colour, no lightened or
+  // darkened tints.
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
-  const wingUpper = new THREE.Color('#f8fafc');
-  const wingMid = new THREE.Color('#e2e8f0');
-  const wingUnder = new THREE.Color('#cbd5e1');
+  const wingUpper = new THREE.Color('#ffffff');
+  const wingMid = new THREE.Color('#f1f5f9');
+  const wingUnder = new THREE.Color('#dbe4ec');
   const fuseTop = accent.clone();
-  const fuseBelly = accent.clone().multiplyScalar(0.72);
-  const canopyGlass = new THREE.Color('#0f172a');
-  const canopyTint = new THREE.Color('#1e293b');
-  const helmetColor = accent.clone().multiplyScalar(0.9);
-  const tireColor = new THREE.Color('#111827');
+  const fuseBelly = accent.clone();
+  // Dark canopy glass (not pure black) while the rest of the model stays in
+  // the uniform type colour.
+  const canopyGlass = new THREE.Color('#14212e');
+  const canopyTint = new THREE.Color('#1e3346');
+  const canopyHighlight = new THREE.Color('#5f7d96');
+  const tireColor = accent.clone();
 
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
@@ -516,8 +720,8 @@ function s3dSailplaneModel(colorHex) {
   const dihedralDeg = 3.8;
   const dihedralSlope = Math.tan((dihedralDeg * Math.PI) / 180);
 
-  const wingStations = [
-    { yOff: 0.45, le: 1.15, te: -0.35, zThickness: 0.14 },
+  const wingStationsBase = [
+    { yOff: 0.02, le: 1.15, te: -0.35, zThickness: 0.14 },
     { yOff: 2.60, le: 1.10, te: -0.30, zThickness: 0.125 },
     { yOff: 4.80, le: 1.02, te: -0.22, zThickness: 0.11 },
     { yOff: 7.20, le: 0.88, te: -0.13, zThickness: 0.09 },
@@ -525,6 +729,41 @@ function s3dSailplaneModel(colorHex) {
     { yOff: 10.50, le: 0.58, te: -0.01, zThickness: 0.055 },
     { yOff: spanHalf, le: 0.42, te: 0.02, zThickness: 0.04 }
   ];
+  const densify = (list, lerpFn) => {
+    if (!highDetail) return list;
+    const out = [];
+    for (let i = 0; i < list.length - 1; i++) {
+      out.push(list[i], lerpFn(list[i], list[i + 1], 0.5));
+    }
+    out.push(list[list.length - 1]);
+    return out;
+  };
+  const smoothWingStations = (list, count = 44) => {
+    const out = [];
+    const n = list.length;
+    const cr = (a, b, c, d, f) => {
+      const f2 = f * f, f3 = f2 * f;
+      return 0.5 * ((2 * b) + (-a + c) * f +
+        (2 * a - 5 * b + 4 * c - d) * f2 + (-a + 3 * b - 3 * c + d) * f3);
+    };
+    for (let i = 0; i < count; i++) {
+      const u = (i / (count - 1)) * (n - 1);
+      const k = Math.min(n - 2, Math.floor(u));
+      const f = u - k;
+      const p0 = list[Math.max(0, k - 1)];
+      const p1 = list[k];
+      const p2 = list[k + 1];
+      const p3 = list[Math.min(n - 1, k + 2)];
+      out.push({
+        yOff: Math.max(0, Math.min(spanHalf, cr(p0.yOff, p1.yOff, p2.yOff, p3.yOff, f))),
+        le: cr(p0.le, p1.le, p2.le, p3.le, f),
+        te: cr(p0.te, p1.te, p2.te, p3.te, f),
+        zThickness: Math.max(0.02, cr(p0.zThickness, p1.zThickness, p2.zThickness, p3.zThickness, f))
+      });
+    }
+    return out;
+  };
+  const wingStations = highDetail ? smoothWingStations(wingStationsBase) : wingStationsBase;
 
   for (const side of [-1, 1]) {
     for (let i = 0; i < wingStations.length - 1; i++) {
@@ -579,7 +818,7 @@ function s3dSailplaneModel(colorHex) {
   }
 
   // 2. Streamlined teardrop fuselage pod & slender tailboom
-  const fuseRings = [
+  const fuseRingsBase = [
     { y: 4.55, rx: 0.05, zTop: 0.02, zBot: -0.04, cTop: accent, cBot: accent },
     { y: 3.95, rx: 0.28, zTop: 0.22, zBot: -0.24, cTop: fuseTop, cBot: fuseBelly },
     { y: 2.65, rx: 0.44, zTop: 0.34, zBot: -0.38, cTop: fuseTop, cBot: fuseBelly },
@@ -592,6 +831,14 @@ function s3dSailplaneModel(colorHex) {
     { y: -3.90, rx: 0.14, zTop: 0.23, zBot: -0.03, cTop: fuseTop, cBot: fuseBelly },
     { y: -5.35, rx: 0.11, zTop: 0.22, zBot: 0.02, cTop: fuseTop, cBot: fuseBelly }
   ];
+  const fuseRings = densify(fuseRingsBase, (a, b, f) => ({
+    y: a.y + (b.y - a.y) * f,
+    rx: a.rx + (b.rx - a.rx) * f,
+    zTop: a.zTop + (b.zTop - a.zTop) * f,
+    zBot: a.zBot + (b.zBot - a.zBot) * f,
+    cTop: a.cTop.clone().lerp(b.cTop, f),
+    cBot: a.cBot.clone().lerp(b.cBot, f)
+  }));
 
   for (let i = 0; i < fuseRings.length - 1; i++) {
     const r0 = fuseRings[i];
@@ -614,15 +861,15 @@ function s3dSailplaneModel(colorHex) {
     // while keeping the fuselage sides sealed (no yellow gaps).
     const underCanopy = Math.min(r0.y, r1.y) < 3.6 && Math.max(r0.y, r1.y) > 0.3;
     if (underCanopy) {
-      const d = 0.12;
+      const d = 0.24;
       const ct0 = [t0[0], t0[1], t0[2] - d];
       const ct1 = [t1[0], t1[1], t1[2] - d];
       const cr0 = [rgt0[0], rgt0[1], rgt0[2] - d];
       const cr1 = [rgt1[0], rgt1[1], rgt1[2] - d];
       const cl0 = [lft0[0], lft0[1], lft0[2] - d];
       const cl1 = [lft1[0], lft1[1], lft1[2] - d];
-      addQuad(ct0, cr0, cr1, ct1, canopyTint, canopyTint, canopyTint, canopyTint);
-      addQuad(cl0, ct0, ct1, cl1, canopyTint, canopyTint, canopyTint, canopyTint);
+      addQuad(ct0, cr0, cr1, ct1, fuseTop, fuseTop, fuseTop, fuseTop);
+      addQuad(cl0, ct0, ct1, cl1, fuseTop, fuseTop, fuseTop, fuseTop);
     } else {
       addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
       addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
@@ -644,39 +891,73 @@ function s3dSailplaneModel(colorHex) {
 
   // 3. Bubble canopy & pilot helmet silhouette
   // Slight lift avoids coplanar z-fighting with the fuselage top in chase/CC view.
-  const canopyLift = 0.05;
-  const cFwd = [0, 3.55, 0.26 + canopyLift];
-  const cPeak = [0, 1.95, 0.78 + canopyLift];
-  const cAft = [0, 0.65, 0.52 + canopyLift];
-  const cL1 = [-0.34, 2.75, 0.34 + canopyLift];
-  const cR1 = [0.34, 2.75, 0.34 + canopyLift];
-  const cL2 = [-0.40, 1.65, 0.42 + canopyLift];
-  const cR2 = [0.40, 1.65, 0.42 + canopyLift];
+  const canopyLift = 0.16;
+  const cFwd = [0, 3.55, 0.30 + canopyLift];
+  const cPeak = [0, 1.95, 0.90 + canopyLift];
+  const cAft = [0, 0.65, 0.56 + canopyLift];
+  const cL1 = [-0.41, 2.75, 0.40 + canopyLift];
+  const cR1 = [0.41, 2.75, 0.40 + canopyLift];
+  const cL2 = [-0.49, 1.65, 0.50 + canopyLift];
+  const cR2 = [0.49, 1.65, 0.50 + canopyLift];
+
+  // Opaque dark sill under the canopy footprint: any seam/z-fight between the
+  // glass and the yellow fuselage top shows black instead of bleeding through.
+  {
+    // Keep the tub strictly inside the canopy footprint so its black edge
+    // cannot show on the fuselage around the glass.
+    const sillZ = 0.27;
+    const sillCenter = [0, 2.10, sillZ];
+    const inset = 0.78;
+    const sillRing = [cFwd, cR1, cR2, cAft, cL2, cL1].map(p => [
+      p[0] * inset,
+      2.10 + (p[1] - 2.10) * inset,
+      sillZ
+    ]);
+    for (let i = 0; i < sillRing.length; i++) {
+      const p0 = sillRing[i];
+      const p1 = sillRing[(i + 1) % sillRing.length];
+      faces.push({
+        points: [sillCenter, p0, p1],
+        color: fuseTop
+      });
+    }
+  }
 
   canopyFaces.push(
-    { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyGlass] },
-    { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyGlass, canopyTint] },
-    { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyGlass] },
-    { points: [cL2, cL1, cPeak], color: [canopyTint, canopyTint, canopyGlass] },
-    { points: [cPeak, cR2, cAft], color: [canopyGlass, canopyTint, canopyGlass] },
-    { points: [cL2, cPeak, cAft], color: [canopyTint, canopyGlass, canopyGlass] }
+    { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyHighlight] },
+    { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyHighlight, canopyTint] },
+    { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyHighlight] },
+    { points: [cL2, cL1, cPeak], color: [canopyTint, canopyTint, canopyHighlight] },
+    { points: [cPeak, cR2, cAft], color: [canopyHighlight, canopyTint, canopyGlass] },
+    { points: [cL2, cPeak, cAft], color: [canopyTint, canopyHighlight, canopyGlass] }
   );
+  // Extend the canopy shell below its base ring so it overlaps the fuselage
+  // opening/seam. With the canopy drawn last, this hides any yellow edge that
+  // could otherwise show through.
+  {
+    const skirtZ = 0.16;
+    const baseRing = [cFwd, cR1, cR2, cAft, cL2, cL1];
+    const lowerRing = baseRing.map(p => [
+      p[0] * 1.04,
+      2.10 + (p[1] - 2.10) * 1.04,
+      skirtZ
+    ]);
+    for (let i = 0; i < baseRing.length; i++) {
+      const b0 = baseRing[i];
+      const b1 = baseRing[(i + 1) % baseRing.length];
+      const l0 = lowerRing[i];
+      const l1 = lowerRing[(i + 1) % lowerRing.length];
+      canopyFaces.push(
+        { points: [b0, b1, l1], color: canopyGlass },
+        { points: [b0, l1, l0], color: canopyGlass }
+      );
+    }
+  }
+
   lineSegs.push(
     [cFwd, cR1], [cR1, cR2], [cR2, cAft],
     [cFwd, cL1], [cL1, cL2], [cL2, cAft],
     [cFwd, cPeak], [cPeak, cAft]
-  );
-
-  const hFront = [0, 2.15, 0.56 + canopyLift];
-  const hTop = [0, 1.85, 0.68 + canopyLift];
-  const hBack = [0, 1.55, 0.55 + canopyLift];
-  const hLeft = [-0.14, 1.85, 0.52 + canopyLift];
-  const hRight = [0.14, 1.85, 0.52 + canopyLift];
-  canopyFaces.push(
-    { points: [hFront, hRight, hTop], color: helmetColor },
-    { points: [hFront, hTop, hLeft], color: helmetColor },
-    { points: [hTop, hRight, hBack], color: helmetColor },
-    { points: [hLeft, hTop, hBack], color: helmetColor }
   );
 
   // 4. Semi-recessed main wheel belly fairing
@@ -776,14 +1057,18 @@ function s3dSailplaneModel(colorHex) {
     );
   }
 
-  group.add(s3dMeshFromFaces(faces));
-  if (canopyFaces.length) group.add(s3dMeshFromFaces(canopyFaces, 1.0, { polygonOffset: true, polygonOffsetFactor: -4, polygonOffsetUnits: -4, renderOrder: 1 }));
+  // Merge the canopy into the fuselage mesh. A separate canopy mesh suffered
+  // depth/draw-order flicker at marker scale; one mesh with normal depth testing
+  // and a raised shell/recessed fuselage top is stable at every zoom.
+  for (const face of canopyFaces) faces.push(face);
+  group.add(s3dMeshFromFaces(faces, 1.0, { shadeFloor: 0.80, shadeRange: 0.20 }));
   return group;
 }
 
-function s3dHangGliderModel(colorHex) {
+function s3dHangGliderModel(colorHex, quality = 1) {
   const THREE = _THREE();
   if (!THREE) return null;
+  const hi = quality >= 2;
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
   const sailWhite = accent.clone();
   const sailMid = accent.clone().multiplyScalar(0.88);
@@ -815,7 +1100,7 @@ function s3dHangGliderModel(colorHex) {
   };
 
   // 1. Swept Delta Flex-Wing Double-Surface Sail with billow & washout (+Y forward, +Z up)
-  const wingStations = [
+  const wingStationsBase = [
     { s: 0.00, x: 0.00, leY: 3.10, teY: -0.75, zBase: 1.95, camber: 0.34, billow: 0.00 },
     { s: 0.12, x: 1.22, leY: 2.46, teY: -0.69, zBase: 1.91, camber: 0.33, billow: 0.12 },
     { s: 0.22, x: 2.25, leY: 1.92, teY: -0.62, zBase: 1.88, camber: 0.32, billow: 0.22 },
@@ -826,6 +1111,28 @@ function s3dHangGliderModel(colorHex) {
     { s: 0.88, x: 8.80, leY: -1.59, teY: -2.10, zBase: 1.57, camber: 0.10, billow: 0.13 },
     { s: 1.00, x: 9.85, leY: -2.18, teY: -2.42, zBase: 1.52, camber: 0.04, billow: 0.05 }
   ];
+  const densifyStations = (list, parts = 3) => {
+    const out = [];
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i], b = list[i + 1];
+      out.push(a);
+      for (let j = 1; j < parts; j++) {
+        const f = j / parts;
+        out.push({
+          s: a.s + (b.s - a.s) * f,
+          x: a.x + (b.x - a.x) * f,
+          leY: a.leY + (b.leY - a.leY) * f,
+          teY: a.teY + (b.teY - a.teY) * f,
+          zBase: a.zBase + (b.zBase - a.zBase) * f,
+          camber: a.camber + (b.camber - a.camber) * f,
+          billow: a.billow + (b.billow - a.billow) * f
+        });
+      }
+    }
+    out.push(list[list.length - 1]);
+    return out;
+  };
+  const wingStations = hi ? densifyStations(wingStationsBase, 3) : wingStationsBase;
 
   const noseTip = [0, 3.35, 1.92];
   const st0 = wingStations[0];
@@ -1048,12 +1355,155 @@ function s3dHangGliderModel(colorHex) {
     lineSegs.push([sh, hand]);
   }
 
-  group.add(s3dMeshFromFaces(faces));
-  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.72));
+  if (hi) {
+    group.add(s3dMeshFromFaces(faces, 1, { pbr: true, material: 'fabric' }));
+  } else {
+    group.add(s3dMeshFromFaces(faces));
+  }
+  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.5 : 0.72));
   return group;
 }
 
-function s3dHelicopterModel(colorHex) {
+function s3dHelicopterHi(colorHex) {
+  const THREE = _THREE();
+  if (!THREE) return null;
+  const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
+  const secondary = primary.clone().multiplyScalar(0.62);
+  const stripe = primary.clone().lerp(new THREE.Color('#ffffff'), 0.35);
+  const glass = new THREE.Color('#0b1722');
+  const darkMetal = new THREE.Color('#1e293b');
+  const rotorDark = new THREE.Color('#0f172a');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+  const bodyFaces = [];
+  const metalFaces = [];
+  const diskFaces = [];
+  const lineSegs = [];
+  let faceCenter = null;
+  const addQuad = (target, p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    target.push(
+      { points: [p0, p1, p2], color: [c0, c1, c2], center: faceCenter },
+      { points: [p0, p2, p3], color: [c0, c2, c3], center: faceCenter }
+    );
+  };
+
+  // 1. Smooth fuselage, cabin and tail boom.
+  const SIDES = 12;
+  const rings = [
+    { y: 4.75, rx: 0.04, zTop: 0.00, zBot: -0.05, noseExt: 0.14 },
+    { y: 4.10, rx: 0.48, zTop: 0.34, zBot: -0.44 },
+    { y: 3.20, rx: 0.82, zTop: 0.70, zBot: -0.72 },
+    { y: 1.55, rx: 1.10, zTop: 1.46, zBot: -0.92 },
+    { y: -0.50, rx: 1.00, zTop: 1.30, zBot: -0.78 },
+    { y: -1.65, rx: 0.94, zTop: 1.40, zBot: -0.76 },
+    { y: -4.00, rx: 0.50, zTop: 1.00, zBot: -0.28 },
+    { y: -6.50, rx: 0.28, zTop: 0.82, zBot: 0.10 },
+    { y: -8.90, rx: 0.12, zTop: 0.92, zBot: 0.34, tailExt: 0.08 }
+  ];
+  const colorAt = (r, k) => {
+    const a = (k / SIDES) * Math.PI * 2;
+    const top = Math.cos(a);
+    const t = (1 - top) / 2;
+    if (r.y < 4.4 && r.y > 2.6 && top > 0.35) return glass;
+    if (r.y < 2.2 && r.y > 0.6 && (k === 2 || k === 10)) return glass;
+    if (k === 3 || k === 9) return stripe;
+    return primary.clone().lerp(secondary, t);
+  };
+  bodyFaces.push(...s3dTubeFaces(rings, SIDES, colorAt));
+
+  // 2. Vertical fin and horizontal stabiliser.
+  faceCenter = [0, -8.0, 1.3];
+  const finRootLe = [0, -7.45, 0.85], finRootTe = [0, -9.25, 0.45];
+  const finTipLe = [0, -8.95, 2.75], finTipTe = [0, -9.85, 2.75];
+  for (const side of [-1, 1]) {
+    const dx = side * 0.06;
+    const rLe = [dx, finRootLe[1], finRootLe[2]], rTe = [dx, finRootTe[1], finRootTe[2]];
+    const tLe = [dx, finTipLe[1], finTipLe[2]], tTe = [dx, finTipTe[1], finTipTe[2]];
+    if (side === 1) addQuad(bodyFaces, rLe, tLe, tTe, rTe, primary, stripe, stripe, primary);
+    else addQuad(bodyFaces, tLe, rLe, rTe, tTe, stripe, primary, primary, stripe);
+  }
+  faceCenter = [0, -8.3, 0.72];
+  addQuad(bodyFaces,
+    [-2.05, -7.95, 0.72], [2.05, -7.95, 0.72],
+    [2.05, -8.65, 0.72], [-2.05, -8.65, 0.72], stripe, stripe, stripe, stripe);
+  addQuad(bodyFaces,
+    [-2.05, -7.95, 0.68], [2.05, -7.95, 0.68],
+    [2.05, -8.65, 0.68], [-2.05, -8.65, 0.68], secondary, secondary, secondary, secondary);
+
+  // 3. Main and tail rotor blades (thin quads) plus a translucent disk.
+  const hub = [0, 0.05, 2.45];
+  const mainR = 7.8;
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + 0.25;
+    const dx = Math.cos(ang), dy = Math.sin(ang);
+    const p0 = [hub[0] + dx * 0.25, hub[1] + dy * 0.25, hub[2] + 0.02];
+    const p1 = [hub[0] + dx * mainR, hub[1] + dy * mainR, hub[2] + 0.02];
+    const p2 = [p1[0] - dy * 0.18, p1[1] + dx * 0.18, p1[2]];
+    const p3 = [p0[0] - dy * 0.12, p0[1] + dx * 0.12, p0[2]];
+    faceCenter = [0, hub[1], hub[2]];
+    addQuad(metalFaces, p0, p1, p2, p3, rotorDark);
+  }
+  for (let i = 0; i < 40; i++) {
+    const a0 = (i / 40) * Math.PI * 2;
+    const a1 = ((i + 1) / 40) * Math.PI * 2;
+    diskFaces.push({
+      points: [hub, [hub[0] + Math.cos(a0) * mainR, hub[1] + Math.sin(a0) * mainR, hub[2]],
+        [hub[0] + Math.cos(a1) * mainR, hub[1] + Math.sin(a1) * mainR, hub[2]]],
+      color: [primary.clone().lerp(new THREE.Color('#ffffff'), 0.6),
+        primary.clone().lerp(new THREE.Color('#ffffff'), 0.5),
+        primary.clone().lerp(new THREE.Color('#ffffff'), 0.5)]
+    });
+  }
+  // Tail rotor blades in the YZ plane.
+  const tr = [0.34, -8.85, 1.85];
+  for (let b = 0; b < 4; b++) {
+    const ang = (b / 4) * Math.PI * 2 + 0.35;
+    const dy = Math.cos(ang), dz = Math.sin(ang);
+    const p0 = [tr[0], tr[1] + dy * 0.15, tr[2] + dz * 0.15];
+    const p1 = [tr[0], tr[1] + dy * 1.25, tr[2] + dz * 1.25];
+    const p2 = [p0[0] + 0.04, p1[1], p1[2]];
+    const p3 = [p0[0] + 0.04, p0[1], p0[2]];
+    faceCenter = tr;
+    addQuad(metalFaces, p0, p1, p2, p3, rotorDark);
+  }
+  for (let i = 0; i < 24; i++) {
+    const a0 = (i / 24) * Math.PI * 2;
+    const a1 = ((i + 1) / 24) * Math.PI * 2;
+    diskFaces.push({
+      points: [tr, [tr[0], tr[1] + Math.cos(a0) * 1.25, tr[2] + Math.sin(a0) * 1.25],
+        [tr[0], tr[1] + Math.cos(a1) * 1.25, tr[2] + Math.sin(a1) * 1.25]],
+      color: [primary.clone().lerp(new THREE.Color('#ffffff'), 0.6),
+        primary.clone().lerp(new THREE.Color('#ffffff'), 0.5),
+        primary.clone().lerp(new THREE.Color('#ffffff'), 0.5)]
+    });
+  }
+
+  // 4. Skids and mast (structural lines).
+  const skidX = 1.25, skidZ = -1.85;
+  for (const side of [-1, 1]) {
+    const sx = side * skidX;
+    lineSegs.push(
+      [[sx, 2.35, skidZ], [sx, -1.75, skidZ]],
+      [[sx, 2.35, skidZ], [sx, 2.75, skidZ + 0.25]],
+      [[side * 0.75, 1.15, -0.75], [sx, 1.15, skidZ]],
+      [[side * 0.75, -1.05, -0.70], [sx, -1.05, skidZ]]
+    );
+  }
+  lineSegs.push([[0, 0.05, 1.55], [0, 0.05, 2.45]]);
+
+  const body = s3dMeshFromFaces(bodyFaces, 1, { pbr: true, material: 'body', renderOrder: 1 });
+  if (body) group.add(body);
+  const metalMesh = s3dMeshFromFaces(metalFaces, 1, { pbr: true, material: 'metal', renderOrder: 2 });
+  if (metalMesh) group.add(metalMesh);
+  const disk = s3dMeshFromFaces(diskFaces, 0.13, { renderOrder: 3 });
+  if (disk) group.add(disk);
+  group.add(s3dLinesFromSegments(lineSegs, darkMetal, 0.7));
+  return group;
+}
+
+function s3dHelicopterModel(colorHex, quality = 1) {
+  if (quality >= 2) return s3dHelicopterHi(colorHex);
   const THREE = _THREE();
   if (!THREE) return null;
   const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
@@ -1264,7 +1714,231 @@ function s3dHelicopterModel(colorHex) {
   return group;
 }
 
-function s3dPassengerJetModel(colorHex) {
+function s3dPassengerJetHi(colorHex, prop = false) {
+  const THREE = _THREE();
+  if (!THREE) return null;
+  const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
+  const white = new THREE.Color('#f8fafc');
+  const belly = new THREE.Color('#cbd5e1');
+  const glass = new THREE.Color('#0b1722');
+  const metal = new THREE.Color('#94a3b8');
+  const dark = new THREE.Color('#1e293b');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+  const bodyFaces = [];
+  const metalFaces = [];
+  const diskFaces = [];
+  const lineSegs = [];
+  let faceCenter = null;
+  const addQuad = (target, p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    target.push(
+      { points: [p0, p1, p2], color: [c0, c1, c2], center: faceCenter },
+      { points: [p0, p2, p3], color: [c0, c2, c3], center: faceCenter }
+    );
+  };
+
+  // 1. Smooth 12-sided fuselage with cockpit glass, cabin window line and a
+  // type-colour cheatline.
+  const SIDES = 12;
+  const rings = [
+    { y: 6.55, rx: 0.03, zTop: 0.00, zBot: -0.02, noseExt: 0.16 },
+    { y: 6.10, rx: 0.30, zTop: 0.26, zBot: -0.30 },
+    { y: 5.30, rx: 0.58, zTop: 0.48, zBot: -0.50 },
+    { y: 4.30, rx: 0.74, zTop: 0.66, zBot: -0.64 },
+    { y: 2.00, rx: 0.80, zTop: 0.78, zBot: -0.74 },
+    { y: -2.00, rx: 0.80, zTop: 0.78, zBot: -0.74 },
+    { y: -4.40, rx: 0.62, zTop: 0.68, zBot: -0.52 },
+    { y: -6.00, rx: 0.32, zTop: 0.54, zBot: -0.16 },
+    { y: -6.70, rx: 0.10, zTop: 0.42, zBot: 0.08, tailExt: 0.10 }
+  ];
+  const colorAt = (r, k) => {
+    const a = (k / SIDES) * Math.PI * 2;
+    const t = (1 - Math.cos(a)) / 2;
+    const cabin = r.y < 3.8 && r.y > -3.6;
+    const windshield = r.y < 6.0 && r.y > 4.0 && Math.cos(a) > 0.45;
+    if (windshield) return glass;
+    if (cabin && (k === 2 || k === 10)) return glass;
+    if (k === 3 || k === 9) return primary;
+    return white.clone().lerp(belly, t);
+  };
+  bodyFaces.push(...s3dTubeFaces(rings, SIDES, colorAt));
+
+  // 2. Main wings with a rounded leading edge and dihedral.
+  const wingStationsBase = [
+    { x: 0.72, le: 1.90, te: -1.30, z: -0.05, th: 0.12 },
+    { x: 2.80, le: 0.90, te: -1.90, z: 0.10, th: 0.10 },
+    { x: 5.20, le: -0.40, te: -2.50, z: 0.24, th: 0.08 },
+    { x: 7.40, le: -2.15, te: -3.05, z: 0.37, th: 0.05 }
+  ];
+  const densify = (list, parts = 3) => {
+    const out = [];
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i], b = list[i + 1];
+      out.push(a);
+      for (let j = 1; j < parts; j++) {
+        const f = j / parts;
+        out.push({
+          x: a.x + (b.x - a.x) * f,
+          le: a.le + (b.le - a.le) * f,
+          te: a.te + (b.te - a.te) * f,
+          z: a.z + (b.z - a.z) * f,
+          th: a.th + (b.th - a.th) * f
+        });
+      }
+    }
+    out.push(list[list.length - 1]);
+    return out;
+  };
+  const wingStations = densify(wingStationsBase, 3);
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < wingStations.length - 1; i++) {
+      const a = wingStations[i], b = wingStations[i + 1];
+      const ax = side * a.x, bx = side * b.x;
+      const am = a.te + (a.le - a.te) * 0.58;
+      const bm = b.te + (b.le - b.te) * 0.58;
+      const leA = [ax, a.le, a.z], leB = [bx, b.le, b.z];
+      const topA = [ax, am, a.z + a.th], topB = [bx, bm, b.z + b.th];
+      const botA = [ax, am, a.z - a.th * 0.5], botB = [bx, bm, b.z - b.th * 0.5];
+      const teA = [ax, a.te, a.z + 0.01], teB = [bx, b.te, b.z + 0.01];
+      faceCenter = [0, (a.le + a.te + b.le + b.te) / 4, (a.z + b.z) / 2];
+      if (side === 1) {
+        addQuad(bodyFaces, leA, leB, topB, topA, white, white, white, white);
+        addQuad(bodyFaces, topA, topB, teB, teA, white, white, white, white);
+        addQuad(bodyFaces, leB, leA, botA, botB, belly, belly, belly, belly);
+        addQuad(bodyFaces, botB, botA, teA, teB, belly, belly, belly, belly);
+      } else {
+        addQuad(bodyFaces, leB, leA, topA, topB, white, white, white, white);
+        addQuad(bodyFaces, topB, topA, teA, teB, white, white, white, white);
+        addQuad(bodyFaces, leA, leB, botB, botA, belly, belly, belly, belly);
+        addQuad(bodyFaces, botA, botB, teB, teA, belly, belly, belly, belly);
+      }
+    }
+    const tip = wingStations[wingStations.length - 1];
+    const tx = side * tip.x;
+    faceCenter = [0, (tip.le + tip.te) / 2, tip.z + 0.3];
+    const wlLe = [tx, tip.le, tip.z];
+    const wlTe = [tx, tip.te, tip.z + 0.01];
+    const wlTopLe = [tx + side * 0.18, tip.le - 0.25, tip.z + 0.85];
+    const wlTopTe = [tx + side * 0.18, tip.te - 0.12, tip.z + 0.85];
+    if (side === 1) addQuad(bodyFaces, wlLe, wlTopLe, wlTopTe, wlTe, primary, primary, white, white);
+    else addQuad(bodyFaces, wlTopLe, wlLe, wlTe, wlTopTe, primary, primary, white, white);
+  }
+
+  if (prop) {
+    // 3a. Nose propeller, spinner and translucent prop disk.
+    const hubY = 6.85, hubZ = -0.02;
+    faceCenter = [0, hubY, hubZ];
+    const spinner = [
+      { points: [[0, hubY + 0.32, hubZ], [0.12, hubY, hubZ + 0.12], [0.12, hubY, hubZ - 0.12]], color: white, center: faceCenter },
+      { points: [[0, hubY + 0.32, hubZ], [-0.12, hubY, hubZ - 0.12], [-0.12, hubY, hubZ + 0.12]], color: white, center: faceCenter }
+    ];
+    bodyFaces.push(...spinner);
+    for (let b = 0; b < 3; b++) {
+      const ang = (b / 3) * Math.PI * 2 + 0.2;
+      const dx = Math.cos(ang), dz = Math.sin(ang);
+      const p0 = [dx * 0.16, hubY, hubZ + dz * 0.16];
+      const p1 = [dx * 1.55, hubY, hubZ + dz * 1.55];
+      const p2 = [p1[0] - dz * 0.16, p1[1], p1[2] + dx * 0.16];
+      const p3 = [p0[0] - dz * 0.10, p0[1], p0[2] + dx * 0.10];
+      addQuad(metalFaces, p0, p1, p2, p3, dark);
+    }
+    for (let i = 0; i < 28; i++) {
+      const a0 = (i / 28) * Math.PI * 2;
+      const a1 = ((i + 1) / 28) * Math.PI * 2;
+      diskFaces.push({
+        points: [[0, hubY, hubZ], [Math.cos(a0) * 1.55, hubY, hubZ + Math.sin(a0) * 1.55],
+          [Math.cos(a1) * 1.55, hubY, hubZ + Math.sin(a1) * 1.55]],
+        color: [white, white, white]
+      });
+    }
+    // Landing gear struts and wheels.
+    for (const side of [-1, 1]) {
+      const x = side * 1.15;
+      lineSegs.push([[x, 0.9, -0.55], [x, 0.9, -1.15]]);
+      faceCenter = [x, 0.9, -1.2];
+      const wheel = [];
+      for (let k = 0; k < 10; k++) {
+        const a0 = (k / 10) * Math.PI * 2;
+        const a1 = ((k + 1) / 10) * Math.PI * 2;
+        wheel.push({
+          points: [[x, 0.9, -1.2], [x + Math.cos(a0) * 0.16, 0.9 + Math.sin(a0) * 0.16, -1.2],
+            [x + Math.cos(a1) * 0.16, 0.9 + Math.sin(a1) * 0.16, -1.2]],
+          color: dark, center: faceCenter
+        });
+      }
+      metalFaces.push(...wheel);
+    }
+  } else {
+    // 3b. Twin under-wing engine nacelles with dark intakes.
+    for (const side of [-1, 1]) {
+      const x = side * 2.85;
+      const engRings = [
+        { x, y: 1.35, rx: 0.28, zTop: -0.30, zBot: -0.90, noseExt: 0.12 },
+        { x, y: 0.75, rx: 0.38, zTop: -0.25, zBot: -0.98 },
+        { x, y: -0.55, rx: 0.38, zTop: -0.25, zBot: -0.98 },
+        { x, y: -1.00, rx: 0.30, zTop: -0.32, zBot: -0.90, tailExt: 0.06 }
+      ];
+      bodyFaces.push(...s3dTubeFaces(engRings, 10, (r, k) => {
+        const a = (k / 10) * Math.PI * 2;
+        return (1 - Math.cos(a)) / 2 > 0.5 ? white : primary;
+      }));
+      faceCenter = [x, 1.35, -0.6];
+      const disk = [];
+      for (let k = 0; k < 12; k++) {
+        const a0 = (k / 12) * Math.PI * 2;
+        const a1 = ((k + 1) / 12) * Math.PI * 2;
+        disk.push({
+          points: [[x, 1.33, -0.60], [x + Math.cos(a0) * 0.24, 1.33, -0.60 + Math.sin(a0) * 0.24],
+            [x + Math.cos(a1) * 0.24, 1.33, -0.60 + Math.sin(a1) * 0.24]],
+          color: dark, center: faceCenter
+        });
+      }
+      metalFaces.push(...disk);
+    }
+  }
+
+  // 4. Tailplane and vertical fin.
+  for (const side of [-1, 1]) {
+    const hx = side * 2.65;
+    faceCenter = [0, -5.6, 0.5];
+    const rLe = [0, -4.65, 0.40], rTe = [0, -6.15, 0.39];
+    const tLe = [hx, -5.85, 0.55], tTe = [hx, -6.45, 0.54];
+    addQuad(bodyFaces, rLe, tLe, tTe, rTe, white, white, white, white);
+    addQuad(bodyFaces, rLe, rTe, tTe, tLe, belly, belly, belly, belly);
+  }
+  const finRootLe = [0, -4.55, 0.45], finRootTe = [0, -6.55, 0.40];
+  const finTipLe = [0, -5.85, 2.05], finTipTe = [0, -6.75, 2.05];
+  for (const side of [-1, 1]) {
+    const dx = side * 0.06;
+    faceCenter = [0, -5.6, 1.2];
+    const rLe = [dx, finRootLe[1], finRootLe[2]], rTe = [dx, finRootTe[1], finRootTe[2]];
+    const tLe = [dx, finTipLe[1], finTipLe[2]], tTe = [dx, finTipTe[1], finTipTe[2]];
+    if (side === 1) addQuad(bodyFaces, rLe, tLe, tTe, rTe, white, primary, primary, white);
+    else addQuad(bodyFaces, tLe, rLe, rTe, tTe, primary, white, white, primary);
+  }
+  faceCenter = [0, -5.6, 1.2];
+  addQuad(bodyFaces,
+    [-0.06, finRootLe[1], finRootLe[2]], [0.06, finRootLe[1], finRootLe[2]],
+    [0.06, finTipLe[1], finTipLe[2]], [-0.06, finTipLe[1], finTipLe[2]], white);
+  addQuad(bodyFaces,
+    [0.06, finRootTe[1], finRootTe[2]], [-0.06, finRootTe[1], finRootTe[2]],
+    [-0.06, finTipTe[1], finTipTe[2]], [0.06, finTipTe[1], finTipTe[2]], primary);
+
+  const body = s3dMeshFromFaces(bodyFaces, 1, { pbr: true, material: 'body', renderOrder: 1 });
+  if (body) group.add(body);
+  const metalMesh = s3dMeshFromFaces(metalFaces, 1, { pbr: true, material: 'metal', renderOrder: 2 });
+  if (metalMesh) group.add(metalMesh);
+  if (diskFaces.length) {
+    const disk = s3dMeshFromFaces(diskFaces, 0.12, { renderOrder: 3 });
+    if (disk) group.add(disk);
+  }
+  if (lineSegs.length) group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.55));
+  return group;
+}
+
+function s3dPassengerJetModel(colorHex, quality = 1) {
+  if (quality >= 2) return s3dPassengerJetHi(colorHex);
   const THREE = _THREE();
   if (!THREE) return null;
   const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
@@ -1452,7 +2126,8 @@ function s3dPassengerJetModel(colorHex) {
   return group;
 }
 
-function s3dPropellerPlaneModel(colorHex) {
+function s3dPropellerPlaneModel(colorHex, quality = 1) {
+  if (quality >= 2) return s3dPassengerJetHi(colorHex, true);
   const THREE = _THREE();
   if (!THREE) return null;
   const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
@@ -1653,7 +2328,107 @@ function s3dPropellerPlaneModel(colorHex) {
   return group;
 }
 
-function s3dDroneModel(colorHex) {
+function s3dDroneHi(colorHex) {
+  const THREE = _THREE();
+  if (!THREE) return null;
+  const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
+  const bodyTop = primary.clone().lerp(new THREE.Color('#ffffff'), 0.25);
+  const bodyBelly = primary.clone().multiplyScalar(0.45);
+  const darkMetal = new THREE.Color('#1e293b');
+  const glass = new THREE.Color('#0b1722');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+  const bodyFaces = [];
+  const metalFaces = [];
+  const diskFaces = [];
+  const lineSegs = [];
+  let faceCenter = null;
+  const addQuad = (target, p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    target.push(
+      { points: [p0, p1, p2], color: [c0, c1, c2], center: faceCenter },
+      { points: [p0, p2, p3], color: [c0, c2, c3], center: faceCenter }
+    );
+  };
+
+  // 1. Rounded central body.
+  const SIDES = 10;
+  const rings = [
+    { y: 1.55, rx: 0.28, zTop: 0.20, zBot: -0.18, noseExt: 0.10 },
+    { y: 1.10, rx: 0.48, zTop: 0.34, zBot: -0.30 },
+    { y: 0.00, rx: 0.58, zTop: 0.42, zBot: -0.36 },
+    { y: -1.10, rx: 0.48, zTop: 0.34, zBot: -0.30 },
+    { y: -1.55, rx: 0.28, zTop: 0.20, zBot: -0.18, tailExt: 0.08 }
+  ];
+  bodyFaces.push(...s3dTubeFaces(rings, SIDES, (r, k) => {
+    const a = (k / SIDES) * Math.PI * 2;
+    const t = (1 - Math.cos(a)) / 2;
+    return bodyTop.clone().lerp(bodyBelly, t);
+  }));
+
+  // 2. Camera gimbal pod under the nose.
+  faceCenter = [0, 1.0, -0.45];
+  const gFwd = [0, 1.28, -0.50], gAft = [0, 0.62, -0.46];
+  const gL = [-0.24, 0.95, -0.48], gR = [0.24, 0.95, -0.48];
+  const gTop = [0, 0.95, -0.34], gBot = [0, 0.95, -0.62];
+  bodyFaces.push(
+    { points: [gFwd, gL, gTop], color: glass, center: faceCenter },
+    { points: [gFwd, gTop, gR], color: glass, center: faceCenter },
+    { points: [gFwd, gR, gBot], color: glass, center: faceCenter },
+    { points: [gFwd, gBot, gL], color: glass, center: faceCenter },
+    { points: [gAft, gR, gL], color: glass, center: faceCenter }
+  );
+
+  // 3. Arms, motor pods and propellers.
+  const armEnds = [
+    [3.5, 3.5], [-3.5, 3.5], [3.5, -3.5], [-3.5, -3.5]
+  ];
+  for (const [ax, ay] of armEnds) {
+    const base = [ax * 0.25, ay * 0.25, 0.02];
+    const end = [ax, ay, 0.02];
+    lineSegs.push([base, end]);
+    faceCenter = [ax, ay, 0.02];
+    // Motor pod.
+    const podRings = [
+      { x: ax, y: ay, rx: 0.10, zTop: 0.22, zBot: -0.02 },
+      { x: ax, y: ay, rx: 0.14, zTop: 0.16, zBot: -0.08 },
+      { x: ax, y: ay, rx: 0.12, zTop: 0.08, zBot: -0.12 }
+    ];
+    metalFaces.push(...s3dTubeFaces(podRings, 8, () => darkMetal));
+    // Two thin prop blades.
+    for (let b = 0; b < 2; b++) {
+      const ang = b * Math.PI + 0.2;
+      const dx = Math.cos(ang), dz = Math.sin(ang);
+      const p0 = [ax + dx * 0.12, ay, 0.24 + dz * 0.12];
+      const p1 = [ax + dx * 2.0, ay, 0.24 + dz * 2.0];
+      const p2 = [p1[0] - dz * 0.06, ay, p1[2] + dx * 0.06];
+      const p3 = [p0[0] - dz * 0.04, ay, p0[2] + dx * 0.04];
+      addQuad(metalFaces, p0, p1, p2, p3, darkMetal);
+    }
+    // Translucent prop disk.
+    for (let i = 0; i < 18; i++) {
+      const a0 = (i / 18) * Math.PI * 2;
+      const a1 = ((i + 1) / 18) * Math.PI * 2;
+      diskFaces.push({
+        points: [[ax, ay, 0.24], [ax + Math.cos(a0) * 2.0, ay + Math.sin(a0) * 2.0, 0.24],
+          [ax + Math.cos(a1) * 2.0, ay + Math.sin(a1) * 2.0, 0.24]],
+        color: [bodyTop, bodyTop, bodyTop]
+      });
+    }
+  }
+
+  const body = s3dMeshFromFaces(bodyFaces, 1, { pbr: true, material: 'body', renderOrder: 1 });
+  if (body) group.add(body);
+  const metalMesh = s3dMeshFromFaces(metalFaces, 1, { pbr: true, material: 'metal', renderOrder: 2 });
+  if (metalMesh) group.add(metalMesh);
+  const disk = s3dMeshFromFaces(diskFaces, 0.11, { renderOrder: 3 });
+  if (disk) group.add(disk);
+  if (lineSegs.length) group.add(s3dLinesFromSegments(lineSegs, 0x1e293b, 0.7));
+  return group;
+}
+
+function s3dDroneModel(colorHex, quality = 1) {
+  if (quality >= 2) return s3dDroneHi(colorHex);
   const THREE = _THREE();
   if (!THREE) return null;
   const primary = new THREE.Color(_resolveColor(colorHex, _theme().accent));
@@ -1814,10 +2589,442 @@ function s3dDroneModel(colorHex) {
   group.add(s3dLinesFromSegments(lineSegs, darkOutline, 0.85));
   return group;
 }
-function s3dBuildMarkerTemplate(type, colorHex) {
+
+// Classic detailed sailplane supplied for selected/focused/followed aircraft.
+// Midpoint-subdivide a face list, interpolating vertex colours. Used by the
+// hi-detail canopy so its silhouette stays smooth when the marker is enlarged.
+function s3dSubdivideFaces(faces, iterations = 1) {
+  let cur = faces;
+  for (let it = 0; it < iterations; it++) {
+    const next = [];
+    for (const f of cur) {
+      const a = f.points[0], b = f.points[1], c = f.points[2];
+      const ca = Array.isArray(f.color) ? f.color[0] : f.color;
+      const cb = Array.isArray(f.color) ? f.color[1] : f.color;
+      const cc = Array.isArray(f.color) ? f.color[2] : f.color;
+      const mid = (p, q) => [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2, (p[2] + q[2]) / 2];
+      const mix = (x, y) => x.clone().lerp(y, 0.5);
+      const ab = mid(a, b), bc = mid(b, c), ca2 = mid(c, a);
+      const cab = mix(ca, cb), cbc = mix(cb, cc), cca = mix(cc, ca);
+      next.push(
+        { points: [a, ab, ca2], color: [ca, cab, cca], center: f.center },
+        { points: [ab, b, bc], color: [cab, cb, cbc], center: f.center },
+        { points: [ca2, bc, c], color: [cca, cbc, cc], center: f.center },
+        { points: [ab, bc, ca2], color: [cab, cbc, cca], center: f.center }
+      );
+    }
+    cur = next;
+  }
+  return cur;
+}
+
+function s3dSailplaneModelClassic(colorHex, quality = 1) {
   const THREE = _THREE();
   if (!THREE) return null;
-  const key = s3dTemplateKey(type, colorHex);
+  const hi = quality >= 2;
+  const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
+  const wingUpper = new THREE.Color('#ffffff');
+  const wingMid = new THREE.Color('#ffffff');
+  const wingUnder = new THREE.Color('#f1f5f9');
+  // The focused glider's fuselage carries the exact track-dot colour; the
+  // wings stay white. Lighting provides the depth, not a tinted belly.
+  const fuseTop = accent.clone();
+  const fuseBelly = accent.clone();
+  const canopyGlass = new THREE.Color('#0f172a');
+  const canopyTint = new THREE.Color('#1e293b');
+  const helmetColor = new THREE.Color('#e2e8f0');
+  const tireColor = new THREE.Color('#111827');
+  const cockpitDark = new THREE.Color('#0d151d');
+
+  const group = new THREE.Group();
+  group.rotation.order = 'ZYX';
+
+  const faces = [];
+  const wingFaces = [];
+  const lineSegs = [];
+  // Outward reference used by the lit shader to orient each face normal.
+  let faceCenter = null;
+  let quadTarget = faces;
+
+  const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
+    quadTarget.push(
+      { points: [p0, p1, p2], color: [c0, c1, c2], center: faceCenter },
+      { points: [p0, p2, p3], color: [c0, c2, c3], center: faceCenter }
+    );
+  };
+  const addTri = (p0, p1, p2, c0, c1 = c0, c2 = c0) => {
+    quadTarget.push({ points: [p0, p1, p2], color: [c0, c1, c2], center: faceCenter });
+  };
+
+  const spanHalf = 11.2;
+  const dihedralDeg = 3.8;
+  const dihedralSlope = Math.tan((dihedralDeg * Math.PI) / 180);
+
+  const wingStationsBase = [
+    { yOff: 0.02, le: 1.15, te: -0.35, zThickness: 0.14 },
+    { yOff: 4.80, le: 1.02, te: -0.22, zThickness: 0.11 },
+    { yOff: 9.60, le: 0.72, te: -0.05, zThickness: 0.07 },
+    { yOff: spanHalf, le: 0.42, te: 0.02, zThickness: 0.04 }
+  ];
+  const densifyStations = (list, parts = 3) => {
+    const out = [];
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i], b = list[i + 1];
+      out.push(a);
+      for (let j = 1; j < parts; j++) {
+        const f = j / parts;
+        out.push({
+          yOff: a.yOff + (b.yOff - a.yOff) * f,
+          le: a.le + (b.le - a.le) * f,
+          te: a.te + (b.te - a.te) * f,
+          zThickness: a.zThickness + (b.zThickness - a.zThickness) * f
+        });
+      }
+    }
+    out.push(list[list.length - 1]);
+    return out;
+  };
+  // Smooth Catmull-Rom planform for the hi model. Linear midpoint densification
+  // leaves visible kinks along the leading/trailing edge at close zoom.
+  const smoothStations = (list, count = 44) => {
+    const out = [];
+    const n = list.length;
+    const cr = (a, b, c, d, f) => {
+      const f2 = f * f, f3 = f2 * f;
+      return 0.5 * ((2 * b) + (-a + c) * f +
+        (2 * a - 5 * b + 4 * c - d) * f2 + (-a + 3 * b - 3 * c + d) * f3);
+    };
+    for (let i = 0; i < count; i++) {
+      const u = (i / (count - 1)) * (n - 1);
+      const k = Math.min(n - 2, Math.floor(u));
+      const f = u - k;
+      const p0 = list[Math.max(0, k - 1)];
+      const p1 = list[k];
+      const p2 = list[k + 1];
+      const p3 = list[Math.min(n - 1, k + 2)];
+      out.push({
+        yOff: Math.max(0, Math.min(spanHalf, cr(p0.yOff, p1.yOff, p2.yOff, p3.yOff, f))),
+        le: cr(p0.le, p1.le, p2.le, p3.le, f),
+        te: cr(p0.te, p1.te, p2.te, p3.te, f),
+        zThickness: Math.max(0.02, cr(p0.zThickness, p1.zThickness, p2.zThickness, p3.zThickness, f))
+      });
+    }
+    return out;
+  };
+  const wingStations = hi ? smoothStations(wingStationsBase) : wingStationsBase;
+
+  for (const side of [-1, 1]) {
+    for (let i = 0; i < wingStations.length - 1; i++) {
+      const st0 = wingStations[i];
+      const st1 = wingStations[i + 1];
+      const x0 = side * st0.yOff;
+      const x1 = side * st1.yOff;
+      const zBase0 = 0.28 + st0.yOff * dihedralSlope;
+      const zBase1 = 0.28 + st1.yOff * dihedralSlope;
+      const mid0 = st0.te + (st0.le - st0.te) * 0.62;
+      const mid1 = st1.te + (st1.le - st1.te) * 0.62;
+      const le0 = [x0, st0.le, zBase0];
+      const le1 = [x1, st1.le, zBase1];
+      const top0 = [x0, mid0, zBase0 + st0.zThickness];
+      const top1 = [x1, mid1, zBase1 + st1.zThickness];
+      const bot0 = [x0, mid0, zBase0 - st0.zThickness * 0.45];
+      const bot1 = [x1, mid1, zBase1 - st1.zThickness * 0.45];
+      const te0 = [x0, st0.te, zBase0 + 0.01];
+      const te1 = [x1, st1.te, zBase1 + 0.01];
+      faceCenter = [0, (st0.le + st0.te + st1.le + st1.te) / 4, (zBase0 + zBase1) / 2];
+      quadTarget = wingFaces;
+      if (side === 1) {
+        addQuad(le0, le1, top1, top0, wingUpper, wingUpper, wingMid, wingMid);
+        addQuad(top0, top1, te1, te0, wingMid, wingMid, wingUpper, wingUpper);
+        addQuad(le1, le0, bot0, bot1, wingUnder);
+        addQuad(bot1, bot0, te0, te1, wingUnder);
+      } else {
+        addQuad(le1, le0, top0, top1, wingUpper, wingUpper, wingMid, wingMid);
+        addQuad(top1, top0, te0, te1, wingMid, wingMid, wingUpper, wingUpper);
+        addQuad(le0, le1, bot1, bot0, wingUnder);
+        addQuad(bot0, bot1, te1, te0, wingUnder);
+      }
+      quadTarget = faces;
+      lineSegs.push([le0, le1], [te0, te1]);
+    }
+
+    const tipSt = wingStations[wingStations.length - 1];
+    const xTip = side * tipSt.yOff;
+    const zTip = 0.28 + tipSt.yOff * dihedralSlope;
+    const wlLeBase = [xTip, tipSt.le, zTip];
+    const wlTeBase = [xTip, tipSt.te, zTip + 0.01];
+    const wlLeTop = [xTip + side * 0.24, tipSt.le - 0.26, zTip + 0.92];
+    const wlTeTop = [xTip + side * 0.24, tipSt.te - 0.14, zTip + 0.92];
+    faceCenter = [0, (tipSt.le + tipSt.te) / 2, zTip + 0.45];
+    if (side === 1) {
+      addQuad(wlLeBase, wlLeTop, wlTeTop, wlTeBase, accent, accent, wingUpper, wingUpper);
+    } else {
+      addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, accent, accent, wingUpper, wingUpper);
+    }
+    lineSegs.push([wlLeBase, wlLeTop], [wlLeTop, wlTeTop], [wlTeTop, wlTeBase]);
+
+    const abX0 = side * 3.2;
+    const abX1 = side * 4.6;
+    const abZ0 = 0.28 + 3.2 * dihedralSlope + 0.105;
+    const abZ1 = 0.28 + 4.6 * dihedralSlope + 0.095;
+    lineSegs.push(
+      [[abX0, 0.34, abZ0], [abX1, 0.31, abZ1]],
+      [[abX0, 0.22, abZ0], [abX1, 0.20, abZ1]],
+      [[abX0, 0.34, abZ0], [abX0, 0.22, abZ0]],
+      [[abX1, 0.31, abZ1], [abX1, 0.20, abZ1]]
+    );
+
+    const ailX0 = side * 5.6;
+    const ailX1 = side * 9.3;
+    const ailZ0 = 0.28 + 5.6 * dihedralSlope + 0.06;
+    const ailZ1 = 0.28 + 9.3 * dihedralSlope + 0.04;
+    lineSegs.push([[ailX0, 0.04, ailZ0], [ailX1, 0.12, ailZ1]]);
+  }
+
+  const fuseRingsBase = [
+    { y: 4.55, rx: 0.05, zTop: 0.02, zBot: -0.04, cTop: accent, cBot: accent },
+    { y: 3.95, rx: 0.28, zTop: 0.22, zBot: -0.24, cTop: fuseTop, cBot: fuseBelly },
+    { y: 2.65, rx: 0.44, zTop: 0.34, zBot: -0.38, cTop: fuseTop, cBot: fuseBelly },
+    { y: 1.15, rx: 0.48, zTop: 0.44, zBot: -0.40, cTop: fuseTop, cBot: fuseBelly },
+    { y: -0.35, rx: 0.36, zTop: 0.36, zBot: -0.26, cTop: fuseTop, cBot: fuseBelly },
+    { y: -2.40, rx: 0.20, zTop: 0.24, zBot: -0.10, cTop: fuseTop, cBot: fuseBelly },
+    { y: -5.35, rx: 0.11, zTop: 0.22, zBot: 0.02, cTop: fuseTop, cBot: fuseBelly }
+  ];
+  const densifyRings = (list, parts = 3) => {
+    const out = [];
+    for (let i = 0; i < list.length - 1; i++) {
+      const a = list[i], b = list[i + 1];
+      out.push(a);
+      for (let j = 1; j < parts; j++) {
+        const f = j / parts;
+        out.push({
+          y: a.y + (b.y - a.y) * f,
+          rx: a.rx + (b.rx - a.rx) * f,
+          zTop: a.zTop + (b.zTop - a.zTop) * f,
+          zBot: a.zBot + (b.zBot - a.zBot) * f,
+          cTop: a.cTop.clone().lerp(b.cTop, f),
+          cBot: a.cBot.clone().lerp(b.cBot, f)
+        });
+      }
+    }
+    out.push(list[list.length - 1]);
+    return out;
+  };
+  const fuseRings = hi ? densifyRings(fuseRingsBase, 4) : fuseRingsBase;
+  const noseApex = [0, 4.72, -0.01];
+
+  if (hi) {
+    // Rounded 8-sided fuselage. The 4-sided version is kept for the normal
+    // marker; this one only exists while the aircraft is enlarged on screen.
+    const SIDES = 12;
+    const rings = fuseRings.map(r => {
+      const zc = (r.zTop + r.zBot) / 2;
+      const rz = (r.zTop - r.zBot) / 2;
+      const pts = [];
+      for (let k = 0; k < SIDES; k++) {
+        const a = (k / SIDES) * Math.PI * 2;
+        const x = r.rx * Math.sin(a);
+        const z = zc + rz * Math.cos(a);
+        const t = (1 - Math.cos(a)) / 2;
+        const top = (r.y < 3.55 && r.y > 0.55) ? cockpitDark : r.cTop;
+        const stripe = (k === 2 || k === 10);
+        const base = stripe ? accent.clone().lerp(top, 0.3) : top.clone().lerp(r.cBot, t);
+        pts.push({ p: [x, r.y, z], c: base });
+      }
+      return pts;
+    });
+    for (let i = 0; i < rings.length - 1; i++) {
+      const a0 = rings[i], a1 = rings[i + 1];
+      faceCenter = [0, (fuseRings[i].y + fuseRings[i + 1].y) / 2, 0];
+      for (let k = 0; k < SIDES; k++) {
+        const k2 = (k + 1) % SIDES;
+        addQuad(a0[k].p, a1[k].p, a1[k2].p, a0[k2].p,
+          a0[k].c, a1[k].c, a1[k2].c, a0[k2].c);
+      }
+      lineSegs.push([a0[2].p, a1[2].p], [a0[6].p, a1[6].p]);
+    }
+    faceCenter = [0, 4.4, 0];
+    for (let k = 0; k < SIDES; k++) {
+      const k2 = (k + 1) % SIDES;
+      addTri(noseApex, rings[0][k].p, rings[0][k2].p, accent, rings[0][k].c, rings[0][k2].c);
+    }
+  } else {
+    for (let i = 0; i < fuseRings.length - 1; i++) {
+      const r0 = fuseRings[i];
+      const r1 = fuseRings[i + 1];
+      const t0 = [0, r0.y, r0.zTop];
+      const t1 = [0, r1.y, r1.zTop];
+      const b0 = [0, r0.y, r0.zBot];
+      const b1 = [0, r1.y, r1.zBot];
+      const zMid0 = (r0.zTop + r0.zBot) * 0.45;
+      const zMid1 = (r1.zTop + r1.zBot) * 0.45;
+      const rgt0 = [r0.rx, r0.y, zMid0];
+      const rgt1 = [r1.rx, r1.y, zMid1];
+      const lft0 = [-r0.rx, r0.y, zMid0];
+      const lft1 = [-r1.rx, r1.y, zMid1];
+      faceCenter = [0, (r0.y + r1.y) / 2, 0];
+      addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+      addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
+      addQuad(rgt0, b0, b1, rgt1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
+      addQuad(b0, lft0, lft1, b1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
+      lineSegs.push([rgt0, rgt1], [lft0, lft1]);
+    }
+
+    const f0 = fuseRings[0];
+    faceCenter = [0, 4.4, 0];
+    addTri(noseApex, [0, f0.y, f0.zTop], [f0.rx, f0.y, -0.01], accent);
+    addTri(noseApex, [-f0.rx, f0.y, -0.01], [0, f0.y, f0.zTop], accent);
+    addTri(noseApex, [f0.rx, f0.y, -0.01], [0, f0.y, f0.zBot], accent);
+    addTri(noseApex, [0, f0.y, f0.zBot], [-f0.rx, f0.y, -0.01], accent);
+  }
+
+  const cFwd = [0, 3.55, 0.26];
+  const cPeak = [0, 1.95, 0.78];
+  const cAft = [0, 0.65, 0.52];
+  const cL1 = [-0.34, 2.75, 0.34];
+  const cR1 = [0.34, 2.75, 0.34];
+  const cL2 = [-0.40, 1.65, 0.42];
+  const cR2 = [0.40, 1.65, 0.42];
+
+  faceCenter = [0, 2.05, 0.4];
+  const canopyFaces = [
+    { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyGlass], center: faceCenter },
+    { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyGlass, canopyTint], center: faceCenter },
+    { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyGlass], center: faceCenter },
+    { points: [cL2, cL1, cPeak], color: [canopyTint, canopyTint, canopyGlass], center: faceCenter },
+    { points: [cPeak, cR2, cAft], color: [canopyGlass, canopyTint, canopyGlass], center: faceCenter },
+    { points: [cL2, cPeak, cAft], color: [canopyTint, canopyGlass, canopyGlass], center: faceCenter }
+  ];
+  const canopyFinal = hi ? s3dSubdivideFaces(canopyFaces, 2) : canopyFaces;
+  lineSegs.push(
+    [cFwd, cR1], [cR1, cR2], [cR2, cAft],
+    [cFwd, cL1], [cL1, cL2], [cL2, cAft],
+    [cFwd, cPeak], [cPeak, cAft]
+  );
+
+  const hFront = [0, 2.15, 0.56];
+  const hTop = [0, 1.85, 0.68];
+  const hBack = [0, 1.55, 0.55];
+  const hLeft = [-0.14, 1.85, 0.52];
+  const hRight = [0.14, 1.85, 0.52];
+  faceCenter = [0, 1.85, 0.6];
+  addTri(hFront, hRight, hTop, helmetColor);
+  addTri(hFront, hTop, hLeft, helmetColor);
+  addTri(hTop, hRight, hBack, helmetColor);
+  addTri(hLeft, hTop, hBack, helmetColor);
+
+  const wFwd = [0, 1.65, -0.39];
+  const wAft = [0, 0.75, -0.37];
+  const wBotFwd = [0, 1.42, -0.52];
+  const wBotAft = [0, 0.98, -0.51];
+  const wL = [-0.13, 1.20, -0.43];
+  const wR = [0.13, 1.20, -0.43];
+  faceCenter = [0, 1.2, -0.45];
+  addTri(wFwd, wBotFwd, wR, tireColor);
+  addTri(wFwd, wL, wBotFwd, tireColor);
+  addTri(wBotFwd, wBotAft, wR, tireColor);
+  addTri(wL, wBotFwd, wBotAft, tireColor);
+  addTri(wBotAft, wAft, wR, tireColor);
+  addTri(wL, wBotAft, wAft, tireColor);
+
+  const finRootLe = [0, -4.45, 0.22];
+  const finRootTe = [0, -5.55, 0.14];
+  const finTipLe = [0, -5.15, 1.72];
+  const finTipTe = [0, -5.92, 1.72];
+  const finThickness = 0.055;
+  const finMidLe = [0, -4.80, 0.97];
+  const finMidTe = [0, -5.735, 0.93];
+  faceCenter = [0, -5.0, 0.9];
+  for (const side of [-1, 1]) {
+    const dx = side * finThickness;
+    const rLe = [dx, finRootLe[1], finRootLe[2]];
+    const rTe = [dx, finRootTe[1], finRootTe[2]];
+    const mLe = [dx, finMidLe[1], finMidLe[2]];
+    const mTe = [dx, finMidTe[1], finMidTe[2]];
+    const tLe = [dx, finTipLe[1], finTipLe[2]];
+    const tTe = [dx, finTipTe[1], finTipTe[2]];
+    if (side === 1) {
+      addQuad(rLe, mLe, mTe, rTe, fuseTop, fuseTop, accent, accent);
+      addQuad(mLe, tLe, tTe, mTe, fuseTop, accent, accent, accent);
+    } else {
+      addQuad(mLe, rLe, rTe, mTe, fuseTop, fuseTop, accent, accent);
+      addQuad(tLe, mLe, mTe, tTe, fuseTop, accent, accent, accent);
+    }
+  }
+  addQuad(
+    [-finThickness, finRootLe[1], finRootLe[2]],
+    [finThickness, finRootLe[1], finRootLe[2]],
+    [finThickness, finTipLe[1], finTipLe[2]],
+    [-finThickness, finTipLe[1], finTipLe[2]],
+    fuseTop
+  );
+  addQuad(
+    [finThickness, finRootTe[1], finRootTe[2]],
+    [-finThickness, finRootTe[1], finRootTe[2]],
+    [-finThickness, finTipTe[1], finTipTe[2]],
+    [finThickness, finTipTe[1], finTipTe[2]],
+    accent
+  );
+  lineSegs.push(
+    [finRootLe, finTipLe],
+    [finTipLe, finTipTe],
+    [finTipTe, finRootTe],
+    [[0, -5.32, 0.18], [0, -5.72, 1.72]]
+  );
+
+  const hSpanHalf = 2.65;
+  const hZ = 1.72;
+  const hRootLe = -5.12;
+  const hRootTe = -5.92;
+  const hTipLe = -5.34;
+  const hTipTe = -5.88;
+  faceCenter = [0, -5.6, hZ];
+  for (const side of [-1, 1]) {
+    const x0 = 0;
+    const x1 = side * hSpanHalf;
+    const pLe0 = [x0, hRootLe, hZ + 0.03];
+    const pLe1 = [x1, hTipLe, hZ + 0.02];
+    const pTe1 = [x1, hTipTe, hZ + 0.02];
+    const pTe0 = [x0, hRootTe, hZ + 0.03];
+    const pBotLe0 = [x0, hRootLe, hZ - 0.03];
+    const pBotLe1 = [x1, hTipLe, hZ - 0.02];
+    const pBotTe1 = [x1, hTipTe, hZ - 0.02];
+    const pBotTe0 = [x0, hRootTe, hZ - 0.03];
+    quadTarget = wingFaces;
+    if (side === 1) {
+      addQuad(pLe0, pLe1, pTe1, pTe0, wingUpper, wingUpper, wingMid, wingMid);
+      addQuad(pBotLe1, pBotLe0, pBotTe0, pBotTe1, wingUnder);
+    } else {
+      addQuad(pLe1, pLe0, pTe0, pTe1, wingUpper, wingUpper, wingMid, wingMid);
+      addQuad(pBotLe0, pBotLe1, pBotTe1, pBotTe0, wingUnder);
+    }
+    quadTarget = faces;
+    lineSegs.push(
+      [pLe0, pLe1],
+      [pLe1, pTe1],
+      [pTe1, pTe0],
+      [[x0, -5.68, hZ + 0.035], [x1, -5.72, hZ + 0.025]]
+    );
+  }
+
+  if (hi) {
+    const body = s3dMeshFromFaces(faces, 1, { pbr: true, material: 'body', renderOrder: 1 });
+    const wings = s3dMeshFromFaces(wingFaces, 1, { pbr: true, material: 'wing', renderOrder: 2 });
+    const glass = s3dMeshFromFaces(canopyFinal, 0.74, { pbr: true, material: 'canopy', renderOrder: 3 });
+    if (body) group.add(body);
+    if (wings) group.add(wings);
+    if (glass) group.add(glass);
+  } else {
+    group.add(s3dMeshFromFaces([...faces, ...wingFaces, ...canopyFinal]));
+    group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, 0.65));
+  }
+  return group;
+}
+
+function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
+  const THREE = _THREE();
+  if (!THREE) return null;
+  const key = s3dTemplateKey(type, colorHex, lod);
   const cached = s3dMarkerTemplates.get(key);
   if (cached) return cached;
   const isStation = key.startsWith('station|');
@@ -1828,48 +3035,73 @@ function s3dBuildMarkerTemplate(type, colorHex) {
   const isJet = key.startsWith('jet|');
   const isPowered = key.startsWith('powered|');
   const isDrone = key.startsWith('drone|');
+  const quality = lod === 'selectedHi' ? 2 : 1;
+  const colorPart = prefix => key.slice(prefix.length).split('|')[0];
   let built;
   if (isStation) {
-    const palette = s3dModelPalette(key.slice(8));
+    const palette = s3dModelPalette(colorPart('station|'));
     if (!palette) return null;
-    built = s3dGroundStation(palette);
+    built = s3dGroundStation(palette, quality);
   } else if (isParaglider) {
-    built = s3dParagliderModel(key.slice(11));
+    built = s3dParagliderModel(colorPart('paraglider|'), quality);
   } else if (isGlider) {
-    built = s3dSailplaneModel(key.slice(7));
+    const gliderColor = colorPart('glider|');
+    if (lod === 'selected' || lod === 'selectedHi') {
+      try {
+        built = s3dSailplaneModelClassic(gliderColor, quality);
+      } catch (err) {
+        console.warn('classic sailplane template failed', err);
+        built = null;
+      }
+    } else {
+      built = s3dSailplaneModel(gliderColor, lod === 'high');
+    }
   } else if (isHangGlider) {
-    built = s3dHangGliderModel(key.slice(11));
+    built = s3dHangGliderModel(colorPart('hangglider|'), quality);
   } else if (isHelicopter) {
-    built = s3dHelicopterModel(key.slice(11));
+    built = s3dHelicopterModel(colorPart('helicopter|'), quality);
   } else if (isJet) {
-    built = s3dPassengerJetModel(key.slice(4));
+    built = s3dPassengerJetModel(colorPart('jet|'), quality);
   } else if (isPowered) {
-    built = s3dPropellerPlaneModel(key.slice(8));
+    built = s3dPropellerPlaneModel(colorPart('powered|'), quality);
   } else if (isDrone) {
-    built = s3dDroneModel(key.slice(6));
+    built = s3dDroneModel(colorPart('drone|'), quality);
   } else {
-    built = s3dDartModel(key.slice(5));
+    built = s3dDartModel(colorPart('dart|'), quality);
   }
   if (!built) return null;
-  const template = s3dFlattenModel(built);
-  // dispose the temporary build group; template keeps its own shared resources
-  built.traverse?.(child => {
-    if (child.userData?.shared) return;
-    child.geometry?.dispose?.();
-    if (Array.isArray(child.material)) child.material.forEach(m => m.dispose?.());
-    else child.material?.dispose?.();
-  });
+  let template;
+  if (lod === 'selectedHi') {
+    // The hi-detail model keeps its own lit body/canopy/line materials, so do
+    // not flatten it into the shared unlit vertex-colour mesh.
+    built.updateMatrixWorld(true);
+    const box = new THREE.Box3().setFromObject(built);
+    const size = box.getSize(new THREE.Vector3());
+    built.userData.modelSize = Math.max(size.x, size.y, size.z) || S3D_ARROW_LEN;
+    template = built;
+  } else {
+    template = s3dFlattenModel(built);
+    // dispose the temporary build group; template keeps its own shared resources
+    built.traverse?.(child => {
+      if (child.userData?.shared) return;
+      child.geometry?.dispose?.();
+      if (Array.isArray(child.material)) child.material.forEach(m => m.dispose?.());
+      else child.material?.dispose?.();
+    });
+  }
   if (!template) return null;
   template.userData.key = key;
   template.userData.modelId = isStation ? 'station' : (isParaglider ? 'paraglider' : (isGlider ? 'glider' : (isHangGlider ? 'hangglider' : (isHelicopter ? 'helicopter' : (isJet ? 'jet' : (isPowered ? 'powered' : (isDrone ? 'drone' : 'dart')))))));
-  template.userData.markerPx = isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : (isDrone ? S3D_DRONE_PX : S3D_ARROW_PX)))))));
+  template.userData.markerPx = (lod === 'selected' || lod === 'selectedHi')
+    ? 72
+    : (isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : (isDrone ? S3D_DRONE_PX : S3D_ARROW_PX))))))));
   s3dMarkerTemplates.set(key, template);
   return template;
 }
 
-function s3dCreateMarkerInstance(type, colorHex) {
+function s3dCreateMarkerInstance(type, colorHex, lod = 'low') {
   const THREE = _THREE();
-  const template = s3dBuildMarkerTemplate(type, colorHex);
+  const template = s3dBuildMarkerTemplate(type, colorHex, lod);
   if (!THREE || !template) return null;
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';

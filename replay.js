@@ -1,0 +1,2150 @@
+import { G } from './globals.js';
+
+export function trimReplayStationaryStart(points) {
+  if (!Array.isArray(points) || points.length < 2) return points || [];
+  let streak = 0;
+  let streakMeters = 0;
+  for (let i = 1; i < points.length; i++) {
+    const prev = points[i - 1], cur = points[i];
+    const dt = cur[3] - prev[3];
+    if (!(dt > 0) || dt > G.REPLAY_TRACK_GAP_S) break;
+    const meters = G.distMeters(prev[0], prev[1], cur[0], cur[1]);
+    const speed = meters / dt;
+    if (!Number.isFinite(meters) || speed > G.REPLAY_MAX_INTERP_SPEED_MS) {
+      streak = 0; streakMeters = 0;
+      continue;
+    }
+    if (speed < G.REPLAY_MOVE_SPEED_MS) {
+      streak = 0; streakMeters = 0;
+      continue;
+    }
+    streak++;
+    streakMeters += meters;
+    if (streak >= G.REPLAY_MOVE_MIN_LEGS && streakMeters >= G.REPLAY_MOVE_DISTANCE_M) {
+      // Keep the last fix before the sustained moving leg as the launch point.
+      return points.slice(i - streak);
+    }
+  }
+  return points;
+}
+
+/** Split an G.aircraft's 24h fixes into distinct tracks on reception gaps. */
+export function computeReplayTrackSegments(points, trimStationaryStart = false) {
+  const valid = (Array.isArray(points) ? points : [])
+    .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+    .slice()
+    .sort((a, b) => a[3] - b[3]);
+  const segments = [];
+  let current = [];
+  const pushSegment = () => {
+    if (!current.length) return;
+    const pts = trimStationaryStart ? trimReplayStationaryStart(current) : current;
+    if (!pts.length) return;
+    segments.push({ startTs: pts[0][3], endTs: pts[pts.length - 1][3], points: pts });
+  };
+  for (const p of valid) {
+    if (current.length && p[3] - current[current.length - 1][3] > G.REPLAY_TRACK_GAP_S) {
+      pushSegment();
+      current = [];
+    }
+    current.push(p);
+  }
+  pushSegment();
+  return segments;
+}
+
+/** Drawing keeps one continuous line; recording gaps are bridged, not drawn as breaks. */
+export function computeReplayRenderSegments(points) {
+  const pts = thinReplayPoints(points);
+  if (!pts.length) return [];
+  return [{ startTs: pts[0][3], endTs: pts[pts.length - 1][3], points: pts }];
+}
+
+export function igcTimelineBounds() {
+  if (G.replaySource !== 'igc' || !G.igcTracks.size) return null;
+  let minStart = Infinity, maxEnd = -Infinity, maxDur = 0;
+  for (const t of G.igcTracks.values()) {
+    if (!t.visible) continue;
+    if (t.startMs < minStart) minStart = t.startMs;
+    if (t.endMs > maxEnd) maxEnd = t.endMs;
+    maxDur = Math.max(maxDur, t.endMs - t.startMs);
+  }
+  if (!Number.isFinite(minStart) || !Number.isFinite(maxEnd)) return null;
+  if (G.igcAlignMode === 'start') return { startMs: minStart, endMs: minStart + maxDur };
+  return { startMs: minStart, endMs: maxEnd };
+}
+
+/** Effective replay bounds: a fixed duration starting at the replay slider's anchor time. */
+export function replayWindow() {
+  if (G.replaySource === 'igc') {
+    const b = igcTimelineBounds();
+    if (b) {
+      const full = Math.max(1000, b.endMs - b.startMs);
+      const span = Math.min(G.replaySpanMs(), full);
+      const start = Number.isFinite(G.replayWindowStartMs)
+        ? Math.max(b.startMs, Math.min(b.endMs - span, G.replayWindowStartMs))
+        : b.startMs;
+      return { start, end: Math.min(b.endMs, start + span) };
+    }
+  }
+  const span = G.replaySpanMs();
+  const start = Number.isFinite(G.replayWindowStartMs) ? G.replayWindowStartMs : G.serverNow() - span;
+  return { start, end: start + span };
+}
+
+// Re-anchor a replay window so the current playhead stays in view when the
+// range changes. The window is centred on the playhead, then clamped inside
+// the server's 24-hour history so it cannot extend into the future.
+const REPLAY_MAX_HISTORY_MS = 24 * 3600 * 1000;
+export function replayWindowStartForAnchor(anchorMs, spanMs, nowMs) {
+  if (G.replaySource === 'igc') {
+    const b = igcTimelineBounds();
+    if (b) {
+      const full = Math.max(1000, b.endMs - b.startMs);
+      const span = Math.min(Math.max(spanMs, 1), full);
+      const minStart = b.startMs;
+      const maxStart = b.endMs - span;
+      const center = (Number.isFinite(anchorMs) ? anchorMs : b.startMs) - span / 2;
+      return Math.max(minStart, Math.min(maxStart, center));
+    }
+  }
+  const span = Math.min(Math.max(spanMs, 1), REPLAY_MAX_HISTORY_MS);
+  const minStart = nowMs - REPLAY_MAX_HISTORY_MS;
+  const maxStart = nowMs - span;
+  const center = (Number.isFinite(anchorMs) ? anchorMs : nowMs) - span / 2;
+  return Math.max(minStart, Math.min(maxStart, center));
+}
+
+export function currentReplayTrackIndex() {
+  if (!G.replayTrackSegments.length) return -1;
+  let idx = 0;
+  for (let i = 0; i < G.replayTrackSegments.length; i++) {
+    if (G.replayTsMs >= G.replayTrackSegments[i].startTs * 1000) idx = i;
+    else break;
+  }
+  return idx;
+}
+
+export function syncReplayTrackMarks() {
+  const box = G.$('replayTrackMarks');
+  if (!box) return;
+  const segs = G.replayFollowAddress ? G.replayTrackSegments : [];
+  const fmt = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+  const marks = [];
+  segs.forEach((seg, i) => {
+    marks.push({ ts: seg.startTs, kind: 'start', title: `Track ${i + 1} start: ${fmt(seg.startTs)}` });
+    marks.push({ ts: seg.endTs, kind: 'end', title: `Track ${i + 1} end: ${fmt(seg.endTs)}` });
+  });
+  const sig = marks.map(m => `${m.kind}:${m.ts}`).join(',');
+  if (box.dataset.sig !== sig) {
+    box.replaceChildren();
+    marks.forEach(m => {
+      const tick = document.createElement('i');
+      tick.className = `replay-track-mark ${m.kind}`;
+      tick.title = m.title;
+      box.appendChild(tick);
+    });
+    box.dataset.sig = sig;
+  }
+  if (!marks.length) return;
+  const { start, end } = replayWindow();
+  [...box.children].forEach((tick, i) => {
+    const ratio = (marks[i].ts * 1000 - start) / Math.max(1, end - start);
+    tick.hidden = ratio < 0 || ratio > 1;
+    tick.style.left = `calc(8px + (100% - 16px) * ${ratio})`;
+  });
+}
+
+export function syncReplayTrackUi() {
+  if (G.replaySource === 'igc') {
+    const tracks = [...G.igcTracks.values()].filter(t => t.visible);
+    const count = tracks.length;
+    const idx = Math.max(0, tracks.findIndex(t => t.id === G.replayFollowAddress));
+    const label = `${idx + 1}/${count}`;
+    const cycleBtn = G.$('replayTrackCycle');
+    if (cycleBtn) {
+      cycleBtn.hidden = count < 2;
+      if (!cycleBtn.hidden) {
+        cycleBtn.textContent = label;
+        cycleBtn.title = `Next IGC track (${label} of ${count})`;
+        cycleBtn.setAttribute('aria-label', cycleBtn.title);
+      }
+    }
+    syncReplayTrackMarks();
+    if (G.replayActive) updateReplayTimeReadout();
+    return;
+  }
+  const count = G.replayTrackSegments.length;
+  const hasTracks = !!G.replayFollowAddress && count > 0;
+  const label = `${currentReplayTrackIndex() + 1}/${count}`;
+  // One compact button cycles forward through tracks; jumpToReplayTrack wraps
+  // at the end, so every track stays reachable without two separate controls.
+  const cycleBtn = G.$('replayTrackCycle');
+  if (cycleBtn) {
+    cycleBtn.hidden = !hasTracks || count < 2;
+    if (!cycleBtn.hidden) {
+      cycleBtn.textContent = label;
+      cycleBtn.title = `Next track (${label} of ${count})`;
+      cycleBtn.setAttribute('aria-label', cycleBtn.title);
+    }
+  }
+  syncReplayTrackMarks();
+  if (G.replayActive) updateReplayTimeReadout();
+}
+
+/** Move to an adjacent track's first fix, wrapping at either end. */
+export function jumpToReplayTrack(delta) {
+  if (G.replaySource === 'igc') {
+    const tracks = [...G.igcTracks.values()].filter(t => t.visible);
+    if (tracks.length < 2) return;
+    const idx = Math.max(0, tracks.findIndex(t => t.id === G.replayFollowAddress));
+    const next = tracks[(idx + delta + tracks.length) % tracks.length];
+    G.replayFollowAddress = next.id;
+    loadReplayTrack();
+    updateReplayFocusMarker();
+    syncReplayFollowLabel();
+    G.syncReplayModeButton();
+    updateReplayTrackLine(true);
+    loadReplaySlice();
+    syncIgcReplayUi();
+    syncReplayTrackUi();
+    return;
+  }
+  if (G.replayTrackSegments.length < 2) return;
+  const idx = (currentReplayTrackIndex() + delta + G.replayTrackSegments.length) % G.replayTrackSegments.length;
+  G.replayTsMs = G.replayTrackSegments[idx].startTs * 1000;
+  G.replayWindowStartMs = G.replayTsMs;
+  updateReplaySliderFromTs();
+  G.lastReplaySliceMinute = null;
+  G.followCenteringPaused = false;
+  G.replayLeadCenter = null;
+  G.clearReplayFollowOffset();
+  G.syncRecenterButton();
+  G.centerOnFollowed(true, true, 0.2, true, true);
+  syncReplayTrackUi();
+  loadReplaySlice();
+}
+
+export function syncReplayRangeButton() {
+  const btn = G.$('replayRange');
+  if (!btn) return;
+  const label = G.REPLAY_RANGE_LABELS[G.replayRangeIndex];
+  const title = `Replay window: ${G.REPLAY_RANGE_TITLES[G.replayRangeIndex]} (click to cycle)`;
+  btn.textContent = label;
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+}
+
+export function syncReplayDirectionButton() {
+  const btn = G.$('replayReverse');
+  if (!btn) return;
+  const reversed = G.replayDirection < 0;
+  btn.classList.toggle('active', reversed);
+  btn.setAttribute('aria-pressed', String(reversed));
+  btn.title = reversed ? 'Rewinding — click to play forward' : 'Rewind replay';
+  btn.setAttribute('aria-label', reversed ? 'Rewind active, click to play forward' : 'Rewind replay');
+}
+
+export function replayCameraModeName() { return G.replayCameraModeState; }
+export function followCameraModeName() { return G.followCameraModeState; }
+export function noteCamTransition(scope, mode, reason, extra) {
+  G.camDebugLast = { ts: Date.now(), scope, mode, reason: reason || '', ...(extra || {}) };
+}
+export function setReplayCameraModeVars(mode, reason) {
+  G.replayCameraModeState = mode;
+  // The active-mode booleans live in app.js; without these the CC/FPV camera
+  // branches never run (mode state would show in the button, but the camera
+  // stayed in normal follow and the FPV HUD never showed).
+  G.replayChaseActive = mode === 'cc';
+  G.replayFpvActive = mode === 'fpv';
+  G.noteCamTransition('replay', mode, reason);
+}
+export function setFollowCameraModeVars(mode, reason) {
+  G.followCameraModeState = mode;
+  G.followChaseActive = mode === 'cc';
+  G.followFpvActive = mode === 'fpv';
+  G.noteCamTransition('live', mode, reason);
+}
+window.__camDebug = () => ({
+  follow: { mode: G.followCameraModeState, unfollowNext: G.followUnfollowNext, followed: G.followedAddress },
+  replay: { mode: G.replayCameraModeState, followed: G.replayFollowAddress, active: G.replayActive },
+  map3d: { ready: G.map3dReady, active: G.map3dActive, paused: G.map3dPaused },
+  last: G.camDebugLast
+});
+
+/** Replay camera cycle: default follow(F) -> CC -> FP -> default follow(F). */
+export function syncReplayModeButton() {
+  const btn = G.$('replayChase');
+  if (!btn) return;
+  const hasTarget = G.replayActive && !!G.replayFollowAddress;
+  const available3D = hasTarget && G.map3dReady && G.map3dActive && !G.map3dPaused;
+  if (!available3D && (G.replayChaseActive || G.replayFpvActive)) {
+    G.disableReplayCameraMode({ noCamera: true });
+  }
+  const m = replayCameraModeName();
+  btn.hidden = !hasTarget;
+  btn.disabled = !hasTarget;
+  let icon = G.FOLLOW_MODE_ICON_F, label = 'Follow active', active = true, fpv = false;
+  let dots = '';
+  if (m === 'cc') {
+    icon = G.FOLLOW_MODE_ICON_CC;
+    label = G.replayUnfollowNext ? 'Chase cam active — tap to return to follow' : 'Chase cam active — tap for first person';
+    active = true;
+    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
+  } else if (m === 'fpv') {
+    icon = G.FOLLOW_MODE_ICON_FP; label = 'First person active — tap for chase cam'; active = true; fpv = true;
+    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot on fpv"></span></span>';
+  } else {
+    icon = G.FOLLOW_MODE_ICON_F; label = available3D ? 'Follow active — tap for chase cam' : 'Follow active'; active = true;
+    dots = available3D
+      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
+      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span></span>';
+  }
+  btn.innerHTML = `<span class="mode-btn-main">${icon}</span>${dots}`;
+  btn.classList.toggle('active', active);
+  btn.classList.toggle('fpv-active', fpv);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+export function syncReplayChaseButton() { G.syncReplayModeButton(); }
+
+export function smoothChaseBearing(target, dtMs = 0, deadbandDeg = 1.0) {
+  if (!Number.isFinite(target)) return null;
+  const nowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const t = ((target % 360) + 360) % 360;
+  if (!Number.isFinite(G.chaseSmoothedBearing)) {
+    G.chaseSmoothedBearing = t;
+    G.chaseSmoothedBearingAtMs = nowMs;
+    return G.chaseSmoothedBearing;
+  }
+  const delta = ((t - G.chaseSmoothedBearing + 540) % 360) - 180;
+  if (Math.abs(delta) < deadbandDeg) { G.chaseSmoothedBearingAtMs = nowMs; return G.chaseSmoothedBearing; }
+  const dt = Math.min(0.1, Math.max(16, dtMs > 0 ? dtMs : (nowMs - (G.chaseSmoothedBearingAtMs || nowMs))) / 1000);
+  G.chaseSmoothedBearingAtMs = nowMs;
+  // Fluid exponential smoothing. Real turns stay responsive; one- or two-degree
+  // course noise is damped heavily so the camera does not twitch with it.
+  const ad = Math.abs(delta);
+  const tau = ad > 30 ? 0.35 : ad > 12 ? 0.6 : ad > 3 ? 1.4 : 2.8;
+  const step = delta * (1 - Math.exp(-dt / tau));
+  G.chaseSmoothedBearing = ((G.chaseSmoothedBearing + step) % 360 + 360) % 360;
+  return G.chaseSmoothedBearing;
+}
+
+export function followModeTargetAddress() {
+  if (G.replayActive) return G.replayFollowAddress || null;
+  return G.followedAddress || G.activeTrackAddress || (G.selectedTracks.size === 1 ? [...G.selectedTracks.keys()][0] : null);
+}
+
+export function syncFollowModeButton() {
+  const btn = G.$('followChaseBtn');
+  if (!btn) return;
+  if (G.replayActive) { btn.hidden = true; btn.disabled = true; return; }
+  let following = !!G.followedAddress;
+  const use3D = G.map3dReady && G.map3dActive && !G.map3dPaused;
+  if (following && !G.replayActive && G.aircraft.length > 0 && !G.findAircraftByAddress(G.followedAddress)) {
+    G.disableFollowCameraMode({ noCamera: true, reason: 'target-lost' });
+    G.followedAddress = null;
+    G.followUnfollowNext = false;
+    G.syncRecenterButton();
+    G.syncFollowChaseButton();
+    G.updateListHint();
+    following = false;
+  }
+  const target = followModeTargetAddress();
+  if ((G.followChaseActive || G.followFpvActive) && (!following || !use3D)) {
+    G.disableFollowCameraMode({ noCamera: !use3D, reason: !use3D ? '3d-unavailable' : 'not-following' });
+  }
+  const m = followCameraModeName(); // off|cc|fpv
+  const show = !!target || following;
+  btn.hidden = !show;
+  btn.disabled = !show;
+  let icon = G.FOLLOW_MODE_ICON_F, label = 'Follow', active = false, fpv = false;
+  let dots = '';
+  if (!following) {
+    icon = G.FOLLOW_MODE_ICON_F; label = 'Follow inactive — tap to follow'; active = false;
+    dots = use3D
+      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
+      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span></span>';
+  } else if (m === 'cc') {
+    icon = G.FOLLOW_MODE_ICON_CC;
+    label = G.followUnfollowNext ? 'Chase cam active — tap to unfollow' : 'Chase cam active — tap for first person';
+    active = true;
+    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
+  } else if (m === 'fpv') {
+    icon = G.FOLLOW_MODE_ICON_FP; label = 'First person active — tap for chase cam'; active = true; fpv = true;
+    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot on fpv"></span></span>';
+  } else {
+    icon = G.FOLLOW_MODE_ICON_F;
+    label = use3D ? (G.followUnfollowNext ? 'Follow active — tap to unfollow' : 'Follow active — tap for chase cam') : 'Follow active — tap to unfollow';
+    active = true;
+    dots = use3D
+      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
+      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
+  }
+  btn.innerHTML = `<span class="mode-btn-main">${icon}</span>${dots}`;
+  btn.classList.toggle('active', active);
+  btn.classList.toggle('fpv-active', fpv);
+  btn.setAttribute('aria-pressed', String(active));
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
+}
+export function syncFollowChaseButton() { G.syncFollowModeButton(); }
+
+/** Bearing when chase opens, so the camera starts directly behind the G.aircraft. */
+export function replayChaseStartBearing() {
+  const pos = interpolateReplayFocusPosition(G.replayTsMs);
+  const course = Number(pos?.course);
+  if (!Number.isFinite(course) || pos?.noFix) return null;
+  return ((course % 360) + 360) % 360;
+}
+
+/** Leave CC/FPV; reset-camera calls this with noCamera to avoid two eases. */
+export function disableReplayCameraMode(opts = {}) {
+  G.replayUnfollowNext = false;
+  G.setReplayCameraModeVars('off', opts.reason || 'disable');
+  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseDroneAlt = null; G.chaseDroneAltAtMs = 0; G.chaseDroneEyeAlt = null; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
+  G.fpvSmoothedPitch = null;
+  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
+  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+  G.replayChaseOverTerrain = false;
+  G.replayChaseBasePitch = G.REPLAY_CHASE_PITCH;
+  G.replayChasePitchEaseUntil = 0;
+  G.clearReplayFollowOffset();
+  G.replayLeadCenter = null;
+  G.followCenteringPaused = false;
+  G.syncReplayChaseButton(); G.syncFollowChaseButton();
+  G.syncRecenterButton();
+  syncReplayFollowLabel();
+  G.syncFpvHud();
+  try { G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  if (!opts.noCamera && G.map3dReady && G.map3dActive) {
+    const ll = G.focusLatLng();
+    if (ll) {
+      const alt = G.focusAltitude();
+      const c = G.s3dCameraCenterForPoint(ll.lng, ll.lat, alt) || L.latLng(ll.lat, ll.lng);
+      const z2d = opts.resetZoom ? G.FOLLOW_START_ZOOM : G.map.getZoom();
+      const z3d = opts.resetZoom ? Math.max(2, Math.min(16, G.FOLLOW_START_ZOOM + 1)) : G.map3d.getZoom();
+      G.armLeafletCameraStop(c.lat, c.lng, z2d);
+      G.arm3DCameraStop(c.lng, c.lat, z3d);
+      G.map3d.easeTo({ center: [c.lng, c.lat], zoom: z3d, pitch: 58, bearing: 0, duration: 350 });
+      G.map.setView(c, z2d, { animate: false });
+    } else {
+      const cam = { pitch: 58, bearing: 0, duration: 350 };
+      if (opts.resetZoom) cam.zoom = Math.max(2, Math.min(16, G.FOLLOW_START_ZOOM + 1));
+      G.map3d.easeTo(cam);
+    }
+  }
+  return true;
+}
+export function disableReplayChase(opts = {}) { return G.disableReplayCameraMode ? G.disableReplayCameraMode(opts) : false; }
+
+export function setReplayCameraMode(mode, opts = {}) {
+  if (!G.replayActive || !G.replayFollowAddress || !G.map3dReady || !G.map3dActive || G.map3dPaused) return false;
+  const m = (mode === 'fpv' || mode === 'cc') ? mode : 'off';
+  if (m === 'off') return G.disableReplayCameraMode(opts);
+  G.setReplayCameraModeVars(m, opts.reason || 'set');
+  G.replayUnfollowNext = false;
+  G.replayChaseOverTerrain = false;
+  G.replayChaseBasePitch = G.REPLAY_CHASE_PITCH;
+  G.replayChasePitchEaseUntil = 0;
+  G.fpvSmoothedPitch = null;
+  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
+  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+  G.followCenteringPaused = false;
+  G.replayLeadCenter = null;
+  G.clearReplayFollowOffset();
+  try { if (m === 'fpv') G.map3d?.dragPan?.disable?.(); else G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  G.syncReplayChaseButton(); G.syncFollowChaseButton();
+  G.syncRecenterButton();
+  G.syncFpvHud();
+  if (G.map3dReady && G.map3dActive) {
+    const bearing = replayChaseStartBearing();
+    G.chaseSmoothedBearing = Number.isFinite(bearing) ? ((bearing % 360) + 360) % 360 : null;
+    if (m === 'cc') {
+      const zoom = G.REPLAY_CHASE_START_ZOOM;
+      const before3D = G.map3d.getCenter?.() || G.map.getCenter();
+      G.arm3DCameraStop(before3D.lng, before3D.lat, zoom);
+      G.map3d.jumpTo({
+        zoom,
+        pitch: G.REPLAY_CHASE_PITCH,
+        bearing: Number.isFinite(bearing) ? bearing : (Number(G.map3d.getBearing?.()) || 0)
+      });
+      const before2D = G.map.getCenter();
+      G.armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
+      G.map.setZoom(zoom - 1, { animate: false });
+    }
+  }
+  G.centerOnFollowed(true, true, 0.35, true);
+  return true;
+}
+export function setReplayChase(on) { return on ? setReplayCameraMode('cc') : setReplayCameraMode('off'); }
+export function cycleReplayCameraMode() {
+  if (!G.replayActive || !G.replayFollowAddress) return false;
+  const use3D = G.map3dReady && G.map3dActive && !G.map3dPaused;
+  const m = replayCameraModeName();
+  if (m === 'cc') {
+    if (G.replayUnfollowNext) { G.replayUnfollowNext = false; return setReplayCameraMode('off'); }
+    G.replayUnfollowNext = false;
+    return setReplayCameraMode('fpv');
+  }
+  if (m === 'fpv') {
+    const r = setReplayCameraMode('cc');
+    G.replayUnfollowNext = !!r;
+    if (r) syncReplayModeButton();
+    return r;
+  }
+  // m === off (default replay follow)
+  if (use3D) { G.replayUnfollowNext = false; return setReplayCameraMode('cc'); }
+  return false;
+}
+
+export function disableFollowCameraMode(opts = {}) {
+  setFollowCameraModeVars('off', opts.reason || 'disable');
+  G.followUnfollowNext = false;
+  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseDroneAlt = null; G.chaseDroneAltAtMs = 0; G.chaseDroneEyeAlt = null; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
+  G.fpvSmoothedPitch = null;
+  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
+  G.followChaseOverTerrain = false;
+  G.followChaseBasePitch = G.REPLAY_CHASE_PITCH;
+  G.followChasePitchEaseUntil = 0;
+  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+  G.followCenteringPaused = false;
+  G.syncFollowChaseButton();
+  G.syncRecenterButton();
+  G.syncFpvHud();
+  try { G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  if (!opts.noCamera && G.map3dReady && G.map3dActive && G.followedAddress) {
+    const a = G.findAircraftByAddress(G.followedAddress);
+    if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
+      const z2d = opts.resetZoom ? G.FOLLOW_START_ZOOM : G.map.getZoom();
+      const z3d = opts.resetZoom ? Math.max(2, Math.min(16, G.FOLLOW_START_ZOOM + 1)) : G.map3d.getZoom();
+      G.map.setView([a.lat, a.lon], z2d, { animate: false });
+      G.unclusterFollowedMarker(G.followedAddress);
+      const c = G.s3dCameraCenterForPoint(a.lon, a.lat, a.altitude ?? null) || L.latLng(a.lat, a.lon);
+      G.armLeafletCameraStop(c.lat, c.lng, z2d);
+      G.arm3DCameraStop(c.lng, c.lat, z3d);
+      G.map3d.easeTo({ center: [c.lng, c.lat], zoom: z3d, pitch: 58, bearing: 0, duration: 350 });
+      G.map.setView(c, z2d, { animate: false });
+    } else {
+      const cam = { pitch: 58, bearing: 0, duration: 350 };
+      if (opts.resetZoom) cam.zoom = Math.max(2, Math.min(16, G.FOLLOW_START_ZOOM + 1));
+      G.map3d.easeTo(cam);
+    }
+  } else if (!opts.noCamera && G.map3dReady && G.map3dActive) {
+    const cam = { pitch: 58, bearing: 0, duration: 350 };
+    if (opts.resetZoom) cam.zoom = Math.max(2, Math.min(16, G.FOLLOW_START_ZOOM + 1));
+    G.map3d.easeTo(cam);
+  }
+  return true;
+}
+export function disableFollowChase(opts = {}) { return G.disableFollowCameraMode ? G.disableFollowCameraMode(opts) : false; }
+
+export function setFollowCameraMode(mode, opts = {}) {
+  if (G.replayActive || !G.followedAddress || !G.map3dReady || !G.map3dActive || G.map3dPaused) return false;
+  const m = (mode === 'fpv' || mode === 'cc') ? mode : 'off';
+  if (m === 'off') return G.disableFollowCameraMode(opts);
+  setFollowCameraModeVars(m, opts.reason || 'set');
+  G.followUnfollowNext = false;
+  G.fpvSmoothedPitch = null;
+  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
+  G.followChaseOverTerrain = false;
+  G.followChaseBasePitch = G.REPLAY_CHASE_PITCH;
+  G.followChasePitchEaseUntil = 0;
+  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+  G.followCenteringPaused = false;
+  try { if (m === 'fpv') G.map3d?.dragPan?.disable?.(); else G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  G.syncFollowChaseButton();
+  G.syncRecenterButton();
+  G.syncFpvHud();
+  if (G.map3dReady && G.map3dActive) {
+    const a = G.aircraft.find(x => x.address === G.followedAddress);
+    const course = Number(a?.course);
+    const bearing = Number.isFinite(course) ? ((course % 360) + 360) % 360 : null;
+    G.chaseSmoothedBearing = Number.isFinite(bearing) ? bearing : null;
+    if (m === 'cc') {
+      const zoom = G.REPLAY_CHASE_START_ZOOM;
+      const before3D = G.map3d.getCenter?.() || G.map.getCenter();
+      G.arm3DCameraStop(before3D.lng, before3D.lat, zoom);
+      G.map3d.jumpTo({
+        zoom,
+        pitch: G.REPLAY_CHASE_PITCH,
+        bearing: Number.isFinite(bearing) ? bearing : (Number(G.map3d.getBearing?.()) || 0)
+      });
+      const before2D = G.map.getCenter();
+      G.armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
+      G.map.setZoom(zoom - 1, { animate: false });
+    }
+  }
+  G.centerOnFollowed(true, true, 0.35, true);
+  return true;
+}
+export function setFollowChase(on) { return on ? setFollowCameraMode('cc') : setFollowCameraMode('off'); }
+export function cycleFollowMode() {
+  if (G.replayActive) return false;
+  const target = followModeTargetAddress();
+  const following = !!G.followedAddress;
+  const use3D = G.map3dReady && G.map3dActive && !G.map3dPaused;
+  if (!following) {
+    if (!target) return false;
+    G.followUnfollowNext = false;
+    G.toggleFollow(target);
+    return true;
+  }
+  const m = followCameraModeName();
+  if (m === 'cc') {
+    if (G.followUnfollowNext) { G.followUnfollowNext = false; G.toggleFollow(G.followedAddress); return true; }
+    G.followUnfollowNext = false;
+    return setFollowCameraMode('fpv');
+  }
+  if (m === 'fpv') {
+    const r = setFollowCameraMode('cc');
+    G.followUnfollowNext = !!r;
+    if (r) syncFollowModeButton();
+    return r;
+  }
+  // m === off, currently following
+  if (use3D) {
+    G.followUnfollowNext = false;
+    return setFollowCameraMode('cc');
+  }
+  // 2D: unfollow
+  G.followUnfollowNext = false;
+  G.toggleFollow(G.followedAddress);
+  return true;
+}
+export function cycleFollowCameraMode() { return cycleFollowMode(); }
+
+const REPLAY_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
+const REPLAY_COLLAPSE_ICON_UP = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5"/></svg>';
+
+/** Collapse only hides the replay chrome; playback and follow keep running. */
+export function syncReplayCollapseButton() {
+  const btn = G.$('replayCollapse');
+  const bar = G.$('replayBar');
+  if (!btn || !bar) return;
+  btn.hidden = !G.replayActive;
+  btn.innerHTML = G.replayBarCollapsed ? REPLAY_COLLAPSE_ICON_UP : REPLAY_COLLAPSE_ICON_DOWN;
+  btn.setAttribute('aria-expanded', String(!G.replayBarCollapsed));
+  const title = G.replayBarCollapsed ? 'Expand replay bar' : 'Collapse replay bar';
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+  bar.classList.toggle('collapsed', G.replayActive && G.replayBarCollapsed);
+}
+
+export function setReplayBarCollapsed(collapsed) {
+  if (!G.replayActive) return false;
+  G.replayBarCollapsed = !!collapsed;
+  syncReplayCollapseButton();
+  G.bringToFront(G.$('replayBar'));
+  // Recompute desktop map space; the collapsed strip no longer reserves room.
+  G.syncBottomBarOffset();
+  return true;
+}
+
+export function syncReplayTimeToggle() {
+  const btn = G.$('replayTime');
+  if (!btn) return;
+  btn.disabled = !G.replayFollowAddress;
+  G.replayTimeReadoutSig = '';
+  if (G.replayActive) updateReplayTimeReadout();
+}
+
+export function syncReplayFollowLabel() {
+  const scopeBtn = G.$('replayClearFollow');
+  const hasFocus = !!G.replayFollowAddress;
+  if (scopeBtn) {
+    scopeBtn.hidden = !hasFocus;
+    scopeBtn.textContent = G.compactReplayUi()
+      ? (G.replayOnlyFocus ? '👁' : '🎯')
+      : (G.replayOnlyFocus ? '👁 All' : '🎯 Only');
+    scopeBtn.title = G.replayOnlyFocus ? 'Show all G.aircraft while staying centered' : 'Show only this G.aircraft';
+    scopeBtn.setAttribute('aria-label', scopeBtn.title);
+  }
+  syncReplayTimeToggle();
+  syncReplayTrackUi();
+}
+
+export function replayTsFromSlider() {
+  const slider = G.$('replaySlider');
+  const ratio = Number(slider.value) / Math.max(1, Number(slider.max));
+  const { start, end } = replayWindow();
+  return start + (end - start) * ratio;
+}
+
+export function updateReplaySliderFromTs() {
+  const slider = G.$('replaySlider');
+  const max = Math.max(1, Number(slider.max));
+  const { start, end } = replayWindow();
+  const ratio = (G.replayTsMs - start) / Math.max(1, end - start);
+  slider.value = String(Math.max(0, Math.min(max, ratio * max)));
+  // Keep the duplicate-event guard armed for the next real user input.
+  G.lastReplayScrubValue = slider.value;
+}
+
+export function wrapReplayLon(lon) {
+  let v = lon % 360;
+  if (v < -180) v += 360;
+  else if (v > 180) v -= 360;
+  return v;
+}
+
+/** Coarse course from the fix pair bracketing a replay time, or null on a jump. */
+export function replayCourseAt(tsSec) {
+  const pts = G.replayTrackPoints;
+  const n = pts.length;
+  if (!Number.isFinite(tsSec) || !n) return null;
+  let i0 = 0, i1 = Math.min(1, n - 1);
+  if (tsSec > pts[n - 1][3]) {
+    i0 = Math.max(0, n - 2);
+    i1 = n - 1;
+  } else if (tsSec > pts[0][3]) {
+    let lo = 0, hi = n - 1;
+    while (lo + 1 < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (pts[mid][3] <= tsSec) lo = mid;
+      else hi = mid;
+    }
+    i0 = lo;
+    i1 = hi;
+  }
+  const a = pts[i0], b = pts[i1];
+  if (a === b) return null;
+  const dt = b[3] - a[3];
+  // Recording gaps are bridged, so the pair still defines the travel course.
+  if (!(dt > 0)) return null;
+  const speed = G.distMeters(a[0], a[1], b[0], b[1]) / dt;
+  if (!Number.isFinite(speed) || speed > G.REPLAY_MAX_INTERP_SPEED_MS) return null;
+  return G.bearingDeg(a[0], a[1], b[0], b[1]);
+}
+
+/**
+ * Interpolate the focused replay G.aircraft between recorded fixes. Recording
+ * gaps are bridged at constant progress, so the G.aircraft reaches the next fix
+ * exactly at that fix's timestamp. Only implausible hops have no fix; the
+ * antimeridian is crossed the short way.
+ */
+export function igcParseLatLon(dd, mm, mmm, hemi, isLon) {
+  const deg = Number(dd);
+  const min = Number(mm) + Number(mmm) / 1000;
+  if (!Number.isFinite(deg) || !Number.isFinite(min)) return null;
+  let v = deg + min / 60;
+  const h = String(hemi || '').toUpperCase();
+  if (isLon ? h === 'W' : h === 'S') v = -v;
+  const maxAbs = isLon ? 180 : 90;
+  if (Math.abs(v) > maxAbs) return null;
+  return v;
+}
+
+export function igcParseDate(text) {
+  // HFDTEddmmyy, HFDTE:ddmmyy, HFDTEDATE:ddmmyy,nn
+  const m = text.match(/HFDTE(?:DATE)?[:\s]*([0-9]{2})([0-9]{2})([0-9]{2})/i);
+  if (!m) return null;
+  const dd = Number(m[1]), mm = Number(m[2]), yy = Number(m[3]);
+  if (!(dd >= 1 && dd <= 31 && mm >= 1 && mm <= 12)) return null;
+  const year = yy >= 80 ? 1900 + yy : 2000 + yy;
+  return { year, month: mm, day: dd };
+}
+
+export function igcHeaderValue(text, key) {
+  const re = new RegExp(`^H[A-Z]${key}[^:]*:(.*)$`, 'im');
+  const m = text.match(re);
+  return m ? m[1].trim() : '';
+}
+
+export function igcGuessAircraftType(typeText) {
+  const t = String(typeText || '').toLowerCase();
+  if (!t) return 0;
+  if (/(paraglid|paramotor|ppg|pgg|\(pg\)|\bpg\b|fai-3|nova\b|ozone\b|advance\b|gin\b|nivuk\b|skywalk\b|supair\b|u-turn\b|\bup\s+paraglid|swing\b|gradient\b|davinci\b|phi\b|bgd\b|airdesign\b|flow\s+paraglid|mentors?\b|factor\s*\d|enigma\b|icepeak\b|omega\b|sigma\b|buzz\b|hook\b|ion\b|rush\b)/.test(t)) return 7;
+  if (/(hang\s*glid|hg\b|\(hg\)|fai-1|delta|moyes|wills\s*wing|icaro|aeros\b)/.test(t)) return 6;
+  if (/(heli|gyro|rotor)/.test(t)) return 3;
+  if (/(tow|tug|pawnee|dr400|robin|wilga)/.test(t)) return 2;
+  if (/(ultralight|ul\b|trike|microlight|powered|motor|airplane|cessna|piper|cirrus|bonanza)/.test(t)) return 8;
+  if (/(jet|airbus|boeing|turbine)/.test(t)) return 9;
+  if (/(balloon)/.test(t)) return 11;
+  if (/(sailplane|glider|asw|as[hkg]|ls\s*\d|dg\s*\d|ventus|discus|nimbus|duo|arcus|jantar|szd|swift|hp[h]|\b15m\b|\b18m\b|open class)/.test(t)) return 1;
+  return 0;
+}
+
+export function igcTrackStats(points) {
+  let distM = 0, maxAlt = -Infinity, minAlt = Infinity, maxClimb = -Infinity, maxSink = Infinity, maxSpeed = 0;
+  for (let i = 0; i < points.length; i++) {
+    const p = points[i];
+    const alt = Number(p[2]);
+    if (Number.isFinite(alt)) { if (alt > maxAlt) maxAlt = alt; if (alt < minAlt) minAlt = alt; }
+    if (i > 0) {
+      const prev = points[i - 1];
+      const dt = Number(p[3]) - Number(prev[3]);
+      if (dt > 0) {
+        const d = G.distMeters(prev[0], prev[1], p[0], p[1]);
+        if (Number.isFinite(d)) distM += d;
+        const speed = d / dt;
+        if (Number.isFinite(speed) && speed > maxSpeed) maxSpeed = speed;
+        if (Number.isFinite(prev[2]) && Number.isFinite(alt)) {
+          const climb = (alt - prev[2]) / dt;
+          if (climb > maxClimb) maxClimb = climb;
+          if (climb < maxSink) maxSink = climb;
+        }
+      }
+    }
+  }
+  return {
+    distanceM: distM,
+    maxAlt: Number.isFinite(maxAlt) ? maxAlt : null,
+    minAlt: Number.isFinite(minAlt) ? minAlt : null,
+    maxClimb: Number.isFinite(maxClimb) ? maxClimb : null,
+    maxSink: Number.isFinite(maxSink) ? maxSink : null,
+    maxSpeedMps: maxSpeed
+  };
+}
+
+export function parseIgcText(text, filename = 'igc.igc') {
+  const rawText = String(text || '').replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n');
+  const lines = rawText.split('\n');
+  const date = igcParseDate(rawText);
+  const pilot = igcHeaderValue(rawText, 'PLT') || igcHeaderValue(rawText, 'PILOT') || '';
+  const gliderType = igcHeaderValue(rawText, 'GTY') || igcHeaderValue(rawText, 'GLIDERTYPE') || '';
+  const gliderId = igcHeaderValue(rawText, 'GID') || igcHeaderValue(rawText, 'GLIDERID') || '';
+  const cid = igcHeaderValue(rawText, 'CID') || igcHeaderValue(rawText, 'COMPETITIONID') || '';
+  const compClass = igcHeaderValue(rawText, 'CCL') || igcHeaderValue(rawText, 'COMPETITIONCLASS') || '';
+  const label = (cid || gliderId || pilot || filename.replace(/\.igc$/i, '')).trim() || 'IGC';
+  const aircraftType = igcGuessAircraftType(gliderType) || igcGuessAircraftType(compClass) || igcGuessAircraftType(label);
+
+  const points = [];
+  let prevSec = null;
+  let dayOffset = 0;
+  let baseDate = date ? Date.UTC(date.year, date.month - 1, date.day) : null;
+  if (baseDate == null) {
+    const now = new Date();
+    baseDate = Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate());
+  }
+
+  for (const raw of lines) {
+    const line = raw.trim();
+    if (!line || line[0] !== 'B') continue;
+    // B HHMMSS DDMMmmmN DDDMMmmmE A PPPPP GGGGG
+    const m = line.match(/^B(\d{2})(\d{2})(\d{2})(\d{2})(\d{5})([NS])(\d{3})(\d{5})([EW])([AV])(\d{5})(\d{5})?/i);
+    if (!m) continue;
+    const hh = Number(m[1]), mi = Number(m[2]), ss = Number(m[3]);
+    if (hh > 23 || mi > 59 || ss > 59) continue;
+    const lat = igcParseLatLon(m[4], m[5].slice(0, 2), m[5].slice(2), m[6], false);
+    const lon = igcParseLatLon(m[7], m[8].slice(0, 2), m[8].slice(2), m[9], true);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    if (lat === 0 && lon === 0) continue;
+    const validAlt = String(m[10]).toUpperCase() === 'A';
+    const pAlt = Number(m[11]);
+    const gAlt = m[12] != null ? Number(m[12]) : NaN;
+    let alt = Number.isFinite(gAlt) ? gAlt : (Number.isFinite(pAlt) ? pAlt : null);
+    if (!validAlt && !Number.isFinite(gAlt)) alt = Number.isFinite(pAlt) ? pAlt : null;
+    if (Number.isFinite(alt) && (alt < -500 || alt > 12000)) alt = null;
+
+    const secOfDay = hh * 3600 + mi * 60 + ss;
+    if (prevSec != null && secOfDay < prevSec - 3600) dayOffset += 86400; // midnight rollover
+    prevSec = secOfDay;
+    const ts = Math.floor((baseDate + (secOfDay + dayOffset) * 1000) / 1000);
+    points.push([lat, lon, Number.isFinite(alt) ? alt : null, ts]);
+  }
+
+  points.sort((a, b) => a[3] - b[3]);
+  return { label, pilot, gliderType, gliderId, cid, aircraftType, points, filename, date };
+}
+
+export function igcTrackColor(index) {
+  const palette = [G.THEME.accent, G.THEME.yellow, G.THEME.red, '#60a5fa', '#f97316', '#a78bfa', '#34d399', '#f472b6'];
+  return G.resolveCssColor(palette[index % palette.length], G.THEME.accent);
+}
+
+export function buildIgcReplayTrack(parsed, index) {
+  const pts = (parsed.points || []).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]));
+  if (pts.length < 2) return null;
+  const id = `igc:${index}:${(parsed.filename || 'track').toLowerCase().replace(/[^a-z0-9]+/g, '-')}`;
+  const segments = computeReplayTrackSegments(pts, true);
+  if (!segments.length) return null;
+  const allPts = segments.flatMap(s => s.points);
+  const stats = igcTrackStats(allPts);
+  const startMs = allPts[0][3] * 1000;
+  const endMs = allPts[allPts.length - 1][3] * 1000;
+  const aircraftType = parsed.aircraftType || 1;
+  return {
+    id,
+    label: parsed.label || parsed.filename || `IGC ${index + 1}`,
+    pilot: parsed.pilot || '',
+    gliderType: parsed.gliderType || '',
+    gliderId: parsed.gliderId || '',
+    cid: parsed.cid || '',
+    aircraftType,
+    color: igcTrackColor(index),
+    points: allPts,
+    segments,
+    startMs,
+    endMs,
+    visible: true,
+    filename: parsed.filename || '',
+    stats
+  };
+}
+
+export function igcAllPoints() {
+  const out = [];
+  for (const t of G.igcTracks.values()) {
+    if (t.visible) out.push(t);
+  }
+  return out;
+}
+
+export function igcTimeBounds() {
+  let min = Infinity, max = -Infinity;
+  for (const t of G.igcTracks.values()) {
+    if (!t.visible) continue;
+    if (t.startMs < min) min = t.startMs;
+    if (t.endMs > max) max = t.endMs;
+  }
+  if (!Number.isFinite(min) || !Number.isFinite(max)) return null;
+  return { startMs: min, endMs: max };
+}
+
+export function igcEffectivePoint(track, tsMs) {
+  if (!track || !Array.isArray(track.points) || !track.points.length) return null;
+  const alignOffset = (G.igcAlignMode === 'start') ? (igcTimeBounds()?.startMs - track.startMs) : 0;
+  // When aligning by start, shift this track's time so all starts coincide.
+  const localTsMs = tsMs - (alignOffset || 0);
+  return interpolateTrackPointsAt(track.points, localTsMs);
+}
+
+export function interpolateTrackPointsAt(pts, tsMs) {
+  const n = pts.length;
+  if (!n) return null;
+  const metrics = (a, b) => {
+    const dt = b[3] - a[3];
+    if (!(dt > 0)) return { speed: null, climb: null };
+    const meters = G.distMeters(a[0], a[1], b[0], b[1]);
+    return { speed: Number.isFinite(meters) ? meters / dt : null, climb: (a[2] != null && b[2] != null) ? (b[2] - a[2]) / dt : null };
+  };
+  const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m });
+  const endpointMetrics = (a, b, status) => {
+    const m = metrics(a, b);
+    const bad = m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS;
+    const course = (Number.isFinite(a[0]) && Number.isFinite(b[0])) ? G.bearingDeg(a[0], a[1], b[0], b[1]) : null;
+    return { ...m, course: bad ? null : course, noFix: bad || status !== 'fix', status: bad ? 'implausible' : status };
+  };
+  const t = tsMs / 1000;
+  if (t < pts[0][3] - 1 || t > pts[n - 1][3] + 1) return null;
+  if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0], 'before'));
+  if (t >= pts[n - 1][3]) return at(pts[n - 1], endpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1], 'after'));
+  let lo = 0, hi = n - 1;
+  while (lo + 1 < hi) { const mid = (lo + hi) >>> 1; if (pts[mid][3] <= t) lo = mid; else hi = mid; }
+  const p0 = pts[lo], p1 = pts[hi];
+  const dt = p1[3] - p0[3];
+  const m = metrics(p0, p1);
+  if (!(dt > 0)) return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  if (m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS) return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  const alpha = (t - p0[3]) / dt;
+  const alt = (p0[2] != null && p1[2] != null) ? p0[2] + (p1[2] - p0[2]) * alpha : (p0[2] ?? p1[2] ?? null);
+  return {
+    lat: p0[0] + (p1[0] - p0[0]) * alpha,
+    lon: wrapReplayLon(p0[1] + wrapReplayLon(p1[1] - p0[1]) * alpha),
+    alt, ts: t, ...m,
+    course: G.bearingDeg(p0[0], p0[1], p1[0], p1[1]),
+    noFix: false, status: 'fix', interpolated: alpha > 0 && alpha < 1
+  };
+}
+
+export function interpolateReplayFocusPosition(tsMs) {
+  if (!G.replayFollowAddress || !Number.isFinite(tsMs)) return null;
+  if (G.replaySource === 'igc') {
+    const track = G.igcTracks.get(G.replayFollowAddress);
+    if (!track) return null;
+    const pos = igcEffectivePoint(track, tsMs);
+    if (!pos) return null;
+    // keep ts as global replay time for UI; course from interpolation is fine
+    return { ...pos, ts: tsMs / 1000 };
+  }
+  const pts = G.replayTrackPoints;
+  const n = pts.length;
+  if (!n) return null;
+  const metrics = (a, b) => {
+    const dt = b[3] - a[3];
+    if (!(dt > 0)) return { speed: null, climb: null };
+    const meters = G.distMeters(a[0], a[1], b[0], b[1]);
+    return {
+      speed: Number.isFinite(meters) ? meters / dt : null,
+      climb: (a[2] != null && b[2] != null) ? (b[2] - a[2]) / dt : null
+    };
+  };
+  const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m });
+  const endpointMetrics = (a, b, status) => {
+    const m = metrics(a, b);
+    const bad = m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS;
+    return {
+      ...m,
+      course: bad ? null : replayCourseAt(b[3]),
+      noFix: bad || status !== 'fix',
+      status: bad ? 'implausible' : status
+    };
+  };
+  const t = tsMs / 1000;
+  if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0], 'before'));
+  if (t >= pts[n - 1][3]) return at(pts[n - 1], endpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1], 'after'));
+
+  let lo = 0, hi = n - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (pts[mid][3] <= t) lo = mid;
+    else hi = mid;
+  }
+  const p0 = pts[lo], p1 = pts[hi];
+  const dt = p1[3] - p0[3];
+  const m = metrics(p0, p1);
+  if (!(dt > 0)) {
+    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  }
+  if (m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS) {
+    return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  }
+
+  const alpha = (t - p0[3]) / dt;
+  const alt = (p0[2] != null && p1[2] != null)
+    ? p0[2] + (p1[2] - p0[2]) * alpha
+    : (p0[2] ?? p1[2] ?? null);
+  return {
+    lat: p0[0] + (p1[0] - p0[0]) * alpha,
+    lon: wrapReplayLon(p0[1] + wrapReplayLon(p1[1] - p0[1]) * alpha),
+    alt,
+    ts: t,
+    ...m,
+    course: replayCourseAt(t),
+    noFix: false,
+    status: 'fix',
+    interpolated: alpha > 0 && alpha < 1
+  };
+}
+
+export function replayFocusLabel() {
+  if (G.replaySource === 'igc' && G.replayFollowAddress && G.igcTracks.has(G.replayFollowAddress)) {
+    return G.igcTracks.get(G.replayFollowAddress).label;
+  }
+  const a = G.findAircraftByAddress(G.replayFollowAddress);
+  return a ? G.displayName(a) : String(G.replayFollowAddress || '').toUpperCase();
+}
+
+export function formatReplayClock(sec, compact, tz = null) {
+  return new Date(sec * 1000).toLocaleTimeString([], {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    hour12: !compact,
+    ...(tz ? { timeZone: tz } : {})
+  });
+}
+
+/** IANA timezone at a lat/lon, cached by rounded position. */
+export function locationTimeZone(lat, lon) {
+  const tzlookupFn = globalThis.tzlookup;
+  if (typeof tzlookupFn !== 'function' || !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const key = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+  if (G.locationTzCache.has(key)) return G.locationTzCache.get(key) || null;
+  let tz = null;
+  try { tz = tzlookupFn(lat, lon) || null; } catch (e) {}
+  if (G.locationTzCache.size > 200) G.locationTzCache.clear();
+  G.locationTzCache.set(key, tz);
+  return tz;
+}
+
+export function formatClockAtZone(ms, tz = null) {
+  return new Date(ms).toLocaleTimeString([], {
+    hour: '2-digit', minute: '2-digit', second: '2-digit',
+    ...(tz ? { timeZone: tz } : {})
+  });
+}
+
+/** Canonical IANA zone name so aliases (Asia/Kolkata vs Asia/Calcutta) compare equal. */
+export function canonicalTimeZone(tz) {
+  if (!tz) return '';
+  try {
+    const name = Intl.DateTimeFormat([], { timeZone: tz }).resolvedOptions().timeZone || tz;
+    return /^(UTC|Etc\/GMT|Etc\/UTC|GMT)$/i.test(name) ? 'UTC' : name;
+  } catch (e) { return tz; }
+}
+
+/** Append the regional clock only when the G.aircraft's zone differs from the browser's. */
+export function lastSeenClockText(ms, lat, lon, localClock) {
+  if (!localClock || !Number.isFinite(ms) || ms <= 0) return localClock || '';
+  const tz = locationTimeZone(lat, lon);
+  if (!tz) return localClock;
+  let browserTz = '';
+  try { browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || ''; } catch (e) {}
+  if (canonicalTimeZone(tz) === canonicalTimeZone(browserTz)) return localClock;
+  return `${localClock} Local · ${formatClockAtZone(ms, tz)} ${tzShortLabel(tz, ms)}`;
+}
+
+/** Position used for the replay clock's regional timezone. */
+export function replayTimeZonePosition() {
+  const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
+  if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) return pos;
+  const slice = G.replayPoints.find(p => Number.isFinite(p.lat) && Number.isFinite(p.lon));
+  if (slice) return slice;
+  const c = G.map.getCenter();
+  return Number.isFinite(c.lat) && Number.isFinite(c.lng) ? { lat: c.lat, lon: c.lng } : null;
+}
+
+export function replayTimeZone() {
+  // Without a focused G.aircraft there is no meaningful "trackpoint" position;
+  // the whole replay bar then stays on browser local time.
+  if (G.replayTimeMode !== 'track' || !G.replayFollowAddress) return null;
+  const pos = replayTimeZonePosition();
+  if (!pos) return null;
+  return locationTimeZone(pos.lat, pos.lon);
+}
+
+export function tzShortLabel(tz, ms = Date.now()) {
+  if (!tz) return 'UTC';
+  try {
+    const parts = new Intl.DateTimeFormat([], { timeZone: tz, timeZoneName: 'short' }).formatToParts(new Date(ms));
+    const name = parts.find(p => p.type === 'timeZoneName');
+    if (name && name.value && name.value.length <= 8) return name.value;
+  } catch (e) {}
+  return String(tz).split('/').pop().replace(/_/g, ' ');
+}
+
+export function focusMetricText(speedKmh, climbMps, altM) {
+  const parts = [];
+  if (Number.isFinite(speedKmh)) parts.push(G.fmtWindSpeed(speedKmh));
+  if (Number.isFinite(climbMps)) parts.push(G.fmtClimb(climbMps));
+  if (Number.isFinite(altM)) parts.push(G.fmtAltCompact(altM));
+  return parts.join(' · ');
+}
+
+// Live G.aircraft already carry km/h; replay trackpoints carry m/s.
+export function liveFocusHudText(a) {
+  if (!a) return '';
+  return focusMetricText(
+    Number.isFinite(a.speed) ? a.speed : NaN,
+    Number.isFinite(a.climb) ? a.climb : NaN,
+    Number.isFinite(a.altitude) ? a.altitude : NaN
+  );
+}
+
+export function replayFocusHudText(pos) {
+  if (!pos) return '';
+  const metrics = focusMetricText(
+    Number.isFinite(pos.speed) ? pos.speed * 3.6 : NaN,
+    Number.isFinite(pos.climb) ? pos.climb : NaN,
+    Number.isFinite(pos.alt) ? pos.alt : NaN
+  );
+  if (!pos.noFix) return metrics;
+  const label = pos.status === 'gap' ? 'No fix · track gap'
+    : pos.status === 'implausible' ? 'No fix · position jump'
+    : pos.status === 'slice' ? 'No fix · nearby slice fix'
+    : 'No fix at this time';
+  return metrics ? `${label} · ${metrics}` : label;
+}
+
+export function focusHudHtml(text) {
+  return `<div class="replay-hud focus-hud"><div class="hud-line">${G.esc(text || '—')}</div></div>`;
+}
+
+export function replayFocusMetricsText(pos) {
+  return replayFocusHudText(pos);
+}
+
+export function applyReplayHud(marker, text) {
+  const line = marker.getElement?.()?.querySelector('.hud-line');
+  if (line && line.textContent !== text) line.textContent = text || '—';
+}
+
+export function updateReplayTimeReadout(tsMs = G.replayTsMs) {
+  const sec = Math.floor((tsMs || replayTsFromSlider()) / 1000);
+  const compact = G.compactReplayUi();
+  const tz = replayTimeZone();
+  const hasFocus = !!G.replayFollowAddress;
+  const track = G.replayTimeMode === 'track' && hasFocus && !!tz;
+  const sig = `${sec}:${compact}:${G.replayTimeMode}:${hasFocus ? 'focus' : 'nofocus'}:${tz || ''}`;
+  if (sig === G.replayTimeReadoutSig) return;
+  G.replayTimeReadoutSig = sig;
+  const label = formatReplayClock(sec, compact, tz);
+  G.$('replayTimeValue').textContent = label;
+  G.$('replayTimeTag').textContent = track
+    ? (compact ? 'T' : tzShortLabel(tz, sec * 1000))
+    : (compact ? 'L' : 'Local');
+  const btn = G.$('replayTime');
+  btn.disabled = !hasFocus;
+  btn.classList.toggle('track-time', track);
+  if (!hasFocus) {
+    const why = 'Trackpoint time needs a focused G.aircraft';
+    btn.setAttribute('aria-label', `Replay time ${label} (browser local). ${why}.`);
+    btn.title = `Replay time: ${label} (browser local). ${why}.`;
+    return;
+  }
+  const where = track ? `at ${tz}` : 'browser local';
+  const next = track ? 'browser local time' : 'time at the trackpoint location';
+  btn.setAttribute('aria-label', `Replay time ${label} (${where}). Click to show ${next}.`);
+  btn.title = `Replay time: ${label} (${where}). Click to show ${next}.`;
+}
+
+// The replay slice query returns the newest fix in a ±60 s window, which can
+// be the *next* trackpoint. Before the full track loads, use that as a fallback
+// so the focused G.aircraft is still represented; once track data exists the
+// interpolated position is authoritative.
+export function replayFocusFallbackPosition() {
+  const p = G.replayPoints.find(x => x.id === G.replayFollowAddress &&
+    Number.isFinite(x.lat) && Number.isFinite(x.lon));
+  if (!p) return null;
+  return {
+    lat: p.lat,
+    lon: p.lon,
+    alt: p.alt ?? null,
+    ts: Number.isFinite(p.ts) ? p.ts : G.replayTsMs / 1000,
+    noFix: true,
+    status: 'slice'
+  };
+}
+
+// The focused G.aircraft gets its own marker so it can move smoothly even when
+// the 1-minute slice has no fix for it yet. G.replayPoints still carries one
+// synthetic entry so G.centerOnFollowed() can track it.
+export function updateReplayFocusMarker() {
+  if (!G.replayActive || !G.replayFollowAddress || !G.replayTsMs) {
+    if (G.replayFocusMarker) {
+      G.replayFocusGroup.clearLayers();
+      G.replayFocusMarker = null;
+    }
+    G.sync3DReplayFocus(null);
+    return;
+  }
+  const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
+  if (!pos) {
+    if (G.replayFocusMarker) {
+      G.replayFocusGroup.clearLayers();
+      G.replayFocusMarker = null;
+    }
+    G.sync3DReplayFocus(null);
+    return;
+  }
+  G.sync3DReplayFocus(pos);
+  const alt = pos.alt != null ? Math.round(pos.alt) : null;
+  const ts = Math.floor(pos.ts);
+  let entry = G.replayPoints.find(p => p.id === G.replayFollowAddress);
+  if (entry) {
+    entry.lat = pos.lat;
+    entry.lon = pos.lon;
+    if (alt != null) entry.alt = alt;
+    entry.ts = ts;
+  } else {
+    entry = {
+      id: G.replayFollowAddress, label: replayFocusLabel(), lat: pos.lat, lon: pos.lon,
+      alt, ts
+    };
+    G.replayPoints.push(entry);
+  }
+  entry.course = pos.course ?? null;
+  entry.noFix = !!pos.noFix;
+
+  const label = entry.label || replayFocusLabel();
+  const metricsText = replayFocusMetricsText(pos);
+  const igcStats = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).stats : null;
+  const statsText = igcStats ? ` · ${(igcStats.distanceM/1000).toFixed(1)}km` : '';
+  const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
+  const hudSig = metricsText;
+  const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent);
+  const isNew = !G.replayFocusMarker;
+  if (isNew) {
+    G.replayFocusMarker = L.marker([pos.lat, pos.lon], {
+      icon: L.divIcon({
+        className: `glider-icon replay-icon focused${pos.noFix ? ' no-replay-fix' : ''}`,
+        html: `<div class="replay-dot focused" style="${G.markerColorStyle(replayColor)}"></div><div class="glider-label" title="${G.esc(label)}">` +
+          `${G.esc(label)}</div>${focusHudHtml(metricsText)}`,
+        iconSize: [16, 16], iconAnchor: [8, 8]
+      }),
+      zIndexOffset: 1000
+    }).bindTooltip(tooltip);
+    G.replayFocusMarker._replayId = G.replayFollowAddress;
+    G.replayFocusMarker._tooltipSig = tooltip;
+    G.replayFocusMarker._hudSig = '';
+    G.replayFocusGroup.addLayer(G.replayFocusMarker);
+    G.replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
+    applyReplayHud(G.replayFocusMarker, metricsText);
+    G.replayFocusMarker._hudSig = hudSig;
+  } else {
+    G.replayFocusMarker.setLatLng([pos.lat, pos.lon]);
+    const dot = G.replayFocusMarker.getElement?.()?.querySelector('.replay-dot.focused');
+    if (dot) dot.setAttribute('style', G.markerColorStyle(replayColor));
+    G.replayFocusMarker.getElement?.()?.classList.toggle('no-replay-fix', !!pos.noFix);
+    G.replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
+    if (G.replayFocusMarker._tooltipSig !== tooltip) {
+      G.replayFocusMarker.setTooltipContent(tooltip);
+      G.replayFocusMarker._tooltipSig = tooltip;
+    }
+    if (G.replayFocusMarker._hudSig !== hudSig) {
+      applyReplayHud(G.replayFocusMarker, metricsText);
+      G.replayFocusMarker._hudSig = hudSig;
+    }
+  }
+  if (isNew) G.scheduleMarkerLabelUpdate(true);
+  G.syncRecenterButton();
+}
+
+export function stopReplayPlayback() {
+  if (G.replayRafId !== null) {
+    cancelAnimationFrame(G.replayRafId);
+    G.replayRafId = null;
+  }
+  G.replayLastTickMs = 0;
+  G.replayLastPanAtMs = 0;
+  G.stopVarioAudio?.();
+  G.$('replayPlay').textContent = '▶';
+  G.$('replayPlay').setAttribute('aria-label', 'Play replay');
+}
+
+/**
+ * Replay slices are minute-indexed, but at high speed the playhead can cross
+ * that boundary faster than the network can usefully refresh. Gate automatic
+ * refreshes by wall time as well; explicit slider/range actions still call
+ * loadReplaySlice() directly.
+ */
+export function maybeLoadReplaySlice(wallNow) {
+  if (G.replaySource === 'igc') {
+    if (wallNow - G.lastReplaySliceFetchAtMs < 50) return;
+    G.lastReplaySliceFetchAtMs = wallNow;
+    loadReplaySlice();
+    return;
+  }
+  if (wallNow - G.lastReplaySliceFetchAtMs < G.REPLAY_SLICE_MIN_INTERVAL_MS) return;
+  const minute = Math.floor(G.replayTsMs / 60000);
+  if (minute === G.lastReplaySliceMinute) return;
+  loadReplaySlice();
+}
+
+export function startReplayPlayback() {
+  if (G.replayRafId !== null) return;
+  if (!G.replayTsMs) G.replayTsMs = replayTsFromSlider();
+  G.replayLastTickMs = performance.now();
+  G.$('replayPlay').textContent = '⏸';
+  G.$('replayPlay').setAttribute('aria-label', 'Pause replay');
+  const step = wallNow => {
+    if (!G.replayActive || G.replayRafId === null) return;
+    // Clamp so a backgrounded tab does not jump forward by its whole hidden time.
+    const elapsedMs = Math.min(250, Math.max(0, wallNow - G.replayLastTickMs));
+    G.replayLastTickMs = wallNow;
+    G.replayTsMs += elapsedMs * G.replaySpeed() * G.replayDirection;
+    const { start, end } = replayWindow();
+    if (G.replayTsMs > end) G.replayTsMs = start;
+    else if (G.replayTsMs < start) G.replayTsMs = end;
+    updateReplaySliderFromTs();
+    updateReplayTimeReadout(G.replayTsMs);
+    maybeUpdateReplayTrackLine(wallNow);
+    updateReplayFocusMarker();
+    G.updateVarioAudio?.(wallNow);
+    G.syncRecenterButton();
+    // Chase/FPV: update every frame for fluid camera; normal replay throttled.
+    const cameraInterval = (G.replayChaseActive || G.replayFpvActive) ? 16 : 50;
+    if (wallNow - G.replayLastPanAtMs >= cameraInterval) {
+      const panDur = (G.replayChaseActive || G.replayFpvActive) ? 0.4 : 0.35;
+      G.centerOnFollowed(false, true, panDur, false);
+      G.replayLastPanAtMs = wallNow;
+    }
+    syncReplayTrackUi();
+    maybeLoadReplaySlice(wallNow);
+    G.replayRafId = requestAnimationFrame(step);
+  };
+  G.replayRafId = requestAnimationFrame(step);
+}
+
+export function replayTrackLayers(points, weight, opacity, dashed = false, colorOverride = null) {
+  if (points.length < 2) return [];
+  const smooth = G.roundedTrackPoints(points);
+  const pane = G.trackPaneName();
+  if (!G.varioTrackMode) {
+    const color = colorOverride || G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent;
+    return [L.polyline(smooth.map(p => [p[0], p[1]]), { pane, color, weight, opacity, dashArray: dashed ? '3 6' : null })];
+  }
+  return G.varioPolylineRuns(smooth, {
+    pane, weight, opacity, dashArray: dashed ? '3 6' : null
+  });
+}
+
+// Full-resolution fixes drive interpolation; drawing stays capped so vario
+// mode does not create one polyline per fix for a 24h track.
+export function thinReplayPoints(points, max = 1500) {
+  if (points.length <= max) return points;
+  const step = Math.ceil(points.length / max);
+  const out = [];
+  for (let i = 0; i < points.length; i += step) out.push(points[i]);
+  const last = points[points.length - 1];
+  if (out[out.length - 1][3] !== last[3]) out.push(last);
+  return out;
+}
+
+/** Only fixes inside the active replay window are drawn behind the G.aircraft. */
+export function replayWindowTrackPoints() {
+  if (!G.replayActive || !G.replayTrackPoints.length) return [];
+  const { start, end } = replayWindow();
+  return G.replayTrackPoints.filter(p =>
+    Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
+    p[3] * 1000 >= start && p[3] * 1000 <= end);
+}
+
+export function syncReplayRenderWindow() {
+  G.replayRenderSegments = computeReplayRenderSegments(replayWindowTrackPoints());
+}
+
+export function replayTrackLineSignature() {
+  syncReplayRenderWindow();
+  const color = G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent;
+  const pts = replayWindowTrackPoints();
+  const first = pts.length ? pts[0][3] : '';
+  const last = pts.length ? pts[pts.length - 1][3] : '';
+  const { start, end } = replayWindow();
+  const winStart = Math.floor(start / 1000);
+  const winEnd = Math.floor(end / 1000);
+  const zoom = (typeof G.map !== 'undefined' && G.map && typeof G.map.getZoom === 'function') ?
+    Math.round(G.map.getZoom() * 2) / 2 : 12;
+  return `${G.varioTrackMode ? 1 : 0}|${color}|${pts.length}|${G.replayTrackSegments.length}|` +
+    `${G.replayRenderSegments.length}|${zoom}|${first}|${last}|${winStart}|${winEnd}`;
+}
+
+let replayProgressLayerSegs = [];
+let replayProgressAppendSig = '';
+let replayProgressLastTsMs = -1;
+function resetReplayProgressAppendState() {
+  replayProgressLayerSegs = [];
+  replayProgressAppendSig = '';
+  replayProgressLastTsMs = -1;
+}
+
+export function clearReplayTrackLayers() {
+  G.replayTrackBaseGroup.clearLayers();
+  G.replayProgressGroup.clearLayers();
+  G.replayTrackLineSig = '';
+  G.replayProgressCutoff = -1;
+  G.replayProgressKey = '';
+  resetReplayProgressAppendState();
+  G.sync3DReplayTrack();
+  G.sync3DReplayProgress([]);
+  G.syncVarioLegend();
+}
+
+export function rebuildReplayTrackBase() {
+  syncReplayRenderWindow();
+  G.replayTrackBaseGroup.clearLayers();
+  G.replayProgressGroup.clearLayers();
+  G.replayProgressCutoff = -1;
+  G.replayProgressKey = '';
+  resetReplayProgressAppendState();
+  G.replayTrackLineSig = replayTrackLineSignature();
+  if (G.replaySource === 'igc') {
+    // In IGC mode, progress lines are drawn in updateReplayProgressLine.
+    G.sync3DReplayTrack();
+    G.syncVarioLegend();
+    return;
+  }
+  if (!G.replayFollowAddress || !G.replayTrackPoints.length) {
+    G.syncVarioLegend();
+    return;
+  }
+  // Keep future track ahead of the replay G.aircraft hidden; only progress is drawn.
+  G.sync3DReplayTrack();
+  G.syncVarioLegend();
+}
+
+export function replayProgressPoints(valid, focus) {
+  const passed = valid.filter(p => Number.isFinite(p[3]) && p[3] * 1000 <= G.replayTsMs);
+  const pts = passed.map(p => [p[0], p[1], p[2], p[3]]);
+  if (focus && !focus.noFix && pts.length) {
+    const segStart = valid[0][3] * 1000, segEnd = valid[valid.length - 1][3] * 1000;
+    if (G.replayTsMs >= segStart && G.replayTsMs <= segEnd) {
+      pts.push([focus.lat, focus.lon, focus.alt, focus.ts]);
+    }
+  }
+  return pts;
+}
+
+export function igcTrackProgressPoints(track, tsMs) {
+  const bounds = igcTimeBounds();
+  const alignOffset = (G.igcAlignMode === 'start' && bounds) ? (bounds.startMs - track.startMs) : 0;
+  const localTs = (tsMs - alignOffset) / 1000;
+  const pts = (track.points || []).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) && p[3] <= localTs);
+  const out = pts.map(p => [p[0], p[1], p[2], p[3]]);
+  const focus = (G.replayFollowAddress === track.id) ? interpolateReplayFocusPosition(tsMs) : igcEffectivePoint(track, tsMs);
+  if (focus && !focus.noFix && out.length) {
+    const last = out[out.length - 1];
+    if (focus.lat !== last[0] || focus.lon !== last[1]) out.push([focus.lat, focus.lon, focus.alt, localTs]);
+  }
+  return out;
+}
+
+export function updateReplayProgressLine(wallNow, force = false) {
+  if (G.replaySource === 'igc') {
+    if (!G.replayTsMs) {
+      G.replayProgressGroup.clearLayers();
+      G.sync3DReplayProgress([]);
+      G.replayProgressKey = '';
+      return;
+    }
+    if (!force && wallNow - G.replayTrackLineAtMs < 100) return;
+    G.replayTrackLineAtMs = wallNow;
+    const baseSig = [...G.igcTracks.values()].map(t => `${t.id}:${t.visible?1:0}:${t.color}:${t.points.length}:${G.replayFollowAddress===t.id?1:0}`).join('|');
+    if (baseSig !== G.igcReplayBaseSig) {
+      G.igcReplayBaseSig = baseSig;
+      G.replayTrackBaseGroup.clearLayers();
+      for (const t of G.igcTracks.values()) {
+        if (!t.visible) continue;
+        const isFocus = t.id === G.replayFollowAddress;
+        const basePts = thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
+        replayTrackLayers(basePts, isFocus ? 2 : 1.5, isFocus ? 0.25 : 0.18, false, t.color)
+          .forEach(l => l.addTo(G.replayTrackBaseGroup));
+      }
+      if (G.s3dArrowLayer?.lines) G.s3dSyncThreeLines();
+    }
+    const focus = interpolateReplayFocusPosition(G.replayTsMs);
+    const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
+    const progressKey = `${baseSig}|${focusKey}|${G.igcAlignMode}`;
+    if (!force && progressKey === G.replayProgressKey) return;
+    G.replayProgressKey = progressKey;
+    G.replayProgressGroup.clearLayers();
+    const perSegment = [];
+    for (const t of G.igcTracks.values()) {
+      if (!t.visible) continue;
+      const isFocus = t.id === G.replayFollowAddress;
+      const prog = igcTrackProgressPoints(t, G.replayTsMs);
+      if (prog.length >= 2) {
+        perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
+        replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, t.color)
+          .forEach(l => l.addTo(G.replayProgressGroup));
+      }
+    }
+    G.sync3DReplayProgress(perSegment);
+    G.syncVarioLegend();
+    return;
+  }
+
+  if (!G.replayFollowAddress || !G.replayTsMs) {
+    if (G.replayProgressCutoff !== -1) {
+      G.replayProgressGroup.clearLayers();
+      G.replayProgressCutoff = -1;
+      G.replayProgressKey = '';
+    }
+    G.sync3DReplayProgress([]);
+    return;
+  }
+  // The rAF loop calls this often; geometry is cached and the head is capped at ~10 Hz.
+  if (!force && wallNow - G.replayTrackLineAtMs < 100) return;
+  G.replayTrackLineAtMs = wallNow;
+  const segments = G.replayRenderSegments;
+  const focus = interpolateReplayFocusPosition(G.replayTsMs);
+  const { start, end } = replayWindow();
+  let cutoffTotal = 0;
+  const perSegment = [];
+  const perMeta = [];
+  for (const seg of segments) {
+    const valid = (seg.points || []).filter(p =>
+      Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
+      p[3] * 1000 >= start && p[3] * 1000 <= end);
+    let lo = 0, hi = valid.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >>> 1;
+      if (valid[mid][3] * 1000 <= G.replayTsMs) lo = mid + 1;
+      else hi = mid;
+    }
+    cutoffTotal += lo;
+    const pts = replayProgressPoints(valid, focus);
+    perSegment.push(pts);
+    perMeta.push({ realCount: lo, hasFocus: !!(focus && !focus.noFix && pts.length && valid.length && G.replayTsMs >= valid[0][3] * 1000 && G.replayTsMs <= valid[valid.length - 1][3] * 1000 && lo > 0) });
+  }
+  const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)}` : '';
+  const key = `${G.replayTrackLineSig}|${cutoffTotal}|${focusKey}`;
+  if (!force && key === G.replayProgressKey) return;
+  const canAppend = !force
+    && !G.varioTrackMode
+    && replayProgressAppendSig === (G.replayTrackLineSig + '|flat')
+    && replayProgressLastTsMs >= 0
+    && G.replayTsMs >= replayProgressLastTsMs
+    && replayProgressLayerSegs.length === perSegment.length;
+  if (canAppend) {
+    let appendOk = true;
+    for (let i = 0; i < perSegment.length; i++) {
+      const state = replayProgressLayerSegs[i];
+      const pts = perSegment[i];
+      const meta = perMeta[i];
+      const layer = state && state.layers && state.layers.length === 1 ? state.layers[0] : null;
+      if (!layer || typeof layer.addLatLng !== 'function' || typeof layer.getLatLngs !== 'function') { appendOk = false; break; }
+      if (meta.realCount < (state.realCount || 0)) { appendOk = false; break; }
+      const existing = layer.getLatLngs();
+      // Remove previous synthetic focus point if present.
+      if (state.hadFocus && existing.length > 0) existing.pop();
+      // Append only newly reached real points.
+      const startIdx = Math.max(0, state.realCount || 0);
+      for (let j = startIdx; j < meta.realCount && j < pts.length; j++) {
+        const p = pts[j];
+        existing.push(L.latLng(p[0], p[1]));
+      }
+      // Append current focus/head point when present.
+      if (meta.hasFocus && pts.length) {
+        const tail = pts[pts.length - 1];
+        existing.push(L.latLng(tail[0], tail[1]));
+      }
+      layer.setLatLngs(existing);
+      state.realCount = meta.realCount;
+      state.hadFocus = !!meta.hasFocus;
+    }
+    if (appendOk) {
+      G.replayProgressKey = key;
+      G.replayProgressCutoff = cutoffTotal;
+      replayProgressLastTsMs = G.replayTsMs;
+      G.sync3DReplayProgress(perSegment);
+      G.syncVarioLegend();
+      return;
+    }
+  }
+
+  G.replayProgressKey = key;
+  G.replayProgressCutoff = cutoffTotal;
+  G.sync3DReplayProgress(perSegment);
+  G.replayProgressGroup.clearLayers();
+  replayProgressLayerSegs = [];
+  replayProgressAppendSig = G.replayTrackLineSig + (G.varioTrackMode ? '|vario' : '|flat');
+  replayProgressLastTsMs = G.replayTsMs;
+  for (let i = 0; i < perSegment.length; i++) {
+    const pts = perSegment[i];
+    const layers = replayTrackLayers(pts, 3, 0.9);
+    layers.forEach(l => l.addTo(G.replayProgressGroup));
+    replayProgressLayerSegs.push({ layers, realCount: perMeta[i]?.realCount || 0, hadFocus: !!perMeta[i]?.hasFocus });
+  }
+}
+
+/** Full rebuild for non-animated callers. The rAF loop uses updateReplayTrackLine(false). */
+export function updateReplayTrackLine(force = true) {
+  const sig = replayTrackLineSignature();
+  if (sig !== G.replayTrackLineSig) rebuildReplayTrackBase();
+  updateReplayProgressLine(performance.now(), force);
+}
+
+export function maybeUpdateReplayTrackLine(wallNow) {
+  const sig = replayTrackLineSignature();
+  if (sig !== G.replayTrackLineSig) {
+    rebuildReplayTrackBase();
+    updateReplayProgressLine(wallNow, true);
+    return;
+  }
+  updateReplayProgressLine(wallNow);
+}
+
+export async function loadReplayTrack() {
+  G.replayTrackPoints = [];
+  G.replayTrackSegments = [];
+  G.replayRenderSegments = [];
+  clearReplayTrackLayers();
+  syncReplayTrackUi();
+  if (!G.replayFollowAddress) return;
+  const addrAtRequest = G.replayFollowAddress;
+
+  if (G.replaySource === 'igc') {
+    const track = G.igcTracks.get(G.replayFollowAddress);
+    if (!track) return;
+    G.replayTrackSegments = track.segments || computeReplayTrackSegments(track.points, true);
+    G.replayTrackPoints = track.points.slice();
+    G.replayRenderSegments = computeReplayRenderSegments(G.replayTrackPoints);
+    updateReplayTrackLine();
+    syncReplayTrackUi();
+    return;
+  }
+
+  // Always load the full 24h so every distinct track is available, regardless
+  // of the replay window selected with the range button.
+  const since = Math.floor(G.serverNow() / 1000) - 86400;
+  if (G.replayTrackAbort) G.replayTrackAbort.abort();
+  G.replayTrackAbort = new AbortController();
+  const signal = G.replayTrackAbort.signal;
+  const seq = ++G.replayTrackSeq;
+  try {
+    let fixes = [];
+    if (G.isBircomAddress(G.replayFollowAddress)) {
+      const pts = await G.fetchBircomTrackPoints(G.replayFollowAddress, { sinceSec: since, full: true });
+      if (signal.aborted || seq !== G.replayTrackSeq || !G.replayActive || G.replayFollowAddress !== addrAtRequest) return;
+      fixes = pts
+        .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+        .slice()
+        .sort((a, b) => a[3] - b[3]);
+    } else {
+      const params = new URLSearchParams({ track: '1', id: G.replayFollowAddress, since: String(since), full: '1' });
+      const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+      if (!res.ok || seq !== G.replayTrackSeq || !G.replayActive || G.replayFollowAddress !== addrAtRequest) return;
+      const data = await res.json();
+      if (seq !== G.replayTrackSeq || !G.replayActive || G.replayFollowAddress !== addrAtRequest) return;
+      fixes = (Array.isArray(data.points) ? data.points : [])
+        .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+        .slice()
+        .sort((a, b) => a[3] - b[3]);
+    }
+    G.replayTrackSegments = computeReplayTrackSegments(fixes, true);
+    G.replayTrackPoints = G.replayTrackSegments.flatMap(s => s.points);
+    G.replayRenderSegments = computeReplayRenderSegments(G.replayTrackPoints);
+    updateReplayTrackLine();
+    syncReplayTrackUi();
+    if (seq === G.replayTrackSeq) G.replayTrackAbort = null;
+  } catch (e) {}
+}
+
+export async function loadReplaySlice() {
+  if (!G.replayActive) return;
+  const ts = G.replayTsMs
+    ? Math.floor(G.replayTsMs / 1000)
+    : Math.floor(replayTsFromSlider() / 1000);
+  if (!G.replayTsMs) G.replayTsMs = ts * 1000;
+  G.lastReplaySliceMinute = Math.floor(ts / 60);
+  updateReplayTimeReadout(ts * 1000);
+  updateReplayProgressLine(performance.now(), true);
+  const seq = ++G.replaySliceSeq;
+  const hasFocus = !!G.replayFollowAddress;
+
+  if (G.replaySource === 'igc') {
+    const seen = new Set();
+    G.replayPoints = [];
+    const existingById = new Map();
+    G.replayGroup.eachLayer(l => { if (l._replayId) existingById.set(l._replayId, l); });
+    for (const t of G.igcTracks.values()) {
+      if (!t.visible) continue;
+      const pos = igcEffectivePoint(t, G.replayTsMs);
+      if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
+      const pt = {
+        id: t.id, label: t.label, lat: pos.lat, lon: pos.lon,
+        alt: Number.isFinite(pos.alt) ? pos.alt : null,
+        ts: Math.floor(pos.ts || ts),
+        speed: Number.isFinite(pos.speed) ? pos.speed : null,
+        climb: Number.isFinite(pos.climb) ? pos.climb : null,
+        course: Number.isFinite(pos.course) ? pos.course : null,
+        aircraftType: t.aircraftType || 0,
+        igc: true
+      };
+      G.replayPoints.push(pt);
+      seen.add(pt.id);
+      if (hasFocus && pt.id === G.replayFollowAddress) continue;
+      const name = G.esc(pt.label);
+      const color = t.color || G.THEME.accent;
+      const tooltip = `${pt.label}${pt.alt != null ? ' · ' + G.fmtAlt(pt.alt) : ''}${Number.isFinite(pt.speed) ? ' · ' + G.fmtWindSpeed(pt.speed * 3.6) : ''}${Number.isFinite(pt.climb) ? ' · ' + G.fmtClimb(pt.climb) : ''}`;
+      let marker = existingById.get(pt.id);
+      if (marker) {
+        marker.setLatLng([pt.lat, pt.lon]);
+        if (marker._tooltipSig !== tooltip) { marker.setTooltipContent(tooltip); marker._tooltipSig = tooltip; }
+      } else {
+        marker = L.marker([pt.lat, pt.lon], {
+          icon: L.divIcon({
+            className: 'glider-icon replay-icon',
+            html: `<div class="replay-dot" style="${G.markerColorStyle(color)}"></div><div class="glider-label" title="${name}">${name}</div>`,
+            iconSize: [16, 16], iconAnchor: [8, 8]
+          })
+        }).bindTooltip(tooltip);
+        marker._replayId = pt.id;
+        marker._tooltipSig = tooltip;
+        marker.on('click', () => focusReplayAircraft(pt.id));
+        marker.addTo(G.replayGroup);
+      }
+    }
+    G.replayGroup.eachLayer(l => { if (l._replayId && !seen.has(l._replayId)) G.replayGroup.removeLayer(l); });
+    G.scheduleMarkerLabelUpdate();
+    updateReplayFocusMarker();
+    G.sync3DReplayPoints();
+    if (hasFocus && !G.replayChaseActive && !G.replayFpvActive) G.centerOnFollowed(false, true, 0.2, false);
+    return;
+  }
+
+  const filtering = hasFocus && G.replayOnlyFocus;
+  const b = filtering
+    ? { getSouth: () => -90, getNorth: () => 90, getWest: () => -180, getEast: () => 180 }
+    : G.map.getBounds();
+  const params = new URLSearchParams({
+    replay: '1', ts: String(ts),
+    south: b.getSouth().toFixed(1), north: b.getNorth().toFixed(1),
+    west: b.getWest().toFixed(1), east: b.getEast().toFixed(1)
+  });
+  if (filtering) params.set('id', G.replayFollowAddress);
+  if (G.replaySliceAbort) G.replaySliceAbort.abort();
+  G.replaySliceAbort = new AbortController();
+  const signal = G.replaySliceAbort.signal;
+  G.lastReplaySliceFetchAtMs = performance.now();
+  try {
+    const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+    if (!res.ok || seq !== G.replaySliceSeq || !G.replayActive) return;
+    const data = await res.json();
+    if (seq !== G.replaySliceSeq || !G.replayActive) return;
+    G.replayGroup.clearLayers();
+    const points = data.aircraft || [];
+    G.replayPoints = points;
+    points.forEach(p => {
+      // The slice can contain a future fix (query window is ts ±60 s). The
+      // focused G.aircraft is drawn only by the interpolated focus marker.
+      if (hasFocus && p.id === G.replayFollowAddress) return;
+      const name = G.esc(p.label);
+      const marker = L.marker([p.lat, p.lon], {
+        icon: L.divIcon({
+          className: 'glider-icon replay-icon',
+          html: `<div class="replay-dot"></div><div class="glider-label" title="${name}">${name}</div>`,
+          iconSize: [16, 16], iconAnchor: [8, 8]
+        })
+      }).bindTooltip(`${p.label}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
+      marker._replayId = p.id;
+      // In replay a tap switches the followed G.aircraft; popups stay disabled.
+      marker.on('click', () => focusReplayAircraft(p.id));
+      marker.addTo(G.replayGroup);
+    });
+    G.scheduleMarkerLabelUpdate(true);
+    updateReplayFocusMarker();
+    G.sync3DReplayPoints();
+    if (hasFocus && !G.replayChaseActive && !G.replayFpvActive) G.centerOnFollowed(false, true, 0.2, false);
+    if (seq === G.replaySliceSeq) G.replaySliceAbort = null;
+  } catch (e) {}
+}
+
+export function syncIgcReplayUi() {
+  const panel = G.$('replayIgcPanel');
+  const alignBtn = G.$('replayIgcAlign');
+  const importBtn = G.$('replayIgcImport');
+  if (!panel) return;
+  const tracks = [...G.igcTracks.values()];
+  panel.hidden = tracks.length === 0;
+  if (alignBtn) {
+    alignBtn.hidden = tracks.length < 2;
+    alignBtn.classList.toggle('active', G.igcAlignMode === 'start');
+    alignBtn.textContent = G.igcAlignMode === 'start' ? 'Aligned' : 'Align';
+    alignBtn.title = G.igcAlignMode === 'start' ? 'IGC tracks aligned by start (click to use actual times)' : 'Align IGC tracks by start';
+  }
+  if (importBtn) importBtn.classList.toggle('active', G.replaySource === 'igc' && tracks.length > 0);
+  panel.innerHTML = '';
+  if (tracks.length) {
+    const ogn = document.createElement('button');
+    ogn.type = 'button';
+    ogn.className = 'replay-igc-chip';
+    ogn.textContent = 'OGN 24h';
+    ogn.title = 'Switch to OGN 24h replay';
+    ogn.addEventListener('click', () => {
+      G.replaySource = 'server';
+      G.replayFollowAddress = null;
+      G.replayTrackPoints = [];
+      G.replayTrackSegments = [];
+      G.replayRenderSegments = [];
+      if (G.replayActive) setReplayMode(false);
+      setReplayMode(true);
+      syncIgcReplayUi();
+    });
+    panel.appendChild(ogn);
+    const clear = document.createElement('button');
+    clear.type = 'button';
+    clear.className = 'replay-igc-chip';
+    clear.textContent = 'Clear IGC';
+    clear.title = 'Remove all imported IGC tracks';
+    clear.addEventListener('click', () => {
+      G.igcTracks.clear();
+      G.replaySource = 'server';
+      if (G.replayActive) setReplayMode(false);
+      syncIgcReplayUi();
+    });
+    panel.appendChild(clear);
+  }
+  tracks.forEach((t, idx) => {
+    const chip = document.createElement('div');
+    chip.className = 'replay-igc-chip' + (t.visible ? '' : ' off');
+    const s = t.stats || {};
+    const statText = [
+      s.distanceM ? (s.distanceM / 1000).toFixed(1) + ' km' : '',
+      s.maxAlt != null ? 'max ' + G.fmtAlt(s.maxAlt) : '',
+      s.maxClimb != null ? '↑' + G.fmtClimb(s.maxClimb) : ''
+    ].filter(Boolean).join(' · ');
+    chip.innerHTML = `<span class="igc-dot" style="background:${G.esc(G.resolveCssColor(t.color, G.THEME.accent))}"></span>` +
+      `<button type="button" data-igc-act="focus" title="${G.esc((t.label || 'IGC') + (t.gliderType ? ' — ' + t.gliderType : '') + (statText ? '\n' + statText : ''))}">${G.esc(t.label)}</button>` +
+      `<button type="button" data-igc-act="vis" title="${t.visible ? 'Hide track' : 'Show track'}">${t.visible ? '👁' : '·'}</button>` +
+      `<button type="button" data-igc-act="remove" title="Remove track">×</button>`;
+    chip.querySelector('[data-igc-act="focus"]').addEventListener('click', () => {
+      if (!G.igcTracks.has(t.id)) return;
+      G.replayFollowAddress = t.id;
+      if (G.replaySource === 'igc') loadReplayTrack();
+      updateReplayFocusMarker();
+      syncReplayFollowLabel();
+      G.syncReplayModeButton();
+      loadReplaySlice();
+      const pos = interpolateReplayFocusPosition(G.replayTsMs);
+      if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) G.map.panTo([pos.lat, pos.lon]);
+      syncIgcReplayUi();
+    });
+    chip.querySelector('[data-igc-act="vis"]').addEventListener('click', () => {
+      t.visible = !t.visible;
+      if (!t.visible && G.replayFollowAddress === t.id) {
+        const next = [...G.igcTracks.values()].find(x => x.visible);
+        G.replayFollowAddress = next ? next.id : null;
+        if (G.replaySource === 'igc') loadReplayTrack();
+      }
+      if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
+      syncIgcReplayUi();
+    });
+    chip.querySelector('[data-igc-act="remove"]').addEventListener('click', () => {
+      G.igcTracks.delete(t.id);
+      if (G.replayFollowAddress === t.id) {
+        const next = [...G.igcTracks.values()].find(x => x.visible);
+        G.replayFollowAddress = next ? next.id : null;
+      }
+      if (G.igcTracks.size === 0 && G.replaySource === 'igc') {
+        setReplayMode(false);
+      } else if (G.replaySource === 'igc') {
+        syncIgcReplayWindow();
+        loadReplayTrack();
+        updateReplayTrackLine(true);
+        loadReplaySlice();
+      }
+      syncIgcReplayUi();
+    });
+    panel.appendChild(chip);
+  });
+}
+
+export function syncIgcReplayWindow() {
+  const b = igcTimelineBounds();
+  if (!b) return;
+  const full = Math.max(1000, b.endMs - b.startMs);
+  G.replayWindowStartMs = b.startMs;
+  G.replayRangeIndex = G.REPLAY_RANGE_MINUTES.length - 1;
+  // pick a range that covers the full duration if possible
+  for (let i = 0; i < G.REPLAY_RANGE_MINUTES.length; i++) {
+    if (G.REPLAY_RANGE_MINUTES[i] * 60000 >= full) { G.replayRangeIndex = i; break; }
+  }
+  syncReplayRangeButton();
+  if (!Number.isFinite(G.replayTsMs) || G.replayTsMs < b.startMs || G.replayTsMs > b.endMs) G.replayTsMs = b.startMs;
+  updateReplaySliderFromTs();
+  updateReplayTimeReadout(G.replayTsMs);
+}
+
+export async function importIgcFiles(fileList) {
+  const files = Array.from(fileList || []).filter(f => /\.igc$/i.test(f.name) || f.type === 'application/octet-stream' || f.type === '' || f.name);
+  if (!files.length) { G.showToast('No IGC files selected', 2200); return; }
+  let added = 0;
+  let firstNewId = null;
+  const baseIndex = G.igcTracks.size;
+  const failures = [];
+  for (let i = 0; i < files.length; i++) {
+    const f = files[i];
+    try {
+      const text = await f.text();
+      const parsed = parseIgcText(text, f.name);
+      const track = buildIgcReplayTrack(parsed, baseIndex + added);
+      if (!track) {
+        const bCount = (String(text).match(/^B[\d]/gm) || []).length;
+        console.warn('IGC parse produced no track:', f.name, { bRecords: bCount, points: parsed.points?.length });
+        failures.push(`${f.name} (no valid B records)`);
+        continue;
+      }
+      // avoid id collisions
+      let id = track.id; let n = 1;
+      while (G.igcTracks.has(id)) { id = `${track.id}-${n++}`; }
+      track.id = id;
+      G.igcTracks.set(track.id, track);
+      if (!firstNewId) firstNewId = track.id;
+      added++;
+    } catch (err) {
+      console.warn('IGC import failed:', f.name, err);
+      failures.push(f.name);
+    }
+  }
+  if (!added) {
+    G.showToast(`Could not import IGC: ${failures[0] || 'unknown error'}`, 3500);
+    return;
+  }
+  if (G.replayActive && G.replaySource === 'igc') {
+    if (!G.replayFollowAddress || !G.igcTracks.has(G.replayFollowAddress)) G.replayFollowAddress = firstNewId;
+    syncIgcReplayWindow();
+    loadReplayTrack();
+    updateReplayTrackLine(true);
+    loadReplaySlice();
+    syncIgcReplayUi();
+    G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
+    return;
+  }
+  G.replaySource = 'igc';
+  const startId = firstNewId || G.replayFollowAddress;
+  if (G.replayActive) setReplayMode(false);
+  G.replayFollowAddress = startId;
+  setReplayMode(true);
+  syncIgcReplayUi();
+  G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
+}
+
+/** Replay never shows popups, so clear any that were open when it was entered. */
+export function closeReplayPopups() {
+  for (const popup of [...(G.openPopups || [])]) {
+    try { G.map.closePopup(popup); } catch (err) {}
+  }
+  if (G.openPopups?.clear) G.openPopups.clear();
+  G.popupMoveSnapshot = null;
+  for (const st of (G.map3dDomPopupState?.values?.() || [])) {
+    if (st.popup?.isOpen()) st.popup.remove();
+  }
+}
+
+/** Switch the replay focus to another G.aircraft without opening a G.popup. */
+export function focusReplayAircraft(address, opts = {}) {
+  if (!G.replayActive || !address) return false;
+  const addr = String(address).toLowerCase();
+  if (!addr) return false;
+  const wasPlaying = G.replayRafId !== null;
+  G.replayFollowAddress = addr;
+  // Restore the previous replay G.aircraft's live track and hide the new one.
+  G.syncTrackLayersOnMap();
+  G.sync3DTracks();
+  closeReplayPopups();
+  G.clear3DReplayFollowMarkers();
+  G.replayLeadCenter = null;
+  G.clearReplayFollowOffset();
+  G.replayDirection = 1;
+  G.followCenteringPaused = false;
+  syncReplayDirectionButton();
+  syncReplayFollowLabel();
+  G.syncRecenterButton();
+  G.$('replaySlider').value = '0';
+  G.lastReplayScrubValue = null;
+  stopReplayPlayback();
+  G.replayTsMs = replayTsFromSlider();
+  G.lastReplaySliceMinute = null;
+  syncReplayTrackUi();
+  G.replayTrackPromise = loadReplayTrack();
+  G.replayTrackPromise.then(() => {
+    if (!G.replayActive || G.replayFollowAddress !== addr) return;
+    if (G.replayTrackSegments.length) {
+      G.replayTsMs = G.replayTrackSegments[0].startTs * 1000;
+      G.replayWindowStartMs = G.replayTsMs;
+      updateReplaySliderFromTs();
+    }
+    G.lastReplaySliceMinute = null;
+    loadReplaySlice();
+    syncReplayTrackUi();
+    if (opts.play || wasPlaying) startReplayPlayback();
+  });
+  return true;
+}
+
+export function setReplayMode(on, opts = {}) {
+  const prevReplayFollowAddress = G.replayFollowAddress;
+  const hadReplayCameraMode = G.replayChaseActive || G.replayFpvActive;
+  G.replayActive = on;
+  // Replay owns its own focused marker; live selection/HUD is gated by G.replayActive.
+  G.renderFeedStatusBanner();
+  G.$('btnReplay').classList.toggle('active', on);
+  G.$('btnReplay').setAttribute('aria-pressed', String(on));
+  G.$('replayBar').classList.toggle('show', on);
+  if (!on) G.replayBarCollapsed = false;
+  syncReplayCollapseButton();
+  G.$('mapWrap').classList.toggle('replay-open', on);
+  if (on) G.bringToFront(G.$('replayBar'));
+  G.syncBottomBarOffset();
+  if (on) {
+    // Cleanly suspend live 3D follow camera mode before replay takes over.
+    G.disableFollowCameraMode({ noCamera: true });
+    G.stopLiveFollowSmoothRaf();
+    G.syncFpvHud();
+    // Hide only the replay G.aircraft's live track; other selections stay as-is.
+    G.syncTrackLayersOnMap();
+    closeReplayPopups();
+
+    if (G.replaySource === 'igc' && G.igcTracks.size > 0) {
+      syncIgcReplayWindow();
+      G.map.removeLayer(G.clusterGroup); G.map.removeLayer(G.emergencyGroup);
+      G.replayTrackGroup.addLayer(G.replayTrackBaseGroup).addLayer(G.replayProgressGroup);
+      if (G.tracksVisible) G.replayTrackGroup.addTo(G.map);
+      G.replayGroup.addTo(G.map);
+      G.replayFocusGroup.addTo(G.map);
+      if (!G.replayFollowAddress || !G.igcTracks.has(G.replayFollowAddress)) {
+        const first = [...G.igcTracks.values()].find(t => t.visible) || G.igcTracks.values().next().value;
+        G.replayFollowAddress = first ? first.id : null;
+      }
+      G.replayTrackPromise = loadReplayTrack();
+      loadReplaySlice();
+      syncReplayFollowLabel();
+      G.syncReplayChaseButton(); G.syncFollowChaseButton();
+      syncIgcReplayUi();
+    } else {
+      G.replaySource = 'server';
+      if (G.replayFollowAddress && String(G.replayFollowAddress).startsWith('igc:')) G.replayFollowAddress = null;
+      // Keep one stable window anchor so the drawn window does not drift with
+      // server time between progress updates.
+      if (!Number.isFinite(G.replayWindowStartMs)) G.replayWindowStartMs = G.serverNow() - G.replaySpanMs();
+      // Start each replay session at the currently selected Active window.
+      G.replayRangeIndex = G.replayRangeIndexForActiveWindow(G.$('markerWindow').value);
+      syncReplayRangeButton();
+      G.map.removeLayer(G.clusterGroup); G.map.removeLayer(G.emergencyGroup);
+      G.replayTrackGroup.addLayer(G.replayTrackBaseGroup).addLayer(G.replayProgressGroup);
+      if (G.tracksVisible) G.replayTrackGroup.addTo(G.map);
+      G.replayGroup.addTo(G.map);
+      G.replayFocusGroup.addTo(G.map);
+      G.replayTsMs = replayTsFromSlider();
+      syncReplayFollowLabel();
+      G.syncReplayChaseButton(); G.syncFollowChaseButton();
+      const startAddr = G.replayFollowAddress;
+      G.replayTrackPromise = loadReplayTrack();
+      if (opts.startAtTrackStart && G.replayFollowAddress) {
+        G.replayTrackPromise.then(() => {
+          if (!G.replayActive || G.replayFollowAddress !== startAddr) return;
+          if (G.replayTrackSegments.length) {
+            G.replayTsMs = G.replayTrackSegments[0].startTs * 1000;
+            G.replayWindowStartMs = G.replayTsMs;
+            updateReplaySliderFromTs();
+            syncReplayTrackUi();
+          }
+          G.lastReplaySliceMinute = null;
+          loadReplaySlice();
+          if (opts.play) startReplayPlayback();
+        });
+      } else {
+        loadReplaySlice();
+      }
+    }
+  } else {
+    stopReplayPlayback();
+    if (G.replaySliceAbort) { G.replaySliceAbort.abort(); G.replaySliceAbort = null; }
+    if (G.replayTrackAbort) { G.replayTrackAbort.abort(); G.replayTrackAbort = null; }
+    G.replaySliceSeq++;
+    G.replayTrackSeq++;
+    G.lastReplaySliceFetchAtMs = 0;
+    G.replayTsMs = 0;
+    G.replayWindowStartMs = null;
+    G.lastReplaySliceMinute = null;
+    G.replayFollowAddress = null;
+    G.clear3DReplayFollowMarkers();
+    G.disableReplayCameraMode({ noCamera: true });
+    G.syncFpvHud();
+    G.replayLeadCenter = null;
+    G.clearReplayFollowOffset();
+    G.syncReplayChaseButton(); G.syncFollowChaseButton();
+    G.replayPoints = [];
+    G.replayOnlyFocus = false;
+    G.replayDirection = 1;
+    G.followCenteringPaused = false;
+    syncReplayDirectionButton();
+    syncReplayFollowLabel();
+    G.syncRecenterButton();
+    G.replayTrackGroup.clearLayers();
+    clearReplayTrackLayers();
+    G.map.removeLayer(G.replayGroup); G.replayGroup.clearLayers();
+    G.map.removeLayer(G.replayFocusGroup); G.replayFocusGroup.clearLayers(); G.replayFocusMarker = null;
+    G.map.removeLayer(G.replayTrackGroup);
+    // Restore the replay G.aircraft's live track now that replay has exited.
+    G.syncTrackLayersOnMap();
+    G.replayTrackPoints = [];
+    G.replayTrackSegments = [];
+    G.replayRenderSegments = [];
+    G.replayTrackPromise = null;
+    syncReplayTrackUi();
+    G.clusterGroup.addTo(G.map); G.emergencyGroup.addTo(G.map);
+    G.fetchLive(true);
+    // Return cleanly to live follow or a normal selected G.aircraft view.
+    const returnAddr = G.followedAddress ||
+      (prevReplayFollowAddress && G.selectedTracks.has(prevReplayFollowAddress) ? prevReplayFollowAddress : null) ||
+      G.activeTrackAddress ||
+      (G.selectedTracks.size === 1 ? [...G.selectedTracks.keys()][0] : null);
+    if (G.followedAddress) {
+      G.followUnfollowNext = false;
+      G.resetLiveFollowSmooth(G.followedAddress);
+      G.ensureLiveFollowSmoothRaf();
+      G.syncFollowModeButton();
+      G.focusFollowedOnMap(G.followedAddress);
+    } else if (returnAddr) {
+      G.focusSelectedAircraftOnMap(returnAddr, null, false);
+    } else if (hadReplayCameraMode && G.map3dReady && G.map3dActive) {
+      G.map3d.easeTo({ pitch: 58, bearing: 0, duration: 350 });
+    }
+  }
+  G.sync3DReplayMode(on);
+  G.syncVarioLegend();
+}

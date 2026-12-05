@@ -133,6 +133,12 @@
           </div>
         </details>
 
+        <details class="menu-section collapsible-section">
+          <summary class="group-label"><span>3D markers</span></summary>
+          <label class="menu-check"><input type="checkbox" id="s3dGroundShadow" checked> Ground shadow</label>
+          <label class="menu-check"><input type="checkbox" id="s3dAltitudeLine"> Altitude line</label>
+          <label class="menu-check"><input type="checkbox" id="s3dHighContrast"> High contrast</label>
+        </details>
         <div class="menu-section">
           <div class="menu-inline-head">
             <span class="group-label"><span class="notify-bell" aria-hidden="true">🔔</span> Notify</span>
@@ -218,21 +224,28 @@
       <button id="replayReverse" type="button" aria-label="Rewind replay" aria-pressed="false" title="Rewind replay">⏪</button>
       <button id="replayChase" type="button" class="replay-mode-btn" aria-pressed="false" aria-label="Replay camera mode — tap to cycle" title="Replay camera mode — tap to cycle">F</button>
       <button id="replayRange" type="button" aria-label="Replay window: 15m" title="Replay window: 15 minutes from slider (click to cycle)">15m</button>
-      <button id="replaySpeedValue" class="replay-speed-readout" type="button" aria-label="Replay speed: 1×, tap to cycle speeds" title="Replay speed: 1× — tap to cycle 1× / 10× / 20× / 30× / 50×">1×</button>
       <button id="replayTrackCycle" type="button" title="Next track" aria-label="Next track" hidden>1/1</button>
+      <button id="replayIgcImport" type="button" title="Import IGC files" aria-label="Import IGC files">IGC</button>
+      <input id="replayIgcInput" type="file" accept=".igc,.IGC" multiple hidden>
+      <button id="replayIgcAlign" type="button" title="Align IGC tracks by start" aria-label="Align IGC tracks by start" hidden>Align</button>
       <label class="sr-only" for="replaySlider">Replay position within the selected window</label>
       <div id="replayTimeline" class="replay-timeline">
-        <button id="replaySpeedDown" class="replay-speed-arrow" type="button" aria-label="Decrease replay speed" title="Decrease replay speed">◀</button>
+        <button id="replayVarioSound" type="button" aria-pressed="false" aria-label="Vario sound off" title="Vario sound: off"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2.5 6.3h2.3L8.2 4v8l-3.4-2.3H2.5z" fill="currentColor"/><path d="M10.4 5.2c1.3 1 1.3 4.6 0 5.6M12.2 3.6c2.1 1.9 2.1 6.9 0 8.8" fill="none" stroke="currentColor" stroke-width="1.2" stroke-linecap="round"/></svg></button>
+        <div class="replay-speed-group">
+          <button id="replaySpeedDown" class="replay-speed-arrow" type="button" aria-label="Decrease replay speed" title="Decrease replay speed"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+          <button id="replaySpeedValue" class="replay-speed-readout" type="button" aria-label="Replay speed: 1×, tap to cycle speeds" title="Replay speed: 1× — tap to cycle 1× / 10× / 20× / 30× / 50×">1×</button>
+          <button id="replaySpeedUp" class="replay-speed-arrow" type="button" aria-label="Increase replay speed" title="Increase replay speed"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M8 3v10M3 8h10" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg></button>
+        </div>
         <div class="replay-slider-wrap">
           <input id="replaySlider" type="range" min="0" max="1440" value="1440" step="any" aria-label="Replay time slider">
           <div id="replayTrackMarks" class="replay-track-marks" aria-hidden="true"></div>
         </div>
-        <button id="replaySpeedUp" class="replay-speed-arrow" type="button" aria-label="Increase replay speed" title="Increase replay speed">▶</button>
       </div>
       <button id="replayTime" class="replay-time-toggle" type="button" aria-label="Replay time in browser local time. Click to show time at the trackpoint location." title="Replay time: browser local. Click to show time at the trackpoint location."><span id="replayTimeValue" aria-live="polite">--:--</span><span id="replayTimeTag" class="replay-tz-tag">Local</span></button>
       <button id="replayClearFollow" type="button" title="Show all aircraft in replay" aria-label="Show all aircraft in replay" hidden>👁 All</button>
       <button id="replayExit" type="button" class="icon-close icon-close--corner" aria-label="Exit replay">×</button>
       <button id="replayCollapse" class="replay-collapse" type="button" aria-expanded="true" aria-label="Collapse replay bar" title="Collapse replay bar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg></button>
+      <div id="replayIgcPanel" class="replay-igc-panel" hidden></div>
     </div>
 
   </div>
@@ -390,7 +403,7 @@ if ('serviceWorker' in navigator) {
       refreshing = true;
       window.location.reload();
     });
-    navigator.serviceWorker.register('./sw.js').then((reg) => {
+    navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
       watchWaiting(reg);
       reg.update().catch(() => {});
       document.addEventListener('visibilitychange', () => {
