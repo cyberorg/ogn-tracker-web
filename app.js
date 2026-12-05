@@ -2248,26 +2248,21 @@ function s3dCreateArrowLayer() {
         if (!Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
         seen.add(key);
         let rLon = item.lon, rLat = item.lat, rAlt = item.alt;
-        const smooth = (!replayActive && followedAddress && key === `live:${canonicalAddress(followedAddress)}`) ? liveFollowSmooth : null;
+        const smooth = isFollowedLiveMarker(item) ? liveFollowSmooth : null;
         const replaySmooth = (replayActive && replayFollowAddress && (key === `rfocus:active` || key === `rpts:${replayFollowAddress}`))
           ? (window.__replayCourseSmooth ||= {}) : null;
-        if (smooth && Number.isFinite(smooth.lat) && Number.isFinite(smooth.lon)) {
-          rLat = smooth.lat; rLon = smooth.lon; if (smooth.alt != null) rAlt = smooth.alt;
+        {
+          const pos = s3dEffectiveMarkerPos(item);
+          if (Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+            rLat = pos.lat; rLon = pos.lon; if (pos.alt != null) rAlt = pos.alt;
+          }
         }
         // At close zoom the marker model is large in world units. Lift moving
         // aircraft a little further above the terrain so low-altitude gliders
         // do not clip into hillsides. Stationary/landed aircraft must stay on
-        // the ground instead of floating above it.
-        const zoomForElevation = Number(this.map.getZoom()) || 14;
-        const speedForClearance = Number(item.popupData?.speed);
-        const stationaryForClearance =
-          (Number.isFinite(speedForClearance) && speedForClearance < 5) ||
-          !!item.el?.classList?.contains('landed');
-        const markerClearance = stationaryForClearance
-          ? S3D_MARKER_CLEARANCE_M
-          : (zoomForElevation >= 15
-            ? Math.min(180, 30 + (zoomForElevation - 15) * 30)
-            : S3D_MARKER_CLEARANCE_M);
+        // the ground instead of floating above it. The DOM overlay projects
+        // through s3dMarkerClearanceForItem() so both agree on the altitude.
+        const markerClearance = s3dMarkerClearanceForItem(item);
         const elevation = autoGlobeActive ? 0 : s3dRenderAltitude(rLon, rLat, rAlt, markerClearance);
         let projectedPt = null;
         if (autoGlobeActive) {
@@ -2284,11 +2279,10 @@ function s3dCreateArrowLayer() {
           }
         }
         // Reuses the cached point above; falls back to its own projection if
-        // the WebGL projection matrix is unavailable on this frame.
-        const _origLat=item.lat, _origLon=item.lon, _origAlt=item.alt;
-        if (smooth) { item.lat=rLat; item.lon=rLon; item.alt=rAlt; }
+        // the WebGL projection matrix is unavailable on this frame. The DOM
+        // pass reads s3dEffectiveMarkerPos() itself, so the model and its
+        // halo/label/HUD always come from one position source.
         s3dUpdateDomMarkerPosition(item);
-        if (smooth) { item.lat=_origLat; item.lon=_origLon; item.alt=_origAlt; }
         // Refreshed once per marker upsert, not once per render frame.
         const type = item.s3dType || getResolvedType(item.popupData || {});
         let color = item.s3dColor || s3dResolveColor(s3dMarkerColor(item), THEME.accent);
@@ -3301,13 +3295,13 @@ function s3dProjectMercatorWithMatrix(mx, my, mz, m) {
   return { x, y };
 }
 
-function s3dProject3DPoint(lng, lat, altMSL) {
+function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   if (!autoGlobeActive) {
     const Mc = window.maplibregl?.MercatorCoordinate;
     const m = s3dGetMainProjectionMatrix();
     if (Mc && m) {
-      const elevation = s3dRenderAltitude(lng, lat, altMSL);
+      const elevation = s3dRenderAltitude(lng, lat, altMSL, clearance);
       const mc = Mc.fromLngLat([lng, lat], elevation);
       // Project at AIRCRAFT altitude (mc.z = elevation*meterInMercatorCoordinateUnits).
       const pt = s3dProjectMercatorWithMatrix(mc.x, mc.y, mc.z, m);
@@ -3320,6 +3314,43 @@ function s3dProject3DPoint(lng, lat, altMSL) {
   }
   // Globe projection has no altitude-aware mainMatrix; use MapLibre project().
   return map3d.project?.([lng, lat]) || null;
+}
+
+function isFollowedLiveMarker(item) {
+  if (!item || replayActive || !followedAddress) return false;
+  return item.key === `live:${canonicalAddress(followedAddress)}`;
+}
+
+// The followed live aircraft is drawn from liveFollowSmooth (dead reckoning),
+// not from the raw packet fields on the DOM marker item. Every layer that
+// positions it - the WebGL model, the CSS halo, the name label and the HUD -
+// must read this same position. When the DOM overlay used `item.lat/lon`
+// instead, it was dragged to the packet position and yanked back to the
+// dead-reckoned one on the next render, which read as the halo/name/HUD
+// jumping ahead and snapping back.
+function s3dEffectiveMarkerPos(item) {
+  if (!isFollowedLiveMarker(item)) {
+    return { lat: item?.lat, lon: item?.lon, alt: item?.alt };
+  }
+  const s = liveFollowSmooth;
+  if (!s || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) {
+    return { lat: item.lat, lon: item.lon, alt: item.alt };
+  }
+  return { lat: s.lat, lon: s.lon, alt: s.alt != null ? s.alt : item.alt };
+}
+
+// The WebGL renderer lifts markers above terrain by a zoom-scaled clearance so
+// the model never clips into hillsides. The DOM fallback must use the identical
+// clearance or the halo/label/HUD lands a few pixels below the aircraft and
+// snaps up whenever the render re-positions it.
+function s3dMarkerClearanceForItem(item) {
+  const zoom = Number(map3d?.getZoom?.()) || 14;
+  const speed = Number(item?.popupData?.speed);
+  const stationary =
+    (Number.isFinite(speed) && speed < 5) ||
+    !!item?.el?.classList?.contains('landed');
+  if (stationary) return S3D_MARKER_CLEARANCE_M;
+  return zoom >= 15 ? Math.min(180, 30 + (zoom - 15) * 30) : S3D_MARKER_CLEARANCE_M;
 }
 
 // The custom 3D layer already projects every marker for its WebGL transform.
@@ -3526,7 +3557,7 @@ function s3dUpdateMarkerStateClasses(item) {
   item.el.classList.toggle('landed', landed);
 }
 
-function s3dUpdateMarkerFx(item, px, py) {
+function s3dUpdateMarkerFx(item, px, py, pos = null) {
   if (!item?.el) return;
   const shadow = item.el.querySelector('.s3d-ground-shadow');
   const line = item.el.querySelector('.s3d-alt-line');
@@ -3546,8 +3577,12 @@ function s3dUpdateMarkerFx(item, px, py) {
     if (line) line.style.display = 'none';
     return;
   }
-  const ground = s3dProjectGroundPoint(item.lon, item.lat) ||
-    (map3d?.project ? map3d.project([item.lon, item.lat]) : null);
+  // Ground anchor must belong to the same position the marker is drawn at, or
+  // the shadow/altitude line skew while the followed aircraft is dead-reckoned.
+  const fxLat = Number.isFinite(pos?.lat) ? pos.lat : item.lat;
+  const fxLon = Number.isFinite(pos?.lon) ? pos.lon : item.lon;
+  const ground = s3dProjectGroundPoint(fxLon, fxLat) ||
+    (map3d?.project ? map3d.project([fxLon, fxLat]) : null);
   if (!ground || !Number.isFinite(ground.x) || !Number.isFinite(ground.y)) {
     if (shadow) shadow.style.display = 'none';
     if (line) line.style.display = 'none';
@@ -3583,6 +3618,7 @@ function s3dUpdateDomMarkerPosition(item) {
     return;
   }
   let px, py;
+  const pos = s3dEffectiveMarkerPos(item);
   if (item.s3dProjFrame === s3dProjectionFrame &&
       Number.isFinite(item.s3dProjX) && Number.isFinite(item.s3dProjY)) {
     // Same render frame: the WebGL layer already projected it.
@@ -3590,8 +3626,8 @@ function s3dUpdateDomMarkerPosition(item) {
     py = item.s3dProjY;
   } else {
     const pt = autoGlobeActive
-      ? map3d.project?.([item.lon, item.lat])
-      : s3dProject3DPoint(item.lon, item.lat, item.alt);
+      ? map3d.project?.([pos.lon, pos.lat])
+      : s3dProject3DPoint(pos.lon, pos.lat, pos.alt, s3dMarkerClearanceForItem(item));
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       item.onScreen = false;
       if (item.s3dLastDisplay !== 'none') {
@@ -3604,8 +3640,8 @@ function s3dUpdateDomMarkerPosition(item) {
       try {
         const back = map3d.unproject([pt.x, pt.y]);
         if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
-            Math.abs(back.lat - item.lat) > 60 ||
-            Math.abs(s3dWrapLon(back.lng - item.lon)) > 60) {
+            Math.abs(back.lat - pos.lat) > 60 ||
+            Math.abs(s3dWrapLon(back.lng - pos.lon)) > 60) {
           item.onScreen = false;
           if (item.s3dLastDisplay !== 'none') {
             item.el.style.display = 'none';
@@ -3640,7 +3676,7 @@ function s3dUpdateDomMarkerPosition(item) {
     item.el.style.transform = css;
     item.s3dLastTransform = css;
   }
-  s3dUpdateMarkerFx(item, px, py);
+  s3dUpdateMarkerFx(item, px, py, pos);
 }
 
 function s3dUpdateDomMarkerPositions() {
@@ -3795,10 +3831,12 @@ function s3dMarkerGeometry() {
   for (const [key, item] of map3dDomMarkers.entries()) {
     if (!Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
     if (item.onScreen === false) continue;
-    const ground = s3dQueryTerrainElevation(item.lon, item.lat) ?? 0;
+    // Ground spot must sit under the drawn model, including dead reckoning.
+    const spot = s3dEffectiveMarkerPos(item);
+    const ground = s3dQueryTerrainElevation(spot.lon, spot.lat) ?? 0;
     features.push({
       type: 'Feature',
-      geometry: { type: 'Point', coordinates: [item.lon, item.lat, ground] },
+      geometry: { type: 'Point', coordinates: [spot.lon, spot.lat, ground] },
       properties: {
         id: key,
         color: s3dResolveColor(s3dMarkerColor(item), THEME.accent),
@@ -4573,7 +4611,8 @@ async function ensure3DMap() {
       let bestDist2 = Infinity;
       for (const [markerKey, candidate] of map3dDomMarkers) {
         if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
-        const pt = s3dProject3DPoint(candidate.lon, candidate.lat, candidate.alt);
+        const cpos = s3dEffectiveMarkerPos(candidate);
+        const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, s3dMarkerClearanceForItem(candidate));
         if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
         const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
         const dist2 = dx * dx + dy * dy;
@@ -6427,6 +6466,17 @@ function ensureMarkerSmoothRaf() {
     };
     const smooth3dOne = (item) => {
       if (!item || item._s3dTargetLat == null || item._s3dTargetLon == null) return;
+      // The followed aircraft is animated by liveFollowSmooth (dead reckoning)
+      // and drawn straight from it by the WebGL render. Easing the DOM item to
+      // the raw packet target here fought that render: the halo/name/HUD was
+      // written at the packet position and snapped back on the next frame.
+      // Drop the packet-easing target and let the follow tick own the position.
+      if (isFollowedLiveMarker(item)) {
+        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+        item._s3dSmoothStart = null;
+        try { if (map3dActive) map3d?.triggerRepaint?.(); } catch (_) {}
+        return;
+      }
       let dLat = item._s3dTargetLat - item.lat;
       let dLon = item._s3dTargetLon - item.lon;
       if (dLon > 180) dLon -= 360; if (dLon < -180) dLon += 360;
@@ -8082,7 +8132,8 @@ function align3DFollowedMarker(address) {
     stop3DFollowAlign();
     return;
   }
-  const pt = s3dProject3DPoint(item.lon, item.lat, item.alt);
+  const alignPos = s3dEffectiveMarkerPos(item);
+  const pt = s3dProject3DPoint(alignPos.lon, alignPos.lat, alignPos.alt, s3dMarkerClearanceForItem(item));
   const { width, height } = s3dViewportSize();
   if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !width || !height) {
     stop3DFollowAlign();
@@ -8349,12 +8400,29 @@ function ensureLiveFollowSmoothRaf() {
   const tick = (nowMs) => {
     liveFollowSmoothRaf = null;
     if (replayActive || !followedAddress) { liveFollowSmooth = null; return; }
-    stepLiveFollowSmooth(nowMs);
+    const smoothed = stepLiveFollowSmooth(nowMs);
+    // Keep the DOM marker item's own lat/lon in step with the dead-reckoned
+    // state so hit testing, popups and the ground spot agree with the model,
+    // and so unfollowing does not snap the aircraft back to a stale packet.
+    if (smoothed && Number.isFinite(smoothed.lat) && Number.isFinite(smoothed.lon)) {
+      const followItem = map3dDomMarkers.get(`live:${canonicalAddress(followedAddress)}`);
+      if (followItem) {
+        followItem.lat = smoothed.lat;
+        followItem.lon = smoothed.lon;
+        if (smoothed.alt != null) followItem.alt = smoothed.alt;
+      }
+    }
     // 3D map is hidden/paused (2D mode or mobile list). Keep rAF alive so we
     // resume smoothly, but skip camera/track work until unpaused.
     if (map3dActive && map3dPaused) {
       liveFollowSmoothRaf = requestAnimationFrame(tick);
       return;
+    }
+    // Dead reckoning advances even when camera centring is paused (manual pan).
+    // Keep requesting frames so the WebGL model and its DOM overlay still glide
+    // instead of freezing between live packets.
+    if (map3dActive && map3dReady && followedAddress) {
+      try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
     const interval = (followFpvActive || followChaseActive) ? 16 : (map3dActive && map3dReady ? 66 : 100);
@@ -15956,7 +16024,6 @@ $('replayReverse').addEventListener('click', () => {
   replayDirection = -replayDirection;
   syncReplayDirectionButton();
 });
-$('replayChase').addEventListener('click', () => cycleReplayCameraMode());
 $('replayVarioSound')?.addEventListener('click', () => {
   varioSoundOn = !varioSoundOn;
   if (varioSoundOn) {

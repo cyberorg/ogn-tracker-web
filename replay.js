@@ -272,40 +272,13 @@ window.__camDebug = () => ({
   last: G.camDebugLast
 });
 
-/** Replay camera cycle: default follow(F) -> CC -> FP -> default follow(F). */
+/**
+ * Replay camera cycle: default follow(F) -> CC -> FP -> default follow(F).
+ * The replay bar no longer has its own camera button; the map's follow button
+ * drives both live and replay, so this just refreshes that shared control.
+ */
 export function syncReplayModeButton() {
-  const btn = G.$('replayChase');
-  if (!btn) return;
-  const hasTarget = G.replayActive && !!G.replayFollowAddress;
-  const available3D = hasTarget && G.map3dReady && G.map3dActive && !G.map3dPaused;
-  if (!available3D && (G.replayChaseActive || G.replayFpvActive)) {
-    G.disableReplayCameraMode({ noCamera: true });
-  }
-  const m = replayCameraModeName();
-  btn.hidden = !hasTarget;
-  btn.disabled = !hasTarget;
-  let icon = G.FOLLOW_MODE_ICON_F, label = 'Follow active', active = true, fpv = false;
-  let dots = '';
-  if (m === 'cc') {
-    icon = G.FOLLOW_MODE_ICON_CC;
-    label = G.replayUnfollowNext ? 'Chase cam active — tap to return to follow' : 'Chase cam active — tap for first person';
-    active = true;
-    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
-  } else if (m === 'fpv') {
-    icon = G.FOLLOW_MODE_ICON_FP; label = 'First person active — tap for chase cam'; active = true; fpv = true;
-    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot on fpv"></span></span>';
-  } else {
-    icon = G.FOLLOW_MODE_ICON_F; label = available3D ? 'Follow active — tap for chase cam' : 'Follow active'; active = true;
-    dots = available3D
-      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
-      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span></span>';
-  }
-  btn.innerHTML = `<span class="mode-btn-main">${icon}</span>${dots}`;
-  btn.classList.toggle('active', active);
-  btn.classList.toggle('fpv-active', fpv);
-  btn.setAttribute('aria-pressed', String(active));
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
+  G.syncFollowModeButton();
 }
 export function syncReplayChaseButton() { G.syncReplayModeButton(); }
 
@@ -336,13 +309,16 @@ export function followModeTargetAddress() {
   return G.followedAddress || G.activeTrackAddress || (G.selectedTracks.size === 1 ? [...G.selectedTracks.keys()][0] : null);
 }
 
+/** Shared follow/CC/FPV button state for live follow and replay follow. */
 export function syncFollowModeButton() {
   const btn = G.$('followChaseBtn');
   if (!btn) return;
-  if (G.replayActive) { btn.hidden = true; btn.disabled = true; return; }
-  let following = !!G.followedAddress;
+  const replay = !!G.replayActive;
   const use3D = G.map3dReady && G.map3dActive && !G.map3dPaused;
-  if (following && !G.replayActive && G.aircraft.length > 0 && !G.findAircraftByAddress(G.followedAddress)) {
+  let following = replay ? !!G.replayFollowAddress : !!G.followedAddress;
+  // A live follow target can drop out of the feed; replay targets come from the
+  // selected track and stay valid until replay exits.
+  if (!replay && following && G.aircraft.length > 0 && !G.findAircraftByAddress(G.followedAddress)) {
     G.disableFollowCameraMode({ noCamera: true, reason: 'target-lost' });
     G.followedAddress = null;
     G.followUnfollowNext = false;
@@ -351,36 +327,50 @@ export function syncFollowModeButton() {
     G.updateListHint();
     following = false;
   }
-  const target = followModeTargetAddress();
-  if ((G.followChaseActive || G.followFpvActive) && (!following || !use3D)) {
-    G.disableFollowCameraMode({ noCamera: !use3D, reason: !use3D ? '3d-unavailable' : 'not-following' });
+  // A camera mode without a target (or without 3D) is meaningless.
+  const cameraActive = replay
+    ? (!!G.replayChaseActive || !!G.replayFpvActive)
+    : (!!G.followChaseActive || !!G.followFpvActive);
+  if (cameraActive && (!following || !use3D)) {
+    const opts = { noCamera: !use3D, reason: !use3D ? '3d-unavailable' : 'not-following' };
+    if (replay) G.disableReplayCameraMode(opts);
+    else G.disableFollowCameraMode(opts);
   }
-  const m = followCameraModeName(); // off|cc|fpv
-  const show = !!target || following;
+  const m = replay ? replayCameraModeName() : followCameraModeName(); // off|cc|fpv
+  const unfollowNext = replay ? !!G.replayUnfollowNext : !!G.followUnfollowNext;
+  const target = replay ? (G.replayFollowAddress || null) : followModeTargetAddress();
+  const show = replay ? !!G.replayFollowAddress : (!!target || following);
   btn.hidden = !show;
   btn.disabled = !show;
+  const dots3 = on => '<span class="mode-btn-dots" aria-hidden="true">' +
+    `<span class="mode-dot${on === 0 ? ' on' : ''}"></span>` +
+    `<span class="mode-dot${on === 1 ? ' on' : ''}"></span>` +
+    `<span class="mode-dot${on === 2 ? ' on fpv' : ''}"></span></span>`;
+  const dots2 = on => '<span class="mode-btn-dots" aria-hidden="true">' +
+    `<span class="mode-dot${on === 0 ? ' on' : ''}"></span>` +
+    `<span class="mode-dot${on === 1 ? ' on' : ''}"></span></span>`;
   let icon = G.FOLLOW_MODE_ICON_F, label = 'Follow', active = false, fpv = false;
   let dots = '';
   if (!following) {
     icon = G.FOLLOW_MODE_ICON_F; label = 'Follow inactive — tap to follow'; active = false;
-    dots = use3D
-      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
-      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span></span>';
+    dots = use3D ? dots3(-1) : dots2(-1);
   } else if (m === 'cc') {
     icon = G.FOLLOW_MODE_ICON_CC;
-    label = G.followUnfollowNext ? 'Chase cam active — tap to unfollow' : 'Chase cam active — tap for first person';
+    label = replay
+      ? (unfollowNext ? 'Chase cam active — tap to return to follow' : 'Chase cam active — tap for first person')
+      : (unfollowNext ? 'Chase cam active — tap to unfollow' : 'Chase cam active — tap for first person');
     active = true;
-    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
+    dots = dots3(1);
   } else if (m === 'fpv') {
     icon = G.FOLLOW_MODE_ICON_FP; label = 'First person active — tap for chase cam'; active = true; fpv = true;
-    dots = '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot"></span><span class="mode-dot"></span><span class="mode-dot on fpv"></span></span>';
+    dots = dots3(2);
   } else {
     icon = G.FOLLOW_MODE_ICON_F;
-    label = use3D ? (G.followUnfollowNext ? 'Follow active — tap to unfollow' : 'Follow active — tap for chase cam') : 'Follow active — tap to unfollow';
+    label = replay
+      ? (use3D ? 'Follow active — tap for chase cam' : 'Follow active')
+      : (use3D ? (unfollowNext ? 'Follow active — tap to unfollow' : 'Follow active — tap for chase cam') : 'Follow active — tap to unfollow');
     active = true;
-    dots = use3D
-      ? '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span><span class="mode-dot"></span></span>'
-      : '<span class="mode-btn-dots" aria-hidden="true"><span class="mode-dot on"></span><span class="mode-dot"></span></span>';
+    dots = use3D ? dots3(0) : dots2(0);
   }
   btn.innerHTML = `<span class="mode-btn-main">${icon}</span>${dots}`;
   btn.classList.toggle('active', active);
@@ -613,7 +603,12 @@ export function cycleFollowMode() {
   G.toggleFollow(G.followedAddress);
   return true;
 }
-export function cycleFollowCameraMode() { return cycleFollowMode(); }
+export function cycleFollowCameraMode() {
+  // One camera button for both scopes: in replay it drives the replay camera,
+  // otherwise the live follow camera.
+  if (G.replayActive) return cycleReplayCameraMode();
+  return cycleFollowMode();
+}
 
 const REPLAY_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
 const REPLAY_COLLAPSE_ICON_UP = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 10l5-5 5 5"/></svg>';
