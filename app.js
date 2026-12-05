@@ -2361,14 +2361,24 @@ function s3dCreateArrowLayer() {
         const ageM = serverNow() - Number(item.popupData?.receivedAtMs);
         const staleModel = Number.isFinite(ageM) && ageM > liveSeenDotFreshMs(item.popupData || {});
         const speedModel = Number(item.popupData?.speed);
-        const landedModel = !staleModel && Number.isFinite(speedModel) && speedModel < 5;
-        const dimModel = staleModel ? 0.78 : (landedModel ? 0.9 : 1);
+        // Landed/stationary aircraft are drawn at half size in 3D so they do not
+        // read as airborne traffic; ground stations keep their full marker.
+        const landedModel = type !== S3D_STATION_TYPE && !staleModel &&
+          Number.isFinite(speedModel) && speedModel < 5;
+        const landedScale = landedModel ? 0.5 : 1;
+        const dimModel = staleModel ? 0.78 : 1;
         // The selected model grows as the map zooms in so its extra detail is
         // actually visible; below ~z14 it stays at the requested 72 px.
         const selPx = 72 * Math.max(1, Math.min(3.6, 1 + Math.max(0, zoomNow - 14) * 0.7));
         const markerPx = (lod === 'selected' || lod === 'selectedHi')
-          ? selPx
-          : baseMarkerPx * zoomScale * item._sizeScale * dimModel;
+          ? selPx * landedScale
+          : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
+        // The DOM halo/label follow the same half-size state. CSS scales from
+        // --marker-scale so a routine style refresh cannot undo it.
+        if (item._s3dDomScale !== landedScale) {
+          item._s3dDomScale = landedScale;
+          item.el?.style?.setProperty('--marker-scale', String(landedScale));
+        }
         const scaleFactor = metersPerPixel * markerPx / model.userData.modelSize;
         // WebGL line width is always 1 px, so panel/outline lines cannot scale
         // with the model. Once the marker is large they only alias and shimmer,
