@@ -3135,7 +3135,7 @@ function s3dBind2DPopupHandlers(popupEl, key, address) {
         if (nodeId) window.open(`https://tracker.bircom.in/?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener,noreferrer');
       } else if (act === 'sar') {
         const aa = findAircraftByAddress(addr);
-        if (aa) copyTextToClipboard(buildSarText(aa), 'SAR info copied');
+        if (aa) copySarInfo(aa);
       } else if (act === 'igc') {
         downloadIgc(addr);
       }
@@ -7099,17 +7099,18 @@ function getShareUrl() {
   return location.href;
 }
 
-async function copyTextToClipboard(text, okMsg = 'Copied') {
+async function copyTextToClipboard(text, okMsg = 'Copied', opts = {}) {
+  const done = () => { if (opts.silent !== true) showToast(okMsg); };
   try {
     await navigator.clipboard.writeText(text);
-    showToast(okMsg);
+    done();
     return true;
   } catch (e) {
     try {
       const ta = document.createElement('textarea');
       ta.value = text; ta.style.position = 'fixed'; ta.style.opacity = '0';
       document.body.appendChild(ta); ta.select(); document.execCommand('copy'); ta.remove();
-      showToast(okMsg);
+      done();
       return true;
     } catch (_) {
       showToast('Copy failed');
@@ -7118,17 +7119,89 @@ async function copyTextToClipboard(text, okMsg = 'Copied') {
   }
 }
 
+// Actual receive time in the viewer's local zone, with the UTC offset so an
+// SAR recipient in another timezone can convert it unambiguously.
+function sarLastHeardAt(ms) {
+  const d = new Date(Number(ms));
+  if (!Number.isFinite(d.getTime())) return null;
+  const pad = n => String(n).padStart(2, '0');
+  const offMin = -d.getTimezoneOffset();
+  const sign = offMin < 0 ? '-' : '+';
+  const abs = Math.abs(offMin);
+  const stamp = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ` +
+    `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+  return `${stamp} (UTC${sign}${pad(Math.floor(abs / 60))}:${pad(abs % 60)})`;
+}
+
+// Confirmation for SAR copies: a short pill centred on screen just above the
+// open popup, next to the button that was used, instead of the bottom-right
+// toast. Auto-hides; no interaction needed.
+function showSarCopyNotice(msg = 'SAR info copied') {
+  let el = document.getElementById('sarCopyNotice');
+  if (!el) {
+    el = document.createElement('div');
+    el.id = 'sarCopyNotice';
+    el.className = 'sar-copy-notice';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-live', 'polite');
+    document.body.appendChild(el);
+  }
+  el.textContent = msg;
+  el.classList.remove('show');
+  void el.offsetWidth; // restart the fade when the same copy is repeated
+  el.classList.add('show');
+
+  const popup = [...document.querySelectorAll('.leaflet-popup')].find(p => {
+    if (p.closest('[hidden]')) return false;
+    const st = getComputedStyle(p);
+    if (st.display === 'none' || st.visibility === 'hidden') return false;
+    const r = p.getBoundingClientRect();
+    return r.width > 0 && r.height > 0 && r.bottom > 0 && r.top < innerHeight;
+  });
+  const height = el.offsetHeight || 0;
+  let top = Math.round(innerHeight / 2);
+  if (popup) top = Math.round(popup.getBoundingClientRect().top - 10);
+  // Keep the pill on screen when the popup sits near the top edge.
+  top = Math.max(height + 8, Math.min(top, innerHeight - 8));
+  el.style.left = '50%';
+  el.style.top = `${top}px`;
+
+  clearTimeout(showSarCopyNotice._timer);
+  showSarCopyNotice._timer = setTimeout(() => el.classList.remove('show'), 1900);
+}
+
+async function copySarInfo(a, btn = null) {
+  if (!a) return false;
+  const text = buildSarText(a);
+  const ok = await copyTextToClipboard(text, 'SAR info copied', { silent: true });
+  if (!ok) return false;
+  showSarCopyNotice('SAR info copied');
+  if (btn) {
+    btn.textContent = '✓ Copied';
+    setTimeout(() => { btn.textContent = '📋 SAR'; }, 1500);
+  }
+  return true;
+}
+
 function buildSarText(a) {
   const ageSec = Math.max(0, Math.floor((serverNow() - a.receivedAtMs) / 1000));
   const shareUrl = `${location.href.replace(/#.*/, '')}#${a.lat.toFixed(4)},${a.lon.toFixed(4)},${Math.max(map.getZoom(), 12)},${encodeURIComponent(a.address)}`;
   const inferredStatus = typeof getInferredStatus === 'function' ? getInferredStatus(a) : (a?.inferredStatus || '');
+  const status = String(getDisplayStatus(a) || '').trim();
+  // "Unknown" carries no information here: drop the status line entirely and
+  // let the inferred activity stand in for it.
+  const hasStatus = !!status && status.toLowerCase() !== 'unknown';
+  const heardMs = Number.isFinite(Number(a.receivedAtMs))
+    ? Number(a.receivedAtMs)
+    : serverNow() - ageSec * 1000;
+  const heardAt = sarLastHeardAt(heardMs);
   return [
     `SAR Info: ${displayName(a)}`,
-    `Status: ${getDisplayStatus(a) || 'Unknown'}`,
+    hasStatus ? `Status: ${status}` : null,
     inferredStatus ? `Inferred status: ${inferredStatus}` : null,
     `Coords: ${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`,
     `Alt: ${a.altitude != null ? fmtAlt(a.altitude) : 'N/A'}`,
-    `Last heard: ${fmtAge(ageSec)}`,
+    `Last heard: ${heardAt || fmtAge(ageSec)}${heardAt ? ` · ${fmtAge(ageSec)}` : ''}`,
     `Map: https://www.google.com/maps?q=${a.lat.toFixed(6)},${a.lon.toFixed(6)}`,
     `Tracker: ${shareUrl}`
   ].filter(Boolean).join('\n');
@@ -12928,10 +13001,8 @@ $('aircraftList').addEventListener('keydown', e => {
     e.stopPropagation();
     const a = findAircraftByAddress(row.dataset.key);
     if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
-    copyTextToClipboard(
-      e.shiftKey ? buildSarText(a) : `${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`,
-      e.shiftKey ? 'SAR info copied' : 'Coordinates copied'
-    );
+    if (e.shiftKey) copySarInfo(a);
+    else copyTextToClipboard(`${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`, 'Coordinates copied');
   }
 });
 
@@ -12988,8 +13059,7 @@ document.addEventListener('click', e => {
     const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
     if (nodeId) window.open(`https://tracker.bircom.in/?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener,noreferrer');
   } else if (act === 'sar' && a) {
-    const txt = buildSarText(a);
-    navigator.clipboard.writeText(txt).then(() => { btn.textContent = '✓ Copied'; setTimeout(() => { btn.textContent = '📋 SAR'; }, 1500); }).catch(() => copyTextToClipboard(txt, 'SAR copied'));
+    copySarInfo(a, btn);
   } else if (act === 'igc') {
     // Export always uses the full 24h fix history, independent of the map's
     // current track window and thinning.
@@ -15874,10 +15944,8 @@ document.addEventListener('keydown', event => {
     const a = aircraftForCopyShortcut();
     if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
       event.preventDefault();
-      copyTextToClipboard(
-        event.shiftKey ? buildSarText(a) : `${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`,
-        event.shiftKey ? 'SAR info copied' : 'Coordinates copied'
-      );
+      if (event.shiftKey) copySarInfo(a);
+      else copyTextToClipboard(`${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`, 'Coordinates copied');
     }
   }
 });

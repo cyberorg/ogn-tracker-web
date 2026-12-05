@@ -768,3 +768,5 @@ html.list-mode .list-back-to-map{display:grid}
 
 /* Smooth direction changes for 2D marker icons */
 .glider-wrap svg { transition: transform 0.35s linear; }
+.sar-copy-notice{position:fixed;left:50%;top:50%;z-index:2300;transform:translate(-50%,-100%);background:#17232ff2;border:1px solid var(--focus);color:var(--text);padding:7px 12px;border-radius:8px;font:600 12px/1.2 system-ui,sans-serif;box-shadow:0 4px 14px #0009;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .14s ease}
+.sar-copy-notice.show{opacity:1}
