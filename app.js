@@ -176,7 +176,6 @@ let measure3dDots = [];
 let measure3dDrag = null;
 let replayTimeMode = 'browser'; // 'browser' clock or time at the current trackpoint
 let varioSoundOn = false;
-let s3dGroundShadow = true;
 let s3dAltitudeLine = false;
 let s3dHighContrast = false;
 const locationTzCache = new Map();
@@ -214,7 +213,6 @@ try {
   if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
   if (prefs.varioSound === true) varioSoundOn = true;
-  if (prefs.s3dGroundShadow === false) s3dGroundShadow = false;
   if (prefs.s3dAltitudeLine === true) s3dAltitudeLine = true;
   if (prefs.s3dHighContrast === true) s3dHighContrast = true;
 } catch (e) {}
@@ -344,7 +342,6 @@ function saveMenuPrefs() {
       listSort,
       replayTimeMode,
       varioSound: varioSoundOn,
-      s3dGroundShadow,
       s3dAltitudeLine,
       s3dHighContrast
     }));
@@ -987,6 +984,9 @@ const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 const AUTO_COMPASS_LOW_ZOOM = 6;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
 const S3D_MARKER_CLEARANCE_M = 12;
+// 1 px WebGL lines alias once the marker is this wide on screen (selected
+// markers reach ~170 px at z16), so panel/outline lines are dropped above it.
+const S3D_PANEL_LINE_MAX_PX = 150;
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
 const S3D_TERRAIN_SAMPLE_MAX_M = 120;
 // Wide views show many small markers, so a single center sample is enough
@@ -2321,6 +2321,8 @@ function s3dCreateArrowLayer() {
           if (!model) continue;
           this.models.set(key, model);
           this.scene.add(model);
+          // Fresh children: force the panel-line visibility decision to re-run.
+          item._s3dLinesHidden = null;
         }
         model.visible = true;
         if (item.el) item.el.classList.add('s3d-model-visible');
@@ -2368,6 +2370,16 @@ function s3dCreateArrowLayer() {
           ? selPx
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel;
         const scaleFactor = metersPerPixel * markerPx / model.userData.modelSize;
+        // WebGL line width is always 1 px, so panel/outline lines cannot scale
+        // with the model. Once the marker is large they only alias and shimmer,
+        // so drop them above this size instead of pretending they scale.
+        const hidePanelLines = markerPx >= S3D_PANEL_LINE_MAX_PX;
+        if (item._s3dLinesHidden !== hidePanelLines) {
+          item._s3dLinesHidden = hidePanelLines;
+          for (const child of model.children) {
+            if (child.isLineSegments) child.visible = !hidePanelLines;
+          }
+        }
         let smoothCourse = (smooth && Number.isFinite(smooth.courseDeg)) ? smooth.courseDeg : null;
         if (smoothCourse == null && replaySmooth) {
           const target = Number(item.popupData?.course);
@@ -3537,9 +3549,6 @@ function s3dReplayCameraCenter(lng, lat, altMSL) {
 
 function ensureS3dMarkerFx(item) {
   if (!item?.el) return;
-  if (!item.el.querySelector('.s3d-ground-shadow')) {
-    item.el.insertAdjacentHTML('beforeend', '<div class="s3d-ground-shadow"></div>');
-  }
   if (!item.el.querySelector('.s3d-alt-line')) {
     item.el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
   }
@@ -3559,53 +3568,34 @@ function s3dUpdateMarkerStateClasses(item) {
 
 function s3dUpdateMarkerFx(item, px, py, pos = null) {
   if (!item?.el) return;
-  const shadow = item.el.querySelector('.s3d-ground-shadow');
   const line = item.el.querySelector('.s3d-alt-line');
-  if (!shadow && !line) return;
+  if (!line) return;
   if (item.onScreen === false) {
-    if (shadow) shadow.style.display = 'none';
-    if (line) line.style.display = 'none';
+    line.style.display = 'none';
     return;
   }
   const priority = item.el.classList.contains('selected') ||
     item.el.classList.contains('focused') ||
     isEmergency(item.popupData || {});
-  const wantShadow = priority && s3dGroundShadow;
-  const wantLine = priority && s3dAltitudeLine;
-  if (!wantShadow && !wantLine) {
-    if (shadow) shadow.style.display = 'none';
-    if (line) line.style.display = 'none';
+  if (!(priority && s3dAltitudeLine)) {
+    line.style.display = 'none';
     return;
   }
   // Ground anchor must belong to the same position the marker is drawn at, or
-  // the shadow/altitude line skew while the followed aircraft is dead-reckoned.
+  // the altitude line skews while the followed aircraft is dead-reckoned.
   const fxLat = Number.isFinite(pos?.lat) ? pos.lat : item.lat;
   const fxLon = Number.isFinite(pos?.lon) ? pos.lon : item.lon;
   const ground = s3dProjectGroundPoint(fxLon, fxLat) ||
     (map3d?.project ? map3d.project([fxLon, fxLat]) : null);
   if (!ground || !Number.isFinite(ground.x) || !Number.isFinite(ground.y)) {
-    if (shadow) shadow.style.display = 'none';
-    if (line) line.style.display = 'none';
+    line.style.display = 'none';
     return;
   }
   const dx = ground.x - px;
   const dy = ground.y - py;
-  if (shadow) {
-    shadow.style.display = wantShadow ? 'block' : 'none';
-    if (wantShadow) {
-      const scale = Math.max(0.6, Math.min(1.6, 1 + Math.abs(dy) / 400));
-      shadow.style.transform = `translate(${dx}px,${dy}px) translate(-50%,-50%) scale(${scale})`;
-    }
-  }
-  if (line) {
-    line.style.display = wantLine ? 'block' : 'none';
-    if (wantLine) {
-      const dist = Math.hypot(dx, dy);
-      const angle = Math.atan2(dx, dy);
-      line.style.height = `${dist}px`;
-      line.style.transform = `rotate(${angle}rad)`;
-    }
-  }
+  line.style.display = 'block';
+  line.style.height = `${Math.hypot(dx, dy)}px`;
+  line.style.transform = `rotate(${Math.atan2(dx, dy)}rad)`;
 }
 
 function s3dUpdateDomMarkerPosition(item) {
@@ -3876,7 +3866,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}`;
     el.dataset.s3dKey = key;
     el.innerHTML = iconHtml;
-    el.insertAdjacentHTML('beforeend', '<div class="s3d-ground-shadow"></div><div class="s3d-alt-line"></div>');
+    el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
     // Positioned directly from MapLibre's 3D projection each render. Using a
     // normal MapLibre Marker would clamp the icon to the terrain surface, not
     // to the aircraft's MSL altitude in the pitched 3D view. The element must
@@ -6756,7 +6746,7 @@ function toggleBuddy(address) {
 }
 
 syncClearTracksButton();
-let trackReqSeq = 0, colorSeq = 0;
+let trackReqSeq = 0;
 
 // Selection, not a single focus address, drives the marker HUD. Follow keeps
 // its aircraft highlighted even if its track was cleared, but there is no
@@ -7137,8 +7127,13 @@ function buildSarText(a) {
 function pickTrackColor() {
   const used = new Set();
   for (const entry of selectedTracks.values()) used.add(entry.color);
-  for (const c of TRACK_COLORS) if (!used.has(c)) return c;
-  return TRACK_COLORS[colorSeq++ % TRACK_COLORS.length];
+  // Random pick from the curated palette, preferring colours that are not
+  // already in use so a fresh selection set stays distinguishable. Fully
+  // random hues were avoided: they can land muddy or low-contrast on the dark
+  // map, and two aircraft can end up nearly identical.
+  const free = TRACK_COLORS.filter(c => !used.has(c));
+  const pool = free.length ? free : TRACK_COLORS;
+  return pool[Math.floor(Math.random() * pool.length)];
 }
 
 function varioColor(climb) {
@@ -8936,10 +8931,8 @@ function stopVarioAudio() {
 }
 
 function syncS3dMarkerPrefs() {
-  const shadow = $('s3dGroundShadow');
   const line = $('s3dAltitudeLine');
   const contrast = $('s3dHighContrast');
-  if (shadow) shadow.checked = s3dGroundShadow;
   if (line) line.checked = s3dAltitudeLine;
   if (contrast) contrast.checked = s3dHighContrast;
   document.body.classList.toggle('s3d-high-contrast', s3dHighContrast);
@@ -16063,11 +16056,6 @@ syncReplayChaseButton(); syncFollowChaseButton();
 syncReplayCollapseButton();
 syncVarioSoundButton();
 syncS3dMarkerPrefs();
-$('s3dGroundShadow')?.addEventListener('change', e => {
-  s3dGroundShadow = !!e.target.checked;
-  saveMenuPrefs();
-  syncS3dMarkerPrefs();
-});
 $('s3dAltitudeLine')?.addEventListener('change', e => {
   s3dAltitudeLine = !!e.target.checked;
   saveMenuPrefs();

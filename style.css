@@ -307,7 +307,6 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 @keyframes s3d-halo-pulse{0%{opacity:.85;transform:scale(.8)}100%{opacity:0;transform:scale(1.8)}}
 .ogn-3d-dom-marker.selected .glider-label::before,
 .ogn-3d-dom-marker.focused .glider-label::before{content:'';position:absolute;left:50%;bottom:100%;width:1px;height:7px;background:var(--accent);opacity:.75;transform:translateX(-50%)}
-.s3d-ground-shadow{position:absolute;left:15px;top:15px;width:18px;height:9px;border-radius:50%;background:radial-gradient(ellipse at center,#000a 0%,#0000 72%);pointer-events:none;display:none;transform:translate(-50%,-50%)}
 .s3d-alt-line{position:absolute;left:15px;top:15px;width:1px;height:0;background:linear-gradient(to bottom,var(--accent),#0000);pointer-events:none;display:none;transform-origin:0 0}
 body.s3d-high-contrast .ogn-3d-dom-marker .glider-label{background:#fff;color:#000;border:1px solid #000;text-shadow:none;font-weight:700}
 body.s3d-high-contrast .ogn-3d-dom-marker .glider-wrap{--marker-color:#fff}
@@ -687,16 +686,23 @@ html.list-mode .list-back-to-map{display:grid}
   .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px}
   .aircraft-list{display:grid;grid-template-columns:1fr 1fr;align-content:start;overflow:visible}
   .aircraft{padding:9px}.pin-btn{opacity:.85}
-  /* Floating card: compact controls on row 1, time slider on row 2. */
-  .replay-bar{left:8px;right:8px;width:auto;max-width:none;transform:none;bottom:44px;--ctl-h:30px;--ctl-gap:4px;padding:8px;padding-right:30px;padding-bottom:calc(8px + env(safe-area-inset-bottom,0px));gap:var(--ctl-gap)}
-  .replay-bar.show{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:stretch}
-  .replay-bar button:not(.replay-igc-chip){padding:0 8px;font-size:11px;min-width:var(--ctl-h)}
-  #replayPlay,#replayReverse,#replayChase,#replayVarioSound{width:var(--ctl-h);min-width:var(--ctl-h);padding:0;justify-content:center;text-align:center}
-  #replayRange,#replayTrackCycle,#replayIgcImport{min-width:44px;padding:0 8px;text-align:center}
-  #replayRange{min-width:34px;padding:0 6px}
-  #replayTrackCycle{min-width:34px;padding:0 6px}
-  #replayIgcImport{min-width:28px;padding:0 4px}
-  #replayTime{padding:0 6px;min-width:38px;flex:0 0 auto}
+  /* Floating card: every control on row 1, the time slider full width on row
+     2. The timeline is flattened with display:contents so its vario/speed
+     buttons join the button row instead of sharing the slider row. */
+  .replay-bar{left:8px;right:8px;width:auto;max-width:none;transform:none;bottom:44px;--ctl-h:30px;--ctl-gap:3px;padding:8px;padding-right:30px;padding-bottom:8px;gap:var(--ctl-gap)}
+  .replay-bar.show{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center}
+  .replay-bar .replay-timeline{display:contents}
+  .replay-bar .replay-slider-wrap{order:3;flex:1 0 100%;min-width:100%;padding-top:2px}
+  .replay-bar .replay-slider-wrap input[type=range]{width:100%}
+  .replay-bar .replay-igc-panel{order:4;flex:1 0 100%}
+  .replay-bar button:not(.replay-igc-chip){padding:0 7px;font-size:11px;min-width:var(--ctl-h)}
+  #replayPlay,#replayReverse,#replayVarioSound{width:26px;min-width:26px;padding:0;justify-content:center;text-align:center}
+  #replayRange,#replayTrackCycle{min-width:29px;padding:0 3px;text-align:center}
+  #replayIgcImport{min-width:24px;padding:0 2px;text-align:center}
+  #replayTime{padding:0 2px;min-width:0;flex:0 0 auto}
+  #replayClearFollow{min-width:28px;padding:0 4px}
+  .replay-bar .replay-speed-group .replay-speed-arrow{width:23px;min-width:23px;padding:0}
+  .replay-bar .replay-speed-group .replay-speed-readout{min-width:28px;padding:0 3px}
   .replay-bar .replay-tz-tag{display:none}
   .replay-bar .replay-collapse{top:24px;right:0;width:24px;height:24px;min-width:24px;min-height:24px}
   .replay-timeline{flex:1 1 100%;order:10;min-width:0;gap:var(--ctl-gap)}
@@ -727,7 +733,7 @@ html.list-mode .list-back-to-map{display:grid}
   .pin-btn,.buddy-btn,.follow-btn,.buddy-remove{min-width:24px;min-height:24px}
   .footer{height:24px;padding:0 8px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
-@media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}.replay-bar{--ctl-h:28px;--ctl-gap:3px;gap:3px;padding:6px;padding-right:28px;padding-bottom:calc(6px + env(safe-area-inset-bottom,0px))}#replayTime,#replayClearFollow{font-size:10px}}
+@media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}.replay-bar{--ctl-h:28px;--ctl-gap:3px;gap:3px;padding:6px;padding-right:28px;padding-bottom:6px}#replayTime,#replayClearFollow{font-size:10px}}
 /* iOS Safari also zooms focused fields under 16px at tablet/desktop widths. */
 @supports (-webkit-touch-callout: none){
   input[type="text"],input[type="search"],textarea,

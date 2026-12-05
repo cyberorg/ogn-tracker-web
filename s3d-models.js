@@ -103,6 +103,32 @@ function s3dSmoothNormalData(faces) {
   return { keyOf, sums };
 }
 
+// Subtle view-dependent rim light. Real cameras pick up a thin shell of light
+// at grazing angles around a matte object; a few percent is enough to separate
+// the marker from terrain without the cel-shaded sticker look an inverted-hull
+// outline gives. Injected before <opaque_fragment>, where three has already
+// declared `normal` (view space) and `vViewPosition`.
+function s3dAddFresnelRim(material, strength = 0.16) {
+  if (!material || typeof material.onBeforeCompile !== 'function') return material;
+  const amount = Math.max(0, Math.min(0.5, strength)).toFixed(3);
+  material.onBeforeCompile = shader => {
+    shader.fragmentShader = shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      `{
+			float s3dRimFacing = clamp( abs( dot( normalize( normal ), normalize( vViewPosition ) ) ), 0.0, 1.0 );
+			float s3dRim = pow( 1.0 - s3dRimFacing, 3.0 );
+			outgoingLight += vec3( 1.0 ) * s3dRim * ${amount};
+		}
+		#include <opaque_fragment>`
+    );
+  };
+  // Default cache keys use onBeforeCompile.toString(); this keeps each strength
+  // on its own program instead of silently reusing another material's.
+  material.customProgramCacheKey = () => `s3d-rim-${amount}`;
+  material.needsUpdate = true;
+  return material;
+}
+
 function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
   const THREE = _THREE();
   if (!THREE) return null;
@@ -204,9 +230,15 @@ function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
       depthWrite: false
     });
   } else if (opts.material === 'wing') {
-    // Keep glider wings clean white. Lit clearcoat/env reflections produced a
-    // wavy sheen across the low-poly wing surface when zoomed in.
-    material = new THREE.MeshBasicMaterial(common);
+    // Lit but matte. The white wing needs shading to read at high zoom; the
+    // clearcoat/environment sheen used earlier rippled across the low-poly
+    // surface, so keep roughness high and the environment contribution off.
+    material = new THREE.MeshStandardMaterial({
+      ...common,
+      roughness: opts.roughness ?? 0.72,
+      metalness: 0.0,
+      envMapIntensity: 0.0
+    });
   } else if (opts.material === 'fabric') {
     material = new THREE.MeshStandardMaterial({
       ...common,
@@ -223,6 +255,12 @@ function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
     });
   } else {
     material = new THREE.MeshBasicMaterial(common);
+  }
+  // The lit body and wing get the rim term; unlit/flat surfaces (fabric, metal
+  // trims, low-detail models) are left alone so they stay cheap.
+  if (opts.fresnel !== false) {
+    if (opts.material === 'body') s3dAddFresnelRim(material, opts.fresnel ?? 0.16);
+    else if (opts.material === 'wing') s3dAddFresnelRim(material, opts.fresnel ?? 0.12);
   }
   const mesh = new THREE.Mesh(geom, material);
   mesh.frustumCulled = false;
@@ -1389,7 +1427,7 @@ function s3dHelicopterHi(colorHex) {
   };
 
   // 1. Smooth fuselage, cabin and tail boom.
-  const SIDES = 12;
+  const SIDES = 16;
   const rings = [
     { y: 4.75, rx: 0.04, zTop: 0.00, zBot: -0.05, noseExt: 0.14 },
     { y: 4.10, rx: 0.48, zTop: 0.34, zBot: -0.44 },
@@ -1738,9 +1776,9 @@ function s3dPassengerJetHi(colorHex, prop = false) {
     );
   };
 
-  // 1. Smooth 12-sided fuselage with cockpit glass, cabin window line and a
+  // 1. Smooth 16-sided fuselage with cockpit glass, cabin window line and a
   // type-colour cheatline.
-  const SIDES = 12;
+  const SIDES = 16;
   const rings = [
     { y: 6.55, rx: 0.03, zTop: 0.00, zBot: -0.02, noseExt: 0.16 },
     { y: 6.10, rx: 0.30, zTop: 0.26, zBot: -0.30 },
@@ -2352,7 +2390,7 @@ function s3dDroneHi(colorHex) {
   };
 
   // 1. Rounded central body.
-  const SIDES = 10;
+  const SIDES = 14;
   const rings = [
     { y: 1.55, rx: 0.28, zTop: 0.20, zBot: -0.18, noseExt: 0.10 },
     { y: 1.10, rx: 0.48, zTop: 0.34, zBot: -0.30 },
@@ -2711,7 +2749,9 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     }
     return out;
   };
-  const wingStations = hi ? smoothStations(wingStationsBase) : wingStationsBase;
+  // 64 spanwise stations on the hi model: at ~170-260 px the wing edge is the
+  // longest smooth curve on the marker, and 44 left visible kinks on the LE.
+  const wingStations = hi ? smoothStations(wingStationsBase, 64) : wingStationsBase;
 
   for (const side of [-1, 1]) {
     for (let i = 0; i < wingStations.length - 1; i++) {
@@ -2810,13 +2850,14 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     out.push(list[list.length - 1]);
     return out;
   };
-  const fuseRings = hi ? densifyRings(fuseRingsBase, 4) : fuseRingsBase;
+  const fuseRings = hi ? densifyRings(fuseRingsBase, 6) : fuseRingsBase;
   const noseApex = [0, 4.72, -0.01];
 
   if (hi) {
-    // Rounded 8-sided fuselage. The 4-sided version is kept for the normal
-    // marker; this one only exists while the aircraft is enlarged on screen.
-    const SIDES = 12;
+    // Rounded fuselage. The 4-sided version is kept for the normal marker;
+    // this one only exists while the aircraft is enlarged on screen, where a
+    // 20-sided tube reads as a smooth curve instead of a faceted prism.
+    const SIDES = 20;
     const rings = fuseRings.map(r => {
       const zc = (r.zTop + r.zBot) / 2;
       const rz = (r.zTop - r.zBot) / 2;
@@ -2895,7 +2936,7 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     { points: [cPeak, cR2, cAft], color: [canopyGlass, canopyTint, canopyGlass], center: faceCenter },
     { points: [cL2, cPeak, cAft], color: [canopyTint, canopyGlass, canopyGlass], center: faceCenter }
   ];
-  const canopyFinal = hi ? s3dSubdivideFaces(canopyFaces, 2) : canopyFaces;
+  const canopyFinal = hi ? s3dSubdivideFaces(canopyFaces, 3) : canopyFaces;
   lineSegs.push(
     [cFwd, cR1], [cR1, cR2], [cR2, cAft],
     [cFwd, cL1], [cL1, cL2], [cL2, cAft],
