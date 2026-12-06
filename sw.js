@@ -1,4 +1,4 @@
-const CACHE = 'ogn-shell-v315-igc';
+const CACHE = 'ogn-shell-v316-igc';
 const SHELL = [
   './',
   './index.html',
@@ -84,18 +84,23 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Other same-origin static assets: cache-first ignoring query (handles ?v=).
+  // Other same-origin static assets (icons, guide screenshots, manifest):
+  // stale-while-revalidate ignoring query (?v=). The cached copy answers
+  // instantly while a fresh copy updates the cache in the background, so
+  // changed images land on the next load without a cache-version bump.
   if (sameOrigin) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       const cached = await cache.match(req, { ignoreSearch: true });
-      if (cached) return cached;
-      try {
-        const fresh = await fetch(req);
+      const refresh = fetch(req).then((fresh) => {
         if (fresh && fresh.ok) cache.put(req, fresh.clone());
         return fresh;
+      }).catch(() => null);
+      if (cached) return cached;
+      try {
+        return (await refresh) || Response.error();
       } catch (_) {
-        return cached || Response.error();
+        return Response.error();
       }
     })());
     return;
