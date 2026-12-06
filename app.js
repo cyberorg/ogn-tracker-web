@@ -1947,7 +1947,7 @@ let _s3dModelsPromise = null;
 async function ensureS3DModels() {
   if (_s3dModels) return _s3dModels;
   if (!_s3dModelsPromise) {
-    _s3dModelsPromise = import('./s3d-models.js').then(m => {
+    _s3dModelsPromise = import('./s3d-models.js?v=20261207aft1').then(m => {
       m.initS3DModels({ three: s3dThree, resolveColor: s3dResolveColor, theme: () => THEME });
       _s3dModels = m;
       return m;
@@ -2180,7 +2180,7 @@ function s3dSolarAzEl(latDeg, lonDeg, timeMs) {
   const sinEl = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
   const el = Math.asin(Math.max(-1, Math.min(1, sinEl)));
   const az = Math.atan2(Math.sin(ha), Math.cos(ha) * Math.sin(lat) - Math.tan(decl) * Math.cos(lat)) + Math.PI;
-  return { az: (az + 2 * Math.PI) % (2 * Math.PI), el };
+  return { az: (az + 2 * Math.PI) % (2 * Math.PI), el, ha };
 }
 
 // Paint the sky equirect so it matches this scene's axes. The env texture is
@@ -2202,8 +2202,13 @@ function s3dPaintSkyEnv(layer, sunAz, sunEl, dayF) {
     const cosP = Math.sqrt(Math.max(0, 1 - dirY * dirY));
     for (let px = 0; px < W; px++) {
       const long = ((px + 0.5) / W - 0.5) * Math.PI * 2;
-      const dx = Math.sin(long) * cosP;
-      const dz = Math.cos(long) * cosP;
+      // Three.js samples this texture with u = atan2(dir.z, dir.x), so the
+      // column angle maps to (dx, dz) = (cos long, sin long) - NOT the reverse.
+      // Getting this backwards mirrors the whole env in elevation: up-facing
+      // surfaces would sample the horizon band and the sun disc would reflect
+      // from the wrong sky position.
+      const dx = Math.cos(long) * cosP;
+      const dz = Math.sin(long) * cosP;
       const elD = Math.asin(Math.max(-1, Math.min(1, dz))) / S3D_RAD;
       let r, g, b;
       if (elD >= 0) {
@@ -2232,19 +2237,22 @@ function s3dPaintSkyEnv(layer, sunAz, sunEl, dayF) {
   ctx.putImageData(img, 0, 0);
 }
 
-// Drive the light rig from the real solar position and regenerate the env map
-// when the sun has visibly moved. Per-frame trig is trivial; the env repaint
-// is throttled by a quantized signature plus a wall-clock minimum interval.
-function s3dUpdateSceneSun(layer, latDeg, lonDeg, timeMs) {
+// "Summer afternoon everywhere": the sun is pinned off the meridian —
+// southwest (northern hemisphere) or northwest (southern) — at a high
+// elevation, so the fuselage's east/west-facing sides receive real direct
+// light. A meridian noon sun travels along the fuselage axis and leaves the
+// tube's sides nearly unlit (NdotL ≈ 0), which read as a dark grey cylinder.
+// The sky env repaint only reruns when the quantized signature changes, which
+// for a fixed sun is once per session.
+function s3dUpdateSceneSun(layer, latDeg) {
   if (!layer?._sun || !layer._sky) return;
-  const { az, el } = s3dSolarAzEl(latDeg, lonDeg, timeMs);
-  const elDeg = el / S3D_RAD;
-  const dayF = Math.max(0, Math.min(1, (elDeg + 4) / 10));
+  const el = 58 * S3D_RAD;
+  const az = (latDeg >= 0 ? 220 : 320) * S3D_RAD;
   const ce = Math.cos(el);
   // Scene frame: +x east, +y south (MapLibre mercator y grows southward), +z up.
   layer._sun.position.set(ce * Math.sin(az), -ce * Math.cos(az), Math.sin(el)).multiplyScalar(10);
-  layer._sun.intensity = 0.15 + 1.85 * dayF;
-  layer._hemi.intensity = 0.55 * (0.2 + 0.8 * dayF);
+  layer._sun.intensity = 2.6;
+  layer._hemi.intensity = 0.55;
   const sig = `${Math.round(az / S3D_RAD / 3)}|${Math.round(elDeg / 3)}|${Math.round(dayF * 10)}`;
   if (sig === layer._skySig) return;
   layer._skySig = sig;
@@ -2299,7 +2307,11 @@ function s3dCreateArrowLayer() {
       // models use MeshBasicMaterial, so these lights do not change them. The
       // sun light is driven from the real solar position every frame
       // (s3dUpdateSceneSun); these values are just the pre-first-frame state.
+      // The hemisphere sky axis MUST be +z: this scene is Z-up, and the default
+      // (0,1,0) points along the north/south horizontal, giving horizontal
+      // wing surfaces a 50/50 sky/ground mix instead of the white sky fill.
       const hemi = new THREE.HemisphereLight(0xffffff, 0x2a3542, 0.55);
+      hemi.position.set(0, 0, 1);
       const sun = new THREE.DirectionalLight(0xffffff, 2.0);
       sun.position.set(-0.45, -0.7, 1.0);
       const fill = new THREE.DirectionalLight(0xffffff, 0.25);
@@ -2348,13 +2360,11 @@ function s3dCreateArrowLayer() {
 
       const matrix = args?.defaultProjectionData?.mainMatrix;
       if (!matrix || !this.renderer || !this.scene || !map3dDomMarkers) return;
-      // Solar-real lighting: sun direction/intensity from the view center and
-      // the time (replay time while replaying). Trig per frame is trivial; the
-      // env repaint inside is throttled by a quantized signature.
+      // Solar-real lighting rig: the fixed "summer afternoon" sun (see
+      // s3dUpdateSceneSun). Trig per frame is trivial; the env repaint inside
+      // is throttled by a quantized signature.
       try {
-        const center = this.map.getCenter();
-        s3dUpdateSceneSun(this, center.lat, center.lng,
-          replayActive ? (replayTsMs || Date.now()) : Date.now());
+        s3dUpdateSceneSun(this, this.map.getCenter().lat);
       } catch (_) {}
       s3dResizeThreeLines(this.map.getZoom());
       const seen = this._seenKeys;

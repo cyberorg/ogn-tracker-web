@@ -215,7 +215,9 @@ function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
       metalness: opts.metalness ?? 0.0,
       clearcoat: opts.clearcoat ?? 0.35,
       clearcoatRoughness: opts.clearcoatRoughness ?? 0.3,
-      envMapIntensity: opts.envMapIntensity ?? 0.35
+      // Lifted from 0.35: with the afternoon-side sun the fuselage's shaded
+      // side falls back on this sky fill, and 0.35 left it reading murky.
+      envMapIntensity: opts.envMapIntensity ?? 0.6
     });
   } else if (opts.material === 'canopy') {
     material = new THREE.MeshPhysicalMaterial({
@@ -230,14 +232,19 @@ function s3dMeshFromFaces(faces, opacity = 1.0, opts = {}) {
       depthWrite: false
     });
   } else if (opts.material === 'wing') {
-    // Lit but matte. The white wing needs shading to read at high zoom; the
-    // clearcoat/environment sheen used earlier rippled across the low-poly
-    // surface, so keep roughness high and the environment contribution off.
-    material = new THREE.MeshStandardMaterial({
+    // Lit, semi-gloss gelcoat like the fuselage treatment. The wing is a large
+    // near-horizontal surface, so its direct sun term scales with sin(solar
+    // elevation) and goes grey at low winter sun; the sky env fill keeps it
+    // white across all sun angles. The original env sheen ripple that forced
+    // the flat look predates the smoothed 64-station geometry and the
+    // per-pixel sky, so a modest clearcoat is safe again.
+    material = new THREE.MeshPhysicalMaterial({
       ...common,
-      roughness: opts.roughness ?? 0.72,
+      roughness: opts.roughness ?? 0.45,
       metalness: 0.0,
-      envMapIntensity: 0.0
+      clearcoat: opts.clearcoat ?? 0.25,
+      clearcoatRoughness: opts.clearcoatRoughness ?? 0.3,
+      envMapIntensity: opts.envMapIntensity ?? 0.45
     });
   } else if (opts.material === 'fabric') {
     material = new THREE.MeshStandardMaterial({
@@ -2759,7 +2766,15 @@ function s3dSailplaneModelClassic(colorHex, quality = 2) {
       const bot1 = [x1, mid1, zBase1 - st1.zThickness * 0.45];
       const te0 = [x0, st0.te, zBase0 + 0.01];
       const te1 = [x1, st1.te, zBase1 + 0.01];
-      faceCenter = [0, (st0.le + st0.te + st1.le + st1.te) / 4, (zBase0 + zBase1) / 2];
+      // Outward reference must be LOCAL to the wing segment, not the fuselage
+      // centerline: the centerline makes the spanwise offset dominate the
+      // outward-dot in s3dSmoothNormalData, which let the rear top quads keep
+      // downward normals (half the wing top shaded as the underside - the
+      // "grey wing"). Mid-span, mid-chord, mid-thickness sits between the
+      // upper and lower surfaces so top stays up and bottom stays down.
+      // (x0/x1 already carry the side's sign, so no extra side factor here.)
+      faceCenter = [(x0 + x1) / 2, (st0.le + st0.te + st1.le + st1.te) / 4,
+        (zBase0 + zBase1) / 2 + (st0.zThickness + st1.zThickness) * 0.14];
       quadTarget = wingFaces;
       if (side === 1) {
         addQuad(le0, le1, top1, top0, wingUpper, wingUpper, wingMid, wingMid);
