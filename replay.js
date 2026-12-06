@@ -262,6 +262,10 @@ export function setReplayCameraModeVars(mode, reason) {
   G.resetFpvCameraState?.();
   if (G.map3dReady && G.map3dActive) G.s3dMarkLines?.({ tracks: true });
   G.noteCamTransition('replay', mode, reason);
+  // Keep MapLibre's ground-elevation rule in step with the mode: FPV needs it
+  // off (eye reconstructs from our solved elevation), everything else needs it
+  // on (center rides the terrain). Runs before any exit camera ease.
+  if (G.syncMap3dGroundClamp) { try { G.syncMap3dGroundClamp(); } catch {} }
 }
 export function setFollowCameraModeVars(mode, reason) {
   G.followCameraModeState = mode;
@@ -273,6 +277,7 @@ export function setFollowCameraModeVars(mode, reason) {
   // Leaving live FPV (or live camera modes entirely) must silence the beeper;
   // the rAF loop that drove it stops as soon as the target changes.
   if (!G.replayActive) G.stopVarioAudio?.();
+  if (G.syncMap3dGroundClamp) { try { G.syncMap3dGroundClamp(); } catch {} }
 }
 window.__camDebug = () => ({
   follow: { mode: G.followCameraModeState, unfollowNext: G.followUnfollowNext, followed: G.followedAddress },
