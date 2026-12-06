@@ -32,3 +32,12 @@ Thumbs.db
 .vscode/
 *.sublime-project
 *.sublime-workspace
+
+# Local tool artifacts and untracked drafts
+screenlog.0
+.hallmark/
+base.css
+tokens.css
+AGENTS.md
+BUGS.md
+HANDOFF-*.md
