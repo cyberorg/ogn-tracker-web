@@ -2656,10 +2656,15 @@ function s3dSubdivideFaces(faces, iterations = 1) {
   return cur;
 }
 
-function s3dSailplaneModelClassic(colorHex, quality = 1) {
+function s3dSailplaneModelClassic(colorHex, quality = 2) {
   const THREE = _THREE();
   if (!THREE) return null;
-  const hi = quality >= 2;
+  // One rounded-design family with two detail tiers: quality 2 is the full
+  // focused model (live PBR materials); 1.5 is the same design with reduced
+  // subdivision and baked flat shading, flattened for unselected markers.
+  // Any value <= 1 keeps the full geometry but bakes it.
+  const pbr = quality >= 2;
+  const mid = quality > 1 && quality < 2;
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
   const wingUpper = new THREE.Color('#ffffff');
   const wingMid = new THREE.Color('#ffffff');
@@ -2704,26 +2709,8 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     { yOff: 9.60, le: 0.72, te: -0.05, zThickness: 0.07 },
     { yOff: spanHalf, le: 0.42, te: 0.02, zThickness: 0.04 }
   ];
-  const densifyStations = (list, parts = 3) => {
-    const out = [];
-    for (let i = 0; i < list.length - 1; i++) {
-      const a = list[i], b = list[i + 1];
-      out.push(a);
-      for (let j = 1; j < parts; j++) {
-        const f = j / parts;
-        out.push({
-          yOff: a.yOff + (b.yOff - a.yOff) * f,
-          le: a.le + (b.le - a.le) * f,
-          te: a.te + (b.te - a.te) * f,
-          zThickness: a.zThickness + (b.zThickness - a.zThickness) * f
-        });
-      }
-    }
-    out.push(list[list.length - 1]);
-    return out;
-  };
-  // Smooth Catmull-Rom planform for the hi model. Linear midpoint densification
-  // leaves visible kinks along the leading/trailing edge at close zoom.
+  // Smooth Catmull-Rom planform. Linear midpoint densification leaves visible
+  // kinks along the leading/trailing edge at close zoom.
   const smoothStations = (list, count = 44) => {
     const out = [];
     const n = list.length;
@@ -2749,9 +2736,10 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     }
     return out;
   };
-  // 64 spanwise stations on the hi model: at ~170-260 px the wing edge is the
+  // 64 spanwise stations at full quality: at ~170-260 px the wing edge is the
   // longest smooth curve on the marker, and 44 left visible kinks on the LE.
-  const wingStations = hi ? smoothStations(wingStationsBase, 64) : wingStationsBase;
+  // Mid quality keeps the same Catmull-Rom planform with fewer stations.
+  const wingStations = smoothStations(wingStationsBase, mid ? 28 : 64);
 
   for (const side of [-1, 1]) {
     for (let i = 0; i < wingStations.length - 1; i++) {
@@ -2785,7 +2773,6 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
         addQuad(bot0, bot1, te1, te0, wingUnder);
       }
       quadTarget = faces;
-      lineSegs.push([le0, le1], [te0, te1]);
     }
 
     const tipSt = wingStations[wingStations.length - 1];
@@ -2801,7 +2788,6 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     } else {
       addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, accent, accent, wingUpper, wingUpper);
     }
-    lineSegs.push([wlLeBase, wlLeTop], [wlLeTop, wlTeTop], [wlTeTop, wlTeBase]);
 
     const abX0 = side * 3.2;
     const abX1 = side * 4.6;
@@ -2850,14 +2836,13 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     out.push(list[list.length - 1]);
     return out;
   };
-  const fuseRings = hi ? densifyRings(fuseRingsBase, 6) : fuseRingsBase;
+  const fuseRings = densifyRings(fuseRingsBase, mid ? 3 : 6);
   const noseApex = [0, 4.72, -0.01];
 
-  if (hi) {
-    // Rounded fuselage. The 4-sided version is kept for the normal marker;
-    // this one only exists while the aircraft is enlarged on screen, where a
-    // 20-sided tube reads as a smooth curve instead of a faceted prism.
-    const SIDES = 20;
+  {
+    // Rounded fuselage tube: 20 sides at full quality, 10 at mid, so the
+    // hull reads as a smooth curve instead of a faceted prism.
+    const SIDES = mid ? 10 : 20;
     const rings = fuseRings.map(r => {
       const zc = (r.zTop + r.zBot) / 2;
       const rz = (r.zTop - r.zBot) / 2;
@@ -2889,34 +2874,6 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
       const k2 = (k + 1) % SIDES;
       addTri(noseApex, rings[0][k].p, rings[0][k2].p, accent, rings[0][k].c, rings[0][k2].c);
     }
-  } else {
-    for (let i = 0; i < fuseRings.length - 1; i++) {
-      const r0 = fuseRings[i];
-      const r1 = fuseRings[i + 1];
-      const t0 = [0, r0.y, r0.zTop];
-      const t1 = [0, r1.y, r1.zTop];
-      const b0 = [0, r0.y, r0.zBot];
-      const b1 = [0, r1.y, r1.zBot];
-      const zMid0 = (r0.zTop + r0.zBot) * 0.45;
-      const zMid1 = (r1.zTop + r1.zBot) * 0.45;
-      const rgt0 = [r0.rx, r0.y, zMid0];
-      const rgt1 = [r1.rx, r1.y, zMid1];
-      const lft0 = [-r0.rx, r0.y, zMid0];
-      const lft1 = [-r1.rx, r1.y, zMid1];
-      faceCenter = [0, (r0.y + r1.y) / 2, 0];
-      addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
-      addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
-      addQuad(rgt0, b0, b1, rgt1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
-      addQuad(b0, lft0, lft1, b1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
-      lineSegs.push([rgt0, rgt1], [lft0, lft1]);
-    }
-
-    const f0 = fuseRings[0];
-    faceCenter = [0, 4.4, 0];
-    addTri(noseApex, [0, f0.y, f0.zTop], [f0.rx, f0.y, -0.01], accent);
-    addTri(noseApex, [-f0.rx, f0.y, -0.01], [0, f0.y, f0.zTop], accent);
-    addTri(noseApex, [f0.rx, f0.y, -0.01], [0, f0.y, f0.zBot], accent);
-    addTri(noseApex, [0, f0.y, f0.zBot], [-f0.rx, f0.y, -0.01], accent);
   }
 
   const cFwd = [0, 3.55, 0.26];
@@ -2936,7 +2893,7 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     { points: [cPeak, cR2, cAft], color: [canopyGlass, canopyTint, canopyGlass], center: faceCenter },
     { points: [cL2, cPeak, cAft], color: [canopyTint, canopyGlass, canopyGlass], center: faceCenter }
   ];
-  const canopyFinal = hi ? s3dSubdivideFaces(canopyFaces, 3) : canopyFaces;
+  const canopyFinal = s3dSubdivideFaces(canopyFaces, mid ? 1 : 3);
   lineSegs.push(
     [cFwd, cR1], [cR1, cR2], [cR2, cAft],
     [cFwd, cL1], [cL1, cL2], [cL2, cAft],
@@ -3048,7 +3005,7 @@ function s3dSailplaneModelClassic(colorHex, quality = 1) {
     );
   }
 
-  if (hi) {
+  if (pbr) {
     const body = s3dMeshFromFaces(faces, 1, { pbr: true, material: 'body', renderOrder: 1 });
     const wings = s3dMeshFromFaces(wingFaces, 1, { pbr: true, material: 'wing', renderOrder: 2 });
     const glass = s3dMeshFromFaces(canopyFinal, 0.74, { pbr: true, material: 'canopy', renderOrder: 3 });
@@ -3087,15 +3044,23 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
     built = s3dParagliderModel(colorPart('paraglider|'), quality);
   } else if (isGlider) {
     const gliderColor = colorPart('glider|');
-    if (lod === 'selected' || lod === 'selectedHi') {
+    if (lod === 'selectedHi') {
       try {
-        built = s3dSailplaneModelClassic(gliderColor, quality);
+        built = s3dSailplaneModelClassic(gliderColor, 2);
       } catch (err) {
         console.warn('classic sailplane template failed', err);
         built = null;
       }
     } else {
-      built = s3dSailplaneModel(gliderColor, lod === 'high');
+      // One sailplane family for every glider marker: unselected markers use
+      // the same rounded design at mid quality (flattened below into a single
+      // unlit mesh with baked shading), a coarser version of the focused model.
+      try {
+        built = s3dSailplaneModelClassic(gliderColor, 1.5);
+      } catch (err) {
+        console.warn('classic sailplane template failed', err);
+        built = s3dSailplaneModel(gliderColor, lod === 'high');
+      }
     }
   } else if (isHangGlider) {
     built = s3dHangGliderModel(colorPart('hangglider|'), quality);

@@ -977,6 +977,12 @@ const S3D_BULK_MAX_ZOOM = 5;
 const S3D_BULK_EXIT_ZOOM = 5;
 // Full 3D markers are guaranteed at zoom 10+; bulk clustering never replaces them there.
 const S3D_FULL_MARKER_MIN_ZOOM = 10;
+// Unselected aircraft below this zoom keep their DOM vector icon and get no
+// WebGL model at all, so a wide view never builds or draws hundreds of 3D
+// meshes. Sailplanes are exempt from the zoom gate (they use the flattened
+// mid-quality classic model whenever flying), but stationary aircraft of every
+// type are gated at all zooms. (Zoom <= 5 is covered by bulk clustering.)
+const S3D_MODEL_ZOOM_GATE = 12;
 // Recommended native clusterMaxZoom: match the bulk-entry zoom (clustering stops at zoom 5).
 const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 // Wide 3D views are easiest to read with a level, north-up camera.
@@ -984,9 +990,20 @@ const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 const AUTO_COMPASS_LOW_ZOOM = 6;
 // Aircraft are drawn at true MSL altitude, but never below the DEM surface.
 const S3D_MARKER_CLEARANCE_M = 12;
-// 1 px WebGL lines alias once the marker is this wide on screen (selected
-// markers reach ~170 px at z16), so panel/outline lines are dropped above it.
-const S3D_PANEL_LINE_MAX_PX = 150;
+// 1 px WebGL lines alias and shimmer once a marker grows far beyond its
+// nominal width, so panel/outline lines are dropped above this size. Selected
+// markers reach ~170 px at z16; the threshold sits well above that so the
+// focused aircraft keeps its outline/panel detail when zoomed in close.
+const S3D_PANEL_LINE_MAX_PX = 260;
+// Render the 3D WebGL canvas at (up to) native device resolution. MapLibre's
+// default maxCanvasSize of 4096 px silently lowers the pixel ratio on large or
+// HiDPI displays, which makes the focused aircraft's model look soft when
+// zoomed in close. Capping at 2 keeps 4K/5K monitors reasonable and stays
+// within GPU MAX_TEXTURE_SIZE limits for the raised canvas cap.
+function s3dDesiredPixelRatio() {
+  const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
+  return Math.max(1, Math.min(2, dpr));
+}
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
 const S3D_TERRAIN_SAMPLE_MAX_M = 120;
 // Wide views show many small markers, so a single center sample is enough
@@ -2145,6 +2162,108 @@ function s3dResizeThreeLines(zoom) {
   }
 }
 
+// --- Solar lighting --------------------------------------------------------
+// Solar azimuth/elevation (radians; azimuth from north, clockwise) for a UTC
+// timestamp. Compact NOAA-style approximation — well under a degree of error,
+// which is all lighting needs. Elevation can be negative (night).
+const S3D_RAD = Math.PI / 180;
+function s3dSolarAzEl(latDeg, lonDeg, timeMs) {
+  const jd = timeMs / 86400000 + 2440587.5 - 2451545.0; // days since J2000
+  const meanLon = (280.460 + 0.9856474 * jd) % 360;
+  const meanAnom = ((357.528 + 0.9856003 * jd) % 360) * S3D_RAD;
+  const eclLon = (meanLon + 1.915 * Math.sin(meanAnom) + 0.020 * Math.sin(2 * meanAnom)) * S3D_RAD;
+  const obliq = (23.439 - 0.0000004 * jd) * S3D_RAD;
+  const decl = Math.asin(Math.sin(obliq) * Math.sin(eclLon));
+  const ra = Math.atan2(Math.cos(obliq) * Math.sin(eclLon), Math.cos(eclLon));
+  const ha = ((280.46061837 + 360.985647366 * jd) % 360) * S3D_RAD + lonDeg * S3D_RAD - ra;
+  const lat = latDeg * S3D_RAD;
+  const sinEl = Math.sin(lat) * Math.sin(decl) + Math.cos(lat) * Math.cos(decl) * Math.cos(ha);
+  const el = Math.asin(Math.max(-1, Math.min(1, sinEl)));
+  const az = Math.atan2(Math.sin(ha), Math.cos(ha) * Math.sin(lat) - Math.tan(decl) * Math.cos(lat)) + Math.PI;
+  return { az: (az + 2 * Math.PI) % (2 * Math.PI), el };
+}
+
+// Paint the sky equirect so it matches this scene's axes. The env texture is
+// sampled with three.js's Y-up convention while the marker scene is Z-up
+// (+x east, +y south, +z up): a canvas column maps to atan2(dir.z, dir.x) and
+// a row to asin(dir.y). Painting per pixel keeps the horizon at the real
+// horizon and the sun disc exactly where the directional light points.
+function s3dPaintSkyEnv(layer, sunAz, sunEl, dayF) {
+  const { canvas, ctx } = layer._sky;
+  const W = canvas.width, H = canvas.height;
+  const img = ctx.createImageData(W, H);
+  const data = img.data;
+  const sunX = Math.cos(sunEl) * Math.sin(sunAz);
+  const sunY = -Math.cos(sunEl) * Math.cos(sunAz); // scene +y is south
+  const sunZ = Math.sin(sunEl);
+  const mix = (a, b, t) => a + (b - a) * t;
+  for (let py = 0; py < H; py++) {
+    const dirY = Math.sin(((py + 0.5) / H - 0.5) * Math.PI);
+    const cosP = Math.sqrt(Math.max(0, 1 - dirY * dirY));
+    for (let px = 0; px < W; px++) {
+      const long = ((px + 0.5) / W - 0.5) * Math.PI * 2;
+      const dx = Math.sin(long) * cosP;
+      const dz = Math.cos(long) * cosP;
+      const elD = Math.asin(Math.max(-1, Math.min(1, dz))) / S3D_RAD;
+      let r, g, b;
+      if (elD >= 0) {
+        const k = Math.pow(Math.min(1, elD / 60), 0.65); // horizon -> zenith
+        r = mix(0xdc, 0x8f, k); g = mix(0xea, 0xc7, k); b = mix(0xf7, 0xff, k);
+      } else {
+        const k = Math.min(1, -elD / 20); // ground haze -> dark ground
+        r = mix(0x7b, 0x1a, k); g = mix(0x8b, 0x22, k); b = mix(0x99, 0x2a, k);
+      }
+      // Night falls toward dark navy.
+      r = mix(0x10, r, dayF); g = mix(0x16, g, dayF); b = mix(0x28, b, dayF);
+      // Sun disc + soft halo, matched to the directional light direction.
+      const cosSun = dx * sunX + dirY * sunY + dz * sunZ;
+      const sunAng = Math.acos(Math.max(-1, Math.min(1, cosSun)));
+      if (sunAng < 3.5 * S3D_RAD) {
+        const core = Math.max(0, 1 - sunAng / (3.5 * S3D_RAD));
+        r = mix(r, 255, core); g = mix(g, 250, core); b = mix(b, 230, core);
+      } else if (sunAng < 9 * S3D_RAD && elD > -6) {
+        const halo = (1 - (sunAng - 3.5 * S3D_RAD) / (5.5 * S3D_RAD)) * 0.5 * dayF;
+        r = mix(r, 255, halo); g = mix(g, 244, halo); b = mix(b, 214, halo);
+      }
+      const idx = (py * W + px) * 4;
+      data[idx] = r; data[idx + 1] = g; data[idx + 2] = b; data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+}
+
+// Drive the light rig from the real solar position and regenerate the env map
+// when the sun has visibly moved. Per-frame trig is trivial; the env repaint
+// is throttled by a quantized signature plus a wall-clock minimum interval.
+function s3dUpdateSceneSun(layer, latDeg, lonDeg, timeMs) {
+  if (!layer?._sun || !layer._sky) return;
+  const { az, el } = s3dSolarAzEl(latDeg, lonDeg, timeMs);
+  const elDeg = el / S3D_RAD;
+  const dayF = Math.max(0, Math.min(1, (elDeg + 4) / 10));
+  const ce = Math.cos(el);
+  // Scene frame: +x east, +y south (MapLibre mercator y grows southward), +z up.
+  layer._sun.position.set(ce * Math.sin(az), -ce * Math.cos(az), Math.sin(el)).multiplyScalar(10);
+  layer._sun.intensity = 0.15 + 1.85 * dayF;
+  layer._hemi.intensity = 0.55 * (0.2 + 0.8 * dayF);
+  const sig = `${Math.round(az / S3D_RAD / 3)}|${Math.round(elDeg / 3)}|${Math.round(dayF * 10)}`;
+  if (sig === layer._skySig) return;
+  layer._skySig = sig;
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  if (now - (layer._skyRegenAt || 0) < 2000) return;
+  layer._skyRegenAt = now;
+  try {
+    s3dPaintSkyEnv(layer, az, el, dayF);
+    const THREE = s3dThree();
+    const tex = new THREE.CanvasTexture(layer._sky.canvas);
+    tex.mapping = THREE.EquirectangularReflectionMapping;
+    tex.colorSpace = THREE.SRGBColorSpace;
+    const previous = layer.scene.environment;
+    layer.scene.environment = layer._pmrem.fromEquirectangular(tex).texture;
+    tex.dispose();
+    previous?.dispose?.();
+  } catch (_) {}
+}
+
 function s3dCreateArrowLayer() {
   const THREE = s3dThree();
   if (!THREE) return null;
@@ -2177,41 +2296,36 @@ function s3dCreateArrowLayer() {
       this.camera = new THREE.Camera();
       this.scene = new THREE.Scene();
       // World-space lighting for the hi-detail selected model. The other marker
-      // models use MeshBasicMaterial, so these lights do not change them.
+      // models use MeshBasicMaterial, so these lights do not change them. The
+      // sun light is driven from the real solar position every frame
+      // (s3dUpdateSceneSun); these values are just the pre-first-frame state.
       const hemi = new THREE.HemisphereLight(0xffffff, 0x2a3542, 0.55);
       const sun = new THREE.DirectionalLight(0xffffff, 2.0);
       sun.position.set(-0.45, -0.7, 1.0);
       const fill = new THREE.DirectionalLight(0xffffff, 0.25);
       fill.position.set(0.75, 0.45, 0.35);
       this.scene.add(hemi, sun, fill);
+      this._sun = sun; this._hemi = hemi; this._fill = fill;
       this.scene.add(lines.tracks, lines.replay, lines.progress, lines.stations, airspaceGroup);
       this.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
       this.renderer.autoClear = false;
-      // A tiny procedural sky gives the hi-detail model's clearcoat and canopy
-      // something to reflect. Unlit marker materials ignore the environment.
+      // Procedural sky environment for the hi-detail model's clearcoat and
+      // canopy (unlit marker materials ignore it). Painted per pixel to this
+      // scene's axes and repainted whenever the real sun moves; the generator
+      // is kept alive for those throttled regenerations.
       try {
-        const pmrem = new THREE.PMREMGenerator(this.renderer);
         const sky = document.createElement('canvas');
-        sky.width = 64; sky.height = 32;
-        const ctx = sky.getContext('2d');
-        const grad = ctx.createLinearGradient(0, 0, 0, 32);
-        grad.addColorStop(0, '#8fc7ff');
-        grad.addColorStop(0.48, '#dceaf7');
-        grad.addColorStop(0.54, '#7b8b99');
-        grad.addColorStop(1, '#1a222a');
-        ctx.fillStyle = grad;
-        ctx.fillRect(0, 0, 64, 32);
-        const sun = ctx.createRadialGradient(47, 8, 0, 47, 8, 9);
-        sun.addColorStop(0, 'rgba(255,255,255,1)');
-        sun.addColorStop(1, 'rgba(255,255,255,0)');
-        ctx.fillStyle = sun;
-        ctx.fillRect(37, 0, 20, 18);
+        // 512x256 equirect feeds PMREM's ~256-px face resolution, keeping the
+        // horizon and the few-degree sun disc crisp in reflections.
+        sky.width = 512; sky.height = 256;
+        this._sky = { canvas, ctx: sky.getContext('2d') };
+        this._pmrem = new THREE.PMREMGenerator(this.renderer);
+        s3dPaintSkyEnv(this, Math.PI * 0.75, 40 * S3D_RAD, 1);
         const tex = new THREE.CanvasTexture(sky);
         tex.mapping = THREE.EquirectangularReflectionMapping;
         tex.colorSpace = THREE.SRGBColorSpace;
-        this.scene.environment = pmrem.fromEquirectangular(tex).texture;
+        this.scene.environment = this._pmrem.fromEquirectangular(tex).texture;
         tex.dispose();
-        pmrem.dispose();
       } catch (_) {}
     },
     render(gl, args) {
@@ -2234,6 +2348,14 @@ function s3dCreateArrowLayer() {
 
       const matrix = args?.defaultProjectionData?.mainMatrix;
       if (!matrix || !this.renderer || !this.scene || !map3dDomMarkers) return;
+      // Solar-real lighting: sun direction/intensity from the view center and
+      // the time (replay time while replaying). Trig per frame is trivial; the
+      // env repaint inside is throttled by a quantized signature.
+      try {
+        const center = this.map.getCenter();
+        s3dUpdateSceneSun(this, center.lat, center.lng,
+          replayActive ? (replayTsMs || Date.now()) : Date.now());
+      } catch (_) {}
       s3dResizeThreeLines(this.map.getZoom());
       const seen = this._seenKeys;
       seen.clear();
@@ -2306,12 +2428,42 @@ function s3dCreateArrowLayer() {
           const track = selectedTracks.get(liveAddr);
           if (track && track.color) color = s3dResolveColor(track.color, color);
         }
+        // Gate: unselected aircraft get no WebGL model below the zoom gate,
+        // and stationary (landed) aircraft get none at any zoom — the DOM
+        // vector icon replaces the model in both cases, so a wide view or a
+        // full ground lineup never builds or draws 3D meshes. Ground stations
+        // are landmarks and stay modeled; sailplanes are exempt from the zoom
+        // gate (they use their cheap flattened model whenever flying) but not
+        // from the stationary gate; emphasized aircraft are never gated.
+        const gSpeed = Number(item.popupData?.speed);
+        const gAgeM = serverNow() - Number(item.popupData?.receivedAtMs);
+        const gStale = Number.isFinite(gAgeM) && gAgeM > liveSeenDotFreshMs(item.popupData || {});
+        const gLanded = !gStale && Number.isFinite(gSpeed) && gSpeed < 5;
+        const gated = !emphasized && type !== S3D_STATION_TYPE &&
+          ((type !== 1 && zoomNow < S3D_MODEL_ZOOM_GATE) || gLanded);
+        if (gated) {
+          const hiddenModel = this.models.get(key);
+          if (hiddenModel) hiddenModel.visible = false;
+          if (item.el) {
+            item.el.classList.remove('s3d-model-visible');
+            // Size the icon like the model would be: the same zoom shrink as
+            // the WebGL marker plus the landed and stale states.
+            const gatedScale =
+              Math.max(0.62, Math.min(1.12, 0.72 + (zoomNow - 10) * 0.055)) *
+              (gLanded ? 0.5 : 1) *
+              (gStale ? 0.78 : 1);
+            item.el.style.setProperty('--marker-scale', gatedScale.toFixed(3));
+          }
+          continue;
+        }
         // Selected/focused/followed aircraft always use their high-detail
         // model; it scales up with zoom so the extra geometry and PBR shading
-        // are available at every zoom level.
-        const lod = emphasized
-          ? 'selectedHi'
-          : (type === 1 && zoomNow >= 15 ? 'high' : 'low');
+        // are available at every zoom level. Unselected sailplanes use the
+        // same sailplane family at mid quality, flattened into a single unlit
+        // mesh (baked shading, two draw calls); every other type uses its own
+        // flattened low template above the gate and no model below it or when
+        // stationary.
+        const lod = emphasized ? 'selectedHi' : 'low';
         const templateKey = s3dTemplateKey(type, color, lod);
         let model = this.models.get(key);
         if (!model || model.userData.templateKey !== templateKey) {
@@ -2370,7 +2522,9 @@ function s3dCreateArrowLayer() {
         // The selected model grows as the map zooms in so its extra detail is
         // actually visible; below ~z14 it stays at the requested 72 px.
         const selPx = 72 * Math.max(1, Math.min(3.6, 1 + Math.max(0, zoomNow - 14) * 0.7));
-        const markerPx = (lod === 'selected' || lod === 'selectedHi')
+        // Only the emphasized aircraft takes the zoom-growth size; all other
+        // markers keep fleet marker sizing.
+        const markerPx = emphasized
           ? selPx * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
         // The DOM halo/label follow the same half-size state. CSS scales from
@@ -2472,8 +2626,22 @@ function s3dCreateArrowLayer() {
         s3dDisposeObject(model);
         this.models.delete(key);
       }
-      this.camera.projectionMatrix.fromArray(matrix);
-      this.camera.projectionMatrixInverse.copy(this.camera.projectionMatrix).invert();
+      // Fold the map's mercator->clip matrix into the camera's view matrix so
+      // three.js computes every object's modelViewMatrix on the CPU in double
+      // precision, with the large mercator translation (~0.5) already applied.
+      // Uploading the per-object mercator matrix on its own instead makes the
+      // vertex shader add tiny local offsets (a scaled marker is ~1e-6) to a
+      // ~0.5-magnitude translation in float32, quantising every vertex to a
+      // ~2 m grid that visibly warped the sailplane's wings at close zoom.
+      // With the combined matrix the per-vertex float32 error is ~1e-7 clip
+      // units (well under 0.001 px). Lighting and env reflections stay
+      // world-anchored: view-space normals and light directions transform
+      // consistently through the same matrix.
+      this.camera.matrixAutoUpdate = false;
+      this.camera.matrix.fromArray(matrix).invert();
+      this.camera.updateMatrixWorld(true);
+      this.camera.projectionMatrix.identity();
+      this.camera.projectionMatrixInverse.identity();
       this.renderer.resetState();
       this.renderer.render(this.scene, this.camera);
     },
@@ -2600,11 +2768,6 @@ function s3dReplaceThreeLines(group, segments) {
   if (!group || !THREE || map3dPaused) return;
   const lineOrder = s3dArrowLayer?.lines?.tracks === group ? -3
     : s3dArrowLayer?.lines?.replay === group ? -2 : -1;
-  // Selected aircraft tracks (live, replay and progress) must stay visible even
-  // when the DEM surface is in front of them; station rings still use depth.
-  const isTrackLine = s3dArrowLayer?.lines?.tracks === group ||
-    s3dArrowLayer?.lines?.replay === group ||
-    s3dArrowLayer?.lines?.progress === group;
   const cache = group.userData.tubeCache || (group.userData.tubeCache = new Map());
   const desired = (segments || []).map(seg => ({
     seg, sig: s3dThreeSegmentSignature(seg)
@@ -2632,16 +2795,20 @@ function s3dReplaceThreeLines(group, segments) {
     // faint). Opaque underlays used to peek around the brighter progress tube
     // and made vario colour bands crawl/shimmer.
     const opacity = Number.isFinite(seg.opacity) ? Math.max(0, Math.min(1, seg.opacity)) : 1;
+    // Real depth: tubes occlude and are occluded by aircraft, terrain and each
+    // other, so a higher track paints over an aircraft and a lower one hides
+    // behind it (and behind hills). Only near-opaque tubes write depth, so
+    // faint underlays along the same path cannot cut harsh holes into the
+    // brighter progress tube drawn after them.
     const mat = new THREE.MeshBasicMaterial({
       color: hasVario ? 0xffffff : new THREE.Color(fallback),
       vertexColors: hasVario,
       transparent: opacity < 1,
       opacity,
-      depthTest: !isTrackLine,
-      depthWrite: false
+      depthTest: true,
+      depthWrite: opacity >= 0.9
     });
     const tube = new THREE.Mesh(geom, mat);
-    // Lines render before every marker and cannot occlude one via the depth buffer.
     tube.renderOrder = lineOrder;
     const centers = new Float32Array((steps + 1) * 3);
     for (let i = 0; i <= steps; i++) {
@@ -3562,6 +3729,38 @@ function ensureS3dMarkerFx(item) {
   if (!item.el.querySelector('.s3d-alt-line')) {
     item.el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
   }
+  // The halo ring is an ::after on this outer element, but its colours are
+  // defined on the recreated .glider-wrap (markerColorStyle). CSS variables set
+  // on a child never reach the parent's pseudo-element, so copy them up or the
+  // box-shadow var() references fail and the ring disappears.
+  const wrap = item.el.querySelector('.glider-wrap');
+  if (wrap?.style) {
+    for (const name of ['--halo-ring', '--halo-glow']) {
+      const value = wrap.style.getPropertyValue(name);
+      if (value) item.el.style.setProperty(name, value);
+      else item.el.style.removeProperty(name);
+    }
+  }
+}
+
+// One-shot select/focus effects (halo pulse + marker pop). They must live on
+// the persistent outer marker element: the icon signature changes with every
+// packet of a moving aircraft (course, HUD text), which replaces innerHTML and
+// would otherwise recreate .glider-wrap and replay the animations on every
+// marker movement.
+function s3dTriggerJustSelectedFx(item) {
+  if (!item?.el) return;
+  const on = item.el.classList.contains('selected') || item.el.classList.contains('focused');
+  const prev = item._s3dFxSelected;
+  item._s3dFxSelected = on;
+  if (on && !prev) {
+    item.el.classList.add('s3d-just-selected');
+    if (item._s3dFxTimer) clearTimeout(item._s3dFxTimer);
+    item._s3dFxTimer = setTimeout(() => {
+      item.el?.classList.remove('s3d-just-selected');
+      item._s3dFxTimer = null;
+    }, 700);
+  }
 }
 
 function s3dUpdateMarkerStateClasses(item) {
@@ -3920,6 +4119,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
     map3dDomMarkers.set(key, item);
+    s3dTriggerJustSelectedFx(item);
   } else {
     item.key = key;
     item.popupData = popupData;
@@ -3944,6 +4144,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     if (opts.focused != null) item.el.classList.toggle('focused', !!opts.focused);
     if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
     item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused');
+    s3dTriggerJustSelectedFx(item);
   }
   const isLive = typeof key === 'string' && key.startsWith('live:');
   const isReplay = typeof key === 'string' && (key.startsWith('rpts:') || key.startsWith('rfocus:'));
@@ -4456,7 +4657,11 @@ async function ensure3DMap() {
       minZoom: 2,
       maxZoom: 16,
       attributionControl: false,
-      antialias: true
+      antialias: true,
+      // Native-resolution rendering so the focused 3D model stays sharp when
+      // zoomed in close (see s3dDesiredPixelRatio / S3D_PANEL_LINE_MAX_PX).
+      pixelRatio: s3dDesiredPixelRatio(),
+      maxCanvasSize: [8192, 8192]
     });
   } catch (err) {
     console.warn('3D map init failed:', err);
@@ -4907,6 +5112,15 @@ function sync3DMapVisibility() {
 function resize3D() {
   if (!map3dReady) return;
   requestAnimationFrame(() => {
+    // Follow devicePixelRatio changes (e.g. the window moving between
+    // monitors) so the canvas keeps rendering at native resolution.
+    try {
+      const dpr = s3dDesiredPixelRatio();
+      if (typeof map3d.getPixelRatio === 'function' &&
+          Math.abs((map3d.getPixelRatio() || 1) - dpr) > 0.01) {
+        map3d.setPixelRatio(dpr);
+      }
+    } catch (_) {}
     map3d.resize();
     s3dScheduleLabelUpdate();
     positionMeasure3D();
@@ -5270,7 +5484,11 @@ function sync3DReplayPoints() {
     const baseAc = findAircraftByAddress(addr);
     const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
     const selectedColor = igcTrack ? igcTrack.color : (selectedTracks.get(addr)?.color || '');
-    const selected = igcTrack ? true : selectedTracks.has(addr);
+    // Every replayed aircraft gets the full selected treatment: halo ring in
+    // its colour, always-on label, full PBR 3D model with zoom growth. A
+    // replay session holds only a handful of aircraft, so the fleet-scale
+    // marker gating (zoom/stationary) does not apply to them.
+    const selected = true;
     const course = Number.isFinite(p.course) ? p.course : (baseAc?.course ?? null);
     const iconSig = `${p.id}|${p.label ?? ''}|${selectedColor}`;
     const replaySig = [
@@ -5317,6 +5535,10 @@ function sync3DReplayPoints() {
         }
       }
     });
+    // Replay markers carry their own class so the always-on label rule can
+    // target them without touching the shared show-name/collision logic.
+    const rpItem = map3dDomMarkers.get(key);
+    if (rpItem) rpItem.el.classList.add('s3d-replay-point');
   }
   for (const [key, item] of [...map3dDomMarkers.entries()]) {
     if (key.startsWith('rpts:') && !seen.has(key)) {

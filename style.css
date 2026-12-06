@@ -286,14 +286,16 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .glider-wrap.focused{border-color:var(--marker-color);background:#2a1530e8;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 .glider-wrap.selected{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 /* Between recorded fixes the replay position is interpolated: keep the
-   aircraft body colour but grey out only its halo. */
+   aircraft body colour but grey out only its halo. The vars are set on the
+   marker element itself — the ::after ring reads them there, not from the
+   recreated .glider-wrap child. */
 .replay-interpolated .replay-dot.focused,
-.ogn-3d-dom-marker.replay-interpolated .glider-wrap{--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
+.ogn-3d-dom-marker.replay-interpolated{--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
 .glider-wrap.focused svg{fill:var(--marker-color)}
 .leaflet-marker-icon.glider-icon.focused,.leaflet-marker-icon.replay-icon.focused{z-index:9999!important}
-.glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label{opacity:1;visibility:visible}
+.glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.s3d-replay-point .glider-label{opacity:1;visibility:visible}
 .ogn-3d-dom-marker.focused .glider-wrap,.ogn-3d-dom-marker.selected .glider-wrap{border:0!important;box-shadow:none!important}
-.ogn-3d-dom-marker.focused .glider-wrap::before,.ogn-3d-dom-marker.selected .glider-wrap::before{opacity:1}
+.ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after{opacity:1}
 .focus-hud .hud-line{font-variant-numeric:tabular-nums}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap{background:transparent;border-color:transparent;box-shadow:none}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap > svg{opacity:0}
@@ -301,9 +303,9 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .ogn-3d-dom-marker.stale .glider-wrap{opacity:.45}
 .ogn-3d-dom-marker.landed .glider-wrap{opacity:.7}
 .ogn-3d-dom-marker .glider-wrap{transition:opacity 140ms ease,transform 140ms ease}
-.ogn-3d-dom-marker.selected .glider-wrap{animation:s3d-marker-pop 140ms ease-out}
+.ogn-3d-dom-marker.s3d-just-selected .glider-wrap{animation:s3d-marker-pop 140ms ease-out}
 @keyframes s3d-marker-pop{from{transform:scale(.86)}to{transform:scale(1)}}
-.ogn-3d-dom-marker.selected .glider-wrap::before{animation:s3d-halo-pulse 600ms ease-out 1}
+.ogn-3d-dom-marker.s3d-just-selected::after{animation:s3d-halo-pulse 600ms ease-out 1}
 @keyframes s3d-halo-pulse{0%{opacity:.85;transform:scale(.8)}100%{opacity:0;transform:scale(1.8)}}
 .ogn-3d-dom-marker.selected .glider-label::before,
 .ogn-3d-dom-marker.focused .glider-label::before{content:'';position:absolute;left:50%;bottom:100%;width:1px;height:7px;background:var(--accent);opacity:.75;transform:translateX(-50%)}
@@ -312,8 +314,8 @@ body.s3d-high-contrast .ogn-3d-dom-marker .glider-label{background:#fff;color:#0
 body.s3d-high-contrast .ogn-3d-dom-marker .glider-wrap{--marker-color:#fff}
 @media (prefers-reduced-motion: reduce){
   .ogn-3d-dom-marker .glider-wrap{transition:none!important}
-  .ogn-3d-dom-marker.selected .glider-wrap,
-  .ogn-3d-dom-marker.selected .glider-wrap::before{animation:none!important}
+  .ogn-3d-dom-marker.s3d-just-selected .glider-wrap,
+  .ogn-3d-dom-marker.s3d-just-selected::after{animation:none!important}
 }
 .glider-wrap.emergency{background:#3d1118ee;border:2px solid var(--red);animation:emergency-pulse 1.4s ease-out infinite}
 .glider-wrap.emergency svg{fill:#ff6b6b;stroke:#ffe0e0}
@@ -353,12 +355,19 @@ body.s3d-high-contrast .ogn-3d-dom-marker .glider-wrap{--marker-color:#fff}
 .ogn-3d-camera-moving .ogn-3d-dom-marker.followed .glider-label{opacity:1!important;visibility:visible!important;transition-delay:0s}
 .ogn-3d-dom-marker.focused{z-index:20!important}
 .ogn-3d-dom-marker .glider-wrap{position:relative;width:calc(var(--marker-px,72px) * var(--marker-scale,1));height:calc(var(--marker-px,72px) * var(--marker-scale,1));background:transparent!important;border:0!important;box-shadow:none!important}
-.ogn-3d-dom-marker .glider-wrap::before{content:"";position:absolute;left:50%;top:50%;width:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1));height:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1));margin:calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1)) 0 0 calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1));border-radius:50%;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow);transform:scale(var(--halo-scale,1));transform-origin:center;pointer-events:none;opacity:0}
+/* Halo ring lives on the persistent outer marker element (::after), not the
+   recreated .glider-wrap, so innerHTML rebuilds (per-packet course/HUD changes)
+   can never restart its pulse or flash. It re-rasterizes at its scaled size
+   instead of being transform-scaled, so the edge and glow stay crisp when the
+   marker is zoomed in close. z-index:-1 keeps it behind the icon and label. */
+.ogn-3d-dom-marker::after{content:"";position:absolute;left:50%;top:50%;z-index:-1;width:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1));height:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1));margin:calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1)) 0 0 calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1));border-radius:50%;box-shadow:0 0 0 calc(3px * var(--halo-scale,1)) var(--halo-ring),0 0 calc(14px * var(--halo-scale,1)) var(--halo-glow);pointer-events:none;opacity:0}
 .ogn-3d-dom-marker .glider-wrap>svg,.ogn-3d-dom-marker .replay-dot{display:none!important}
+/* Zoom-gated unselected markers have no WebGL model at this zoom: show the vector icon instead */
+.ogn-3d-dom-marker:not(.s3d-model-visible) .glider-wrap>svg{display:inline!important}
 /* No WebGL 3D layer (three.js unavailable): show the DOM icon instead of an invisible hit-target */
 #map3d.no-3d-webgl .ogn-3d-dom-marker .glider-wrap>svg,#map3d.no-3d-webgl .ogn-3d-dom-marker .replay-dot{display:inline!important}
-/* Halo (::before on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused */
-#map3d.no-3d-webgl .ogn-3d-dom-marker.focused .glider-wrap::before,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected .glider-wrap::before{opacity:1}
+/* Halo (::after on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused */
+#map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after{opacity:1}
 .ogn-3d-dom-marker .glider-label{top:calc(100% + 4px);transform:translateX(-50%);opacity:0;visibility:hidden}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
