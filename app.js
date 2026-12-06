@@ -1110,7 +1110,7 @@ let hudAvgClimb = null;          // ~30 s climb average for the HUD AVG row
 let hudAvgClimbAtMs = 0;
 let fpvLookLatched = false;      // double-tap free look: offset latches, no spring-back
 let fpvLastTapAtMs = 0;
-let hudVarioSoundOn = false;     // live-FPV vario beeper toggle (HUD button)
+let hudVarioSoundOn = false;     // live vario beeper toggle (HUD button; any live camera mode)
 let watchHudCollapsed = false;     // FPV HUD collapsed into the map-corner button
 let watchHudRestoreControl = null; // Leaflet corner button that re-expands the HUD
 let _hudAirspaceLastMs = 0;
@@ -9181,8 +9181,10 @@ function ensureLiveFollowSmoothRaf() {
     if (map3dActive && map3dReady && followedAddress) {
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
-    // Live FPV vario beeper rides the same cadence as the replay playback loop.
-    if (followFpvActive && hudVarioSoundOn) updateVarioAudio(nowMs);
+    // Live vario beeper rides the same cadence as the replay playback loop —
+    // follow, chase and FPV alike. The tick above returns early without a
+    // followed target, so the beeper is driven only while following.
+    if (hudVarioSoundOn) updateVarioAudio(nowMs);
     else if (!replayActive && varioAudio.nextBeepAt) stopVarioAudio();
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
     const interval = (followFpvActive || followChaseActive) ? 16 : (map3dActive && map3dReady ? 66 : 100);
@@ -9718,9 +9720,9 @@ function syncWatchHud(force) {
   el.hidden = !active || watchHudCollapsed;
   syncWatchHudRestoreButton();
   const soundBtn = document.getElementById('hudSoundBtn');
-  // The vario beeper exists in replay (any camera mode) and in live FPV —
-  // show the toggle there; live follow/CC have no beeper to control.
-  if (soundBtn) soundBtn.hidden = !replayActive && !fpvModeActive();
+  // The vario beeper follows the watched target in every mode that shows the
+  // HUD — replay (any camera mode) and live (follow, chase and FPV alike).
+  if (soundBtn) soundBtn.hidden = false;
   syncHudSoundButton();
   syncFpvAttitude(force || wasActive !== active);
   if (wasActive !== active) {
@@ -9987,11 +9989,11 @@ function varioBeepProfile(climb) {
 }
 
 function updateVarioAudio(nowMs = performance.now()) {
-  // Replay beeps when the replay-bar vario sound is on; live beeps only in FPV
-  // when the HUD sound toggle is on (the toggle click doubles as the user
-  // gesture AudioContext needs).
-  const liveFpv = !replayActive && followFpvActive && hudVarioSoundOn;
-  if (replayActive ? !varioSoundOn : !liveFpv) return;
+  // Replay beeps when the replay vario sound is on; live beeps in every
+  // camera mode (follow, chase, FPV) when the HUD sound toggle is on — the
+  // toggle click doubles as the user gesture AudioContext needs.
+  const liveOn = !replayActive && hudVarioSoundOn;
+  if (replayActive ? !varioSoundOn : !liveOn) return;
   const a = ensureVarioAudio();
   if (!a) return;
   let raw;
@@ -10022,7 +10024,8 @@ function updateVarioAudio(nowMs = performance.now()) {
 
 // Restore + persist the vario sound toggle for the HUD button. In replay the
 // HUD toggle drives the replay vario beeper; outside replay it drives the
-// live-FPV beeper — one control, contextual behaviour.
+// live beeper in every camera mode (follow, chase, FPV) — one control,
+// contextual behaviour.
 function syncHudSoundButton() {
   const btn = document.getElementById('hudSoundBtn');
   if (!btn) return;

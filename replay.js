@@ -1769,8 +1769,11 @@ export async function loadReplaySlice() {
     : G.map.getBounds();
   const params = new URLSearchParams({
     replay: '1', ts: String(ts),
-    south: b.getSouth().toFixed(1), north: b.getNorth().toFixed(1),
-    west: b.getWest().toFixed(1), east: b.getEast().toFixed(1)
+    // 3 decimals: at high zoom a 1-decimal bbox collapses (west === east) and
+    // the slice comes back empty (BUGS.md B1). The server floor/ceil-expands
+    // outward to 0.1°, so precise bounds are always safe to send.
+    south: b.getSouth().toFixed(3), north: b.getNorth().toFixed(3),
+    west: b.getWest().toFixed(3), east: b.getEast().toFixed(3)
   });
   if (filtering) params.set('id', G.replayFollowAddress);
   if (G.replaySliceAbort) G.replaySliceAbort.abort();

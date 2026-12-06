@@ -185,7 +185,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
   <div class="wrap">
     <h1>Your sky, live.</h1>
     <p class="lead">A live map of the pilots around you — who's up, where they're climbing, and what the air is doing. On any phone or laptop, no account needed.</p>
-    <p class="claim">Everything is one tap from the map: the <strong>gear</strong> for preferences, the <strong>layers stack</strong> for overlays, and any dot for details. This tour takes about five minutes and follows one flying day, morning to evening.</p>
+    <p class="claim">Everything is one tap from the map: the <strong>gear</strong> for preferences, the <strong>layers stack</strong> for overlays, the <strong>☰ menu</strong> for tools — and any dot for details. This tour takes about five minutes and follows one flying day, morning to evening.</p>
     <div class="cta-row">
       <a class="btn btn-primary" href="index.html">Open the live map</a>
       <a class="btn btn-ghost" href="#plan">Start the tour</a>
@@ -323,7 +323,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, AGL, vario with trend and 30 s average, airspace warnings ahead). The attitude ball and optional vario beeper are FPV-only.</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, AGL, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only; the vario beeper is controlled from the 🔇 sound button on the instrument HUD — shown whenever the HUD is, in replay and live alike, any camera mode.</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li>
         </ul>
         <div class="tip"><b>On the hill:</b> the map polls every 5–20 s, which is easy on a phone data plan — but a lit, live map is the battery's main cost. Keep a charger in the car and dim the screen when the phone is just a spectator.</div>
@@ -342,10 +342,6 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <h3>Terrain that finally makes sense</h3>
         <span class="where">The <b>2D/3D</b> button on the map</span>
         <p>Flip to 3D and the map becomes the valley: ridges, spurs and landing fields in real relief, with flights drawn over them. Zoom far out and it becomes a globe — zooming back in returns you to the terrain automatically. Add the satellite view when the shape of the land matters more than the lines on it. Lost the north? Tap the compass.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Satellite and topo base maps, in 2D and 3D</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>One button to switch back — 3D never traps you</span></li>
-        </ul>
       </div>
       <figure class="shot">
         <div class="shot-duo">
@@ -426,42 +422,33 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
     <div class="feature flip">
       <div class="copy">
         <h3>Hear the sky — vario sound</h3>
-        <span class="where">The <b>sound icon</b> in the replay bar</span>
+        <span class="where">The <b>🔇 Vario</b> button on the instrument HUD</span>
         <p>Turn it on and the flight you're following gets a vario voice: beeps speed up and rise in pitch as the pilot climbs into lift — the same sound you'd hear on their harness. No beeps means glide, drift or sink; the instrument is being honest. Suddenly you're not watching the track, you're flying it in your head.</p>
-        <div class="tip"><b>Pilot tip:</b> unmute your device first — the toggle only plays during replay, and it remembers your choice.</div>
+        <div class="tip"><b>Pilot tip:</b> unmute your device first — the beeper sounds in replay and live flight, any camera mode, and it remembers your choice.</div>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/14b-replay-vario.png" alt="Replay bar with the vario sound toggle active and a followed glider at 162 km/h and 3193 m" loading="lazy">
-        <figcaption>The sound toggle in the replay bar (highlighted) — the followed flight gets a vario voice.</figcaption>
+        <img src="guide/screenshots/14b-replay-vario.png" alt="Replay with the vario sound toggle active and a followed glider at 162 km/h and 3193 m" loading="lazy">
+        <figcaption>The vario sound toggle active — the followed flight gets a vario voice.</figcaption>
       </figure>
     </div>
 
     <div class="feature">
       <div class="copy">
-        <h3>Your own flight log</h3>
-        <span class="where">Replay → <b>import IGC</b>; aircraft popup → <b>Download IGC</b></span>
+        <h3>Your own flight log — replay it, read it</h3>
+        <span class="where">Replay bar → <b>IGC</b> to import; aircraft popup → <b>Download IGC</b></span>
         <p>Drag an IGC file onto the replay and your logger track flies beside everyone else's — aligned to the same clock, same terrain, same chase cam. And the other way round: any tracked flight can be exported as an IGC file for your logbook or your contest software.</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Compare your logger line against the live map's line</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Export keeps the flight even after the 24-hour window closes</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Set each imported track's aircraft type — paraglider, hang glider, sailplane — so the 3D model matches what actually flew</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Import several flights and tap <strong>Align</strong> to start them together — the gaggle flies again</span></li>
         </ul>
+        <p>Then switch track colouring from flat to vario (gear → <strong>Track colours → Vario</strong>) and every trail becomes a story: warm where they climbed, cool where they glided. Combined with the altitude graph in a pilot's popup, you can read a whole flight strategy from across the room.</p>
+        <div class="tip"><b>Pilot tip:</b> vario colours on replay are the fastest way to see which line to the next bowl was actually working — the shot below is exactly that: an imported IGC climb painted warm while the glides cool down, vario sound on.</div>
       </div>
       <figure class="shot">
         <img src="guide/screenshots/24-igc-vario-replay.jpg" alt="Replay with an imported IGC track flown beside the tracker feeds, the climb painted in warm vario colours and the vario sound active" loading="lazy">
-        <figcaption>Logger files and tracker feeds on one clock — the climb glows warm, and the vario sound follows it.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature flip">
-      <div class="copy">
-        <h3>Read the climb from the colour</h3>
-        <span class="where">Gear → <b>Track colours</b> → <b>Vario</b></span>
-        <p>Switch track colouring from flat to vario and every trail becomes a story: warm colours where they climbed, cool where they glided. Combined with the altitude graph in a pilot's popup, you can read someone's whole flight strategy from across the room.</p>
-        <div class="tip"><b>Pilot tip:</b> vario colours on replay are the fastest way to see which line to the next bowl was actually working.</div>
-      </div>
-      <figure class="shot">
-        <img src="guide/screenshots/24-igc-vario-replay.jpg" alt="Vario-coloured replay: the imported IGC climb glows warm while the glides cool down, with the vario sound toggle on" loading="lazy">
-        <figcaption>Lift glows, glides cool down — the same shot shows the imported IGC track riding the replay with the vario sound on.</figcaption>
+        <figcaption>Logger files and tracker feeds on one clock — the IGC climb glows warm in vario colours, the glides cool down, and the vario sound follows it.</figcaption>
       </figure>
     </div>
   </div>
@@ -514,7 +501,7 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
     <div class="honest">
       <h3>What Paratracker is — and isn't</h3>
       <p>It's for <strong>situational awareness, planning and reliving flights</strong>. It is not a collision-avoidance system, a navigation aid, or a substitute for looking out the window.</p>
-      <p>Coverage depends on how many receivers are listening nearby, and positions can arrive late or incomplete. Everything you see here — every dot, every thermal, every wind reading — exists because the <strong>OGN and FANET receiver community</strong> feeds the map, and Meshtastic pilots carry it onto the mesh. Every new receiver on a good hill extends the picture for everyone.</p>
+      <p>Coverage depends on how many receivers are listening nearby, and positions can arrive late or incomplete. Everything you see here — every dot, every thermal, every wind reading — exists because the <strong>OGN and FANET receiver community</strong> feeds the map, and Meshtastic pilots carry it onto the mesh. Every new receiver on a good hill extends the picture for everyone. And if you want your own flights up here: fly with an OGN- or FANET-equipped tracker — that's what puts a dot on this map.</p>
       <p>Your instruments, your eyes and your training stay in charge. Always.</p>
     </div>
   </div>
@@ -550,6 +537,7 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
       <img src="guide/screenshots/04-preferences.png" alt="The preferences panel with units, airspaces and saved settings" loading="lazy">
       <figcaption>The gear panel: everything personal, nothing scary.</figcaption>
     </figure>
+    <div class="tip" style="margin-top:16px"><b>Worth knowing:</b> the gear also holds the two time windows — <strong>Active</strong> sets how recent a fix must be for an aircraft to appear at all, <strong>Track</strong> sets how much history each trail draws. Short windows keep the map clean; long ones tell the whole day's story.</div>
 
     <div class="cards">
       <div class="card">
@@ -563,12 +551,6 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
         <h3>Star &amp; notify</h3>
         <p>Star or pin your regulars and get a notification when a FANET status call — distress, need medical help, need a ride — or an emergency alert involves them.</p>
         <span class="where">Aircraft popup → <b>star</b></span>
-      </div>
-      <div class="card">
-        <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><circle cx="6" cy="6" r="3"/><circle cx="18" cy="18" r="3"/><path d="M8.5 8.5l7 7"/></svg>
-        <h3>Measure</h3>
-        <p>Distance, elevation and height difference between any points, in 2D and 3D.</p>
-        <span class="where">Map tools → <b>ruler</b>, or <kbd>M</kbd></span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v12m0 0 4-4m-4 4-4-4"/></svg>
@@ -598,15 +580,11 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
           <div><kbd>F</kbd> <span>follow</span></div>
           <div><kbd>M</kbd> <span>measure</span></div>
           <div><kbd>C</kbd> <span>copy</span></div>
+          <div><kbd>⇧C</kbd> <span>SAR copy</span></div>
+          <div><kbd>Esc</kbd> <span>exit / close</span></div>
           <div><kbd>?</kbd> <span>all shortcuts</span></div>
         </div>
         <span class="where">Gear → <b>Shortcuts</b>, or <kbd>?</kbd></span>
-      </div>
-      <div class="card">
-        <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 19V5m0 14h16M8 15l3-4 3 2 4-6"/></svg>
-        <h3>Insights</h3>
-        <p>The daily 24-hour debrief: leaderboards, station health and alerts, on its own page.</p>
-        <span class="where"><a href="insights.php">insights.php</a></span>
       </div>
     </div>
   </div>
@@ -628,7 +606,7 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
 <footer>
   <div class="wrap">
     <div>Paratracker — a live map for pilots. Free, no account, works on any modern phone or browser.</div>
-    <div>Map data © OpenStreetMap contributors · imagery © Esri · terrain © Mapzen &amp; AWS — full credits shown on the map.</div>
+    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · terrain © AWS (Mapzen terrarium) — full credits shown on the map.</div>
     <div>
       <a href="index.html">Live map</a> ·
       <a href="insights.php">Insights</a> ·

@@ -4,6 +4,7 @@ Paratracker is a live map for pilots. See gliders, paragliders, and other aircra
 
 - **Live map:** [live.paratracker.in/](https://live.paratracker.in/)
 - **Insights:** [live.paratracker.in/insights.php](https://live.paratracker.in/insights.php)
+- **Pilot's guide:** [live.paratracker.in/guide.html](https://live.paratracker.in/guide.html) — a five-minute tour of every feature, from wind aloft to SAR tools
 - **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)
 
 This codebase is **fully vibe-coded using Gemini and Opencode**.
