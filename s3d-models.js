@@ -3118,17 +3118,27 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
     const size = box.getSize(new THREE.Vector3());
     built.userData.modelSize = Math.max(size.x, size.y, size.z) || S3D_ARROW_LEN;
     // Brighten pass is sailplane-only: the focused glider reads brighter at
-    // every sun angle via a modest emissive term keyed to each lit material's
-    // base colour plus a stronger sky-env fill. Other aircraft keep their
-    // own colour treatments.
+    // every sun angle. The boost is vertex-coloured (each face's own paint
+    // added as a small emissive term via the shader) — a flat white emissive
+    // used to wash the accent fuselage out to grey between the wings.
     if (isGlider) {
       built.traverse(child => {
         const mats = Array.isArray(child.material) ? child.material : (child.material ? [child.material] : []);
         for (const m of mats) {
           if (!m || !m.color) continue;
           if ('emissive' in m && !m.transparent && !m.userData?.s3dNoBrighten) {
-            m.emissive.copy(m.color).multiplyScalar(0.25);
-            m.emissiveIntensity = 1;
+            const prevPatch = m.onBeforeCompile;
+            const prevKey = m.customProgramCacheKey;
+            m.onBeforeCompile = (shader, renderer) => {
+              if (prevPatch) prevPatch(shader, renderer);
+              shader.fragmentShader = shader.fragmentShader.replace(
+                '#include <opaque_fragment>',
+                `outgoingLight += vColor.rgb * 0.20;
+                 #include <opaque_fragment>`
+              );
+            };
+            m.customProgramCacheKey = () => `${prevKey ? prevKey() : ''}+s3d-vbright-0.20`;
+            m.needsUpdate = true;
           }
           if (m.envMapIntensity != null) {
             m.envMapIntensity = Math.min(2, (m.envMapIntensity ?? 0.5) * 1.4);
