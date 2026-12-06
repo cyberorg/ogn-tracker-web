@@ -5,7 +5,7 @@ Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, comput
 
 // Wire G for cross-module access
 (() => {
-  const defs = ["$","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","BUDDIES_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","FPV_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_GROUND_CLEARANCE_M","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_AUTO_EXIT_ZOOM","GLOBE_AUTO_MAX_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_fpvHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","addBuddy","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buddies","buddiesCollapsed","buildAlertRowHtml","buildBuddyRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraObstructionFrames","cameraTerrainClearFrames","cameraTerrainObstructed","canShowIosInstall","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseDroneAlt","chaseDroneAltAtMs","chaseDroneAltOffset","chaseDroneDistanceM","chaseDroneEyeAlt","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","fpvTerrainCheckKey","fpvTerrainCheckMs","fpvTerrainCheckResult","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcReplayBaseSig","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initFpvHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","lastAltCache","lastBottomBarSpace","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeBuddyAddress","normalizeDdbInfo","notifyPinnedEnabled","notifyStarredEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openBuddyFromSummary","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeBuddy","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderBuddiesSummary","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreFpvHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","rowSignature","s3dAirspaceTerrainFloor","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveBuddies","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncBuddyNames","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncFpvHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleBuddy","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","trimTrackEndByPx","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache"];
+  const defs = ["$","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","BUDDIES_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","WATCH_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_GROUND_CLEARANCE_M","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_AUTO_EXIT_ZOOM","GLOBE_AUTO_MAX_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_watchHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","addBuddy","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buddies","buddiesCollapsed","buildAlertRowHtml","buildBuddyRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraTerrainObstructed","canShowIosInstall","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcReplayBaseSig","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initWatchHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","lastAltCache","lastBottomBarSpace","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeBuddyAddress","normalizeDdbInfo","notifyPinnedEnabled","notifyStarredEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openBuddyFromSummary","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeBuddy","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderBuddiesSummary","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayColorFor","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetFpvCameraState","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreWatchHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","rowSignature","s3dAirspaceTerrainFloor","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dMarkLines","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveBuddies","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncBuddyNames","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncWatchHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleBuddy","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","trimTrackEndByPx","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache"];
   for (const k of defs) {
     if (k in G) continue;
     try {
@@ -55,6 +55,17 @@ const WIND_ALOFT_ICON =
   '<path fill="currentColor" d="m 844.97389,1201.8303 c -60.83412,-7.203 -112.68913,-49.6677 -131.35301,-107.5665 -16.49132,-51.1593 -6.05829,-100.75643 28.45459,-135.26933 20.80911,-20.8091 53.74492,-35.5809 79.56508,-35.6851 l 7.33334,-0.03 -0.37076,39.72 -0.37077,39.71993 -3.97084,0.3026 c -13.16232,1.0029 -28.44194,12.1527 -34.69816,25.3198 -6.22327,13.0978 -4.47222,33.8885 4.39525,52.1864 6.07049,12.5263 21.19275,27.4431 34.40961,33.942 14.49997,7.1299 29.93846,9.6406 46.3301,7.5344 24.80834,-3.1876 43.04392,-10.3394 61.57174,-24.1478 21.75814,-16.2158 36.83729,-38.019 44.84855,-64.8471 2.75865,-9.2381 3.64485,-15.5568 4.1733,-29.7557 0.83736,-22.49933 -1.81533,-40.92363 -9.08222,-63.08083 -9.85465,-30.0475 -25.01726,-53.9786 -48.75442,-76.9488 -26.20916,-25.3624 -55.22465,-40.856 -93.14805,-49.7391 l -12,-2.8108 -410.99997,-0.3823 -410.999983,-0.3822 v -39.9627 -39.9628 l 560.999973,-0.3905 c 533.62186,-0.3715 561.48806,-0.507 570.99996,-2.7766 5.5,-1.3123 16.0908,-4.4084 23.5351,-6.8802 55.3192,-18.36804 99.428,-61.69109 118.849,-116.7318 7.472,-21.17623 9.9357,-35.65367 10.0843,-59.25778 0.1012,-16.08609 -0.4261,-23.54285 -2.1439,-30.31641 -13.9946,-55.18113 -58.104,-92.40241 -114.3029,-96.45333 -44.4579,-3.20461 -82.5716,31.70535 -82.6685,75.71973 -0.049,22.06524 15.3507,40.43925 36.2114,43.20653 l 6.4355,0.8537 v 40.02493 40.02493 l -11.1668,-0.85835 c -42.5942,-3.27405 -81.88,-31.01453 -100.26,-70.79556 -7.4322,-16.08608 -10.0879,-27.51519 -10.8604,-46.7395 -1.1088,-27.5909 3.5724,-49.10455 16.2469,-74.66667 24.7326,-49.88155 72.7765,-82.0972 129.3904,-86.7624 34.3447,-2.83013 81.0585,8.74258 113.5457,28.12943 72.7818,43.43275 110.4914,124.31987 97.8845,209.96232 -3.4066,23.14241 -7.7584,40.93419 -14.2858,58.40552 -30.7561,82.32251 -98.9568,144.42291 -183.182,166.79701 -30.0227,7.9754 -35.7761,8.4523 -109.8149,9.1033 l -67.83589,0.5964 5.94153,6.2176 c 31.68816,33.1601 55.62306,78.9978 65.59156,125.6142 5.1473,24.0711 6.5477,39.2136 5.8254,62.99223 -1.0165,33.4614 -7.7567,59.4252 -23.0216,88.6808 -17.9329,34.3688 -45.60239,62.9346 -80.32072,82.9225 -22.50048,12.9539 -55.15561,22.9166 -83.0112,25.3256 -17.17451,1.4854 -20.68159,1.4748 -33.99999,-0.1021 z M 142.97393,935.28127 v -40 h 232.66665 232.66665 v 40 40 H 375.64058 142.97393 Z M 0.307267,604.63922 v -39.97535 l 345.666653,-0.42516 c 382.44941,-0.4704 351.46728,0.25764 379.54856,-8.9189 77.88248,-25.4508 130.71242,-97.11493 131.24795,-178.03859 0.17613,-26.61486 -6.86391,-50.6577 -20.88726,-71.33334 -6.00581,-8.8548 -21.7426,-24.78831 -31.11792,-31.50692 -24.66925,-17.67865 -61.51458,-26.75203 -86.26994,-21.24449 -31.49504,7.00698 -54.79729,31.0139 -60.29843,62.12185 -3.29992,18.66046 -0.24231,30.71107 10.78306,42.49809 6.37379,6.81409 15.4615,11.61093 25.11907,13.2588 l 5.54155,0.94555 0.35348,39.82848 0.35348,39.82849 -11.18701,-0.85991 c -29.07138,-2.2346 -58.74967,-16.72436 -78.96574,-38.55324 -22.05107,-23.81029 -32.79308,-51.55372 -32.90477,-84.98336 -0.13956,-41.76741 16.30768,-80.55118 46.93099,-110.66668 20.06248,-19.72979 43.52436,-32.89752 71.78351,-40.28771 14.25376,-3.72757 17.58097,-4.09911 37.63606,-4.2027 32.65082,-0.16864 57.02582,5.26636 86.62926,19.31612 22.17824,10.52576 38.59146,22.20593 56.79006,40.41361 49.76888,49.79369 68.91412,114.68749 55.88565,189.42736 -13.20872,75.77388 -58.55776,142.37518 -125.08074,183.69827 -33.34053,20.71065 -76.97971,34.90576 -117.67231,38.27688 -9.89373,0.81963 -142.99326,1.32395 -352.88523,1.33709 L 0.307267,644.61456 Z M 142.86282,478.7272 c -0.30556,-0.30471 -0.38809,-18.30471 -0.18342,-40 l 0.37215,-39.44598 h 170.62784 170.62785 v 40 40 H 313.86281 c -93.74444,0 -170.69444,-0.24931 -170.99999,-0.55402 z"/>' +
   '</svg>';
 const OFFLINE_THRESHOLD_SEC = 180;
+// Eye icon for the collapsed-FPV-HUD restore button (stroke style, like the
+// other map-corner controls). Declared early: the restore control is
+// instantiated at module-eval time, before the FPV HUD section below.
+const WATCH_HUD_RESTORE_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">' +
+  '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
+  '<circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="2"/>' +
+  '</svg>';
+// Collapse chevron shown in the instrument HUD's top-right corner: same
+// down-pointing glyph and style as the wind aloft chip's collapse button.
+const WATCH_HUD_COLLAPSE_ICON = CHIP_COLLAPSE_ICON_DOWN;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
 const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
@@ -977,6 +988,9 @@ const S3D_BULK_MAX_ZOOM = 5;
 const S3D_BULK_EXIT_ZOOM = 5;
 // Full 3D markers are guaranteed at zoom 10+; bulk clustering never replaces them there.
 const S3D_FULL_MARKER_MIN_ZOOM = 10;
+// Unselected aircraft render 10% smaller than selected/focused/followed ones
+// so the watched aircraft stands out from background traffic.
+const S3D_UNSELECTED_MARKER_SCALE = 0.9;
 // Unselected aircraft below this zoom keep their DOM vector icon and get no
 // WebGL model at all, so a wide view never builds or draws hundreds of 3D
 // meshes. Sailplanes are exempt from the zoom gate (they use the flattened
@@ -1052,9 +1066,6 @@ let liveFollowSmoothRaf = null;
 let chaseSmoothedBearing = null;
 let chaseSmoothedBearingAtMs = 0;
 let chaseCirclingUntilMs = 0;
-let chaseDroneAlt = null;        // smoothed drone camera altitude (meters MSL)
-let chaseDroneAltAtMs = 0;
-let chaseDroneEyeAlt = null;     // smoothed final eye altitude including terrain clamp
 let chaseLastCam = null;        // last applied cam opts for stability
 // Terrain-follow pitch is smoothed over time instead of toggling between two
 // fixed pitches; discrete toggling bounced the camera whenever the obstruction
@@ -1067,8 +1078,6 @@ let chaseUserZoom = null;
 let chaseUserAdjusted = false;
 let chaseUserPitch = null;
 let chaseUserPitchSet = false;
-const chaseDroneDistanceM = 800;
-const chaseDroneAltOffset = 180;
 // Screen-space look-ahead borrowed from the GPS chase reference: bias the
 // camera centre forward so more of the path ahead is visible.
 const CHASE_LEAD_SCREEN_FRACTION = 0.10;
@@ -1078,7 +1087,36 @@ let s3dFollowInputBound = false; // follow/chase input listeners registered once
 let s3dLayerEventsBound = false; // 3D hover/zoom/render listeners registered once
 let fpvSmoothedPitch = null;
 let fpvSmoothedPitchAtMs = 0;
-let fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+let fpvLookOffset = { bearing: 0, pitch: 0, until: 0, atMs: 0 };
+// FPV interactive camera state: look-around gesture, user zoom offset (wheel /
+// pinch folded into the solved zoom) and the unified smoothing values that keep
+// eye altitude, pitch and zoom on one time constant (fix steps cannot make one
+// camera axis nod ahead of the others).
+let fpvLookDrag = null;          // active FPV look pointer drag
+let fpvPinchLastDist = null;     // last two-finger distance while FPV pinching
+let fpvUserZoomOffset = 0;       // user zoom folded on top of the solved zoom
+let fpvSmoothedZoom = null;
+let fpvSmoothedZoomAtMs = 0;
+let fpvLastZoomApplied = null;   // hysteresis anchor for solver zoom jitter
+let fpvClearLift = 0;            // eased ground-clearance lift above the eye
+let fpvClearLiftAtMs = 0;
+let fpvSmoothClimb = null;       // slow climb EMA behind the FPV pitch target
+let fpvSmoothClimbAtMs = 0;
+let fpvBankRollDeg = null;       // smoothed bank angle applied as camera roll
+let fpvBankRollAtMs = 0;
+let fpvLastRollDeg = 0;          // roll actually applied last frame (HUD uses it)
+const fpvTurnRateState = { rate: null, prevCourse: null, prevTsMs: null };
+let fpvClimbTrendEma = null;     // slow climb baseline for the HUD trend arrow
+let fpvClimbTrendAtMs = 0;
+let hudAvgClimb = null;          // ~30 s climb average for the HUD AVG row
+let hudAvgClimbAtMs = 0;
+let fpvLookLatched = false;      // double-tap free look: offset latches, no spring-back
+let fpvLastTapAtMs = 0;
+let hudVarioSoundOn = false;     // live-FPV vario beeper toggle (HUD button)
+let watchHudCollapsed = false;     // FPV HUD collapsed into the map-corner button
+let watchHudRestoreControl = null; // Leaflet corner button that re-expands the HUD
+let _hudAirspaceLastMs = 0;
+let _hudAttLastMs = 0;
 let map3dBaseKey = BASE_TO_3D[savedBaseLayer] || 'liberty';
 
 // One attribution button serves both 2D and 3D. Its open panel always shows
@@ -1942,6 +1980,24 @@ function s3dThree() {
 
 // --- S3D marker models (lazy-loaded) ---
 const S3D_STATION_TYPE = 15;
+
+// Stable per-session track-dot colours for replay aircraft that have no
+// explicit colour (server replay without a selection): the first palette
+// colour not used by another replay aircraft, else a rotating pick. Colours
+// persist across replay sessions so the same aircraft keeps its colour.
+const replayColorMap = new Map();
+function replayColorFor(id) {
+  const key = String(id || '').toLowerCase();
+  if (!key) return THEME.accent;
+  let c = replayColorMap.get(key);
+  if (!c) {
+    const used = new Set(replayColorMap.values());
+    c = TRACK_COLORS.find(col => !used.has(col)) || TRACK_COLORS[replayColorMap.size % TRACK_COLORS.length];
+    replayColorMap.set(key, c);
+  }
+  return c;
+}
+
 let _s3dModels = null;
 let _s3dModelsPromise = null;
 async function ensureS3DModels() {
@@ -2461,7 +2517,8 @@ function s3dCreateArrowLayer() {
             const gatedScale =
               Math.max(0.62, Math.min(1.12, 0.72 + (zoomNow - 10) * 0.055)) *
               (gLanded ? 0.5 : 1) *
-              (gStale ? 0.78 : 1);
+              (gStale ? 0.78 : 1) *
+              (emphasized ? 1 : S3D_UNSELECTED_MARKER_SCALE);
             item.el.style.setProperty('--marker-scale', gatedScale.toFixed(3));
           }
           continue;
@@ -2513,7 +2570,11 @@ function s3dCreateArrowLayer() {
         // scaling plus a slight boost for the selected/followed aircraft.
         const zoomScale = Math.max(0.62, Math.min(1.12, 0.72 + (zoomNow - 10) * 0.055));
         const nowS = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        const targetSel = emphasized ? 1.15 : 1;
+        // Unselected traffic eases to 90% of the selected marker size; the
+        // eased scale also gives a smooth grow/shrink on selection changes.
+        // Ground stations are not aircraft and keep their full marker.
+        const unselectedScale = type === S3D_STATION_TYPE ? 1 : S3D_UNSELECTED_MARKER_SCALE;
+        const targetSel = emphasized ? 1.15 : unselectedScale;
         if (!Number.isFinite(item._sizeScale)) item._sizeScale = targetSel;
         else {
           const dtS = Math.max(0.016, Math.min(0.2, (nowS - (item._sizeAt || nowS)) / 1000));
@@ -2537,11 +2598,13 @@ function s3dCreateArrowLayer() {
         const markerPx = emphasized
           ? selPx * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
-        // The DOM halo/label follow the same half-size state. CSS scales from
-        // --marker-scale so a routine style refresh cannot undo it.
-        if (item._s3dDomScale !== landedScale) {
-          item._s3dDomScale = landedScale;
-          item.el?.style?.setProperty('--marker-scale', String(landedScale));
+        // The DOM halo/label follow the same half-size state plus the
+        // unselected 10% reduction. CSS scales from --marker-scale so a
+        // routine style refresh cannot undo it.
+        const domScale = landedScale * (emphasized ? 1 : unselectedScale);
+        if (item._s3dDomScale !== domScale) {
+          item._s3dDomScale = domScale;
+          item.el?.style?.setProperty('--marker-scale', String(domScale));
         }
         const scaleFactor = metersPerPixel * markerPx / model.userData.modelSize;
         // WebGL line width is always 1 px, so panel/outline lines cannot scale
@@ -2848,6 +2911,42 @@ function s3dReplaceThreeLines(group, segments) {
   // thick when zooming in during replay.
 }
 
+/**
+ * In FPV the eye sits at the aircraft, so any part of the flown track lying
+ * ahead of it renders "in front" of the cockpit — in a thermal the circle
+ * ahead is exactly that. Split the track into runs that stop before the
+ * aircraft's course axis (points more than `aheadM` metres along the course
+ * are dropped, each drop starts a new run so no chord is drawn across the gap).
+ */
+function fpvTrimTrackAheadRuns(points, focus, aheadM = 40) {
+  if (!Array.isArray(points) || points.length < 2) return [];
+  if (!focus || !Number.isFinite(focus.lat) || !Number.isFinite(focus.lon) ||
+      !Number.isFinite(focus.courseDeg)) {
+    return [points];
+  }
+  const rad = focus.courseDeg * Math.PI / 180;
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+  const mPerLat = 111320;
+  const cosLat = Math.max(0.2, Math.cos(focus.lat * Math.PI / 180));
+  const runs = [];
+  let run = [];
+  for (const p of points) {
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    const dLat = (p[0] - focus.lat) * mPerLat;
+    const dLon = s3dWrapLon(p[1] - focus.lon) * mPerLat * cosLat;
+    const along = dLat * cosB + dLon * sinB; // metres along course, + = ahead
+    if (along > aheadM) {
+      if (run.length >= 2) runs.push(run);
+      run = [];
+      continue;
+    }
+    run.push(p);
+  }
+  if (run.length >= 2) runs.push(run);
+  return runs;
+}
+
 function s3dSyncThreeLines() {
   if (!s3dArrowLayer?.lines) return;
   if (!tracksVisible) {
@@ -2863,8 +2962,16 @@ function s3dSyncThreeLines() {
     const smoothFollow = (!replayActive && followedAddress && !followFpvActive) ? liveFollowSmooth : null;
     const smoothAddr = smoothFollow && Number.isFinite(smoothFollow.lat) && Number.isFinite(smoothFollow.lon)
       ? canonicalAddress(followedAddress) : '';
+    const fpvFollowAddr = followFpvActive ? canonicalAddress(followedAddress || '') : '';
+    // The FPV eye state (smoothed position + dead-reckoned course) drives the
+    // ahead-of-aircraft trim for the followed aircraft's own track.
+    const fpvFocus = (fpvFollowAddr && liveFollowSmooth && liveFollowSmooth.addr === fpvFollowAddr)
+      ? liveFollowSmooth : null;
     for (const [address, entry] of selectedTracks.entries()) {
       const segs = splitTrackSegments(entry.points);
+      // First-person view: the followed aircraft's own track fills the cockpit
+      // view and sweeps past at ground speed; dim it so terrain dominates.
+      const fpvDim = !!fpvFollowAddr && address === fpvFollowAddr;
       for (let i = 0; i < segs.length; i++) {
         const isLast = i === segs.length - 1;
         let points = isLast ? trimTrackEndByPx(segs[i]) : segs[i];
@@ -2874,7 +2981,18 @@ function s3dSyncThreeLines() {
           points = points.length > 1 ? points.slice(0, -1).concat([smoothed]) : [smoothed];
           points = trimTrackEndByPx(points);
         }
-        if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: 0.95, widthPx: S3D_TRACK_PX, key: `live:${address}:${i}` });
+        if (fpvDim && fpvFocus) {
+          // Trim the front end: flown track never renders ahead of the aircraft.
+          const runs = fpvTrimTrackAheadRuns(points, fpvFocus);
+          runs.forEach((run, runIdx) => {
+            const pts = runIdx === runs.length - 1 ? trimTrackEndByPx(run) : run;
+            if (pts.length >= 2) {
+              liveSegments.push({ points: pts, color: entry.color, opacity: 0.3, widthPx: S3D_TRACK_PX, key: `live:${address}:${i}f${runIdx}` });
+            }
+          });
+          continue;
+        }
+        if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: fpvDim ? 0.3 : 0.95, widthPx: S3D_TRACK_PX, key: `live:${address}:${i}` });
       }
     }
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, liveSegments);
@@ -2900,7 +3018,10 @@ function s3dSyncThreeLines() {
         if (!t.visible) continue;
         const isFocus = t.id === replayFollowAddress;
         const basePts = thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
-        if (basePts.length >= 2) replayBase.push({ points: basePts, color: t.color, opacity: isFocus ? 0.25 : 0.18, widthPx: isFocus ? 2 : 1.5, key: `igc:${t.id}` });
+        // First-person view: the IGC base track ahead of the playhead is the
+        // "rushing track" — drop it to a whisper so terrain dominates.
+        const baseOpacity = isFocus ? (replayFpvActive ? 0.08 : 0.25) : 0.18;
+        if (basePts.length >= 2) replayBase.push({ points: basePts, color: t.color, opacity: baseOpacity, widthPx: isFocus ? 2 : 1.5, key: `igc:${t.id}` });
       }
     }
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay, replayBase);
@@ -2921,7 +3042,7 @@ function s3dSyncThreeProgress(perSegment) {
   }
   const fallbackColor = (replaySource === 'igc' && igcTracks.has(replayFollowAddress))
     ? igcTracks.get(replayFollowAddress).color
-    : (selectedTracks.get(replayFollowAddress)?.color || THEME.accent);
+    : (selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
   s3dReplaceThreeLines(s3dArrowLayer.lines.progress,
     (perSegment || []).map(seg => {
       if (Array.isArray(seg)) {
@@ -3577,15 +3698,27 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersP
   const mz = Number.isFinite(mercator.z) ? mercator.z : elevation * unit;
   const eastPt = s3dProjectMercatorWithMatrix(mercator.x + span, mercator.y, mz, matrix);
   const northPt = s3dProjectMercatorWithMatrix(mercator.x, mercator.y - span, mz, matrix);
-  if (!eastPt || !northPt) return;
+  // Vertical span too: with a pitched camera the model's up-axis projects
+  // larger than a ground-parallel span, and ignoring it made the halo smaller
+  // than the model at close zoom.
+  const upPt = s3dProjectMercatorWithMatrix(mercator.x, mercator.y, mz + span, matrix);
+  if (!eastPt || !northPt || !upPt) return;
   const eastPx = Math.hypot(eastPt.x - centerPt.x, eastPt.y - centerPt.y);
   const northPx = Math.hypot(northPt.x - centerPt.x, northPt.y - centerPt.y);
-  const apparentPx = Math.max(eastPx, northPx);
+  const upPx = Math.hypot(upPt.x - centerPt.x, upPt.y - centerPt.y);
+  const apparentPx = Math.max(eastPx, northPx, upPx);
   if (!Number.isFinite(apparentPx) || apparentPx <= 0) return;
   const scale = Math.max(1, Math.min(4, Math.round((apparentPx / markerPx) * 20) / 20));
-  if (item._haloScale === scale) return;
+  // The halo ring must hug the model at every zoom: size it from the model's
+  // projected on-screen extent (which grows with the zoom-growth of the
+  // selected model), not from the fixed base marker size.
+  const haloPx = Math.round(apparentPx * 1.45);
+  if (item._haloScale === scale && item._haloPx === haloPx) return;
   item._haloScale = scale;
+  item._haloPx = haloPx;
   item.el?.style?.setProperty('--halo-scale', String(scale));
+  item.el?.style?.setProperty('--halo-px', `${haloPx}px`);
+  item.el?.style?.setProperty('--halo-margin', `${(-haloPx / 2).toFixed(1)}px`);
 }
 
 /** Inverse of s3dProject3DPoint for one fixed rendered altitude (in metres). */
@@ -3997,11 +4130,13 @@ function s3dInspectFocusedGlider() {
 }
 
 function s3dMarkerColor(item) {
-  // 3D markers use the same type colours as the aircraft-list stripes and the
-  // 2D icons; the per-track colour is reserved for halo rings.
-  const typeColor = item?.popupData ? typeStripeColor(item.popupData) : null;
+  // The inline marker colour (set by markerColorStyle on the glider-wrap) wins
+  // when present: replay markers carry their assigned track-dot colour there.
+  // Live markers inline the same type colour, so live models are unaffected;
+  // the per-track colour stays reserved for halo rings and selected overrides.
   const inline = item?.el?.querySelector('.glider-wrap')?.style.getPropertyValue('--marker-color');
-  return s3dResolveColor(typeColor, s3dResolveColor(inline, THEME.accent));
+  const typeColor = item?.popupData ? typeStripeColor(item.popupData) : null;
+  return s3dResolveColor(inline, s3dResolveColor(typeColor, THEME.accent));
 }
 
 function s3dMarkerPxForType(type) {
@@ -4974,7 +5109,19 @@ async function ensure3DMap() {
     const pause3DFollow = () => { pauseFollowCentering(); };
     // CC owns the wheel so the per-frame drone jumpTo() cannot cancel MapLibre's
     // scroll-zoom easing. Zoom is applied instantly and remembered as an override.
+    // FPV also owns the wheel: the delta rides on the solved zoom as a user
+    // offset instead of fighting the per-frame solver.
     const wheel3DFollow = (e) => {
+      if (fpvCameraApplicable() && e) {
+        const unit = e.deltaMode === 1 ? 1 / 300 : 1 / 450;
+        const dz = -Number(e.deltaY || 0) * unit;
+        if (dz) {
+          if (typeof e.preventDefault === 'function') e.preventDefault();
+          if (typeof e.stopPropagation === 'function') e.stopPropagation();
+          applyFpvZoomOffset(dz);
+        }
+        return;
+      }
       if (ccCameraApplicable() && e) {
         const unit = e.deltaMode === 1 ? 1 / 300 : 1 / 450;
         const dz = -Number(e.deltaY || 0) * unit;
@@ -5067,6 +5214,92 @@ async function ensure3DMap() {
       if (e && e.pointerId !== undefined && e.pointerId !== ccTouchPan.id) return;
       ccTouchPan = null;
     };
+
+    // FPV look-around: drag rotates the view relative to the aircraft course
+    // (world follows the finger) and springs back on release. dragPan and
+    // touchZoomRotate are disabled in FPV, so this owns the gestures. Camera
+    // follow keeps running — the offset is relative, so the glance renders live.
+    const fpvGestureUiHit = (e) => {
+      const t = e.target;
+      return !!(t && typeof t.closest === 'function' && t.closest('#watchHud, .maplibregl-ctrl'));
+    };
+    const fpvLookStart = (e) => {
+      if (!fpvCameraApplicable() || measureMode) return;
+      if (fpvGestureUiHit(e)) return;
+      const mouse = e.pointerType === 'mouse';
+      if (mouse && e.button !== 0) return; // right button = native rotate
+      if ((e.touches && e.touches.length > 1) || (typeof e.isPrimary === 'boolean' && !e.isPrimary)) {
+        fpvLookDrag = null; // second finger: pinch takes over
+        return;
+      }
+      // Touchstart fires after pointerdown for the same touch; keep the drag
+      // the pointer handler already created.
+      if (fpvLookDrag && typeof e.pointerId !== 'number') return;
+      if (fpvLookDrag && fpvLookDrag.id !== e.pointerId) { fpvLookDrag = null; return; }
+      fpvLookDrag = {
+        id: e.pointerId,
+        startX: e.clientX,
+        startY: e.clientY,
+        lastX: e.clientX,
+        lastY: e.clientY,
+        moved: false,
+        touch: !mouse
+      };
+      fpvLookOffset.until = Date.now() + FPV_LOOK_HOLD_MS;
+    };
+    const fpvLookMove = (e) => {
+      if (!fpvLookDrag || e.pointerId !== fpvLookDrag.id) return;
+      if (!fpvCameraApplicable()) { fpvLookDrag = null; return; }
+      if (e.touches && e.touches.length > 1) { fpvLookDrag = null; fpvPinchLastDist = null; return; }
+      const dx = e.clientX - fpvLookDrag.lastX;
+      const dy = e.clientY - fpvLookDrag.lastY;
+      if (!dx && !dy) return;
+      if (!fpvLookDrag.moved && Math.hypot(e.clientX - fpvLookDrag.startX, e.clientY - fpvLookDrag.startY) < 3) return;
+      fpvLookDrag.moved = true;
+      fpvLookDrag.lastX = e.clientX;
+      fpvLookDrag.lastY = e.clientY;
+      fpvLookOffset.bearing = Math.max(-FPV_LOOK_BEARING_MAX, Math.min(FPV_LOOK_BEARING_MAX, fpvLookOffset.bearing - dx * FPV_LOOK_BEARING_PER_PX));
+      fpvLookOffset.pitch = Math.max(FPV_LOOK_PITCH_MIN, Math.min(FPV_LOOK_PITCH_MAX, fpvLookOffset.pitch - dy * FPV_LOOK_PITCH_PER_PX));
+      fpvLookOffset.until = Date.now() + FPV_LOOK_HOLD_MS;
+      if (typeof e.preventDefault === 'function') e.preventDefault();
+      if (typeof e.stopPropagation === 'function') e.stopPropagation();
+    };
+    const fpvLookEnd = (e) => {
+      if (!fpvLookDrag) return;
+      if (e && e.pointerId !== undefined && e.pointerId !== fpvLookDrag.id) return;
+      const wasTap = !fpvLookDrag.moved;
+      fpvLookDrag = null;
+      if (wasTap) {
+        // Double-tap latches free look: the offset stays where dragged until a
+        // second double-tap unlatches and springs back onto course.
+        const nowMs = Date.now();
+        if (nowMs - (fpvLastTapAtMs || 0) < 350) {
+          fpvLookLatched = !fpvLookLatched;
+          fpvLastTapAtMs = 0;
+          if (!fpvLookLatched) fpvLookOffset.until = nowMs + FPV_LOOK_SPRING_DELAY_MS;
+        } else {
+          fpvLastTapAtMs = nowMs;
+        }
+        return;
+      }
+      // Spring back: after the grace window applyFpvCamera eases the residual
+      // offset to zero instead of snapping the bearing back onto course.
+      fpvLookOffset.until = Date.now() + FPV_LOOK_SPRING_DELAY_MS;
+    };
+    // FPV pinch zoom: touchZoomRotate is disabled in FPV, so fold the pinch
+    // into the same user zoom offset the wheel uses. Uses raw touch events for
+    // the full multi-touch distance.
+    const fpvPinchMove = (e) => {
+      if (!fpvCameraApplicable()) { fpvPinchLastDist = null; return; }
+      if (fpvGestureUiHit(e)) return;
+      if (!e.touches || e.touches.length !== 2) { fpvPinchLastDist = null; return; }
+      const d = Math.hypot(e.touches[0].clientX - e.touches[1].clientX, e.touches[0].clientY - e.touches[1].clientY);
+      if (Number.isFinite(fpvPinchLastDist) && fpvPinchLastDist > 0 && d > 0) {
+        applyFpvZoomOffset(Math.log2(d / fpvPinchLastDist));
+        if (typeof e.preventDefault === 'function') e.preventDefault();
+      }
+      fpvPinchLastDist = d;
+    };
     const map3dContainer = map3d.getContainer();
     for (const type of ['pointerdown', 'touchstart']) {
       map3dContainer.addEventListener(type, pause3DFollow, { capture: true, passive: true });
@@ -5074,16 +5307,23 @@ async function ensure3DMap() {
     map3dContainer.addEventListener('pointerdown', ccTiltStart, { capture: true, passive: true });
     map3dContainer.addEventListener('pointerdown', ccTouchPanStart, { capture: true, passive: true });
     map3dContainer.addEventListener('touchstart', ccTouchPanStart, { capture: true, passive: true });
+    map3dContainer.addEventListener('pointerdown', fpvLookStart, { capture: true, passive: true });
+    map3dContainer.addEventListener('touchstart', fpvLookStart, { capture: true, passive: true });
     map3dContainer.addEventListener('wheel', wheel3DFollow, { capture: true, passive: false });
     window.addEventListener('pointermove', ccTiltMove, { capture: true });
     window.addEventListener('pointermove', ccTouchPanMove, { capture: true, passive: false });
     window.addEventListener('touchmove', ccTouchPanMove, { capture: true, passive: false });
+    window.addEventListener('pointermove', fpvLookMove, { capture: true, passive: false });
+    window.addEventListener('touchmove', fpvLookMove, { capture: true, passive: false });
+    map3dContainer.addEventListener('touchmove', fpvPinchMove, { capture: true, passive: false });
     // Pointer/touch release commits the manual offset; wheel has no end event,
     // so scheduleReplayPanEnd() supplies one after the last wheel tick.
     for (const type of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) {
       window.addEventListener(type, end3DFollowPan, { passive: true });
       window.addEventListener(type, ccTiltEnd, { passive: true });
       window.addEventListener(type, ccTouchPanEnd, { passive: true });
+      window.addEventListener(type, fpvLookEnd, { passive: true });
+      window.addEventListener(type, () => { fpvPinchLastDist = null; }, { passive: true });
     }
   }
   return true;
@@ -5167,13 +5407,11 @@ function sync3DLive(aircraftList) {
   const bulkMode = s3dBulkZoomActive();
   s3dBulkModeActive = bulkMode;
   const seen = new Set();
-  for (const a of list) {
-    if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+  const upsertLiveAircraft = (a) => {
+    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
     const key = `live:${a.address}`;
     // Below the LOD threshold only priority aircraft get an expensive DOM
     // marker; the rest go into the clustered native source below.
-    if (bulkMode && !s3dIsBulkPriority(a)) continue;
-    seen.add(key);
     const focused = isLiveHudActive(a.address);
     const selected = selectedTracks.has(a.address) || buddies.has(a.address);
     const iconSig = liveMarkerIconSig(a, focused);
@@ -5192,6 +5430,40 @@ function sync3DLive(aircraftList) {
         if (!selectedTracks.has(a.address)) toggleSelection(a.address, false);
       }
     });
+    seen.add(key);
+    return true;
+  };
+  for (const a of list) {
+    if (bulkMode && !s3dIsBulkPriority(a)) continue;
+    // One malformed aircraft must not abort the pass: an exception here used to
+    // strand every later aircraft without markers until the next zoom change
+    // rebuilt the set.
+    try { upsertLiveAircraft(a); }
+    catch (err) { console.warn('sync3DLive: marker upsert failed for', a?.address, err); }
+  }
+  // Safety net: priority aircraft (selected/followed/buddy/pinned) must always
+  // own a DOM marker, even when a caller passed a stale or filtered list —
+  // syncAll3DData and the bulk-transition handler feed sync3DLive filtered()
+  // lists that lack the "selected aircraft stay in the sync" guarantee render()
+  // applies. Without this, selecting from the list during a globe/bulk pass
+  // could leave the aircraft without a 3D marker until the next zoom change.
+  const priorityAddrs = new Set();
+  for (const addr of selectedTracks.keys()) priorityAddrs.add(addr);
+  if (followedAddress) priorityAddrs.add(canonicalAddress(followedAddress));
+  try { for (const addr of pinnedAircraft) priorityAddrs.add(addr); } catch (_) {}
+  try { for (const addr of buddies.keys?.() || []) priorityAddrs.add(addr); } catch (_) {}
+  for (const addr of priorityAddrs) {
+    const key = `live:${addr}`;
+    if (seen.has(key)) continue;
+    const a = findAircraftByAddress(addr);
+    if (a) {
+      try {
+        if (upsertLiveAircraft(a)) continue;
+      } catch (err) { console.warn('sync3DLive: priority marker upsert failed for', addr, err); }
+    }
+    // No live fix for this priority aircraft right now: keep an existing
+    // marker alive rather than letting the removal loop below delete it.
+    if (map3dDomMarkers.has(key)) seen.add(key);
   }
   for (const [key, item] of [...map3dDomMarkers.entries()]) {
     if (key.startsWith('live:') && !seen.has(key)) {
@@ -5232,11 +5504,21 @@ function sync3DTracks() {
     const smoothFollow = (!replayActive && followedAddress && !followFpvActive) ? liveFollowSmooth : null;
     const smoothAddr = smoothFollow && Number.isFinite(smoothFollow.lat) && Number.isFinite(smoothFollow.lon)
       ? canonicalAddress(followedAddress) : '';
+    const fbFpvAddr = followFpvActive ? canonicalAddress(followedAddress || '') : '';
+    const fbFpvFocus = (fbFpvAddr && liveFollowSmooth && liveFollowSmooth.addr === fbFpvAddr)
+      ? liveFollowSmooth : null;
     for (const [address, entry] of selectedTracks.entries()) {
       let pts = entry.points;
       if (smoothAddr && address === smoothAddr && pts.length > 0) {
         const last = pts[pts.length - 1];
         pts = pts.slice(0, -1).concat([[smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
+      }
+      if (address === fbFpvAddr && fbFpvFocus) {
+        // Trim the front end in FPV here too (no-three.js fallback renderer).
+        for (const run of fpvTrimTrackAheadRuns(pts, fbFpvFocus)) {
+          features.push(...s3dTrackLineFeatures(run, entry.color));
+        }
+        continue;
       }
       features.push(...s3dTrackLineFeatures(pts, entry.color));
     }
@@ -5493,7 +5775,7 @@ function sync3DReplayPoints() {
     const addr = String(p.id).toLowerCase();
     const baseAc = findAircraftByAddress(addr);
     const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
-    const selectedColor = igcTrack ? igcTrack.color : (selectedTracks.get(addr)?.color || '');
+    const selectedColor = igcTrack ? igcTrack.color : (selectedTracks.get(addr)?.color || replayColorFor(addr));
     // Every replayed aircraft gets the full selected treatment: halo ring in
     // its colour, always-on label, full PBR 3D model with zoom growth. A
     // replay session holds only a handful of aircraft, so the fleet-scale
@@ -5504,7 +5786,8 @@ function sync3DReplayPoints() {
     const replaySig = [
       p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? '',
       selectedColor, selected ? '1' : '0', course ?? '',
-      baseAc?.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '', igcTrack ? 'igc' : ''
+      baseAc?.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '',
+      igcTrack ? `igc${igcTrack.aircraftType}` : ''
     ].join('|');
     const existing = map3dDomMarkers.get(key);
     if (existing && existing.replaySig === replaySig) continue;
@@ -5575,7 +5858,7 @@ function sync3DReplayFocus(pos) {
   const selected = selectedTracks.has(addr);
   const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
   const metricsText = replayFocusMetricsText(pos);
-  const replayColor = igcTrack ? igcTrack.color : (selectedTracks.get(replayFollowAddress)?.color || THEME.accent);
+  const replayColor = igcTrack ? igcTrack.color : (selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
   const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
   const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}">${label}</div>${focusHudHtml(metricsText)}</div>`;
   const popupObj = {
@@ -6088,7 +6371,7 @@ async function setViewMode(nextMode) {
     }
     disableReplayCameraMode({ noCamera: true });
     disableFollowCameraMode({ noCamera: true });
-    syncFpvHud();
+    syncWatchHud();
     syncReplayChaseButton(); syncFollowChaseButton();
     if (replayActive) {
       if (!map.hasLayer(replayGroup)) replayGroup.addTo(map);
@@ -6549,6 +6832,35 @@ const WindAloftChipLauncherControl = L.Control.extend({
 });
 windAloftChipLauncherControl = new WindAloftChipLauncherControl().addTo(map);
 
+// Collapsed-FPV-HUD restore button sits directly above the wind-aloft launcher
+// in the bottom-right corner stack. Visible only while FPV is active and the
+// HUD is collapsed.
+const FpvHudRestoreControl = L.Control.extend({
+  options: { position: 'bottomright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-control-watch-hud');
+    const button = L.DomUtil.create('button', 'leaflet-control-watch-hud-btn', container);
+    button.type = 'button';
+    button.id = 'watchHudRestore';
+    button.innerHTML = WATCH_HUD_RESTORE_ICON;
+    const label = 'Show instrument HUD';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    container.hidden = true;
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(button, 'click', event => {
+      L.DomEvent.preventDefault(event);
+      watchHudCollapsed = false;
+      try { localStorage.setItem(WATCH_HUD_COLLAPSED_KEY, '0'); } catch (_) {}
+      syncWatchHud(true);
+    });
+    this._container = container;
+    this._button = button;
+    return container;
+  }
+});
+watchHudRestoreControl = new FpvHudRestoreControl().addTo(map);
+
 let scaleControl = null;
 let scaleControlImperial = null;
 
@@ -6559,12 +6871,17 @@ function reorderBottomRightControls() {
 
   const attributionEl = corner.querySelector('.leaflet-control-attribution');
   const launcherEl = windAloftChipLauncherControl?.getContainer?.();
+  const fpvEl = watchHudRestoreControl?.getContainer?.();
   if (attributionEl) {
-    // Leaflet adds attribution first; reorder to launcher → Layers → attribution.
+    // Leaflet adds attribution first; reorder to FPV → launcher → Layers → attribution.
     if (launcherEl) corner.insertBefore(launcherEl, layersEl);
+    if (fpvEl && launcherEl) corner.insertBefore(fpvEl, launcherEl);
+    else if (fpvEl) corner.insertBefore(fpvEl, layersEl);
     corner.insertBefore(layersEl, attributionEl);
-  } else if (launcherEl) {
-    corner.appendChild(launcherEl);
+  } else if (launcherEl || fpvEl) {
+    if (launcherEl) corner.appendChild(launcherEl);
+    if (fpvEl && launcherEl) corner.insertBefore(fpvEl, launcherEl);
+    else if (fpvEl) corner.appendChild(fpvEl);
     corner.appendChild(layersEl);
   }
 }
@@ -7682,13 +7999,11 @@ function toggleFollow(address, opts = {}) {
     disableFollowCameraMode({ noCamera: true });
   } else if (followChaseActive || followFpvActive) {
     // Switching followed aircraft: keep camera mode, reset smoothing/offsets.
-    chaseSmoothedBearing = null; chaseSmoothedBearingAtMs = 0; chaseCirclingUntilMs = 0; chaseDroneAlt = null; chaseDroneAltAtMs = 0; chaseDroneEyeAlt = null; chaseLastCam = null; chaseUserZoom = null; chaseUserAdjusted = false; chaseUserPitch = null; chaseUserPitchSet = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; } window.__chaseReplayCourse = null;
-    fpvSmoothedPitch = null;
-    fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+    chaseSmoothedBearing = null; chaseSmoothedBearingAtMs = 0; chaseCirclingUntilMs = 0; chaseLastCam = null; chaseUserZoom = null; chaseUserAdjusted = false; chaseUserPitch = null; chaseUserPitchSet = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; } window.__chaseReplayCourse = null;
+    resetFpvCameraState();
     followChaseOverTerrain = false;
     followChaseBasePitch = REPLAY_CHASE_PITCH;
     followChasePitchEaseUntil = 0;
-    cameraObstructionFrames = 0; cameraTerrainClearFrames = 0; fpvTerrainCheckKey = ""; fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
   }
   followedAddress = turningOff ? null : address;
   if (turningOff) { stopLiveFollowSmoothRaf(); liveFollowSmooth = null; }
@@ -7825,23 +8140,55 @@ const REPLAY_CHASE_TERRAIN_SAMPLES = 5;
 // near ridges. FPV keeps its own terrain safety check.
 const CHASE_TERRAIN_AVOIDANCE = false;
 const FPV_ZOOM = 15.2;
-const FPV_PITCH = 78;
-const FPV_EYE_ABOVE_M = 12;
+// Level-cruise pitch: the view sits 5° below the horizon (90 − 5).
+const FPV_PITCH = 85;
+// Eye sits a bit higher than a harness seat: at cockpit height the ground
+// parallax made every track/ridge sweep past violently.
+const FPV_EYE_ABOVE_M = 20;
 const FPV_LOOK_AHEAD_M = 1200;
 const FPV_MIN_GROUND_CLEARANCE_M = 15;
-const FPV_MAX_PITCH = 84;
+const FPV_MAX_PITCH = 85;
 const FPV_MIN_PITCH = 65;
+// Look-around gesture: drag offsets the view relative to the aircraft course
+// and springs back on release. Offsets are relative, so the camera keeps
+// tracking the aircraft while the glance renders live.
+const FPV_LOOK_HOLD_MS = 600;        // offset held this long after the last drag move
+const FPV_LOOK_SPRING_DELAY_MS = 150; // grace after release before the spring-back starts
+const FPV_LOOK_BEARING_PER_PX = 0.22;
+const FPV_LOOK_PITCH_PER_PX = 0.18;
+const FPV_LOOK_BEARING_MAX = 180;
+const FPV_LOOK_PITCH_MIN = -40;      // look up (pitch offset added to solved pitch)
+const FPV_LOOK_PITCH_MAX = 30;       // look down
+const FPV_LOOK_FREE_PITCH_MIN = 15;  // pitch band while a look offset is active
+const FPV_LOOK_FREE_PITCH_MAX = 85;  // map3d maxPitch
+const FPV_LOOK_TAU = 0.35;           // spring-back time constant (s)
+// User zoom (wheel/pinch) rides on top of the terrain-solved zoom.
+const FPV_ZOOM_OFFSET_MIN = -4;
+const FPV_ZOOM_OFFSET_MAX = 4;
+const FPV_ZOOM_DEADBAND = 0.04;      // ignore sub-deadband solver zoom drift
+// Bank/roll: the horizon banks with the smoothed turn rate like a real cockpit.
+const FPV_BANK_FACTOR = 0.6;         // deg of roll per deg/s of turn
+const FPV_BANK_MAX_DEG = 25;
+const FPV_BANK_TAU = 1.0;
+// Unified camera smoothing: pitch and zoom share the eye-altitude time constant.
+const FPV_CAM_TAU = 0.9;
+const FPV_CLEARANCE_TAU = 0.8;       // eased ground-clearance lift (s)
+const FPV_CLIMB_TAU = 2.5;           // slow climb EMA behind the pitch target
+const FPV_AVG_TAU = 30;              // HUD AVG climb average (s)
+// AGL colour thresholds in the HUD (metres above ground).
+const FPV_AGL_WARN_M = 150;
+const FPV_AGL_CRIT_M = 50;
+// Airspace proximity flash: corridor samples and check cadence.
+const FPV_AIRSPACE_CHECK_MS = 1500;
+const FPV_AIRSPACE_LOOKAHEAD_S = [30, 90];
+const FPV_AIRSPACE_ALT_MARGIN_M = 50;
+const FPV_VARIO_SOUND_KEY = 'ogn_fpv_vario_sound_v1';
 let replayChaseBasePitch = REPLAY_CHASE_PITCH;
 let replayChaseOverTerrain = false;
 let replayChasePitchEaseUntil = 0;
 let followChaseBasePitch = REPLAY_CHASE_PITCH;
 let followChaseOverTerrain = false;
 let followChasePitchEaseUntil = 0;
-let cameraObstructionFrames = 0;
-let cameraTerrainClearFrames = 0;
-let fpvTerrainCheckMs = 0;
-let fpvTerrainCheckKey = '';
-let fpvTerrainCheckResult = { obstructed: false, pitchAdj: 0, lookAheadM: 0 };
 let replayLeadCenter = null;
 // Manual replay pans become a persistent camera offset from the lead point.
 // The fixed camera stays put until the aircraft reaches the edge band, then
@@ -7877,6 +8224,46 @@ function ccCameraActive() {
 /** CC is active and the 3D camera can actually be driven right now. */
 function ccCameraApplicable() {
   return ccCameraActive() && map3dReady && map3dActive && !map3dPaused;
+}
+
+/** FPV is active and the 3D camera can actually be driven right now. */
+function fpvCameraApplicable() {
+  const active = replayActive ? !!replayFpvActive : !!followFpvActive;
+  return active && map3dReady && map3dActive && !map3dPaused && !!activeFollowAddress();
+}
+
+/** Fold a user zoom delta (wheel tick or pinch) into the FPV solved zoom. */
+function applyFpvZoomOffset(dz) {
+  fpvUserZoomOffset = Math.max(FPV_ZOOM_OFFSET_MIN, Math.min(FPV_ZOOM_OFFSET_MAX, fpvUserZoomOffset + dz));
+}
+
+/** Reset every FPV camera axis so a mode/target change starts from scratch. */
+function resetFpvCameraState() {
+  fpvSmoothedPitch = null;
+  fpvSmoothedPitchAtMs = 0;
+  fpvLookOffset = { bearing: 0, pitch: 0, until: 0, atMs: 0 };
+  fpvLookDrag = null;
+  fpvPinchLastDist = null;
+  fpvUserZoomOffset = 0;
+  fpvSmoothedZoom = null;
+  fpvSmoothedZoomAtMs = 0;
+  fpvLastZoomApplied = null;
+  fpvClearLift = 0;
+  fpvClearLiftAtMs = 0;
+  fpvSmoothClimb = null;
+  fpvSmoothClimbAtMs = 0;
+  fpvBankRollDeg = null;
+  fpvBankRollAtMs = 0;
+  fpvLastRollDeg = 0;
+  fpvTurnRateState.rate = null;
+  fpvTurnRateState.prevCourse = null;
+  fpvTurnRateState.prevTsMs = null;
+  fpvClimbTrendEma = null;
+  fpvClimbTrendAtMs = 0;
+  hudAvgClimb = null;
+  hudAvgClimbAtMs = 0;
+  fpvLookLatched = false;
+  fpvLastTapAtMs = 0;
 }
 
 /** Persist a manual CC pitch and push it to the camera immediately. */
@@ -8019,6 +8406,19 @@ function replayFocusCourse() {
   return focusCourseRaw();
 }
 
+// Replay playback speed multiplies how fast the camera target moves in
+// wall-clock time; scale the smoothing time constants so 8x replay does not
+// leave the camera lagging behind the interpolated aircraft.
+function fpvTauSec(base) {
+  if (!replayActive) return base;
+  let speed = 1;
+  try {
+    const s = Number(replaySpeed());
+    if (Number.isFinite(s) && s > 1) speed = s;
+  } catch (_) {}
+  return base / speed;
+}
+
 function smoothFpvPitch(target) {
   if (!Number.isFinite(target)) return FPV_PITCH;
   const t = Math.max(FPV_MIN_PITCH, Math.min(FPV_MAX_PITCH, target));
@@ -8031,11 +8431,32 @@ function smoothFpvPitch(target) {
   const dt = fpvSmoothedPitchAtMs ? Math.min(0.2, Math.max(0.016, (now - fpvSmoothedPitchAtMs) / 1000)) : 0.016;
   fpvSmoothedPitchAtMs = now;
   const delta = t - fpvSmoothedPitch;
-  // Ignore sub-degree pitch noise and ease real changes over ~0.8 s so a
-  // climb-rate step at a fix cannot make the camera nod.
+  // Ignore sub-degree pitch noise and ease real changes over one shared time
+  // constant (FPV_CAM_TAU, same as eye altitude and zoom) so a climb-rate step
+  // at a fix cannot make one camera axis nod ahead of the others.
   if (Math.abs(delta) < 0.05) return fpvSmoothedPitch;
-  fpvSmoothedPitch += delta * (1 - Math.exp(-dt / 0.8));
+  fpvSmoothedPitch += delta * (1 - Math.exp(-dt / fpvTauSec(FPV_CAM_TAU)));
   return fpvSmoothedPitch;
+}
+
+// Zoom smoothing shares the pitch/eye-altitude time constant; the terrain
+// solver otherwise re-derives zoom every frame and DEM tile changes read as
+// vertical lurches.
+function fpvSmoothZoom(target, dtSec = null) {
+  if (!Number.isFinite(target)) return null;
+  const now = performance.now();
+  if (!Number.isFinite(fpvSmoothedZoom)) {
+    fpvSmoothedZoom = target;
+    fpvSmoothedZoomAtMs = now;
+    return target;
+  }
+  const dt = Number.isFinite(dtSec) ? dtSec
+    : Math.min(0.2, Math.max(0.016, (now - fpvSmoothedZoomAtMs) / 1000));
+  fpvSmoothedZoomAtMs = now;
+  const delta = target - fpvSmoothedZoom;
+  if (Math.abs(delta) < 0.01) return fpvSmoothedZoom;
+  fpvSmoothedZoom += delta * (1 - Math.exp(-dt / fpvTauSec(FPV_CAM_TAU)));
+  return fpvSmoothedZoom;
 }
 
 /** Screen point where the aircraft should sit: behind centre along its course. */
@@ -8138,24 +8559,6 @@ function replayChaseCameraPose(pitchOverrideDeg = null) {
 }
 
 /**
- * The intended CC drone eye, independent of the currently applied pitch.
- * Deriving the eye from the rendered map pose makes obstruction flip when the
- * raised over-terrain pitch changes the pose, which oscillates the camera.
- */
-function chaseDroneCameraForTerrain(lat, lon, alt) {
-  const bearing = Number.isFinite(Number(map3d?.getBearing?.()))
-    ? Number(map3d.getBearing())
-    : (Number.isFinite(chaseSmoothedBearing) ? chaseSmoothedBearing : 0);
-  const behind = stationRangePointKm(lat, lon, (bearing + 180) % 360, chaseDroneDistanceM / 1000);
-  if (!behind || !Number.isFinite(behind[0]) || !Number.isFinite(behind[1])) return null;
-  const eyeAlt = Number.isFinite(chaseDroneEyeAlt)
-    ? chaseDroneEyeAlt
-    : (Number.isFinite(alt) ? Number(alt) + chaseDroneAltOffset : null);
-  if (!Number.isFinite(eyeAlt)) return null;
-  return { lat: behind[0], lng: s3dWrapLon(behind[1]), alt: eyeAlt };
-}
-
-/**
  * True when terrain along camera->target sight line rises above it.
  * When DEM is unavailable (null), be conservative and treat as obstructed.
  */
@@ -8208,7 +8611,6 @@ function syncChaseTerrainPitch() {
   chaseTerrainPitchValue = null;
   chaseTerrainPitchMode = null;
   chaseTerrainClearSince = 0;
-  cameraObstructionFrames = 0;
   if (replayActive) replayChaseOverTerrain = false; else followChaseOverTerrain = false;
   return replayActive
     ? (replayChaseBasePitch || REPLAY_CHASE_PITCH)
@@ -8376,7 +8778,16 @@ function pauseFollowCentering() {
   const cameraModeActive = replayActive ? (!!replayChaseActive || !!replayFpvActive) : ((!!followChaseActive || !!followFpvActive) && !!followedAddress);
   const chaseActive = cameraModeActive;
   if (chaseActive) {
-    // Chase/FPV keeps the aircraft in frame during the gesture by suppressing
+    // FPV look-around: the camera keeps updating while the user drags — the
+    // look offset is relative to the aircraft course, so follow must stay live
+    // for the glance to render. Only the alignment loop stops.
+    const fpvOnly = replayActive ? !!replayFpvActive : !!followFpvActive;
+    if (fpvOnly) {
+      stop3DFollowAlign();
+      syncRecenterButton();
+      return;
+    }
+    // Chase keeps the aircraft in frame during the gesture by suppressing
     // camera updates, but preserve any user pan offset so manual look-around
     // persists across follow ticks until Recenter clears it.
     if (replayPanEndTimer !== null) {
@@ -8734,6 +9145,9 @@ function ensureLiveFollowSmoothRaf() {
     if (map3dActive && map3dReady && followedAddress) {
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
+    // Live FPV vario beeper rides the same cadence as the replay playback loop.
+    if (followFpvActive && hudVarioSoundOn) updateVarioAudio(nowMs);
+    else if (!replayActive && varioAudio.nextBeepAt) stopVarioAudio();
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
     const interval = (followFpvActive || followChaseActive) ? 16 : (map3dActive && map3dReady ? 66 : 100);
     if (nowMs - lastCamMs >= interval) {
@@ -8753,6 +9167,8 @@ function ensureLiveFollowSmoothRaf() {
         s3dMarkLines({ tracks: true });
       }
     }
+    // Instrument HUD (FPV/CC/follow) rides the same tick; throttled internally.
+    syncWatchHud();
     liveFollowSmoothRaf = requestAnimationFrame(tick);
   };
   liveFollowSmoothRaf = requestAnimationFrame(tick);
@@ -8954,15 +9370,14 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (use3D) {
     const fpvActive = replayActive ? !!replayFpvActive : !!followFpvActive;
     if (fpvActive) {
-      const eyeBase = s3dRenderAltitude(lon, lat, alt) + FPV_EYE_ABOVE_M;
-      const groundM = s3dTerrainFootprintMaxM(lon, lat);
-      const eyeAlt = Math.max(eyeBase, Number.isFinite(groundM) ? groundM + FPV_MIN_GROUND_CLEARANCE_M : eyeBase);
-      // Keep Leaflet mirror in sync near aircraft.
+      // Eye altitude and the ground-clearance lift are applied inside
+      // applyFpvCamera (smoothed + eased there); Leaflet mirror stays in sync
+      // near the aircraft.
       armLeafletCameraStop(lat, lon, map.getZoom());
       arm3DCameraStop(lon, lat, map3d.getZoom());
       map.setView(ground, map.getZoom(), { animate: false });
       applyFpvCamera(lat, lon, alt, { animate, force, durationMs: force ? 350 : 180 });
-      syncFpvHud();
+      syncWatchHud();
       if (align3D) start3DFollowAlign(addr, 80);
       return true;
     }
@@ -8995,12 +9410,13 @@ function fpvCameraMode() {
   return followFpvActive ? 'fpv' : followChaseActive ? 'cc' : 'off';
 }
 
-const FPV_HUD_POS_KEY = 'ogn_fpv_hud_pos_v1';
-function restoreFpvHudPos() {
-  const el = document.getElementById('fpvHud');
+const WATCH_HUD_POS_KEY = 'ogn_fpv_hud_pos_v1';
+const WATCH_HUD_COLLAPSED_KEY = 'ogn_fpv_hud_collapsed_v1';
+function restoreWatchHudPos() {
+  const el = document.getElementById('watchHud');
   if (!el) return;
   try {
-    const raw = localStorage.getItem(FPV_HUD_POS_KEY);
+    const raw = localStorage.getItem(WATCH_HUD_POS_KEY);
     if (!raw) return;
     const pos = JSON.parse(raw);
     if (!Number.isFinite(pos?.left) || !Number.isFinite(pos?.top)) return;
@@ -9010,15 +9426,33 @@ function restoreFpvHudPos() {
     el.style.bottom = 'auto';
   } catch (e) {}
 }
-function initFpvHudDrag() {
-  const el = document.getElementById('fpvHud');
+function initWatchHudDrag() {
+  const el = document.getElementById('watchHud');
   if (!el || el._fpvDragInit) return;
   el._fpvDragInit = true;
-  restoreFpvHudPos();
+  restoreWatchHudPos();
+  initHudSoundButton();
+  try { watchHudCollapsed = localStorage.getItem(WATCH_HUD_COLLAPSED_KEY) === '1'; } catch (_) {}
+  const collapseBtn = document.getElementById('hudCollapseBtn');
+  if (collapseBtn) {
+    if (!collapseBtn.innerHTML) collapseBtn.innerHTML = WATCH_HUD_COLLAPSE_ICON;
+    if (!collapseBtn._fpvCollapseInit) {
+      collapseBtn._fpvCollapseInit = true;
+      collapseBtn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        watchHudCollapsed = true;
+        try { localStorage.setItem(WATCH_HUD_COLLAPSED_KEY, '1'); } catch (_) {}
+        syncWatchHud(true);
+      });
+    }
+  }
   let drag = null;
   const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
   el.addEventListener('pointerdown', (e) => {
     if (e.button !== 0) return;
+    // The sound and collapse buttons keep their own clicks; don't start a drag.
+    if (e.target && typeof e.target.closest === 'function' &&
+        e.target.closest('#hudSoundBtn, #hudCollapseBtn')) return;
     const rect = el.getBoundingClientRect();
     const parent = el.offsetParent?.getBoundingClientRect?.() || { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
     drag = { id: e.pointerId, ox: e.clientX - rect.left, oy: e.clientY - rect.top, pw: parent.width, ph: parent.height };
@@ -9045,29 +9479,58 @@ function initFpvHudDrag() {
     try {
       const left = parseFloat(el.style.left);
       const top = parseFloat(el.style.top);
-      if (Number.isFinite(left) && Number.isFinite(top)) localStorage.setItem(FPV_HUD_POS_KEY, JSON.stringify({ left, top }));
+      if (Number.isFinite(left) && Number.isFinite(top)) localStorage.setItem(WATCH_HUD_POS_KEY, JSON.stringify({ left, top }));
     } catch (_) {}
   };
   el.addEventListener('pointerup', end);
   el.addEventListener('pointercancel', end);
 }
 
-let _fpvHudLastMs = 0;
-function syncFpvHud(force) {
-  const el = document.getElementById('fpvHud');
+let _watchHudLastMs = 0;
+// The instrument HUD serves every watching mode: FPV, CC chase, live follow
+// and a focused selection — anything with a target in the 3D view.
+function watchHudTargetActive() {
+  if (!map3dReady || !map3dActive || map3dPaused) return false;
+  if (replayActive) return !!replayFollowAddress;
+  if (followedAddress) return true;
+  return !!(activeTrackAddress && selectedTracks.has(activeTrackAddress));
+}
+
+// True only for first-person camera modes; FPV-exclusive HUD extras (attitude
+// ball, vario beeper toggle) key off this.
+function fpvModeActive() {
+  return replayActive ? !!replayFpvActive : !!followFpvActive;
+}
+
+function syncWatchHudRestoreButton() {
+  const container = watchHudRestoreControl?.getContainer?.();
+  if (!container) return;
+  container.hidden = !(watchHudTargetActive() && watchHudCollapsed);
+}
+
+function syncWatchHud(force) {
+  const el = document.getElementById('watchHud');
   if (!el) return;
-  initFpvHudDrag();
-  const active = (replayActive ? replayFpvActive : followFpvActive) && map3dReady && map3dActive && !map3dPaused;
-  const wasHidden = !!el.hidden;
-  el.hidden = !active;
-  if (wasHidden !== !active) {
+  initWatchHudDrag();
+  const active = watchHudTargetActive();
+  const wasActive = !el.hidden && !watchHudCollapsed;
+  el.hidden = !active || watchHudCollapsed;
+  syncWatchHudRestoreButton();
+  const soundBtn = document.getElementById('hudSoundBtn');
+  // The vario beeper exists in replay (any camera mode) and in live FPV —
+  // show the toggle there; live follow/CC have no beeper to control.
+  if (soundBtn) soundBtn.hidden = !replayActive && !fpvModeActive();
+  syncHudSoundButton();
+  syncFpvAttitude(force || wasActive !== active);
+  if (wasActive !== active) {
     sync3DTracks();
     if (replayActive) updateReplayProgressLine(undefined, true);
+    hudAirspaceWarning(true);
   }
   if (!active) return;
   const now = performance.now();
-  if (!force && now - _fpvHudLastMs < 250) return;
-  _fpvHudLastMs = now;
+  if (!force && now - _watchHudLastMs < 250) return;
+  _watchHudLastMs = now;
   let course = focusCourseRaw();
   let speedKmh = null, alt = null, agl = null, climb = focusClimbRate();
   if (replayActive) {
@@ -9080,19 +9543,134 @@ function syncFpvHud(force) {
       const type = p.type ?? (replaySource === 'igc' ? igcTracks.get(replayFollowAddress)?.aircraftType : null);
       agl = approximateAglFor({ lat: p.lat, lon: p.lon, altitude: p.alt, type });
     }
-  } else if (followedAddress) {
-    const a = aircraft.find(x => x.address === followedAddress);
-    if (a) { speedKmh = a.speed; alt = a.altitude; agl = approximateAglFor(a); }
+  } else {
+    // Plain selection (no follow mode): the HUD target is the focused
+    // aircraft. focusCourseRaw/focusClimbRate are followed-centric and return
+    // null here, so course/climb are filled from the selected aircraft's
+    // latest packet.
+    const hudAddr = canonicalAddress(followedAddress || activeTrackAddress || '');
+    const a = hudAddr ? findAircraftByAddress(hudAddr) : null;
+    if (a) {
+      speedKmh = a.speed;
+      alt = a.altitude;
+      agl = approximateAglFor(a);
+      if (!Number.isFinite(course)) {
+        const c = Number(a.course);
+        course = Number.isFinite(c) ? ((c % 360) + 360) % 360 : null;
+      }
+      if (!Number.isFinite(climb)) {
+        const c = Number(a.climb);
+        climb = Number.isFinite(c) ? c : null;
+      }
+    }
   }
   const set = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
   const hdg = Number.isFinite(course) ? Math.round(((course%360)+360)%360) : null;
-  set('fpvHdg', hdg != null ? `${hdg}°` : '--');
-  const arrow = document.getElementById('fpvHdgArrow');
+  set('hudHdg', hdg != null ? `${hdg}°` : '--');
+  const arrow = document.getElementById('hudHdgArrow');
   if (arrow) arrow.style.transform = hdg != null ? `rotate(${hdg - 90}deg)` : 'rotate(-90deg)';
-  set('fpvSpd', Number.isFinite(speedKmh) ? `${Math.round(speedKmh)} km/h` : '--');
-  set('fpvAlt', Number.isFinite(alt) ? fmtAlt(alt) : '--');
-  set('fpvAgl', Number.isFinite(agl) ? fmtAlt(agl) : '--');
-  set('fpvVar', Number.isFinite(climb) ? `${climb > 0 ? '+' : ''}${climb.toFixed(1)} m/s` : '--');
+  set('hudSpd', Number.isFinite(speedKmh) ? `${Math.round(speedKmh)} km/h` : '--');
+  set('hudAlt', Number.isFinite(alt) ? fmtAlt(alt) : '--');
+  set('hudAgl', Number.isFinite(agl) ? fmtAlt(agl) : '--');
+  const aglEl = document.getElementById('hudAgl');
+  if (aglEl) {
+    aglEl.classList.toggle('warn', Number.isFinite(agl) && agl < FPV_AGL_WARN_M);
+    aglEl.classList.toggle('crit', Number.isFinite(agl) && agl < FPV_AGL_CRIT_M);
+  }
+  set('hudVar', Number.isFinite(climb) ? `${climb > 0 ? '+' : ''}${climb.toFixed(1)} m/s` : '--');
+  // ~30 s climb average: replay gets the fix-segment average (gap-aware), live
+  // an EMA — what a pilot reads off the vario after centering a thermal.
+  let avg = null;
+  if (replayActive) {
+    avg = replayClimbAverage(replayTsMs, FPV_AVG_TAU * 1000);
+  } else if (Number.isFinite(climb)) {
+    const dt = Math.min(2, Math.max(0.05, (now - (hudAvgClimbAtMs || now)) / 1000));
+    hudAvgClimbAtMs = now;
+    if (!Number.isFinite(hudAvgClimb)) hudAvgClimb = climb;
+    else hudAvgClimb += (climb - hudAvgClimb) * (1 - Math.exp(-dt / FPV_AVG_TAU));
+    avg = hudAvgClimb;
+  }
+  set('hudAvg', Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${avg.toFixed(1)} m/s` : '--');
+  // Vario trend: slow climb baseline (EMA, τ ≈ 10 s); the arrow shows whether
+  // the climb is strengthening or weakening relative to that baseline.
+  const trend = document.getElementById('hudVarTrend');
+  if (trend) {
+    if (Number.isFinite(climb)) {
+      const dt = Math.min(2, Math.max(0.05, (now - (fpvClimbTrendAtMs || now)) / 1000));
+      fpvClimbTrendAtMs = now;
+      if (!Number.isFinite(fpvClimbTrendEma)) fpvClimbTrendEma = climb;
+      else fpvClimbTrendEma += (climb - fpvClimbTrendEma) * (1 - Math.exp(-dt / 10));
+      const d = climb - fpvClimbTrendEma;
+      trend.textContent = d > 0.15 ? '▲' : d < -0.15 ? '▼' : '';
+      trend.classList.toggle('up', d > 0.15);
+      trend.classList.toggle('down', d < -0.15);
+    } else {
+      trend.textContent = '';
+      trend.classList.remove('up', 'down');
+    }
+  }
+  hudAirspaceWarning();
+}
+
+// Airspace proximity flash: sample the flight corridor ahead (now, +30 s,
+// +90 s at current speed) and warn when an enabled airspace overlaps the
+// projected altitude band. Throttled well below the HUD cadence because the
+// point-in-polygon test walks every airspace feature.
+function hudAirspaceWarning(force) {
+  const el = document.getElementById('hudAirspace');
+  if (!el) return;
+  const active = watchHudTargetActive();
+  if (!active || !airspaceLayer) {
+    if (!el.hidden) el.hidden = true;
+    return;
+  }
+  const now = performance.now();
+  if (!force && now - _hudAirspaceLastMs < FPV_AIRSPACE_CHECK_MS) return;
+  _hudAirspaceLastMs = now;
+  let lat, lon, alt = null, course = null, climb = null, speedMps = null;
+  if (replayActive) {
+    const pos = interpolateReplayFocusPosition(replayTsMs);
+    if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+      lat = pos.lat; lon = pos.lon;
+      alt = Number.isFinite(pos.alt) ? pos.alt : null;
+      course = focusCourseRaw();
+      climb = focusClimbRate();
+      speedMps = Number.isFinite(pos.speed) ? pos.speed : null;
+    }
+  } else if (followedAddress) {
+    const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
+    const a = findAircraftByAddress(followedAddress);
+    const src = (s && Number.isFinite(s.lat)) ? s : a;
+    if (src && Number.isFinite(src.lat) && Number.isFinite(src.lon)) {
+      lat = src.lat; lon = src.lon;
+      alt = Number.isFinite(s?.alt) ? s.alt : (a?.altitude ?? null);
+      course = Number.isFinite(s?.courseDeg) ? s.courseDeg : (Number.isFinite(a?.course) ? a.course : null);
+      climb = Number.isFinite(s?.climbMps) ? s.climbMps : (Number.isFinite(a?.climb) ? a.climb : null);
+      speedMps = Number.isFinite(s?.speedMps) ? s.speedMps : (Number.isFinite(a?.speed) ? a.speed / 3.6 : null);
+    }
+  }
+  let hit = null;
+  if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(course) && Number.isFinite(speedMps) && speedMps > 2) {
+    for (const tSec of [0, ...FPV_AIRSPACE_LOOKAHEAD_S]) {
+      const pt = tSec > 0 ? stationRangePointKm(lat, lon, course, speedMps * tSec / 1000) : [lat, lon];
+      if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
+      const pAlt = (Number.isFinite(alt) ? alt : 0) + (Number.isFinite(climb) ? climb * tSec : 0);
+      for (const p of airspaceFeaturesAtLatLng(L.latLng(pt[0], pt[1]))) {
+        if (!airspaceFeatureVisible(p)) continue;
+        const floor = airspaceAltMeters(p, 'floorM', 0);
+        const ceil = airspaceAltMeters(p, 'ceilingM', 3000);
+        if (pAlt < floor - FPV_AIRSPACE_ALT_MARGIN_M || pAlt > ceil + FPV_AIRSPACE_ALT_MARGIN_M) continue;
+        const label = p.name || p.title || 'Airspace';
+        const cls = airspaceClassRaw(p);
+        hit = `${tSec > 0 ? `≈${tSec}s ` : ''}⚠ ${cls ? cls + ' ' : ''}${label}`;
+        break;
+      }
+      if (hit) break;
+    }
+  }
+  const text = hit || '';
+  if (el.textContent !== text) el.textContent = text;
+  el.hidden = !text;
 }
 
 function focusClimbRate() {
@@ -9208,11 +9786,20 @@ function varioBeepProfile(climb) {
 }
 
 function updateVarioAudio(nowMs = performance.now()) {
-  if (!varioSoundOn || !replayActive) return;
+  // Replay beeps when the replay-bar vario sound is on; live beeps only in FPV
+  // when the HUD sound toggle is on (the toggle click doubles as the user
+  // gesture AudioContext needs).
+  const liveFpv = !replayActive && followFpvActive && hudVarioSoundOn;
+  if (replayActive ? !varioSoundOn : !liveFpv) return;
   const a = ensureVarioAudio();
   if (!a) return;
-  const avg = replayClimbAverage(replayTsMs, 2000);
-  const raw = Number.isFinite(avg) ? avg : focusClimbRate();
+  let raw;
+  if (replayActive) {
+    const avg = replayClimbAverage(replayTsMs, 2000);
+    raw = Number.isFinite(avg) ? avg : focusClimbRate();
+  } else {
+    raw = focusClimbRate();
+  }
   if (!Number.isFinite(raw)) return;
   const now = Number.isFinite(nowMs) ? nowMs : performance.now();
   a.atMs = now;
@@ -9230,6 +9817,44 @@ function updateVarioAudio(nowMs = performance.now()) {
     a.gain.gain.setValueAtTime(Math.max(0.001, profile.volume), t + profile.duration - 0.015);
     a.gain.gain.exponentialRampToValueAtTime(0.0001, t + profile.duration);
   } catch (e) {}
+}
+
+// Restore + persist the vario sound toggle for the HUD button. In replay the
+// HUD toggle drives the replay vario beeper; outside replay it drives the
+// live-FPV beeper — one control, contextual behaviour.
+function syncHudSoundButton() {
+  const btn = document.getElementById('hudSoundBtn');
+  if (!btn) return;
+  const on = replayActive ? varioSoundOn : hudVarioSoundOn;
+  btn.classList.toggle('active', on);
+  btn.setAttribute('aria-pressed', String(on));
+  btn.textContent = on ? '🔊 Vario' : '🔇 Vario';
+  btn.title = on ? 'Vario sound on — click to mute' : 'Vario sound off — click to enable';
+}
+function initHudSoundButton() {
+  const btn = document.getElementById('hudSoundBtn');
+  if (!btn || btn._fpvSoundInit) return;
+  btn._fpvSoundInit = true;
+  try {
+    hudVarioSoundOn = localStorage.getItem(FPV_VARIO_SOUND_KEY) === '1';
+  } catch (_) {}
+  syncHudSoundButton();
+  btn.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (replayActive) {
+      varioSoundOn = !varioSoundOn;
+      if (varioSoundOn) ensureVarioAudio();
+      else stopVarioAudio();
+      saveMenuPrefs();
+      syncVarioSoundState();
+    } else {
+      hudVarioSoundOn = !hudVarioSoundOn;
+      try { localStorage.setItem(FPV_VARIO_SOUND_KEY, hudVarioSoundOn ? '1' : '0'); } catch (_) {}
+      if (hudVarioSoundOn) ensureVarioAudio();
+      else stopVarioAudio();
+    }
+    syncHudSoundButton();
+  });
 }
 
 function stopVarioAudio() {
@@ -9257,14 +9882,8 @@ function syncS3dMarkerPrefs() {
   }
 }
 
-function syncVarioSoundButton() {
-  const btn = $('replayVarioSound');
-  if (!btn) return;
-  btn.classList.toggle('active', varioSoundOn);
-  btn.setAttribute('aria-pressed', String(varioSoundOn));
-  const label = varioSoundOn ? 'Vario sound on — click to mute' : 'Vario sound off — click to enable';
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
+function syncVarioSoundState() {
+  syncHudSoundButton();
 }
 
 G.updateVarioAudio = updateVarioAudio;
@@ -9285,14 +9904,106 @@ function focusSpeedMs() {
 }
 
 function fpvPitchForFocus() {
-  const climb = focusClimbRate();
   const speed = focusSpeedMs();
-  let pitch = FPV_PITCH;
+  let climb = focusClimbRate();
+  // Glide angle is a slow quantity; instantaneous climb steps at fixes used to
+  // pitch the camera even with smoothing. Replay gets a time-weighted average
+  // over the last few seconds of flight time, live gets an EMA.
+  if (replayActive) {
+    const avg = replayClimbAverage(replayTsMs, 3000);
+    if (Number.isFinite(avg)) climb = avg;
+  } else {
+    const now = performance.now();
+    if (Number.isFinite(climb)) {
+      if (!Number.isFinite(fpvSmoothClimb)) {
+        fpvSmoothClimb = climb;
+        fpvSmoothClimbAtMs = now;
+      } else {
+        const dt = Math.min(1, Math.max(0.016, (now - (fpvSmoothClimbAtMs || now)) / 1000));
+        fpvSmoothClimbAtMs = now;
+        fpvSmoothClimb += (climb - fpvSmoothClimb) * (1 - Math.exp(-dt / FPV_CLIMB_TAU));
+      }
+      climb = fpvSmoothClimb;
+    }
+  }
+  // View depression below the horizon: 5° in level cruise, bounded to ±8° of
+  // glide-angle coupling with the swapped pairing — climbing eases the view
+  // toward the horizon and sinking steepens it. Note MapLibre's hard 85°
+  // pitch cap (5° below horizon), so the climb side saturates at the level
+  // view while the glide side gets the full swing.
+  let depression = 5;
   if (Number.isFinite(climb) && Number.isFinite(speed) && speed > 2) {
     const climbDeg = Math.atan2(climb, speed) * 180 / Math.PI;
-    pitch = FPV_PITCH - Math.max(-8, Math.min(12, climbDeg * 1.2));
+    depression -= Math.max(-8, Math.min(8, climbDeg));
   }
-  return smoothFpvPitch(pitch);
+  return smoothFpvPitch(90 - depression);
+}
+
+/** Turn rate (deg/s, positive = right) for the FPV bank indicator. */
+function fpvTurnRateNow() {
+  if (replayActive) {
+    const c = replayCourseSmoothed();
+    if (!Number.isFinite(c)) return null;
+    const st = fpvTurnRateState;
+    if (!Number.isFinite(st.prevCourse) || !Number.isFinite(st.prevTsMs) || !Number.isFinite(replayTsMs)) {
+      st.prevCourse = c;
+      st.prevTsMs = replayTsMs;
+      return Number.isFinite(st.rate) ? st.rate : null;
+    }
+    const d = ((c - st.prevCourse + 540) % 360) - 180;
+    const dtSec = (replayTsMs - st.prevTsMs) / 1000;
+    st.prevCourse = c;
+    st.prevTsMs = replayTsMs;
+    if (dtSec > 0.02) st.rate = d / dtSec;
+    return Number.isFinite(st.rate) ? st.rate : null;
+  }
+  const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
+  const r = Number(s?.turnRateDps);
+  return Number.isFinite(r) ? r : null;
+}
+
+/**
+ * Smoothed bank angle for the camera roll. A right turn (positive rate) banks
+ * right: the horizon rotates counterclockwise on screen, which is a negative
+ * MapLibre roll. Flip the sign if a MapLibre build rolls the other way.
+ */
+function fpvBankRoll() {
+  const rate = fpvTurnRateNow();
+  const now = performance.now();
+  const target = Number.isFinite(rate)
+    ? Math.max(-FPV_BANK_MAX_DEG, Math.min(FPV_BANK_MAX_DEG, rate * FPV_BANK_FACTOR))
+    : 0;
+  if (!Number.isFinite(fpvBankRollDeg)) {
+    fpvBankRollDeg = target;
+    fpvBankRollAtMs = now;
+    fpvLastRollDeg = target;
+    return target;
+  }
+  const dt = Math.min(0.2, Math.max(0.016, (now - fpvBankRollAtMs) / 1000));
+  fpvBankRollAtMs = now;
+  fpvBankRollDeg += (target - fpvBankRollDeg) * (1 - Math.exp(-dt / FPV_BANK_TAU));
+  if (Math.abs(fpvBankRollDeg) < 0.05) fpvBankRollDeg = 0;
+  fpvLastRollDeg = fpvBankRollDeg;
+  return fpvBankRollDeg;
+}
+
+// Attitude reference in the HUD: horizon line banks with the roll and shifts
+// with pitch, like a minimal artificial-horizon ball. Runs at ~10 Hz.
+function syncFpvAttitude(force) {
+  const horizon = document.getElementById('hudAttHorizon');
+  const wrap = document.getElementById('hudAtt');
+  if (!horizon || !wrap) return;
+  const active = (replayActive ? replayFpvActive : followFpvActive) && map3dReady && map3dActive && !map3dPaused;
+  wrap.hidden = !active;
+  if (!active) return;
+  const now = performance.now();
+  if (!force && now - _hudAttLastMs < 100) return;
+  _hudAttLastMs = now;
+  const pitchNow = Number(map3d.getPitch?.()) || FPV_PITCH;
+  // Nose down (steeper camera pitch) raises the horizon on the indicator.
+  const dy = Math.max(-12, Math.min(12, (pitchNow - FPV_PITCH) * 0.9));
+  const roll = Number.isFinite(fpvLastRollDeg) ? fpvLastRollDeg : 0;
+  horizon.setAttribute('transform', `rotate(${(-roll).toFixed(1)} 18 18) translate(0 ${(-dy).toFixed(1)})`);
 }
 
 function fpvStandardCameraForEye(eyeLat, eyeLng, eyeAlt, bearing, pitch) {
@@ -9338,42 +10049,107 @@ function applyFpvCamera(lat, lon, alt, opts = {}) {
   const fallbackBearing = Number(map3d.getBearing?.()) || 0;
   const bearing = Number.isFinite(course) ? smoothChaseBearing(course) : (Number.isFinite(chaseSmoothedBearing) ? chaseSmoothedBearing : fallbackBearing);
   if (Number.isFinite(bearing)) chaseSmoothedBearing = ((bearing % 360) + 360) % 360;
-  const look = (fpvLookOffset && fpvLookOffset.until > Date.now()) ? fpvLookOffset : { bearing: 0, pitch: 0 };
-  let pitch = Math.max(FPV_MIN_PITCH, Math.min(FPV_MAX_PITCH, fpvPitchForFocus() + (Number(look.pitch) || 0)));
-  const finalBearing = ((Number(bearing) || 0) + (Number(look.bearing) || 0) + 360) % 360;
-  const duration = opts.force ? 350 : (opts.durationMs ?? 180);
-  // Keep the short eased update (it filters per-tick solver jitter). Pure
-  // jumpTo per tick exposed every small pitch/terrain-solve variation as a
-  // visible bounce.
+  // Look-around handling: while the gesture is live the offset applies as held
+  // (a double-tap latches free look); after release the residual offset decays
+  // smoothly to zero (spring-back) instead of snapping, which used to jerk the
+  // camera back onto course.
+  const now = performance.now();
+  if (fpvLookDrag) fpvLookOffset.until = Date.now() + FPV_LOOK_HOLD_MS;
+  const lookHeld = fpvLookLatched || Date.now() < (fpvLookOffset.until || 0);
+  if (!lookHeld && (Math.abs(fpvLookOffset.bearing) > 0.2 || Math.abs(fpvLookOffset.pitch) > 0.05)) {
+    const dt = Math.min(0.2, Math.max(0.016, (now - (fpvLookOffset.atMs || now)) / 1000));
+    const k = 1 - Math.exp(-dt / FPV_LOOK_TAU);
+    fpvLookOffset.bearing *= (1 - k);
+    fpvLookOffset.pitch *= (1 - k);
+  }
+  if (Math.abs(fpvLookOffset.bearing) < 0.05) fpvLookOffset.bearing = 0;
+  if (Math.abs(fpvLookOffset.pitch) < 0.05) fpvLookOffset.pitch = 0;
+  fpvLookOffset.atMs = now;
+  const lookBearing = Number(fpvLookOffset.bearing) || 0;
+  const lookPitch = Number(fpvLookOffset.pitch) || 0;
+  const lookFree = Math.abs(lookBearing) > 0.01 || Math.abs(lookPitch) > 0.01;
+  // A look offset widens the pitch band so the pilot can glance up/down past
+  // the normal glide-angle pitch; without one the band stays as tuned.
+  const pitchMin = lookFree ? FPV_LOOK_FREE_PITCH_MIN : FPV_MIN_PITCH;
+  const pitchMax = lookFree ? FPV_LOOK_FREE_PITCH_MAX : FPV_MAX_PITCH;
+  let pitch = Math.max(pitchMin, Math.min(pitchMax, fpvPitchForFocus() + lookPitch));
+  const finalBearing = ((Number(bearing) || 0) + lookBearing + 360) % 360;
+  const roll = fpvBankRoll();
+  if (opts.force) fpvUserZoomOffset = 0; // explicit recenter/mode set resets the user zoom
+  const duration = opts.force ? 350 : 0;
+  // Per-frame updates go through jumpTo: pitch, zoom, eye altitude, bearing and
+  // roll are all smoothed upstream with one shared time constant, so the ease
+  // that used to filter solver jitter now only adds lag. Explicit recenters and
+  // mode entries keep a short ease for a smooth transition.
   const animate = opts.animate !== false;
+  const easeEntry = animate && !!opts.force;
+  const minZoom = Number(map3d.getMinZoom?.());
+  const maxZoom = Number(map3d.getMaxZoom?.());
+  const clampZoom = z => {
+    let v = z;
+    if (Number.isFinite(minZoom)) v = Math.max(minZoom, v);
+    if (Number.isFinite(maxZoom)) v = Math.min(maxZoom, v);
+    return Math.max(0, Math.min(24, v));
+  };
+  // Zoom pipeline: the terrain-solved zoom is hysteresis-held against sub-band
+  // DEM drift and passed through the shared smoothing, then the user offset
+  // (wheel/pinch) is added raw so manual zoom feels instant, like CC.
+  const fpvZoomOf = solvedZoom => {
+    let base = Number.isFinite(solvedZoom) ? solvedZoom : FPV_ZOOM;
+    if (Number.isFinite(fpvLastZoomApplied) && Math.abs(base - fpvLastZoomApplied) < FPV_ZOOM_DEADBAND) {
+      base = fpvLastZoomApplied;
+    } else {
+      base = fpvSmoothZoom(base) ?? base;
+    }
+    fpvLastZoomApplied = base;
+    return clampZoom(base + fpvUserZoomOffset);
+  };
 
-  // Globe projection has no planar DEM terrain; skip DEM sight-line checks and
-  // center directly on the aircraft.
+  // Globe projection has no planar DEM terrain; skip DEM checks and center
+  // directly on the aircraft.
   if (autoGlobeActive) {
-    cameraObstructionFrames = 0;
-    const camOpts = { center: [s3dWrapLon(lon), lat], zoom: Math.max(0, Math.min(24, Number(map3d.getZoom?.()) || FPV_ZOOM)), pitch, bearing: finalBearing };
-    if (animate) map3d.easeTo({ ...camOpts, duration });
+    const camOpts = { center: [s3dWrapLon(lon), lat], zoom: fpvZoomOf(Number(map3d.getZoom?.()) || FPV_ZOOM), pitch, bearing: finalBearing, roll };
+    if (easeEntry) map3d.easeTo({ ...camOpts, duration });
     else map3d.jumpTo(camOpts);
+    syncFpvAttitude();
     return true;
   }
 
-  const fpvAltKey = `${replayActive ? 'r' : 'l'}:fpv:${replayActive ? (replayFollowAddress || '') : (followedAddress || '')}`;
+  const hudAltKey = `${replayActive ? 'r' : 'l'}:fpv:${replayActive ? (replayFollowAddress || '') : (followedAddress || '')}`;
   const rawEyeAlt = Number.isFinite(alt)
     ? Number(alt) + FPV_EYE_ABOVE_M
     : ((s3dTerrainFootprintMaxM(lon, lat) ?? 0) + FPV_EYE_ABOVE_M);
-  const eyeAlt = smoothCameraAltitude(fpvAltKey, rawEyeAlt, replayActive ? 0 : 0.9);
+  // Eye altitude stays on the aircraft's reported altitude; smoothing shares
+  // the camera time constant, scaled by replay speed so fast playback keeps up.
+  const eyeBase = smoothCameraAltitude(hudAltKey, rawEyeAlt, replayActive ? 0 : fpvTauSec(0.9));
+  // Ground clearance is an eased lift on top of the smoothed eye: the DEM
+  // footprint can suddenly include a nearby ridge sample, and a hard clamp
+  // used to step the whole camera vertically. The eye itself never leaves the
+  // aircraft's position — only this DEM-truth clearance moves it.
+  const groundM = s3dTerrainFootprintMaxM(lon, lat);
+  const liftTarget = Number.isFinite(groundM)
+    ? Math.max(0, groundM + FPV_MIN_GROUND_CLEARANCE_M - eyeBase)
+    : 0;
+  {
+    const dt = Math.min(0.2, Math.max(0.016, (now - (fpvClearLiftAtMs || now)) / 1000));
+    fpvClearLiftAtMs = now;
+    fpvClearLift += (liftTarget - fpvClearLift) * (1 - Math.exp(-dt / FPV_CLEARANCE_TAU));
+    if (Math.abs(fpvClearLift - liftTarget) < 0.05) fpvClearLift = liftTarget;
+  }
+  const eyeAlt = eyeBase + fpvClearLift;
 
   const lookAheadM = FPV_LOOK_AHEAD_M;
 
   // MapLibre v6: compute camera options from eye position + rotation.
   if (typeof map3d.calculateCameraOptionsFromCameraLngLatAltRotation === 'function') {
     try {
-      const cam = map3d.calculateCameraOptionsFromCameraLngLatAltRotation([s3dWrapLon(lon), lat], eyeAlt, finalBearing, pitch, 0);
+      const cam = map3d.calculateCameraOptionsFromCameraLngLatAltRotation([s3dWrapLon(lon), lat], eyeAlt, finalBearing, pitch, roll);
       if (cam && cam.center && Number.isFinite(cam.zoom)) {
-        const camOpts = { center: cam.center, zoom: Math.max(0, Math.min(24, cam.zoom)), pitch: cam.pitch, bearing: cam.bearing };
+        const camOpts = { center: cam.center, zoom: fpvZoomOf(cam.zoom), pitch: cam.pitch, bearing: cam.bearing, roll };
         if (Number.isFinite(cam.elevation)) camOpts.elevation = cam.elevation;
-        if (animate) map3d.easeTo({ ...camOpts, duration });
+        if (easeEntry) map3d.easeTo({ ...camOpts, duration });
         else map3d.jumpTo(camOpts);
+        syncFpvAttitude();
         return true;
       }
     } catch (e) {}
@@ -9382,15 +10158,18 @@ function applyFpvCamera(lat, lon, alt, opts = {}) {
   // Fallback: compute standard camera center/zoom from the same camera model.
   const fpvCam = fpvStandardCameraForEye(lat, lon, eyeAlt, finalBearing, pitch);
   if (fpvCam) {
-    const camOpts = { center: fpvCam.center, zoom: fpvCam.zoom, pitch: fpvCam.pitch, bearing: fpvCam.bearing };
-    if (animate) map3d.easeTo({ ...camOpts, duration });
+    const camOpts = { center: fpvCam.center, zoom: fpvZoomOf(fpvCam.zoom), pitch: fpvCam.pitch, bearing: fpvCam.bearing, roll };
+    if (easeEntry) map3d.easeTo({ ...camOpts, duration });
     else map3d.jumpTo(camOpts);
+    syncFpvAttitude();
     return true;
   }
   const ahead = stationRangePointKm(lat, lon, finalBearing, Math.min(0.12, lookAheadM / 10000));
   const center = [s3dWrapLon(ahead[1]), ahead[0]];
-  if (animate) map3d.easeTo({ center, zoom: FPV_ZOOM, pitch, bearing: finalBearing, duration });
-  else map3d.jumpTo({ center, zoom: FPV_ZOOM, pitch, bearing: finalBearing });
+  const lastResort = { center, zoom: fpvZoomOf(FPV_ZOOM), pitch, bearing: finalBearing, roll };
+  if (easeEntry) map3d.easeTo({ ...lastResort, duration });
+  else map3d.jumpTo(lastResort);
+  syncFpvAttitude();
   return true;
 }
 
@@ -13094,6 +13873,8 @@ function render() {
   renderAircraftList(listVisible, now);
   finishMarkerBookkeeping(consumedSearchBypass);
   scheduleMarkerLabelUpdate();
+  // Instrument HUD refresh for focused selections between follow ticks.
+  syncWatchHud();
 }
 
 $('alertsToggle').addEventListener('click', () => {
@@ -16327,16 +17108,6 @@ $('replayReverse').addEventListener('click', () => {
   replayDirection = -replayDirection;
   syncReplayDirectionButton();
 });
-$('replayVarioSound')?.addEventListener('click', () => {
-  varioSoundOn = !varioSoundOn;
-  if (varioSoundOn) {
-    ensureVarioAudio();
-  } else {
-    stopVarioAudio();
-  }
-  saveMenuPrefs();
-  syncVarioSoundButton();
-});
 $('followChaseBtn')?.addEventListener('click', () => cycleFollowCameraMode());
 $('replayCollapse').addEventListener('click', () => setReplayBarCollapsed(!replayBarCollapsed));
 $('replayRange').addEventListener('click', () => {
@@ -16364,7 +17135,7 @@ syncReplayRangeButton();
 syncReplayFollowLabel();
 syncReplayChaseButton(); syncFollowChaseButton();
 syncReplayCollapseButton();
-syncVarioSoundButton();
+syncVarioSoundState();
 syncS3dMarkerPrefs();
 $('s3dAltitudeLine')?.addEventListener('change', e => {
   s3dAltitudeLine = !!e.target.checked;

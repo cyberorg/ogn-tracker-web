@@ -93,9 +93,6 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 #replayTrackCycle{padding:4px 8px;font-size:11px;min-width:30px;text-align:center;font-weight:700;font-variant-numeric:tabular-nums}
 #replayReverse.active{background:#5c3a23;border-color:#f59e0b;color:#fff}
 #replayChase{width:30px;height:30px;min-width:30px;padding:0;line-height:1;text-align:center;white-space:nowrap}
-#replayVarioSound{width:30px;height:30px;min-width:30px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-#replayVarioSound svg{display:block;width:14px;height:14px}
-#replayVarioSound:not(.active){opacity:.45}
 #replayChase[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
 .replay-bar .replay-collapse{position:absolute;right:0;top:24px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;font-size:13px;font-weight:700;line-height:1}
 .replay-bar .replay-collapse:hover,.replay-bar .replay-collapse:focus-visible{background:transparent;color:#fff}
@@ -114,18 +111,20 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .replay-igc-chip button{padding:0 2px;min-width:0;min-height:0;border:0;background:transparent;color:var(--muted);font-size:11px;line-height:1}
 .replay-igc-chip button:hover{color:var(--text);background:transparent}
 .replay-igc-chip .igc-name{max-width:180px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.igc-type-select{height:24px;min-width:96px;padding:0 2px;border:1px solid var(--line);border-radius:6px;background:var(--control-bg);color:var(--text);font-size:11px;line-height:1;cursor:pointer}
+.igc-type-select:hover{border-color:var(--accent)}
 .replay-igc-chip.off{opacity:.45}
 #replayIgcImport.active,#replayIgcAlign.active{color:var(--accent);border-color:var(--accent)}
 .replay-bar{--ctl-h:30px;--ctl-gap:6px}
 .replay-bar.show{column-gap:var(--ctl-gap);row-gap:var(--ctl-gap)}
 .replay-bar button:not(.replay-igc-chip){height:var(--ctl-h);min-height:var(--ctl-h);box-sizing:border-box}
-.replay-speed-group{display:inline-flex;align-items:center;gap:2px;flex:0 0 auto;height:var(--ctl-h);padding:0 2px;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
+.replay-speed-group{display:inline-flex;align-items:center;gap:1px;flex:0 0 auto;height:var(--ctl-h);padding:0 1px;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
 .replay-bar .replay-speed-group .replay-speed-arrow,
 .replay-bar .replay-speed-group .replay-speed-readout{height:calc(var(--ctl-h) - 2px);min-height:calc(var(--ctl-h) - 2px);border:0;background:transparent}
 .replay-bar .replay-speed-group .replay-speed-arrow:hover,
 .replay-bar .replay-speed-group .replay-speed-readout:hover{background:var(--hover)}
-.replay-bar .replay-speed-arrow{width:var(--ctl-h);min-width:var(--ctl-h);height:var(--ctl-h);min-height:var(--ctl-h)}
-.replay-bar .replay-speed-readout{height:var(--ctl-h);min-height:var(--ctl-h);padding:0 6px;min-width:38px}
+.replay-bar .replay-speed-arrow{width:26px;min-width:26px;height:var(--ctl-h);min-height:var(--ctl-h)}
+.replay-bar .replay-speed-readout{height:var(--ctl-h);min-height:var(--ctl-h);padding:0 3px;min-width:26px}
 .replay-bar .replay-time-toggle{height:var(--ctl-h);min-height:var(--ctl-h);padding-block:0}
 .replay-timeline{gap:var(--ctl-gap)}
 .replay-bar .icon-close--corner{right:0}
@@ -281,16 +280,20 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .replay-icon .glider-label{top:calc(100% + 3px)}
 .replay-hud{left:50%;top:calc(100% + 24px);transform:translateX(-50%);z-index:2}
 .focus-hud .hud-line{max-width:280px;overflow:hidden;text-overflow:ellipsis}
-.replay-icon.no-replay-fix,.ogn-3d-dom-marker.no-replay-fix{opacity:.45}
+/* No fix at all (position outside recorded data): the marker dims and the
+   halo goes grey — the honesty cue for "not a real position". Merely
+   interpolated positions keep the track colour; the vars are set on the
+   marker element itself — the ::after ring reads them there, not from the
+   recreated .glider-wrap child. */
+.replay-icon.no-replay-fix,.ogn-3d-dom-marker.no-replay-fix{opacity:.45;--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
 /* Selected/followed aircraft: halo in the marker/track colour + always-on name and metric HUD. */
 .glider-wrap.focused{border-color:var(--marker-color);background:#2a1530e8;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 .glider-wrap.selected{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
-/* Between recorded fixes the replay position is interpolated: keep the
-   aircraft body colour but grey out only its halo. The vars are set on the
-   marker element itself — the ::after ring reads them there, not from the
-   recreated .glider-wrap child. */
-.replay-interpolated .replay-dot.focused,
-.ogn-3d-dom-marker.replay-interpolated{--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
+/* Between recorded fixes the replay position is interpolated but still
+   colour-matched to the track dot; only no-fix positions go grey (see the
+   .no-replay-fix rule above). The vars live on the marker element itself —
+   the ::after ring reads them there, not from the recreated .glider-wrap
+   child. */
 .glider-wrap.focused svg{fill:var(--marker-color)}
 .leaflet-marker-icon.glider-icon.focused,.leaflet-marker-icon.replay-icon.focused{z-index:9999!important}
 .glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.s3d-replay-point .glider-label{opacity:1;visibility:visible}
@@ -360,7 +363,7 @@ body.s3d-high-contrast .ogn-3d-dom-marker .glider-wrap{--marker-color:#fff}
    can never restart its pulse or flash. It re-rasterizes at its scaled size
    instead of being transform-scaled, so the edge and glow stay crisp when the
    marker is zoomed in close. z-index:-1 keeps it behind the icon and label. */
-.ogn-3d-dom-marker::after{content:"";position:absolute;left:50%;top:50%;z-index:-1;width:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1));height:calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1));margin:calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1)) 0 0 calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1));border-radius:50%;box-shadow:0 0 0 calc(3px * var(--halo-scale,1)) var(--halo-ring),0 0 calc(14px * var(--halo-scale,1)) var(--halo-glow);pointer-events:none;opacity:0}
+.ogn-3d-dom-marker::after{content:"";position:absolute;left:50%;top:50%;z-index:-1;width:var(--halo-px,calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1)));height:var(--halo-px,calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1)));margin:var(--halo-margin,calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1))) 0 0 var(--halo-margin,calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1)));border-radius:50%;box-shadow:0 0 0 calc(3px * var(--halo-scale,1)) var(--halo-ring),0 0 calc(14px * var(--halo-scale,1)) var(--halo-glow);pointer-events:none;opacity:0}
 .ogn-3d-dom-marker .glider-wrap>svg,.ogn-3d-dom-marker .replay-dot{display:none!important}
 /* Zoom-gated unselected markers have no WebGL model at this zoom: show the vector icon instead */
 .ogn-3d-dom-marker:not(.s3d-model-visible) .glider-wrap>svg{display:inline!important}
@@ -481,14 +484,42 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .recenter-btn{padding:6px 12px;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--yellow);font-size:12px;font-weight:700;box-shadow:0 1px 5px #0009}
 .recenter-btn:hover{background:var(--hover);border-color:var(--line);color:var(--accent)}
 .recenter-btn[hidden]{display:none}
-.fpv-hud{position:absolute;top:120px;right:12px;left:auto;bottom:auto;z-index:920;background:rgba(15,23,42,.72);border:1px solid rgba(148,163,184,.35);border-radius:10px;padding:8px 10px;color:#e2e8f0;font:600 12px/1.3 system-ui,Segoe UI,sans-serif;backdrop-filter:blur(4px);min-width:124px;cursor:grab;touch-action:none;user-select:none}
-.fpv-hud.dragging{cursor:grabbing}
-.fpv-hud[hidden]{display:none}
-.fpv-hud-row{display:flex;justify-content:space-between;gap:12px;align-items:center}
-.fpv-k{color:#93c5fd;font-size:10px;letter-spacing:.04em}
-.fpv-hdg-wrap{display:inline-flex;align-items:center;gap:6px}
-.fpv-hdg-arrow{display:inline-block;font-size:12px;line-height:1;transform-origin:50% 50%;color:#7dd3fc}
-@media (max-width: 720px){.fpv-hud{top:110px;right:8px;padding:7px 9px;font-size:11px;min-width:112px}}
+.watch-hud{position:absolute;top:120px;right:12px;left:auto;bottom:auto;z-index:920;background:rgba(15,23,42,.72);border:1px solid rgba(148,163,184,.35);border-radius:10px;padding:8px 10px;color:#e2e8f0;font:600 12px/1.3 system-ui,Segoe UI,sans-serif;backdrop-filter:blur(4px);min-width:124px;cursor:grab;touch-action:none;user-select:none}
+.watch-hud.dragging{cursor:grabbing}
+.watch-hud[hidden]{display:none}
+.hud-row{display:flex;justify-content:space-between;gap:12px;align-items:center}
+.hud-k{color:#93c5fd;font-size:10px;letter-spacing:.04em}
+.hud-hdg-wrap{display:inline-flex;align-items:center;gap:6px}
+.hud-hdg-arrow{display:inline-block;font-size:12px;line-height:1;transform-origin:50% 50%;color:#7dd3fc}
+.hud-var-trend{display:inline-block;font-size:9px;line-height:1;min-width:10px;color:#94a3b8}
+.hud-var-trend.up{color:#4ade80}
+.hud-var-trend.down{color:#f87171}
+.hud-row span.warn{color:#fbbf24}
+.hud-row span.crit{color:#f87171}
+.hud-airspace{display:block;margin:0 0 5px;padding:3px 6px;border-radius:6px;background:rgba(251,191,36,.18);border:1px solid rgba(251,191,36,.45);color:#fbbf24;font-size:10px;line-height:1.25;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.hud-airspace[hidden]{display:none}
+.hud-sound-btn{display:block;width:100%;margin:6px 0 0;padding:3px 6px;border-radius:6px;border:1px solid rgba(148,163,184,.35);background:transparent;color:#e2e8f0;font:600 10px/1.3 system-ui,Segoe UI,sans-serif;cursor:pointer}
+.hud-sound-btn.active{background:#23465c;border-color:var(--focus,#38bdf8)}
+/* Collapse button mirrors the wind aloft chip's collapse control (same size,
+   colours and down chevron); anchored top-right inside the HUD panel. */
+.hud-collapse{position:absolute;top:2px;right:2px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:13px;font-weight:700;line-height:1;cursor:pointer}
+.hud-collapse:hover,.hud-collapse:focus-visible{background:transparent;color:#fff;outline:none}
+/* Collapsed-FPV-HUD restore button: same geometry as the wind-aloft launcher,
+   placed above it in the bottom-right corner stack. */
+/* Corner spacing follows the shared --edge-gutter rhythm; extra margin-top
+   rules would double the gap between stacked controls (mb + mt). */
+.leaflet-control-watch-hud{margin-top:0}
+.leaflet-control-watch-hud[hidden]{display:none!important}
+.leaflet-control-watch-hud-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
+.leaflet-control-watch-hud-btn svg{display:block;width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.leaflet-control-watch-hud-btn:hover,.leaflet-control-watch-hud-btn:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
+.hud-att{display:block;width:44px;height:44px;margin:6px auto 0}
+.hud-att[hidden]{display:none}
+@media (max-width: 720px){.watch-hud{top:110px;right:8px;padding:7px 9px;font-size:11px;min-width:112px}}
+/* Clear the collapse chevron in the HUD's top-right corner (after the mobile
+   override so both breakpoints keep the space). */
+.watch-hud{padding-top:28px}
+@media (max-width: 720px){.watch-hud{padding-top:26px}}
 .follow-chase-btn{min-width:34px;padding:6px 10px}
 .follow-chase-btn.active{background:#23465c;border-color:var(--focus);color:#fff}
 .follow-mode-btn,.replay-mode-btn{display:inline-flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;padding:4px 8px;min-height:34px}
@@ -611,7 +642,7 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip-info-btn:hover,.wind-aloft-chip-info-btn:focus-visible{outline:none;color:var(--text);opacity:1;box-shadow:0 0 0 2px var(--focus)}
 .wind-aloft-chip-info-btn.active{color:var(--focus);background-color:color-mix(in srgb,var(--focus) 16%,transparent);opacity:1}
 .wind-aloft-chip-collapse{display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:13px;font-weight:700;line-height:1;cursor:pointer}
-.wind-aloft-chip-collapse svg,.leaflet-control-wind-aloft-chip-btn svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
+.wind-aloft-chip-collapse svg,.hud-collapse svg,.leaflet-control-wind-aloft-chip-btn svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .wind-aloft-chip-collapse:hover,.wind-aloft-chip-collapse:focus-visible{background:transparent;color:#fff;outline:none}
 .wind-aloft-chip-meta{font-size:10px;color:var(--muted-light);margin-bottom:5px;line-height:1.35;overflow-wrap:anywhere}
 .wind-aloft-chip-surface{margin:-2px 0 5px;color:var(--muted-light);font-size:10px;font-weight:500;line-height:1.35;overflow-wrap:anywhere}
@@ -629,7 +660,7 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip-link{padding:2px 6px;border:1px solid color-mix(in srgb,var(--focus) 55%,transparent);border-radius:999px;background:color-mix(in srgb,var(--control-bg) 85%,transparent);color:var(--focus);font-size:10px;font-weight:700;text-decoration:none;white-space:nowrap}
 .wind-aloft-chip-link:hover,.wind-aloft-chip-link:focus-visible{border-color:var(--focus);background:var(--hover);color:var(--text);outline:none}
 .wind-aloft-chip:not([hidden]) ~ .measure-readout{top:auto;bottom:var(--edge-gutter);left:var(--edge-gutter);transform:none;max-width:min(280px,calc(100% - 16px))}
-.leaflet-control-wind-aloft-chip{margin-top:6px}
+.leaflet-control-wind-aloft-chip{margin-top:0}
 .leaflet-control-wind-aloft-chip[hidden]{display:none!important}
 .leaflet-control-wind-aloft-chip-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
 .leaflet-control-wind-aloft-chip-btn svg{display:block;width:20px;height:20px;fill:currentColor;stroke:none}
@@ -705,18 +736,18 @@ html.list-mode .list-back-to-map{display:grid}
   .replay-bar .replay-slider-wrap input[type=range]{width:100%}
   .replay-bar .replay-igc-panel{order:4;flex:1 0 100%}
   .replay-bar button:not(.replay-igc-chip){padding:0 7px;font-size:11px;min-width:var(--ctl-h)}
-  #replayPlay,#replayReverse,#replayVarioSound{width:26px;min-width:26px;padding:0;justify-content:center;text-align:center}
+  #replayPlay,#replayReverse{width:26px;min-width:26px;padding:0;justify-content:center;text-align:center}
   #replayRange,#replayTrackCycle{min-width:29px;padding:0 3px;text-align:center}
   #replayIgcImport{min-width:24px;padding:0 2px;text-align:center}
   #replayTime{padding:0 2px;min-width:0;flex:0 0 auto}
   #replayClearFollow{min-width:28px;padding:0 4px}
   .replay-bar .replay-speed-group .replay-speed-arrow{width:23px;min-width:23px;padding:0}
-  .replay-bar .replay-speed-group .replay-speed-readout{min-width:28px;padding:0 3px}
+  .replay-bar .replay-speed-group .replay-speed-readout{min-width:24px;padding:0 2px}
   .replay-bar .replay-tz-tag{display:none}
   .replay-bar .replay-collapse{top:24px;right:0;width:24px;height:24px;min-width:24px;min-height:24px}
   .replay-timeline{flex:1 1 100%;order:10;min-width:0;gap:var(--ctl-gap)}
-  .replay-bar .replay-speed-group{gap:2px}
-  .replay-bar .replay-speed-readout{min-width:38px;font-size:11px}
+  .replay-bar .replay-speed-group{gap:1px}
+  .replay-bar .replay-speed-readout{min-width:24px;padding:0 2px;font-size:11px}
   #replayTime{font-size:11px;white-space:nowrap}
 }
 /* Collapsed replay is a bottom-centre pill just above the down-arrow button.

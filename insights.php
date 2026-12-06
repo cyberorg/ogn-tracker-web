@@ -53,7 +53,7 @@ if (!$doGenerate) {
 <link rel="stylesheet" href="style.css?v=20261130zzux129"></head><body>
 <div class="app"><header><div class="brand"><div class="logo">✈</div><div>
 <h1>Paratracker — Insights</h1><div class="sub">Waiting for the scheduled refresh</div>
-</div></div></header><main><div class="ins-page">
+</div><nav style="margin-left:auto;font-size:13px"><a href="index.html" style="color:var(--accent-ink)">← Tracker</a> · <a href="guide.html" style="color:var(--accent-ink)">📖 Guide</a></nav></div></header><main><div class="ins-page">
 <div class="ins-error">No snapshot has been generated yet. The 4-hourly refresh job will create it shortly.</div>
 </div></main></div></body></html><?php
     exit;
@@ -97,6 +97,11 @@ $FANET_STATUS = [
 ];
 
 function h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
+/** Display label for an aircraft id: registered name when known, else the id. */
+function aircraft_label(string $id, array $names): string {
+    $l = strtolower($id);
+    return ($l !== '' && isset($names[$l])) ? $names[$l] : strtoupper($id);
+}
 function n(int|float $v): string { return number_format((int)$v); }
 function pct(int $n, int $total): string { return $total > 0 ? number_format($n * 100 / $total, 1) . '%' : '0%'; }
 function kpiDelta(int $current, ?int $previous): string {
@@ -235,9 +240,12 @@ function top_flight_rows(array $records, array $posById, array $names, array $ty
     foreach ($records as $id => $value) {
         $pos = $posById[$id] ?? [null, null];
         $url = tracker_hash_url($pos[0], $pos[1], $id);
-        $label = h($names[$id] ?? strtoupper($id));
+        $label = h(aircraft_label($id, $names));
+        // Tooltip carries the registered name when one exists, with the raw id
+        // kept as reference for cross-checking against OGN records.
+        $tip = h(isset($names[$id]) ? ($names[$id] . ' · ' . strtoupper($id)) : strtoupper($id));
         $nameHtml = $url !== ''
-            ? '<a href="' . h($url) . '" title="Show ' . h($id) . ' on the tracker">' . $label . '</a>'
+            ? '<a href="' . h($url) . '" title="Show ' . $tip . ' on the tracker">' . $label . '</a>'
             : $label;
         $row = [$nameHtml];
         if ($withType) {
@@ -808,6 +816,7 @@ $genDuration = microtime(true) - $generationStarted;
       <?php if ($dataUpdated > 0): ?>data @ <time class="ins-time" data-ts="<?php echo $dataUpdated; ?>"><?php echo h(date('H:i', $dataUpdated)); ?></time><?php else: ?>no data timestamp<?php endif; ?>
     </span>
     <a class="ins-refresh" href="index.html">← Tracker</a>
+    <a class="ins-refresh" href="guide.html">📖 Guide</a>
   </div>
 </header>
 
@@ -859,7 +868,7 @@ $genDuration = microtime(true) - $generationStarted;
             $pos = $posById[$aid] ?? [null, null];
             $url = tracker_hash_url($pos[0], $pos[1], $aid);
             $text = '(max alt ' . n(round($typeMaxAlt[$label])) . ' m)';
-            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show max-altitude aircraft ' . $aid . ' on the tracker'];
+            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show max-altitude aircraft ' . h(aircraft_label($aid, $names)) . ' on the tracker'];
             else $sub = $text;
         }
         if (isset($typeMaxDist[$label])) {
@@ -867,7 +876,7 @@ $genDuration = microtime(true) - $generationStarted;
             $pos = $posById[$aid] ?? [null, null];
             $url = tracker_hash_url($pos[0], $pos[1], $aid);
             $text = '(longest track ' . n(round($typeMaxDist[$label])) . ' km)';
-            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show longest single-track aircraft ' . $aid . ' on the tracker'];
+            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show longest single-track aircraft ' . h(aircraft_label($aid, $names)) . ' on the tracker'];
             else $sub .= ($sub !== '' ? ' ' : '') . $text;
         }
         $typeHtml .= barRow($label, $c, $typeTotal, $colors[$i++ % count($colors)], $sub, $links);
@@ -947,7 +956,7 @@ $genDuration = microtime(true) - $generationStarted;
         $rows[] = [
             '<b>' . h($s['id']) . '</b>',
             '<span class="num">' . h(number_format((float)$s['max_km'], 1)) . ' km</span>',
-            h((string)$s['farthest_id']),
+            '<b title="' . h($s['farthest_id']) . '">' . h(aircraft_label((string)$s['farthest_id'], $names)) . '</b>',
             ageText((int)$s['farthest_ts']),
         ];
     }

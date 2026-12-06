@@ -33,6 +33,16 @@ const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once full
 const S3D_STATION_TYPE = 15;
 const s3dMarkerTemplates = new Map();
 
+// Complementary colour of the marker colour (hue rotated 180°), slightly
+// lightened so wingtip decorations read as soft two-tone accents against the
+// sail instead of hard blocks.
+function s3dComplementaryTip(accent) {
+  const THREE = _THREE();
+  const hsl = { h: 0, s: 0, l: 0 };
+  accent.getHSL(hsl);
+  return new THREE.Color().setHSL((hsl.h + 0.5) % 1, hsl.s, Math.min(0.82, hsl.l + 0.12));
+}
+
 function s3dLodSuffix(lod) {
   return lod === 'selected' ? '|s' : lod === 'selectedHi' ? '|s2' : lod === 'high' ? '|h' : '';
 }
@@ -525,11 +535,13 @@ function s3dParagliderModel(colorHex, quality = 1) {
   if (!THREE) return null;
   const hi = quality >= 2;
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
-  // Canopy and light details use marker stripe/accent.
+  // Canopy and light details use marker stripe/accent. The pilot's jacket,
+  // the pod harness and the coral wingtips keep their original fixed colours;
+  // only the canopy bands follow the marker/track colour.
   const orange = accent;
   const skyBlue = accent;
   const white = accent.clone().lerp(new THREE.Color('#ffffff'), 0.35);
-  const tipColor = new THREE.Color('#F4A698'); // soft coral wingtips
+  const tipColor = s3dComplementaryTip(accent); // complementary wingtips
   const darkPod = new THREE.Color('#18202a');
   const pilotJacket = new THREE.Color('#dc2626');
   const helmetColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.45);
@@ -1121,8 +1133,11 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const leadingEdgeDark = new THREE.Color('#1e293b');
   const aluminumTube = accent.clone().multiplyScalar(0.55);
   const harnessBody = new THREE.Color('#18202a');
-  const harnessStripe = accent.clone().multiplyScalar(0.85);
-  const helmetColor = accent.clone().multiplyScalar(0.9);
+  // The pilot's gear and the wingtip decoration keep natural colours — only
+  // the sail panels carry the marker/track colour, so selecting or replaying
+  // an aircraft never repaints the pilot.
+  const harnessStripe = new THREE.Color('#47586b');
+  const helmetColor = new THREE.Color('#e2e8f0');
   const visorColor = new THREE.Color('#0f172a');
   const gloveColor = new THREE.Color('#111827');
 
@@ -1224,8 +1239,11 @@ function s3dHangGliderModel(colorHex, quality = 1) {
       const isTipPanel = sMid > 0.76;
       const mainColA = isOuterPanel ? sailWhite : accent;
       const mainColB = isOuterPanel ? sailWhite : accent;
-      const rearColA = isOuterPanel ? sailMid : (isTipPanel ? accent : sailWhite);
-      const rearColB = isOuterPanel ? sailMid : (isTipPanel ? accent : sailWhite);
+      // Wingtip decoration is the complementary colour of the sail so the
+      // tips always read as a deliberate two-tone accent against it.
+      const tipDecor = s3dComplementaryTip(accent);
+      const rearColA = isOuterPanel ? sailMid : (isTipPanel ? tipDecor : sailWhite);
+      const rearColB = isOuterPanel ? sailMid : (isTipPanel ? tipDecor : sailWhite);
       // preserve original white accent near mid span
       if (!isOuterPanel && !isTipPanel && b.s >= 0.48 && b.s <= 0.49) { /* keep accent */ }
       if (!isOuterPanel && !isTipPanel && a.s >= 0.22 && b.s <= 0.48) { /* inner-mid panel */ }
@@ -3099,6 +3117,25 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
     const box = new THREE.Box3().setFromObject(built);
     const size = box.getSize(new THREE.Vector3());
     built.userData.modelSize = Math.max(size.x, size.y, size.z) || S3D_ARROW_LEN;
+    // Brighten pass is sailplane-only: the focused glider reads brighter at
+    // every sun angle via a modest emissive term keyed to each lit material's
+    // base colour plus a stronger sky-env fill. Other aircraft keep their
+    // own colour treatments.
+    if (isGlider) {
+      built.traverse(child => {
+        const mats = Array.isArray(child.material) ? child.material : (child.material ? [child.material] : []);
+        for (const m of mats) {
+          if (!m || !m.color) continue;
+          if ('emissive' in m && !m.transparent && !m.userData?.s3dNoBrighten) {
+            m.emissive.copy(m.color).multiplyScalar(0.25);
+            m.emissiveIntensity = 1;
+          }
+          if (m.envMapIntensity != null) {
+            m.envMapIntensity = Math.min(2, (m.envMapIntensity ?? 0.5) * 1.4);
+          }
+        }
+      });
+    }
     template = built;
   } else {
     template = s3dFlattenModel(built);

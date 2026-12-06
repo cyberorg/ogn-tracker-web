@@ -257,13 +257,22 @@ export function setReplayCameraModeVars(mode, reason) {
   // stayed in normal follow and the FPV HUD never showed).
   G.replayChaseActive = mode === 'cc';
   G.replayFpvActive = mode === 'fpv';
+  // FPV camera axes (smoothing, look offset, user zoom) must not survive a
+  // mode change, and the FPV base-track dim needs a 3D line re-sync.
+  G.resetFpvCameraState?.();
+  if (G.map3dReady && G.map3dActive) G.s3dMarkLines?.({ tracks: true });
   G.noteCamTransition('replay', mode, reason);
 }
 export function setFollowCameraModeVars(mode, reason) {
   G.followCameraModeState = mode;
   G.followChaseActive = mode === 'cc';
   G.followFpvActive = mode === 'fpv';
+  G.resetFpvCameraState?.();
+  if (G.map3dReady && G.map3dActive) G.s3dMarkLines?.({ tracks: true });
   G.noteCamTransition('live', mode, reason);
+  // Leaving live FPV (or live camera modes entirely) must silence the beeper;
+  // the rAF loop that drove it stops as soon as the target changes.
+  if (!G.replayActive) G.stopVarioAudio?.();
 }
 window.__camDebug = () => ({
   follow: { mode: G.followCameraModeState, unfollowNext: G.followUnfollowNext, followed: G.followedAddress },
@@ -298,7 +307,14 @@ export function smoothChaseBearing(target, dtMs = 0, deadbandDeg = 1.0) {
   // Fluid exponential smoothing. Real turns stay responsive; one- or two-degree
   // course noise is damped heavily so the camera does not twitch with it.
   const ad = Math.abs(delta);
-  const tau = ad > 30 ? 0.35 : ad > 12 ? 0.6 : ad > 3 ? 1.4 : 2.8;
+  // Replay playback speed scales the constants: at 8x the course changes 8x
+  // faster in wall-clock time and the camera would otherwise lag the turn.
+  let spd = 1;
+  if (G.replayActive) {
+    const s = Number(typeof replaySpeed === 'function' ? replaySpeed() : (G.replaySpeed?.() ?? 1));
+    if (Number.isFinite(s) && s > 1) spd = s;
+  }
+  const tau = (ad > 30 ? 0.35 : ad > 12 ? 0.6 : ad > 3 ? 1.4 : 2.8) / spd;
   const step = delta * (1 - Math.exp(-dt / tau));
   G.chaseSmoothedBearing = ((G.chaseSmoothedBearing + step) % 360 + 360) % 360;
   return G.chaseSmoothedBearing;
@@ -393,10 +409,7 @@ export function replayChaseStartBearing() {
 export function disableReplayCameraMode(opts = {}) {
   G.replayUnfollowNext = false;
   G.setReplayCameraModeVars('off', opts.reason || 'disable');
-  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseDroneAlt = null; G.chaseDroneAltAtMs = 0; G.chaseDroneEyeAlt = null; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
-  G.fpvSmoothedPitch = null;
-  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
-  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
+  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
   G.replayChaseOverTerrain = false;
   G.replayChaseBasePitch = G.REPLAY_CHASE_PITCH;
   G.replayChasePitchEaseUntil = 0;
@@ -406,8 +419,8 @@ export function disableReplayCameraMode(opts = {}) {
   G.syncReplayChaseButton(); G.syncFollowChaseButton();
   G.syncRecenterButton();
   syncReplayFollowLabel();
-  G.syncFpvHud();
-  try { G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  G.syncWatchHud();
+  try { const dz = G.map3d?.doubleClickZoom || G.map3d?.dblclickZoom; G.map3d?.dragPan?.enable?.(); G.map3d?.touchZoomRotate?.enable?.(); dz?.enable?.(); } catch (e) {}
   if (!opts.noCamera && G.map3dReady && G.map3dActive) {
     const ll = G.focusLatLng();
     if (ll) {
@@ -438,16 +451,13 @@ export function setReplayCameraMode(mode, opts = {}) {
   G.replayChaseOverTerrain = false;
   G.replayChaseBasePitch = G.REPLAY_CHASE_PITCH;
   G.replayChasePitchEaseUntil = 0;
-  G.fpvSmoothedPitch = null;
-  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
-  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
   G.followCenteringPaused = false;
   G.replayLeadCenter = null;
   G.clearReplayFollowOffset();
-  try { if (m === 'fpv') G.map3d?.dragPan?.disable?.(); else G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  try { const dz = G.map3d?.doubleClickZoom || G.map3d?.dblclickZoom; if (m === 'fpv') { G.map3d?.dragPan?.disable?.(); G.map3d?.touchZoomRotate?.disable?.(); dz?.disable?.(); } else { G.map3d?.dragPan?.enable?.(); G.map3d?.touchZoomRotate?.enable?.(); dz?.enable?.(); } } catch (e) {}
   G.syncReplayChaseButton(); G.syncFollowChaseButton();
   G.syncRecenterButton();
-  G.syncFpvHud();
+  G.syncWatchHud();
   if (G.map3dReady && G.map3dActive) {
     const bearing = replayChaseStartBearing();
     G.chaseSmoothedBearing = Number.isFinite(bearing) ? ((bearing % 360) + 360) % 360 : null;
@@ -492,18 +502,15 @@ export function cycleReplayCameraMode() {
 export function disableFollowCameraMode(opts = {}) {
   setFollowCameraModeVars('off', opts.reason || 'disable');
   G.followUnfollowNext = false;
-  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseDroneAlt = null; G.chaseDroneAltAtMs = 0; G.chaseDroneEyeAlt = null; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
-  G.fpvSmoothedPitch = null;
-  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
+  G.chaseSmoothedBearing = null; G.chaseSmoothedBearingAtMs = 0; G.chaseCirclingUntilMs = 0; G.chaseLastCam = null; G.chaseUserZoom = null; G.chaseUserAdjusted = false; if (window.__replayCourseSmooth) { window.__replayCourseSmooth.course = NaN; window.__replayCourseSmooth.at = 0; }
   G.followChaseOverTerrain = false;
   G.followChaseBasePitch = G.REPLAY_CHASE_PITCH;
   G.followChasePitchEaseUntil = 0;
-  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
   G.followCenteringPaused = false;
   G.syncFollowChaseButton();
   G.syncRecenterButton();
-  G.syncFpvHud();
-  try { G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  G.syncWatchHud();
+  try { const dz = G.map3d?.doubleClickZoom || G.map3d?.dblclickZoom; G.map3d?.dragPan?.enable?.(); G.map3d?.touchZoomRotate?.enable?.(); dz?.enable?.(); } catch (e) {}
   if (!opts.noCamera && G.map3dReady && G.map3dActive && G.followedAddress) {
     const a = G.findAircraftByAddress(G.followedAddress);
     if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
@@ -536,17 +543,14 @@ export function setFollowCameraMode(mode, opts = {}) {
   if (m === 'off') return G.disableFollowCameraMode(opts);
   setFollowCameraModeVars(m, opts.reason || 'set');
   G.followUnfollowNext = false;
-  G.fpvSmoothedPitch = null;
-  G.cameraObstructionFrames = 0; G.fpvTerrainCheckKey = ""; G.fpvTerrainCheckResult = { obstructed: false, pitch: 0, lookAheadM: 0 };
   G.followChaseOverTerrain = false;
   G.followChaseBasePitch = G.REPLAY_CHASE_PITCH;
   G.followChasePitchEaseUntil = 0;
-  G.fpvLookOffset = { bearing: 0, pitch: 0, until: 0 };
   G.followCenteringPaused = false;
-  try { if (m === 'fpv') G.map3d?.dragPan?.disable?.(); else G.map3d?.dragPan?.enable?.(); } catch (e) {}
+  try { const dz = G.map3d?.doubleClickZoom || G.map3d?.dblclickZoom; if (m === 'fpv') { G.map3d?.dragPan?.disable?.(); G.map3d?.touchZoomRotate?.disable?.(); dz?.disable?.(); } else { G.map3d?.dragPan?.enable?.(); G.map3d?.touchZoomRotate?.enable?.(); dz?.enable?.(); } } catch (e) {}
   G.syncFollowChaseButton();
   G.syncRecenterButton();
-  G.syncFpvHud();
+  G.syncWatchHud();
   if (G.map3dReady && G.map3dActive) {
     const a = G.aircraft.find(x => x.address === G.followedAddress);
     const course = Number(a?.course);
@@ -849,6 +853,17 @@ export function igcTrackColor(index) {
   return G.resolveCssColor(palette[index % palette.length], G.THEME.accent);
 }
 
+// Random track-dot colour for a newly imported IGC track, drawn from the same
+// palette the track dots use and avoiding colours already taken by loaded
+// IGC tracks so every imported flight stays distinguishable.
+function randomIgcTrackColor() {
+  const palette = G.TRACK_COLORS || [];
+  const used = new Set([...G.igcTracks.values()].map(t => t.color));
+  const free = palette.filter(c => !used.has(c));
+  const pool = free.length ? free : palette;
+  return G.resolveCssColor(pool[Math.floor(Math.random() * pool.length)], G.THEME.accent);
+}
+
 export function buildIgcReplayTrack(parsed, index) {
   const pts = (parsed.points || []).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]));
   if (pts.length < 2) return null;
@@ -867,8 +882,9 @@ export function buildIgcReplayTrack(parsed, index) {
     gliderType: parsed.gliderType || '',
     gliderId: parsed.gliderId || '',
     cid: parsed.cid || '',
+    guessedType: aircraftType,
     aircraftType,
-    color: igcTrackColor(index),
+    color: randomIgcTrackColor(),
     points: allPts,
     segments,
     startMs,
@@ -1238,7 +1254,7 @@ export function updateReplayFocusMarker() {
   const statsText = igcStats ? ` · ${(igcStats.distanceM/1000).toFixed(1)}km` : '';
   const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
   const hudSig = metricsText;
-  const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent);
+  const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress));
   const isNew = !G.replayFocusMarker;
   if (isNew) {
     G.replayFocusMarker = L.marker([pos.lat, pos.lon], {
@@ -1335,6 +1351,8 @@ export function startReplayPlayback() {
       G.centerOnFollowed(false, true, panDur, false);
       G.replayLastPanAtMs = wallNow;
     }
+    // Instrument HUD (follow/CC/FPV) rides the replay tick; throttled internally.
+    G.syncWatchHud?.();
     syncReplayTrackUi();
     maybeLoadReplaySlice(wallNow);
     G.replayRafId = requestAnimationFrame(step);
@@ -1347,7 +1365,7 @@ export function replayTrackLayers(points, weight, opacity, dashed = false, color
   const smooth = G.roundedTrackPoints(points);
   const pane = G.trackPaneName();
   if (!G.varioTrackMode) {
-    const color = colorOverride || G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent;
+    const color = colorOverride || G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
     return [L.polyline(smooth.map(p => [p[0], p[1]]), { pane, color, weight, opacity, dashArray: dashed ? '3 6' : null })];
   }
   return G.varioPolylineRuns(smooth, {
@@ -1382,7 +1400,7 @@ export function syncReplayRenderWindow() {
 
 export function replayTrackLineSignature() {
   syncReplayRenderWindow();
-  const color = G.selectedTracks.get(G.replayFollowAddress)?.color || G.THEME.accent;
+  const color = G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
   const pts = replayWindowTrackPoints();
   const first = pts.length ? pts[0][3] : '';
   const last = pts.length ? pts[pts.length - 1][3] : '';
@@ -1767,10 +1785,11 @@ export async function loadReplaySlice() {
       // focused G.aircraft is drawn only by the interpolated focus marker.
       if (hasFocus && p.id === G.replayFollowAddress) return;
       const name = G.esc(p.label);
+      const dotColor = G.selectedTracks.get(p.id)?.color || G.replayColorFor(p.id);
       const marker = L.marker([p.lat, p.lon], {
         icon: L.divIcon({
           className: 'glider-icon replay-icon',
-          html: `<div class="replay-dot"></div><div class="glider-label" title="${name}">${name}</div>`,
+          html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" title="${name}">${name}</div>`,
           iconSize: [16, 16], iconAnchor: [8, 8]
         })
       }).bindTooltip(`${p.label}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
@@ -1867,6 +1886,27 @@ export function syncIgcReplayUi() {
       if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
       syncIgcReplayUi();
     });
+    // Aircraft-type override: IGC headers rarely say what flew, and the wrong
+    // guess draws the wrong 3D model with full-body tinting. Default is the
+    // header guess; the pilot can pin the type (e.g. paraglider) explicitly.
+    const typeSel = document.createElement('select');
+    typeSel.className = 'igc-type-select';
+    typeSel.title = 'Aircraft type — drives the 3D model and its colour layout';
+    typeSel.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
+    for (const [val, name] of [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']]) {
+      const opt = document.createElement('option');
+      opt.value = val;
+      opt.textContent = name;
+      if ((t.typeOverride || null) === (val === '' ? null : Number(val)) && (val !== '' || !t.typeOverride)) opt.selected = true;
+      typeSel.appendChild(opt);
+    }
+    typeSel.addEventListener('change', () => {
+      t.typeOverride = typeSel.value === '' ? null : Number(typeSel.value);
+      t.aircraftType = t.typeOverride ?? t.guessedType;
+      if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
+      syncIgcReplayUi();
+    });
+    chip.appendChild(typeSel);
     chip.querySelector('[data-igc-act="remove"]').addEventListener('click', () => {
       G.igcTracks.delete(t.id);
       if (G.replayFollowAddress === t.id) {
@@ -2028,7 +2068,7 @@ export function setReplayMode(on, opts = {}) {
     // Cleanly suspend live 3D follow camera mode before replay takes over.
     G.disableFollowCameraMode({ noCamera: true });
     G.stopLiveFollowSmoothRaf();
-    G.syncFpvHud();
+    G.syncWatchHud();
     // Hide only the replay G.aircraft's live track; other selections stay as-is.
     G.syncTrackLayersOnMap();
     closeReplayPopups();
@@ -2098,7 +2138,7 @@ export function setReplayMode(on, opts = {}) {
     G.replayFollowAddress = null;
     G.clear3DReplayFollowMarkers();
     G.disableReplayCameraMode({ noCamera: true });
-    G.syncFpvHud();
+    G.syncWatchHud();
     G.replayLeadCenter = null;
     G.clearReplayFollowOffset();
     G.syncReplayChaseButton(); G.syncFollowChaseButton();
