@@ -17,5 +17,14 @@ AddType image/png .png
 <Files "index.html">
   AddType application/x-httpd-php .html
   AddHandler application/x-httpd-php .html
+  # DirectAdmin/LiteSpeed ignores the generic names above and uses versioned
+  # lsphp handler names instead. Unmatched candidates are inert no-ops; the
+  # one matching the installed PHP routes index.html through it. Prune to the
+  # winner once the first numeric stamp shows up on prod.
+  AddHandler application/x-httpd-lsphp74 .html
+  AddHandler application/x-httpd-lsphp80 .html
+  AddHandler application/x-httpd-lsphp81 .html
+  AddHandler application/x-httpd-lsphp82 .html
+  AddHandler application/x-httpd-lsphp83 .html
 </Files>
 
