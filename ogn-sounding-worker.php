@@ -27,7 +27,13 @@ const SOUNDING_GRID_MAX_POINTS_PER_GROUP = 250;
 const SOUNDING_GRID_MAX_RUNTIME_SEC = 45;
 const SOUNDING_GRID_CACHE_FILE = 'sounding_grid_v1.json';
 
-$dbFile = __DIR__ . '/ogn-live.sqlite';
+// Security (Dec 2026): the host ignores .htaccess, so the DB must live
+// OUTSIDE the web root — an in-webroot sqlite is publicly downloadable.
+// Prefer one level above public_html; fall back to the legacy in-webroot
+// file while it still exists so the relocation deploy breaks nothing.
+$dbFile = (file_exists(__DIR__ . '/../ogn-live.sqlite') || !file_exists(__DIR__ . '/ogn-live.sqlite'))
+  ? __DIR__ . '/../ogn-live.sqlite'
+  : __DIR__ . '/ogn-live.sqlite';
 $cacheDir = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache';
 $lockFile = rtrim(sys_get_temp_dir(), '/\\') . '/ogn-sounding-worker.lock';
 

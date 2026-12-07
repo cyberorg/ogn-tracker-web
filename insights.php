@@ -12,7 +12,13 @@ declare(strict_types=1);
 // in production and rely on the 4-hourly cron job instead.
 if (!defined('INSIGHTS_ALLOW_WEB_REFRESH')) define('INSIGHTS_ALLOW_WEB_REFRESH', false);
 
-$dbFile = __DIR__ . '/ogn-live.sqlite';
+// Security (Dec 2026): the host ignores .htaccess, so the DB must live
+// OUTSIDE the web root — an in-webroot sqlite is publicly downloadable.
+// Prefer one level above public_html; fall back to the legacy in-webroot
+// file while it still exists so the relocation deploy breaks nothing.
+$dbFile = (file_exists(__DIR__ . '/../ogn-live.sqlite') || !file_exists(__DIR__ . '/ogn-live.sqlite'))
+  ? __DIR__ . '/../ogn-live.sqlite'
+  : __DIR__ . '/ogn-live.sqlite';
 $cutoff = time() - 86400;
 $cacheTtl = 4 * 3600;
 $trackGapSeconds = 600; // A gap longer than this starts a new continuous track

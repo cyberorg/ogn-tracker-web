@@ -131,8 +131,16 @@ function ensure_auto_vacuum_migration(PDO $pdo, string $dbFile, bool $dbExistedB
     }
 }
 
-$lockFile = __DIR__ . '/ogn-collector.lock';
-$dbFile   = __DIR__ . '/ogn-live.sqlite';
+// Security (Dec 2026): the host ignores .htaccess, so the DB and the lock
+// must live OUTSIDE the web root (an in-webroot sqlite is publicly
+// downloadable). Prefer one level above public_html; fall back to the
+// legacy in-webroot files while they still exist so the move breaks nothing.
+$lockFile = (file_exists(__DIR__ . '/../ogn-collector.lock') || !file_exists(__DIR__ . '/ogn-collector.lock'))
+  ? __DIR__ . '/../ogn-collector.lock'
+  : __DIR__ . '/ogn-collector.lock';
+$dbFile   = (file_exists(__DIR__ . '/../ogn-live.sqlite') || !file_exists(__DIR__ . '/ogn-live.sqlite'))
+  ? __DIR__ . '/../ogn-live.sqlite'
+  : __DIR__ . '/ogn-live.sqlite';
 // Remember whether this is a legacy DB opened for the first time. Brand-new
 // databases get incremental vacuum from the start and must not pay for a full
 // VACUUM just to set the one-time migration flag.

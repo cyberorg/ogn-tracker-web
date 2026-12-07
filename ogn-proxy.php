@@ -20,7 +20,13 @@ if (!ob_start('ob_gzhandler')) {
 
 header('Content-Type: application/json; charset=utf-8');
 
-$dbFile   = __DIR__ . '/ogn-live.sqlite';
+// Security (Dec 2026): the host ignores .htaccess, so the DB must live
+// OUTSIDE the web root — an in-webroot sqlite is publicly downloadable.
+// Prefer one level above public_html; fall back to the legacy in-webroot
+// file while it still exists so the relocation deploy breaks nothing.
+$dbFile   = (file_exists(__DIR__ . '/../ogn-live.sqlite') || !file_exists(__DIR__ . '/ogn-live.sqlite'))
+  ? __DIR__ . '/../ogn-live.sqlite'
+  : __DIR__ . '/ogn-live.sqlite';
 $cacheDir = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache';
 
 function cache_get(string $cacheDir, string $key, int $ttl): ?string {
