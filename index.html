@@ -159,6 +159,7 @@
       <div id="toolbarMenuPanel" class="toolbar-menu-panel" role="group" aria-label="Toolbar tools" hidden>
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
+        <button id="btnCompetitions" type="button" title="Competition tasks" aria-expanded="false" aria-controls="competitionsModal">🏆 Competitions</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <a class="tool-link" href="guide.html" title="Read the guide — flying, tracking and replay">📖 Guide</a>
         <button id="btnHardRefresh" type="button" title="Clear cache and reload">↻ Refresh</button>
@@ -194,6 +195,135 @@
         </div>
       </div>
     </div>
+
+        <div id="competitionsModal" class="shortcuts-modal competitions-modal" role="dialog" aria-label="Competitions" aria-modal="false" hidden>
+          <div class="shortcuts-head comp-sticky-header">
+            <div class="comp-header-copy"><strong>Competitions</strong> <span id="compStatusChip" class="comp-chip">No task</span><div id="compHeaderSub" class="comp-muted comp-header-sub">Task mission sheet · live estimate</div></div>
+            <button type="button" id="competitionsClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close competitions">×</button>
+          </div>
+          <div class="competitions-body">
+            <div class="comp-section comp-section-primary">
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
+                <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
+                <button type="button" class="menu-compact-btn" id="btnTaskZoom" title="Zoom to active task" disabled>Zoom</button>
+                <button type="button" class="menu-compact-btn" id="btnTaskPublish" title="Publish active task to server (24h)" disabled>Publish</button>
+                <button type="button" class="menu-compact-btn" id="btnTaskQr" title="Share task link" disabled>Share</button>
+              </div>
+              <details class="comp-more">
+                <summary class="comp-muted">More actions</summary>
+                <div class="comp-row comp-row-actions">
+                  <button type="button" class="menu-compact-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
+                  <button type="button" class="menu-compact-btn" id="btnTaskCopyLink" title="Copy task share link" disabled>Copy link</button>
+                  <button type="button" class="menu-compact-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
+                  <button type="button" class="menu-compact-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear</button>
+                </div>
+              </details>
+              <div id="taskActionStatus" class="comp-muted" aria-live="polite"></div>
+              <div id="taskQrBox" class="comp-muted comp-qr-box" hidden>
+                <div id="taskQrLink" class="comp-qr-link"></div>
+                <div class="comp-row comp-row-actions comp-center-actions">
+                  <button type="button" class="menu-compact-btn" id="btnTaskOpenLink">Open</button>
+                  <button type="button" class="menu-compact-btn" id="btnTaskNativeShare">Share</button>
+                </div>
+                <div class="comp-muted">Copy/open/share the link.</div>
+              </div>
+              <details id="taskImportMeta" class="comp-section" hidden>
+                <summary class="comp-section-title">Competition details</summary>
+                <div class="comp-meta">
+                  <label class="comp-field"><span>Competition name *</span><input id="taskNameInput" type="text" maxlength="80" placeholder="Competition name (required)"></label>
+                  <div class="comp-row comp-row-split comp-row-split-2">
+                    <label class="comp-field"><span>Date *</span><input id="taskDateInput" type="date"></label>
+                    <label class="comp-field"><span>SSS time (task local) *</span><input id="taskTimeInput" type="time" step="60"></label>
+                  </div>
+                  <label class="comp-field"><span>Timezone (browser local)</span><input id="taskTzInput" type="text" readonly placeholder="Browser local timezone"></label>
+                  <div class="comp-row comp-row-actions">
+                    <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskSave" title="Save imported task">Save task</button>
+                    <button type="button" class="menu-compact-btn" id="btnTaskCancelImport" title="Cancel import">Cancel</button>
+                  </div>
+                  <div id="taskImportHint" class="comp-muted"></div>
+                </div>
+              </details>
+            </div>
+
+            <details class="comp-section" open>
+              <summary class="comp-section-title">Active task</summary>
+              <div id="taskSummary" class="comp-muted">No task loaded. Import an XCTrack .xctsk file to get started.</div>
+              <div id="taskTpList" class="comp-tp-list" aria-label="Task turnpoints"></div>
+              <div class="comp-muted comp-help">Tip: tap 🏁 on aircraft inside the task area to add them to this competition.</div>
+            </details>
+
+            <details class="comp-section" open>
+              <summary class="comp-section-title">Leaderboard <span id="compParticipantsCount" class="comp-muted"></span></summary>
+              <div id="compDashboard" class="comp-muted">Live estimate (not official scoring). Tap a pilot to focus.</div>
+              <div id="compParticipantsList" class="comp-tp-list comp-leaderboard" aria-label="Competition leaderboard"></div>
+              <div id="compPilotDetails" class="comp-muted comp-pilot-details"></div>
+            </details>
+
+            <details class="comp-section">
+              <summary class="comp-section-title">Rules (auto-detected, editable)</summary>
+              <div class="comp-row comp-row-split">
+                <label class="comp-field"><span>SSS direction</span>
+                  <select id="taskDirSelect"><option value="EXIT">EXIT</option><option value="ENTER">ENTER</option></select>
+                </label>
+                <label class="comp-field"><span>Start procedure</span>
+                  <select id="taskStartModeSelect"><option value="regatta">Regatta/AAT/window</option><option value="fixed">Fixed gate (no starts before SSS)</option></select>
+                </label>
+              </div>
+              <div class="comp-row comp-row-split">
+                <label class="comp-field"><span>Window end (hours after SSS)</span><input id="taskWindowHoursInput" type="number" min="1" max="24" step="0.5" value="6"></label>
+                <label class="comp-field"><span>Before-SSS buffer (min)</span><input id="taskBeforeMinInput" type="number" min="0" max="180" step="5" value="90"></label>
+              </div>
+              <div class="comp-row comp-row-split">
+                <label class="comp-field"><span>ESS TP</span><select id="taskEssSelect"></select></label>
+                <label class="comp-field"><span>Goal TP</span><select id="taskGoalSelect"></select></label>
+              </div>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskApplyRules">Apply rules</button>
+              </div>
+              <div id="taskRulesHint" class="comp-muted">Auto-filled from file where possible. Start time is the gate/SSS reference (task-local).</div>
+            </details>
+
+            <details class="comp-section">
+              <summary class="comp-section-title">Display</summary>
+              <div class="comp-row">
+                <span class="airspace-setting-label">3D</span>
+                <div class="preset-row" role="group" aria-label="Task 3D mode">
+                  <button type="button" class="menu-compact-btn" id="taskModeFlat">Flat</button>
+                  <button type="button" class="menu-compact-btn" id="taskModeVolumes">Volumes</button>
+                </div>
+              </div>
+              <div class="comp-row">
+                <label class="airspace-setting-label" for="taskOpacity">Opacity</label>
+                <input id="taskOpacity" type="range" min="0" max="40" step="1" value="18">
+              </div>
+              <label class="comp-check"><input type="checkbox" id="taskShowLabels" checked><span>Show turnpoint labels</span></label>
+            </details>
+
+            <details class="comp-section">
+              <summary class="comp-section-title">Saved tasks</summary>
+              <div id="savedTaskList" class="bookmark-list saved-airspace-list" aria-label="Saved tasks"></div>
+            </details>
+
+            <details class="comp-section">
+              <summary class="comp-section-title">Shared (24h)</summary>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="menu-compact-btn" id="btnTaskRefreshShared" title="Refresh shared competitions">Refresh</button>
+              </div>
+              <div id="sharedTaskList" class="bookmark-list saved-airspace-list" aria-label="Shared competitions"></div>
+            </details>
+
+            <details class="comp-section">
+              <summary class="comp-section-title">Admin</summary>
+              <div class="comp-row comp-row-actions">
+                <input id="compAdminToken" class="comp-input" type="password" placeholder="Admin token (optional)">
+                <button type="button" class="menu-compact-btn" id="btnCompSaveOverrides" title="Save pilot overrides to server">Save overrides</button>
+              </div>
+              <div id="compOverridesStatus" class="comp-muted">Admin actions only. Uploader token is automatic on this browser.</div>
+            </details>
+          </div>
+        </div>
+
     <div id="windAloftChip" class="wind-aloft-chip" role="group" aria-label="Wind aloft readings and region links" aria-live="polite" hidden></div>
     <div id="map" aria-label="Map showing live OGN aircraft"></div>
     <div id="map3d" aria-label="3D map showing live OGN aircraft" hidden></div>
@@ -280,6 +410,7 @@
         <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span><span id="buildStamp" class="build-stamp" aria-hidden="true"></span></div>
         <button type="button" id="listBackToMap" class="list-back-to-map" aria-label="Return to map" title="Return to map">↑</button>
       </div>
+      <div class="sidebar-sections">
       <div class="section-head section-head-toggle" id="alertsSectionHead" hidden>
         <button type="button" class="section-toggle-btn" id="alertsToggle" aria-expanded="true" aria-controls="alerts24hSummary">
           <span>Emergency/Alerts</span>
@@ -294,6 +425,13 @@
         </button>
       </div>
       <div id="buddiesSummary" class="alerts-panel buddies-panel" aria-label="Starred" hidden></div>
+      <div class="section-head section-head-toggle" id="compSectionHead" hidden>
+        <button type="button" class="section-toggle-btn" id="compListToggle" aria-expanded="false" aria-controls="compLiveSummary">
+          <span class="section-title" id="compListTitle">Competition</span>
+          <span class="section-meta"><span class="muted" id="compListCount">0</span><span class="section-caret" aria-hidden="true">▸</span></span>
+        </button>
+      </div>
+      <div id="compLiveSummary" class="alerts-panel" aria-label="Competition list" hidden></div>
       <div class="section-head">
         <div class="section-title-wrap">
           <h2>Aircrafts/Stations</h2>
@@ -334,8 +472,9 @@
           <label class="type-option type-all"><input type="checkbox" value="all"><span>All</span></label>
         </div>
       </div>
+      <div class="aircraft-list" id="aircraftList" role="listbox" aria-label="Aircraft and stations"><div class="empty">Waiting for live data...</div></div>
+      </div>
     </div>
-    <div class="aircraft-list" id="aircraftList" role="listbox" aria-label="Aircraft and stations"><div class="empty">Waiting for live data...</div></div>
     <button id="scrollListTopBtn" class="scroll-list-top-btn" type="button" aria-label="Scroll aircraft list to top" title="Scroll aircraft list to top" hidden>↑</button>
     <div class="footer">Data is collected from <a href="https://www.glidernet.org/" target="_blank" rel="noopener noreferrer" class="footer-link">OGN APRS-IS</a> and <a href="https://tracker.bircom.in" target="_blank" rel="noopener noreferrer" class="footer-link">Bircom Meshtastic</a>. Updates every 5 seconds. Not for collision avoidance or in-flight separation. · <a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" class="footer-link">paratracker.in</a> · <a href="https://github.com/cyberorg/ogn-tracker" target="_blank" rel="noopener noreferrer" class="footer-link">GitHub</a></div>
   </aside>

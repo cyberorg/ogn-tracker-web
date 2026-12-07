@@ -1223,6 +1223,7 @@ export function updateReplayFocusMarker() {
       G.replayFocusMarker = null;
     }
     G.sync3DReplayFocus(null);
+    G.evaluateCompetitionReplay?.();
     return;
   }
   const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
@@ -1300,6 +1301,7 @@ export function updateReplayFocusMarker() {
   // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
+  G.evaluateCompetitionReplay?.();
 }
 
 export function stopReplayPlayback() {

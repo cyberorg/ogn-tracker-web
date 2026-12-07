@@ -1,0 +1,2179 @@
+'use strict';
+// Competitions feature — moved out of app.js (task model, 2D/3D rendering,
+// participant engine, panel + thin shared store). App-owned internals arrive
+// through the ctx object passed to initCompetitions(); app.js keeps only the
+// thin integration hooks (overlay keys, popup buttons, map-click sync, G).
+import { G } from './globals.js';
+
+const $ = (id) => document.getElementById(id);
+
+const TASKS_STORAGE_KEY = 'ogn_competition_tasks';
+const TASK_ACTIVE_STORAGE_KEY = 'ogn_competition_task_active';
+const TASK_PREFS_STORAGE_KEY = 'ogn_competition_task_prefs';
+
+// Live app context (getters on the app side keep map/map3d/theme current).
+let ctx = null;
+
+// --- Competition task (Phase 1 MVP: local import, 2D/3D, no server) ---
+const TASK_DEFAULT_PREFS = { mode3d: 'volumes', fillOpacity: 0.18, showLabels: true };
+let taskPrefs = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TASK_PREFS_STORAGE_KEY) || 'null');
+    if (!raw || typeof raw !== 'object') return { ...TASK_DEFAULT_PREFS };
+    return {
+      mode3d: raw.mode3d === 'flat' ? 'flat' : 'volumes',
+      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(0.6, Number(raw.fillOpacity))) : TASK_DEFAULT_PREFS.fillOpacity,
+      showLabels: raw.showLabels !== false
+    };
+  } catch (_) { return { ...TASK_DEFAULT_PREFS }; }
+})();
+function saveTaskPrefs() { try { localStorage.setItem(TASK_PREFS_STORAGE_KEY, JSON.stringify(taskPrefs)); } catch (_) {} }
+let savedTasks = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(TASKS_STORAGE_KEY) || 'null');
+    if (!Array.isArray(raw)) return [];
+    return raw.map((t, i) => {
+      if (!t || typeof t !== 'object' || !t.task) return null;
+      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task: t.task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
+    }).filter(Boolean);
+  } catch (_) { return []; }
+})();
+function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null })))); } catch (_) {} }
+let activeTaskId = (() => {
+  // autoload the previously active task (data itself is restored above)
+  try {
+    const id = localStorage.getItem(TASK_ACTIVE_STORAGE_KEY);
+    return (id && savedTasks.some(t => t.id === id)) ? id : null;
+  } catch (_) { return null; }
+})();
+function saveActiveTaskId() { try { if (activeTaskId) localStorage.setItem(TASK_ACTIVE_STORAGE_KEY, activeTaskId); else localStorage.removeItem(TASK_ACTIVE_STORAGE_KEY); } catch (_) {} }
+let pendingTaskImport = null; // { task, nameMissing, timeMissing }
+
+function taskColor(kind) {
+  if (kind === 'SSS' || kind === 'START') return '#4ade80';
+  if (kind === 'ESS') return '#fb923c';
+  if (kind === 'GOAL' || kind === 'FINISH') return '#ef4444';
+  if (kind === 'TAKEOFF' || kind === 'LAUNCH') return '#4ade80';
+  return '#f5c451';
+}
+// Turnpoint numbering for markers: launch = 0, then 1, 2, … Consecutive TPs
+// sharing (nearly) the same point collapse into one marker labelled "7-8".
+function taskTpNumberLabels(task) {
+  const tps = task?.turnpoints || [];
+  const labels = new Array(tps.length);
+  let n = 0;
+  for (let i = 0; i < tps.length; i++) {
+    const tp = tps[i];
+    if (!Number.isFinite(tp?.lat) || !Number.isFinite(tp?.lon)) { labels[i] = '?'; continue; }
+    const prev = tps[i - 1];
+    if (i > 0 && Number.isFinite(prev?.lat) && ctx.haversineKm(prev.lat, prev.lon, tp.lat, tp.lon) < 0.05) {
+      labels[i] = `${String(labels[i - 1]).split('-')[0]}-${n}`;
+    } else {
+      labels[i] = String(n);
+    }
+    n++;
+  }
+  return labels;
+}
+// Numbered diamond waypoint marker — clearly reads as a turnpoint/waypoint.
+function taskTpMarkerSvg(num, color) {
+  const label = ctx.esc(String(num ?? ''));
+  const fs = label.length > 2 ? 9 : (label.length > 1 ? 10 : 11);
+  return `<svg width="26" height="26" viewBox="0 0 26 26" xmlns="http://www.w3.org/2000/svg"><rect x="5.9" y="5.9" width="14.2" height="14.2" rx="3" transform="rotate(45 13 13)" fill="rgba(13,20,28,.92)" stroke="${color}" stroke-width="2.6"/><text x="13" y="13.5" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="${fs}" font-weight="800" fill="#fff">${label}</text></svg>`;
+}
+function taskPointFeature(tp, index, num) {
+  const kind = String(tp.kind || 'TP').toUpperCase();
+  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), name:tp.name||kind, radiusM:tp.radiusM||0, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'point' }, geometry:{ type:'Point', coordinates:[tp.lon, tp.lat] } };
+}
+function taskCircleCoords(lat, lon, radiusM, steps = 48) {
+  const out = [];
+  const R = 6371000;
+  const lat0 = lat * Math.PI / 180;
+  const lon0 = lon * Math.PI / 180;
+  const d = Math.max(1, radiusM) / R;
+  for (let i = 0; i <= steps; i++) {
+    const br = (i / steps) * Math.PI * 2;
+    const lat1 = Math.asin(Math.sin(lat0) * Math.cos(d) + Math.cos(lat0) * Math.sin(d) * Math.cos(br));
+    const lon1 = lon0 + Math.atan2(Math.sin(br) * Math.sin(d) * Math.cos(lat0), Math.cos(d) - Math.sin(lat0) * Math.sin(lat1));
+    out.push([lon1 * 180 / Math.PI, lat1 * 180 / Math.PI]);
+  }
+  return out;
+}
+function taskCylinderFeature(tp, index) {
+  const kind = String(tp.kind || 'TP').toUpperCase();
+  const radiusM = Math.max(1, Number(tp.radiusM) || 1);
+  const ring = taskCircleCoords(tp.lat, tp.lon, radiusM);
+  return { type:'Feature', properties:{ kind, tpIndex:index, name:tp.name||kind, radiusM, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'cylinder' }, geometry:{ type:'Polygon', coordinates:[ring] } };
+}
+// Route for drawing (2D + 3D): the single-touch task line. Each cylinder is
+// touched at exactly ONE point on its rim, where the incoming and outgoing
+// legs meet — the shortest outside path from the previous point to the next
+// TP (billiard/reflection touch point), i.e. the line a pilot would actually
+// fly around the turn. Launch is the origin; the line ends on the goal's rim.
+// Scoring distances in the panel remain edge-to-edge (cylinders excluded).
+function taskRoutePoints(task) {
+  const tps = (task?.turnpoints || []).filter(tp => Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon));
+  if (tps.length < 2) return null;
+  const pts = [{ lon: tps[0].lon, lat: tps[0].lat, altM: Number.isFinite(tps[0].altM) ? tps[0].altM : 0 }];
+  let prev = pts[0];
+  for (let i = 1; i < tps.length; i++) {
+    const B = tps[i];
+    const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+    const last = i === tps.length - 1;
+    const C = last ? null : tps[i + 1];
+    // overlapping cylinders (prev or next inside this one) have no outside
+    // touch point — skip the leg (scored distance is 0 there anyway)
+    if (ctx.haversineKm(prev.lat, prev.lon, B.lat, B.lon) < rKm) continue;
+    if (C && ctx.haversineKm(C.lat, C.lon, B.lat, B.lon) < rKm) continue;
+    const P = last ? taskNearestRimPoint(prev, B) : taskTouchPoint(prev, B, C);
+    pts.push({ lon: P.lon, lat: P.lat, altM: Number.isFinite(B.altM) ? B.altM : 0 });
+    prev = P;
+  }
+  return pts.length >= 2 ? pts : null;
+}
+function taskPointOnCircle(B, brgDeg, rKm) {
+  const b = brgDeg * Math.PI / 180;
+  const lat = B.lat + (rKm / 111.32) * Math.cos(b);
+  const lon = B.lon + (rKm / 111.32) * Math.sin(b) / Math.cos(lat * Math.PI / 180);
+  return { lat, lon };
+}
+function taskTouchPoint(X, B, C) {
+  // point on B's rim minimizing |X-P| + |P-C| among the points visible from
+  // BOTH X and C — then both legs touch the cylinder exactly once and never
+  // cross inside it. The visible arcs (±90° around each neighbor's bearing)
+  // overlap whenever the course turn is < 180°.
+  const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+  const aX = ctx.bearingDeg(B.lat, B.lon, X.lat, X.lon);
+  const aC = ctx.bearingDeg(B.lat, B.lon, C.lat, C.lon);
+  let d = ((aC - aX) + 360) % 360;
+  if (d > 180) d -= 360; // signed shorter turn
+  // true visible arc from each neighbor: half-width = acos(r / distance)
+  // (tangent geometry) — a touch point inside it keeps that leg outside the
+  // cylinder until exactly the touch point
+  const dX = ctx.haversineKm(X.lat, X.lon, B.lat, B.lon);
+  const dC = ctx.haversineKm(C.lat, C.lon, B.lat, B.lon);
+  const halfX = Math.acos(Math.min(1, rKm / Math.max(rKm, dX))) * 180 / Math.PI;
+  const halfC = Math.acos(Math.min(1, rKm / Math.max(rKm, dC))) * 180 / Math.PI;
+  const ad = Math.abs(d);
+  let lo, hi; // interval along aX + t*d
+  if (ad > 0.01 && ad < 180) {
+    lo = Math.max(0, 1 - halfC / ad);
+    hi = Math.min(1, halfX / ad);
+  } else {
+    lo = 0.5; hi = lo; // doubled-back or degenerate: bisector
+  }
+  if (lo > hi) { const m = (lo + hi) / 2; lo = m; hi = m; } // no common visible arc
+  const f = t => {
+    const p = taskPointOnCircle(B, aX + d * t, rKm);
+    return ctx.haversineKm(X.lat, X.lon, p.lat, p.lon) + ctx.haversineKm(p.lat, p.lon, C.lat, C.lon);
+  };
+  // dense sample (f can be flat/multi-valued on the arc), then refine
+  let best = lo, bestV = Infinity;
+  const N = 90;
+  for (let k = 0; k <= N; k++) {
+    const t = lo + (hi - lo) * (k / N);
+    const v = f(t);
+    if (v < bestV) { bestV = v; best = t; }
+  }
+  const step = (hi - lo) / N;
+  let a = Math.max(lo, best - step), b = Math.min(hi, best + step);
+  for (let k = 0; k < 40; k++) {
+    const m1 = a + (b - a) / 3, m2 = b - (b - a) / 3;
+    if (f(m1) <= f(m2)) b = m2; else a = m1;
+  }
+  return taskPointOnCircle(B, aX + d * ((a + b) / 2), rKm);
+}
+function taskNearestRimPoint(X, B) {
+  const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+  return taskPointOnCircle(B, ctx.bearingDeg(B.lat, B.lon, X.lat, X.lon), rKm);
+}
+function taskCourseFeature(task) {
+  const pts = taskRoutePoints(task) ||
+    (task?.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon)).map(tp => ({ lon: tp.lon, lat: tp.lat }));
+  return { type:'Feature', properties:{ kind:'COURSE', name:task.name||'Task', __color:'#38bdf8', __featureType:'course' }, geometry:{ type:'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } };
+}
+// Shared TP details popup (2D layer click + 3D marker click)
+function taskTpPopupHtml(p) {
+  const kind = ctx.esc(String(p.kind || 'Task'));
+  const name = ctx.esc(String(p.name || ''));
+  const radius = Number(p.radiusM);
+  const alt = Number(p.altM);
+  const num = p.num ? `#${ctx.esc(String(p.num))} ` : '';
+  return `<b>${num}${kind}${name && name !== kind ? `: ${name}` : ''}</b>`
+    + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(String(Math.round(radius)))} m` : '')
+    + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(String(Math.round(alt)))} m` : '');
+}
+function taskToGeoJSON(task) {
+  if (!task || !Array.isArray(task.turnpoints)) return { type:'FeatureCollection', features: [] };
+  const features = [];
+  if (task.turnpoints.length >= 2) features.push(taskCourseFeature(task));
+  const numLabels = taskTpNumberLabels(task);
+  // direction-of-flight arrows on each drawn route segment (outside cylinders)
+  const routePts = taskRoutePoints(task) || [];
+  for (let i = 0; i + 1 < routePts.length; i++) {
+    const A = routePts[i], B = routePts[i + 1];
+    if (ctx.haversineKm(A.lat, A.lon, B.lat, B.lon) < 0.05) continue;
+    features.push({ type:'Feature', properties:{ __featureType:'arrow', __bearingDeg: ctx.bearingDeg(A.lat, A.lon, B.lat, B.lon), __color:'#38bdf8' }, geometry:{ type:'Point', coordinates:[(A.lon + B.lon) / 2, (A.lat + B.lat) / 2] } });
+  }
+  // zero-scored legs (a cylinder swallowing the next — launch->SSS, ESS->finish)
+  // have no route geometry to draw and would draw INSIDE a cylinder: skip them
+  task.turnpoints.forEach((tp, i) => {
+    if (!Number.isFinite(tp.lat) || !Number.isFinite(tp.lon)) return;
+    features.push(taskCylinderFeature(tp, i));
+    if (taskPrefs.showLabels !== false) features.push(taskPointFeature(tp, i, numLabels[i]));
+  });
+  return { type:'FeatureCollection', features };
+}
+// Volumes mode renders cylinders as Three.js meshes; legs and direction arrows
+// stay on the flat MapLibre layers (dashed course + rotated symbol arrows), so
+// a closed loop stays a route and only cylinders have volume.
+function taskCourseGeoJSON(task) {
+  const fc = taskToGeoJSON(task);
+  return { type:'FeatureCollection', features: fc.features.filter(f => f.geometry?.type === 'LineString' || f.properties?.__featureType === 'arrow') };
+}
+function taskBounds(task) {
+  const pts = (task?.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon)).map(tp => [tp.lat, tp.lon]);
+  return pts.length ? L.latLngBounds(pts) : null;
+}
+
+function normalizeTaskTurnpoint(raw, index) {
+  const wp = raw?.waypoint || raw || {};
+  const lat = Number(wp.lat ?? wp.latitude);
+  const lon = Number(wp.lon ?? wp.lng ?? wp.longitude);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const radiusM = Math.max(1, Number(raw?.radius ?? raw?.radiusM ?? wp.radius ?? 400) || 400);
+  const altM = Number(wp.altSmoothed ?? wp.alt ?? wp.elevation ?? wp.altitude);
+  let kind = String(raw?.type || raw?.kind || wp.type || '').trim().toUpperCase();
+  if (!kind) kind = 'TP';
+  const name = String(wp.name || wp.description || raw?.name || kind || ('TP' + (index+1))).trim().slice(0, 60);
+  return { kind, name, lat, lon, radiusM, altM: Number.isFinite(altM) ? altM : null };
+}
+function deriveTaskKind(tps) {
+  // Ensure sensible kinds if missing: first TAKEOFF, last GOAL, keep SSS/ESS where present.
+  if (!tps.length) return tps;
+  const hasSSS = tps.some(tp => tp.kind === 'SSS' || tp.kind === 'START');
+  // Tag the final TP as GOAL unless the final TP itself is already a terminal kind
+  // (ESS/GOAL/FINISH on the same TP) or an explicit GOAL/FINISH exists earlier.
+  const lastKind = String(tps[tps.length - 1]?.kind || '').toUpperCase();
+  const lastIsEnd = lastKind === 'ESS' || lastKind === 'GOAL' || lastKind === 'FINISH';
+  const hasExplicitGoal = tps.some(tp => tp.kind === 'GOAL' || tp.kind === 'FINISH');
+  return tps.map((tp, i) => {
+    let kind = tp.kind;
+    if (kind === 'TP' || !kind) {
+      if (i === 0) kind = 'TAKEOFF';
+      else if (i === tps.length - 1 && !lastIsEnd && !hasExplicitGoal) kind = 'GOAL';
+      else kind = 'TP';
+    }
+    return { ...tp, kind };
+  });
+}
+function movePointAlongBearing(lat, lon, bearingDegVal, distM) {
+  const R=6371000;
+  const br = bearingDegVal * Math.PI/180;
+  const lat1 = lat * Math.PI/180;
+  const lon1 = lon * Math.PI/180;
+  const dr = distM / R;
+  const lat2 = Math.asin(Math.sin(lat1)*Math.cos(dr) + Math.cos(lat1)*Math.sin(dr)*Math.cos(br));
+  const lon2 = lon1 + Math.atan2(Math.sin(br)*Math.sin(dr)*Math.cos(lat1), Math.cos(dr)-Math.sin(lat1)*Math.sin(lat2));
+  return [lat2*180/Math.PI, ((lon2*180/Math.PI+540)%360)-180];
+}
+function computeTaskMeta(task) {
+  const tps = task.turnpoints || [];
+  const legs = [];
+  let distKm = 0;
+  for (let i = 0; i < tps.length - 1; i++) {
+    const a = tps[i], b = tps[i+1];
+    const centerKm = ctx.haversineKm(a.lat, a.lon, b.lat, b.lon);
+    const brg = ctx.bearingDeg(a.lat, a.lon, b.lat, b.lon);
+    const r1 = Math.max(0, Number(a.radiusM)||0) / 1000;
+    const r2 = Math.max(0, Number(b.radiusM)||0) / 1000;
+    const d = Math.max(0, centerKm - r1 - r2);
+    // edge-to-edge route points: exit/entry where the center line crosses each
+    // cylinder rim — clamped only so the point cannot land past the other
+    // cylinder (pathological overlap), making each drawn segment exactly the
+    // scored leg distance (centerDist − rA − rB)
+    const aOut = movePointAlongBearing(a.lat, a.lon, brg, Math.min(Number(a.radiusM)||0, centerKm*1000 + (Number(b.radiusM)||0)));
+    const bIn = movePointAlongBearing(b.lat, b.lon, (brg+180)%360, Math.min(Number(b.radiusM)||0, centerKm*1000 + (Number(a.radiusM)||0)));
+    legs.push({ from:i, to:i+1, distKm:d, centerKm, bearingDeg:brg, start:[aOut[1],aOut[0]], end:[bIn[1],bIn[0]] });
+    distKm += d;
+  }
+  task.legs = legs;
+  task.distanceKm = distKm;
+  task.sssIndex = tps.findIndex(tp => tp.kind === 'SSS' || tp.kind === 'START');
+  task.essIndex = tps.findIndex(tp => tp.kind === 'ESS' || tp.kind === 'FINISH');
+  task.goalIndex = tps.findIndex(tp => tp.kind === 'GOAL');
+  if (task.goalIndex < 0) task.goalIndex = task.essIndex >= 0 ? task.essIndex : (tps.length - 1);
+  if (task.essIndex < 0) task.essIndex = task.goalIndex;
+  const b = taskBounds(task);
+  task.bounds = b ? { south:b.getSouth(), west:b.getWest(), north:b.getNorth(), east:b.getEast() } : null;
+  // FAI CIVL convention: the task distance is SSS -> Goal (edge-to-edge,
+  // cylinders excluded). Legs before the SSS (launch -> start) and after the
+  // goal are not part of the task.
+  const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
+  const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
+  task.scoringKm = legs.filter(l => l.from >= sIdx && l.to <= gIdx).reduce((s, l) => s + (Number(l.distKm) || 0), 0);
+  return task;
+}
+function parseXcTrackTask(input, fileName) {
+  const raw = typeof input === 'string' ? JSON.parse(input) : input;
+  if (!raw || typeof raw !== 'object') throw new Error('Not a task JSON object');
+  const tpsRaw = Array.isArray(raw.turnpoints) ? raw.turnpoints : (Array.isArray(raw.points) ? raw.points : null);
+  if (!tpsRaw || !tpsRaw.length) throw new Error('No turnpoints found');
+  let tps = tpsRaw.map((tp, i) => normalizeTaskTurnpoint(tp, i)).filter(Boolean);
+  if (tps.length < 2) throw new Error('Task needs at least 2 valid turnpoints');
+  tps = deriveTaskKind(tps);
+  const name = String(raw.name || raw.taskName || raw.title || (fileName || '').replace(/\.(xctsk|json)$/i,'') || 'Competition task').trim().slice(0, 80) || 'Competition task';
+  // sss/ess direction hints
+  const sss = raw.sss || raw.sSS || null;
+  const ess = raw.ess || raw.eSS || null;
+  const rawSssDir = (sss && (sss.direction || sss.dir)) || raw.sssDirection || raw.startDirection || (sss && sss.exit === true ? 'EXIT' : (sss && sss.enter === true ? 'ENTER' : '')) || null;
+  const sssDir = String(rawSssDir || 'EXIT').toUpperCase();
+  const sssType = String((sss && (sss.type || sss.kind)) || 'CYLINDER').toUpperCase();
+  // auto date/time: explicit fields, then XCTrack timeGates/deadline, then filename
+  const fileDate = String(fileName || '').match(/(\d{4}-\d{2}-\d{2})/)?.[1] || null;
+  const rawDate = raw.date || raw.startDate || fileDate || null;
+  const timeGate = Array.isArray(sss?.timeGates) ? sss.timeGates.find(v => typeof v === 'string' && v.trim()) : null;
+  const rawTime = raw.sssTime || raw.startTime || raw.gateTime || timeGate || null;
+  const deadline = (typeof raw?.goal?.deadline === 'string' && raw.goal.deadline) || (typeof raw?.deadline === 'string' && raw.deadline) || null;
+  const task = {
+    version: 1,
+    name,
+    taskType: String(raw.taskType || raw.type || '').toUpperCase(),
+    earthModel: raw.earthModel || raw.earth_model || 'WGS84',
+    turnpoints: tps,
+    sss: { type: sssType || 'CYLINDER', direction: (sssDir === 'ENTER' ? 'ENTER' : 'EXIT'), directionSource: rawSssDir ? 'file' : 'default' },
+    ess: ess ? { type: ess.type || ess.kind || 'CYLINDER', direction: String(ess.direction || '').toUpperCase() } : null,
+    goal: raw.goal && typeof raw.goal === 'object' ? { ...raw.goal } : null,
+    date: rawDate,
+    sssTime: rawTime,
+    tz: raw.tz || raw.timezone || raw.timeZone || null,
+    startMode: 'regatta', // regatta vs fixed-gate start is not encoded in the XCTrack format; user-editable in Rules
+    startModeSource: 'default',
+    windowHoursAfter: 6,
+    windowHoursAfterSource: 'default',
+    windowBeforeMin: 90,
+    windowBeforeMinSource: 'default',
+    sourceFile: String(fileName || '')
+  };
+  // Parse absolute UTC/Z gate times when provided.
+  const parsedSss = parseTaskDateTime(task.date, task.sssTime);
+  if (parsedSss.epochMs != null) {
+    task.sssEpochMs = parsedSss.epochMs;
+    task.date = parsedSss.localDate;
+    task.sssTime = parsedSss.localTime;
+    task.tz = parsedSss.tz || task.tz;
+  }
+  const parsedDeadline = parseTaskDateTime(task.date, deadline);
+  if (parsedDeadline.epochMs != null && Number.isFinite(task.sssEpochMs)) {
+    const hrs = (parsedDeadline.epochMs - task.sssEpochMs) / 3600000;
+    if (hrs > 0 && hrs < 48) { task.windowHoursAfter = Math.round(hrs * 100) / 100; task.windowHoursAfterSource = 'file'; }
+  }
+  computeTaskMeta(task);
+  // Gate shapes per FAI/XCTrack convention: a LINE type ESS/Goal is crossed as
+  // a line perpendicular to the inbound leg; everything else is a cylinder.
+  const essTp = tps.find(tp => tp.kind === 'ESS');
+  if (essTp) essTp.shape = (String(ess?.type || '').toUpperCase() === 'LINE') ? 'line' : 'cylinder';
+  const goalTp = tps.find(tp => tp.kind === 'GOAL');
+  if (goalTp) goalTp.shape = (String(task.goal?.type || '').toUpperCase() === 'LINE') ? 'line' : 'cylinder';
+  return task;
+}
+function taskRequiresMeta(task) {
+  const nameMissing = !String(task?.name || '').trim();
+  const timeMissing = !(String(task?.date || '').trim() && String(task?.sssTime || '').trim());
+  return { nameMissing, timeMissing };
+}
+function activeTaskBounds() {
+  const t = activeTask();
+  if (!t) return null;
+  const b = t.bounds;
+  if (b && [b.south,b.west,b.north,b.east].every(Number.isFinite)) return b;
+  const bb = taskBounds(t);
+  if (!bb) return null;
+  return { south:bb.getSouth(), west:bb.getWest(), north:bb.getNorth(), east:bb.getEast() };
+}
+function aircraftInActiveTaskArea(a) {
+  const b = activeTaskBounds();
+  if (!b || !a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  const pad = 0.2; // deg padding
+  return a.lat >= b.south-pad && a.lat <= b.north+pad && a.lon >= b.west-pad && a.lon <= b.east+pad;
+}
+function activeTask() {
+  if (!activeTaskId) return null;
+  return savedTasks.find(t => t.id === activeTaskId)?.task || null;
+}
+
+const competitionParticipants = new Map(); // address -> {address,name,status,startedAtMs,armedAtMs,lastInside,lastSeenMs,startLat,startLon,startAltM,startSpeedMs,rule,source}
+let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
+let competitionEvalLastTs = 0;
+let compDetailAddr = null;
+let compListCollapsed = true;
+try {
+  const savedCompListCollapsed = localStorage.getItem('ogn_competition_list_collapsed');
+  if (savedCompListCollapsed === '0') compListCollapsed = false;
+  else if (savedCompListCollapsed === '1') compListCollapsed = true;
+} catch (_) {}
+function normalizeCompOverrides(o) {
+  const obj = (o && typeof o === 'object') ? o : {};
+  const clean = k => Array.from(new Set((Array.isArray(obj[k]) ? obj[k] : []).map(v => String(v||'').trim()).filter(Boolean)));
+  return { add: clean('add'), remove: clean('remove'), retrieve: clean('retrieve') };
+}
+function compOverrideHas(list, addr) { return (list||[]).includes(String(addr||'')); }
+function compIsRemoved(addr) { return compOverrideHas(competitionPilotOverrides.remove, addr); }
+function compIsRetrieve(addr) { return compOverrideHas(competitionPilotOverrides.retrieve, addr); }
+function applyCompetitionOverrides() {
+  // ensure added pilots exist
+  for (const addr of (competitionPilotOverrides.add || [])) {
+    if (compIsRemoved(addr)) continue;
+    if (!competitionParticipants.has(addr)) {
+      const a = ctx.findAircraftByAddress(addr);
+      upsertCompetitionParticipant(addr, { name: aircraftNameForComp(a) || addr, status:'armed', source:'manual', lastSeenMs: ctx.serverNow(), retrieve: compIsRetrieve(addr) });
+    }
+  }
+  // apply flags/removals
+  for (const [addr, p] of competitionParticipants.entries()) {
+    if (compIsRemoved(addr)) { competitionParticipants.delete(addr); continue; }
+    p.retrieve = compIsRetrieve(addr);
+    if (compOverrideHas(competitionPilotOverrides.add, addr) && p.source !== 'auto') p.source = 'manual';
+  }
+}
+function taskSssTurnpoint(task) {
+  const tps = task?.turnpoints || [];
+  if (!tps.length) return null;
+  const idx = Number.isInteger(task.sssIndex) && task.sssIndex >= 0 ? task.sssIndex : tps.findIndex(tp => /^(SSS|START)$/.test(String(tp.kind||'').toUpperCase()));
+  return idx >= 0 ? { tp: tps[idx], index: idx } : null;
+}
+function taskStartDirection(task) {
+  const d = String(task?.sss?.direction || '').toUpperCase();
+  if (d === 'ENTER' || d === 'EXIT') return d;
+  return 'EXIT'; // XCTrack common default
+}
+async function detectTaskTimezone(task) {
+  return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+}
+async function ensureTaskTimezone(task) {
+  if (!task) return null;
+  task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const el = $('taskTzInput'); if (el) el.value = task.tz || '';
+  return task.tz;
+}
+function parseTaskDateTime(dateStr, timeStr) {
+  const ds = String(dateStr || '').trim();
+  let ts = String(timeStr || '').trim();
+  if (!ds || !ts) return { epochMs: null, localDate: ds || '', localTime: ts || '', tz: null };
+  // Absolute time (UTC/Z or explicit offset)
+  if (/[zZ]$/.test(ts) || /[+\-]\d{2}:?\d{2}$/.test(ts)) {
+    const iso = `${ds}T${ts}`;
+    const ms = Date.parse(iso);
+    if (Number.isFinite(ms)) {
+      const d = new Date(ms);
+      const pad = n => String(n).padStart(2,'0');
+      return {
+        epochMs: ms,
+        localDate: `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`,
+        localTime: `${pad(d.getHours())}:${pad(d.getMinutes())}`,
+        tz: Intl.DateTimeFormat().resolvedOptions().timeZone || null
+      };
+    }
+  }
+  // Plain local time (interpreted as browser local on save)
+  const ms = taskLocalToEpochMs(ds, ts, null);
+  if (Number.isFinite(ms)) {
+    const d = new Date(ms);
+    const pad = n => String(n).padStart(2,'0');
+    return { epochMs: ms, localDate: ds, localTime: ts.replace(/^(\d{2}:\d{2}).*$/, '$1'), tz: Intl.DateTimeFormat().resolvedOptions().timeZone || null };
+  }
+  return { epochMs: null, localDate: ds, localTime: ts, tz: null };
+}
+function taskLocalToEpochMs(dateStr, timeStr, tz) {
+  // Always interpret date/time as browser local time (no timezone conversion).
+  const ds = String(dateStr||'').trim();
+  const ts = String(timeStr||'').trim();
+  if (!ds || !ts) return NaN;
+  const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = ts.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m || !tm) return Date.parse(`${ds}T${ts}:00`);
+  const y=+m[1], mo=+m[2], d=+m[3], h=+tm[1], mi=+tm[2], s=+(tm[3]||0);
+  return new Date(y, mo-1, d, h, mi, s).getTime();
+}
+function taskSssEpochMs(task) {
+  if (Number.isFinite(Number(task?.sssEpochMs))) return Number(task.sssEpochMs);
+  if (!task?.date || !task?.sssTime) return NaN;
+  return taskLocalToEpochMs(task.date, task.sssTime, task.tz || null);
+}
+function taskStartWindowMs(task) {
+  const t = taskSssEpochMs(task);
+  if (!Number.isFinite(t)) return null;
+  const mode = String(task?.startMode || 'regatta').toLowerCase();
+  const beforeMin = Number.isFinite(Number(task?.windowBeforeMin)) ? Math.max(0, Number(task.windowBeforeMin)) : 90;
+  const afterHr = Number.isFinite(Number(task?.windowHoursAfter)) ? Math.max(0.5, Number(task.windowHoursAfter)) : 6;
+  const start = (mode === 'fixed') ? t : (t - beforeMin*60*1000);
+  return { start, end: t + afterHr*60*60*1000, sss: t, mode };
+}
+function aircraftNameForComp(a) { return a?.displayName || a?.name || a?.cn || a?.registration || a?.address || 'Unknown'; }
+function isAircraftAirborneForComp(a) {
+  const speed = Number(a?.speed); const alt = Number(a?.altitude); const agl = Number(a?.agl);
+  if (Number.isFinite(speed) && speed >= 5) return true;
+  if (Number.isFinite(agl) && agl >= 40) return true;
+  if (Number.isFinite(alt) && alt >= 100) return true;
+  return false;
+}
+function isAircraftLandedForComp(a, prev, now) {
+  const speed = Number(a?.speed);
+  const seen = Number(a?.lastSeen || a?.seen || now);
+  const age = now - seen;
+  const slow = Number.isFinite(speed) ? speed < 2 : false;
+  const agl = Number(a?.agl);
+  const low = Number.isFinite(agl) ? agl < 60 : false;
+  // landed heuristic: seen recently but slow/low for a while (tracked via prev)
+  return slow && (low || !Number.isFinite(agl)) && age < 10*60*1000;
+}
+function resetCompetitionParticipants() { competitionParticipants.clear(); competitionEvalLastTs = 0; renderCompetitionParticipants(); }
+function upsertCompetitionParticipant(address, patch) {
+  const prev = competitionParticipants.get(address) || { address, status: 'armed', source: 'auto' };
+  competitionParticipants.set(address, { ...prev, ...patch, address });
+}
+function taskPointDistanceM(a, tp) { return ctx.haversineKm(a.lat, a.lon, tp.lat, tp.lon) * 1000; }
+function taskBearingDeg(lat1, lon1, lat2, lon2) {
+  const toRad = d => d * Math.PI / 180, toDeg = r => r * 180 / Math.PI;
+  const y = Math.sin(toRad(lon2-lon1)) * Math.cos(toRad(lat2));
+  const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) - Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2-lon1));
+  return (toDeg(Math.atan2(y,x)) + 360) % 360;
+}
+function taskTpIsLine(tp) {
+  const t = String(tp?.shape || tp?.type || tp?.kind || '').toUpperCase();
+  return t.includes('LINE');
+}
+function taskTpReached(a, tp, prevTp) {
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  const d = taskPointDistanceM(a, tp);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r;
+  // Goal/line gate: within half-width (radius) of centerline perpendicular to inbound leg,
+  // and not absurdly far along-track (use radius as along-track tolerance too).
+  const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * 111320;
+  const dEast = (a.lon - tp.lon) * 111320 * Math.cos(tp.lat * Math.PI / 180);
+  const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg); // meters along inbound bearing
+  const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg); // meters cross-track
+  return Math.abs(cross) <= r && Math.abs(along) <= Math.max(r, 1000);
+}
+function taskTpRemainingM(a, tp, prevTp) {
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  const d = taskPointDistanceM(a, tp);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return Math.max(0, d - r);
+  const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * 111320;
+  const dEast = (a.lon - tp.lon) * 111320 * Math.cos(tp.lat * Math.PI / 180);
+  const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg);
+  const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg);
+  const crossRemain = Math.max(0, Math.abs(cross) - r);
+  const alongRemain = Math.abs(along) > r ? Math.max(0, Math.abs(along) - r) : 0;
+  return Math.sqrt(crossRemain*crossRemain + alongRemain*alongRemain);
+}
+function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
+function computeTaskProgress(task, a, prev) {
+  const tps = task?.turnpoints || [];
+  const legs = task?.legs || [];
+  if (tps.length < 2 || !a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
+  const startIdx = Math.max(0, (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0);
+  const essIdx = (Number.isInteger(task.essIndex) && task.essIndex >= 0) ? task.essIndex : ((Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1));
+  const goalIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : essIdx;
+  let reached = Math.max(startIdx, Number(prev?.tpIndexReached) || startIdx);
+
+  // advance reached TP sequentially
+  for (let i = Math.max(startIdx + 1, reached + 1); i <= goalIdx; i++) {
+    const tp = tps[i]; if (!tp) break;
+    const prevTp = tps[i-1];
+    if (taskTpReached(a, tp, prevTp)) reached = i;
+    else break; // sequential; stop at first not reached
+  }
+  // also allow current TP if already inside next
+  for (let i = reached + 1; i <= goalIdx; i++) {
+    const tp = tps[i]; if (!tp) continue;
+    const prevTp = tps[i-1];
+    if (taskTpReached(a, tp, prevTp)) reached = i; else break;
+  }
+
+  const totalKm = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
+  const nextIdx = Math.min(goalIdx, Math.max(reached, startIdx) + 1);
+  let madeKm = 0;
+  let remainingKm = 0;
+  if (reached >= goalIdx) {
+    // FAI CIVL: goal reached = full task distance credited
+    madeKm = totalKm;
+    remainingKm = 0;
+  } else {
+    // Distance-to-goal convention: straight line to the next TP edge (line
+    // gates use the perpendicular/along residual), plus edge-to-edge legs from
+    // there to goal. Cylinder interiors never count, so a pilot inside the
+    // start cylinder has madeKm ~ 0 regardless of cylinder size.
+    const next = tps[nextIdx];
+    if (next && Number.isFinite(next.lat) && Number.isFinite(next.lon)) {
+      const rNext = Math.max(0, Number(next.radiusM) || 0);
+      const dNextM = taskTpIsLine(next)
+        ? taskTpRemainingM(a, next, tps[nextIdx - 1])
+        : Math.max(0, taskPointDistanceM(a, next) - rNext);
+      let rem = Math.max(0, dNextM) / 1000;
+      for (const leg of legs) {
+        if (Number(leg.from) >= nextIdx && Number(leg.to) <= goalIdx) rem += Number(leg.distKm) || 0;
+      }
+      remainingKm = Math.max(0, rem);
+      madeKm = Math.max(0, Math.min(totalKm, totalKm - remainingKm));
+    } else {
+      remainingKm = totalKm;
+      madeKm = 0;
+    }
+  }
+  const finished = reached >= goalIdx;
+  const essReached = reached >= essIdx;
+  return { tpIndexReached: reached, nextIdx, goalIdx, essIdx, startIdx, madeKm, remainingKm, totalKm, finished, essReached };
+}
+function evaluateCompetitionStarts(list, nowMs, opts = {}) {
+  const task = activeTask();
+  if (!task) { if (competitionParticipants.size) { competitionParticipants.clear(); renderCompetitionParticipants(); } return; }
+  const sss = taskSssTurnpoint(task);
+  if (!sss || !Number.isFinite(sss.tp.lat) || !Number.isFinite(sss.tp.lon) || !Number.isFinite(sss.tp.radiusM)) return;
+  const dir = taskStartDirection(task);
+  const win = taskStartWindowMs(task);
+  const now = Number.isFinite(nowMs) ? nowMs : ctx.serverNow();
+  const replayMode = !!opts.replay;
+  if (replayMode && competitionEvalLastTs && now < competitionEvalLastTs - 5000) {
+    // scrub backward: reset derived state so standings reflect "as it happened"
+    competitionParticipants.clear();
+  }
+  competitionEvalLastTs = now;
+  let changed = false;
+  for (const a of (list || [])) {
+    if (!a || !a.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    // A pilot removed via the 🏁 button must stay out — detection would
+    // otherwise re-add them on the very next live tick from an SSS crossing.
+    if (compIsRemoved(a.address)) continue;
+    const type = ctx.getResolvedType(a);
+    if (type === 15 || type === 16) continue;
+    const distM = taskPointDistanceM(a, sss.tp);
+    const inside = distM <= Number(sss.tp.radiusM);
+    const prev = competitionParticipants.get(a.address);
+    const wasInside = prev ? !!prev.lastInside : null;
+    const airborne = isAircraftAirborneForComp(a);
+    const seenMs = Number(a.lastSeen || a.seen || a.timestamp || now);
+    const name = aircraftNameForComp(a);
+
+    if (inside && airborne) {
+      if (!prev || prev.status === 'outside') {
+        upsertCompetitionParticipant(a.address, { name, status: 'armed', armedAtMs: prev?.armedAtMs || now, lastInside: true, lastSeenMs: seenMs, source:'auto', tpIndexReached: sss.index });
+        changed = true;
+      } else {
+        const patch = { name, lastInside: true, lastSeenMs: seenMs };
+        if (prev.status !== 'started' && prev.status !== 'goal' && prev.status !== 'landed') { patch.status = 'armed'; patch.armedAtMs = prev.armedAtMs || now; }
+        upsertCompetitionParticipant(a.address, patch);
+      }
+    } else if (prev && prev.status !== 'started' && prev.status !== 'goal' && prev.status !== 'landed') {
+      upsertCompetitionParticipant(a.address, { name, lastInside: inside, lastSeenMs: seenMs });
+    } else if (prev) {
+      upsertCompetitionParticipant(a.address, { name, lastInside: inside, lastSeenMs: seenMs });
+    }
+
+    const canStartNow = !win || (now >= win.start && now <= win.end);
+    if (canStartNow && wasInside !== null && airborne) {
+      const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
+      if (crossed) {
+        const prevStart = prev?.startedAtMs;
+        // interpolate crossing time when we have previous sample
+        let startAtMs = now;
+        const prevTs = Number(prev?.lastSampleMs);
+        const prevDist = Number(prev?.lastDistM);
+        if (Number.isFinite(prevTs) && prevTs > 0 && prevTs < now && Number.isFinite(prevDist)) {
+          const d1 = prevDist - Number(sss.tp.radiusM);
+          const d2 = distM - Number(sss.tp.radiusM);
+          const denom = (d1 - d2);
+          if (denom !== 0) {
+            const f = Math.max(0, Math.min(1, d1 / denom));
+            startAtMs = Math.round(prevTs + f * (now - prevTs));
+          }
+        }
+        if (!prevStart || startAtMs >= prevStart) {
+          upsertCompetitionParticipant(a.address, {
+            name, status: 'started', startedAtMs: startAtMs, lastInside: inside, lastSeenMs: seenMs,
+            startLat: a.lat, startLon: a.lon, startAltM: Number.isFinite(a.altitude) ? a.altitude : null,
+            startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: dir, source:'auto',
+            // CIVL regatta: a later valid start replaces the earlier one and
+            // course progress resets — the speed section is flown from the new start.
+            tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null
+          });
+          changed = true;
+          if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
+        }
+      }
+    }
+
+    const cur = competitionParticipants.get(a.address);
+    if (cur) {
+      cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
+      cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
+      // progress for started/goal/landed participants
+      if (cur.status === 'started' || cur.status === 'goal' || cur.status === 'landed') {
+        const prevReached = Number(cur.tpIndexReached) || 0;
+        const prog = computeTaskProgress(task, a, cur);
+        if (prog) {
+          // record newly reached TP times (interpolated when possible)
+          if (!cur.tpReachedAtMs) cur.tpReachedAtMs = {};
+          if (prog.tpIndexReached > prevReached) {
+            for (let ti = prevReached + 1; ti <= prog.tpIndexReached; ti++) {
+              const tp = (task.turnpoints || [])[ti];
+              if (!tp) continue;
+              let hitMs = now;
+              const prevTs = Number(cur.lastSampleMs);
+              if (Number.isFinite(prevTs) && prevTs < now && Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)) {
+                const prevDist = ctx.haversineKm(cur.lastLat, cur.lastLon, tp.lat, tp.lon) * 1000;
+                const curDist = taskPointDistanceM(a, tp);
+                const r = Math.max(1, Number(tp.radiusM) || 400);
+                const d1 = prevDist - r;
+                const d2 = curDist - r;
+                const denom = d1 - d2;
+                if (denom !== 0) hitMs = Math.round(prevTs + Math.max(0, Math.min(1, d1 / denom)) * (now - prevTs));
+              }
+              if (!cur.tpReachedAtMs[ti]) cur.tpReachedAtMs[ti] = hitMs;
+            }
+          }
+          cur.tpIndexReached = prog.tpIndexReached;
+          cur.madeKm = prog.madeKm;
+          cur.remainingKm = prog.remainingKm;
+          cur.totalKm = prog.totalKm;
+          cur.nextIdx = prog.nextIdx;
+          cur.goalIdx = prog.goalIdx;
+          cur.essIdx = prog.essIdx;
+          if (prog.essReached && !cur.essAtMs) cur.essAtMs = cur.tpReachedAtMs?.[prog.essIdx] || now;
+          if (prog.finished && cur.status !== 'goal') {
+            cur.status = 'goal';
+            cur.finishedAtMs = cur.finishedAtMs || cur.tpReachedAtMs?.[prog.goalIdx] || now;
+            changed = true;
+            if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
+          }
+          // landed heuristic (only if not finished)
+          if (!prog.finished && cur.status !== 'goal') {
+            const slow = Number.isFinite(a.speed) ? a.speed < 2 : false;
+            const lowAgl = Number.isFinite(a.agl) ? a.agl < 60 : false;
+            const old = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
+            if (!slow) cur.lastMoveAtMs = now;
+            if (slow && (lowAgl || !Number.isFinite(a.agl)) && old > 5*60*1000) cur.status = 'landed';
+            else if (!slow && cur.status === 'landed') cur.status = 'started';
+          }
+          const elapsedHr = cur.startedAtMs ? Math.max(0.001, ((cur.finishedAtMs || now) - cur.startedAtMs) / 3600000) : null;
+          cur.avgKmh = elapsedHr ? (cur.madeKm / elapsedHr) : null;
+        }
+      }
+    } else if (inside) {
+      upsertCompetitionParticipant(a.address, { name, status:'armed', armedAtMs: now, lastInside: inside, lastSeenMs: seenMs, source:'auto', tpIndexReached: sss.index });
+      changed = true;
+    }
+  }
+
+  // Competition members stay in the standings regardless of how long ago they
+  // were seen — the Active-window preference must not expire their cards.
+  // Removal is handled by applyCompetitionOverrides(), not by an age cutoff.
+  for (const [addr, p] of competitionParticipants.entries()) {
+    if (p.status === 'started' || p.status === 'goal' || p.status === 'landed') continue;
+    if (!compPilotIsInList(addr)) { competitionParticipants.delete(addr); changed = true; }
+  }
+  applyCompetitionOverrides();
+  if (competitionParticipants.size) renderCompetitionParticipants();
+  else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
+  scheduleCompetitionSnapshotPush(changed);
+}
+
+function replayIgcTracksForComp() {
+  const out = [];
+  if (!G.igcTracks || typeof G.igcTracks.values !== 'function') return out;
+  for (const t of G.igcTracks.values()) {
+    if (!t || !t.visible || !Array.isArray(t.points) || !t.points.length) continue;
+    out.push(t);
+  }
+  return out;
+}
+function evaluateIgcTrackAgainstTask(task, track, untilMs) {
+  // coarse forward scan for "rewatch as it happened" (IGC basic)
+  const pts = track.points || [];
+  if (pts.length < 2) return;
+  const addr = track.id;
+  const name = track.label || track.name || addr;
+  // step through points in order; sample every N points but always include last <= untilMs
+  const step = Math.max(1, Math.floor(pts.length / 1500));
+  let last = null;
+  for (let i = 0; i < pts.length; i += step) {
+    const p = pts[i]; if (!p) continue;
+    const tms = Number(p.ts) * 1000;
+    if (!Number.isFinite(tms) || tms > untilMs) break;
+    last = p;
+    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: p.lat, lon: p.lon, altitude: p.alt, speed: p.speed, course: p.course, lastSeen: tms, type: track.aircraftType || 1 }], tms, { replay: true, silent: true });
+  }
+  // ensure exact final position at untilMs
+  const pos = (typeof G.interpolateTrackPointsAt === 'function') ? G.interpolateTrackPointsAt(pts, untilMs) : last;
+  if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
+    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: pos.lat, lon: pos.lon, altitude: pos.alt, speed: pos.speed, course: pos.course, lastSeen: untilMs, type: track.aircraftType || 1 }], untilMs, { replay: true, silent: true });
+  }
+}
+
+function evaluateCompetitionReplay() {
+  if (!G.replayActive) return;
+  const ts = Number(G.replayTsMs);
+  if (!Number.isFinite(ts)) return;
+  const task = activeTask();
+
+  // Backward scrub: reset and rebuild by scanning forward to this moment.
+  if (task && competitionEvalLastTs && ts < competitionEvalLastTs - 5000) {
+    competitionParticipants.clear();
+    competitionEvalLastTs = 0;
+    for (const t of replayIgcTracksForComp()) evaluateIgcTrackAgainstTask(task, t, ts);
+    // Server replay: rebuild focused aircraft from loaded full track points when available.
+    if (G.replaySource !== 'igc' && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress) {
+      const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
+      evaluateIgcTrackAgainstTask(task, pseudo, ts);
+    }
+  }
+
+  const list = [];
+  // IGC / replay points (all visible replay aircraft)
+  for (const p of (G.replayPoints || [])) {
+    if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    list.push({
+      address: p.id, displayName: p.label || p.id, lat: p.lat, lon: p.lon,
+      altitude: Number.isFinite(p.alt) ? p.alt : null,
+      speed: Number.isFinite(p.speed) ? p.speed : null,
+      course: Number.isFinite(p.course) ? p.course : null,
+      lastSeen: ts,
+      type: p.aircraftType || 0
+    });
+  }
+  // fallback to focused replay marker if replayPoints empty
+  if (!list.length && G.replayFollowAddress && G.replayFocusMarker) {
+    const ll = G.replayFocusMarker.getLatLng?.();
+    if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) {
+      list.push({ address: G.replayFollowAddress, displayName: G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress, lat: ll.lat, lon: ll.lng, lastSeen: ts, type: 0 });
+    }
+  }
+  // include visible IGC tracks even when no replayPoints entry was created
+  if (G.replaySource === 'igc') {
+    for (const t of replayIgcTracksForComp()) {
+      if (list.some(x => x.address === t.id)) continue;
+      const pos = (typeof G.igcEffectivePoint === 'function') ? G.igcEffectivePoint(t, ts) : null;
+      if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
+      list.push({ address: t.id, displayName: t.label || t.name || t.id, lat: pos.lat, lon: pos.lon, altitude: pos.alt ?? null, speed: pos.speed ?? null, course: pos.course ?? null, lastSeen: ts, type: t.aircraftType || 1 });
+    }
+  }
+  evaluateCompetitionStarts(list, ts, { replay: true });
+}
+function setTaskActionStatus(msg) { const el=$('taskActionStatus'); if (el) el.textContent = msg || ''; }
+function renderCachedCompetitionResults(results) {
+  const el = $('compPilotDetails');
+  if (!el || !results || !Array.isArray(results.rows)) return;
+  const rows = results.rows.slice(0, 30);
+  const meta = `Cached results (unofficial) · built ${results.built_at ? new Date(results.built_at*1000).toLocaleString() : '—'} · tracks ${results.track_count ?? 0}`;
+  const body = rows.map((r,i)=>`<tr><td>${i+1}</td><td>${ctx.esc(r.name||r.address||'')}</td><td>${ctx.esc(r.status||'')}</td><td>${Number.isFinite(r.madeKm)?r.madeKm.toFixed(1)+'km':''}</td><td>${r.startedAtMs?new Date(r.startedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td><td>${r.finishedAtMs?new Date(r.finishedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td></tr>`).join('');
+  el.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(meta)}</div><div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>SSS</th><th>Goal</th></tr></thead><tbody>${body || '<tr><td colspan="6">No results</td></tr>'}</tbody></table></div>`;
+}
+function renderCompetitionParticipants() {
+  renderCompLiveSummary();
+  const el = $('compParticipantsList');
+  const count = $('compParticipantsCount');
+  const rows = [...competitionParticipants.values()];
+  rows.sort((a,b) => {
+    const rank = s => s === 'goal' ? 0 : s === 'started' ? 1 : s === 'landed' ? 2 : 3;
+    const ra = rank(a.status), rb = rank(b.status);
+    if (ra !== rb) return ra - rb;
+    if (a.status === 'goal' && b.status === 'goal') return (a.finishedAtMs||0) - (b.finishedAtMs||0);
+    const dm = (Number(b.madeKm)||0) - (Number(a.madeKm)||0);
+    if (Math.abs(dm) > 0.01) return dm;
+    return (a.startedAtMs || a.armedAtMs || 0) - (b.startedAtMs || b.armedAtMs || 0);
+  });
+  if (count) {
+    const started = rows.filter(r => r.status === 'started' || r.status === 'goal' || r.status === 'landed').length;
+    const armed = rows.filter(r => r.status === 'armed').length;
+    const replayTag = (G.replayActive && G.replayTsMs) ? ' · replay' : '';
+    count.textContent = rows.length ? `(${started} started, ${armed} armed${replayTag})` : (replayTag ? `(replay)` : '');
+  }
+  const dash = $('compDashboard');
+  if (dash) {
+    const goals = rows.filter(r => r.status === 'goal').length;
+    const racing = rows.filter(r => r.status === 'started').length;
+    const leader = rows.find(r => r.status === 'goal' || r.status === 'started' || r.status === 'landed');
+    const leadTxt = leader ? `Leader: ${leader.name || leader.address} (${Number.isFinite(leader.madeKm)?leader.madeKm.toFixed(1)+'km':'—'})` : '';
+    const bits = ['Live estimate (not official scoring)', racing ? `${racing} racing` : '', goals ? `${goals} in goal` : '', leadTxt].filter(Boolean);
+    dash.textContent = bits.join(' · ');
+  }
+  if (!el) return;
+  if (!rows.length) {
+    const entry = getActiveTaskEntry();
+    if (entry?.cachedResults) {
+      // Removed pilots must not reappear via the server-results fallback.
+      const filteredResults = { ...entry.cachedResults,
+        rows: (entry.cachedResults.rows || []).filter(r => !compIsRemoved(String(r.address || ''))) };
+      renderCachedCompetitionResults(filteredResults);
+    }
+    const task = activeTask();
+    const msg = !task ? 'Load a task to detect competitors.' : 'No participants yet. Tap 🏁 on an aircraft in the task area, or wait for an SSS crossing.';
+    el.innerHTML = `<span class="airspace-empty">${ctx.esc(msg)}</span>`;
+    return;
+  }
+  el.innerHTML = `<div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>Start</th><th>Time/Avg</th></tr></thead><tbody>${
+    rows.map((p, i) => {
+      let label = 'ARMED', cls = 'is-armed';
+      if (p.status === 'goal') { label = 'GOAL'; cls = 'is-goal'; }
+      else if (p.status === 'started') { label = 'RACE'; cls = 'is-started'; }
+      else if (p.status === 'landed') { label = 'LAND'; cls = 'is-landed'; }
+      const made = Number.isFinite(p.madeKm) ? `${p.madeKm.toFixed(1)}km` : (p.status==='armed'?'in SSS':'—');
+      const avg = (Number.isFinite(p.avgKmh) && p.status !== 'armed') ? `${p.avgKmh.toFixed(0)}km/h` : '';
+      const startedTxt = p.startedAtMs ? new Date(p.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+      const finishedTxt = p.finishedAtMs ? new Date(p.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+      const meta = p.status === 'goal' && p.finishedAtMs && p.startedAtMs
+        ? `${ctx.fmtAge(Math.max(0, Math.round((p.finishedAtMs - p.startedAtMs)/1000)))}${avg?` · ${avg}`:''}`
+        : (p.status === 'started' || p.status === 'landed') && p.startedAtMs
+          ? `${ctx.fmtAge(Math.max(0, Math.round(((G.replayActive&&G.replayTsMs)?G.replayTsMs:ctx.serverNow()) - p.startedAtMs)/1000))}${avg?` · ${avg}`:''}`
+          : (p.armedAtMs ? 'in SSS' : '');
+      const tip = [p.name||p.address, startedTxt?`Start ${startedTxt}`:'', finishedTxt?`Goal ${finishedTxt}`:'', Number.isFinite(p.madeKm)?`Made ${p.madeKm.toFixed(1)}km`:'', avg].filter(Boolean).join(' · ');
+      return `<tr class="comp-lb-row" data-comp-focus="${ctx.esc(p.address)}" title="${ctx.esc(tip)}" style="cursor:pointer"><td>${i+1}</td><td>${ctx.esc(p.name||p.address)}${p.retrieve?' <span title="Marked for retrieve">🚐</span>':''} <button type="button" class="menu-compact-btn${p.retrieve?' active':''}" data-comp-retrieve="${ctx.esc(p.address)}" aria-pressed="${p.retrieve?'true':'false'}" title="${p.retrieve?'Remove retrieve flag':'Mark for retrieve'}" style="padding:1px 6px;margin-left:4px">🚐</button></td><td><span class="tp-kind ${cls}">${label}</span></td><td>${ctx.esc(made)}</td><td>${ctx.esc(startedTxt)}</td><td>${ctx.esc(meta)}</td></tr>`;
+    }).join('')
+  }</tbody></table></div>`;
+
+  const detailEl = $('compPilotDetails');
+  if (detailEl) {
+    const detail = rows.find(r => r.address === compDetailAddr) || rows[0] || null;
+    if (!detail) { detailEl.textContent = ''; detailEl.innerHTML = ''; }
+    else {
+      const t = activeTask();
+      const tps = t?.turnpoints || [];
+      const hits = detail.tpReachedAtMs || {};
+      const lines = [];
+      lines.push(`Pilot: ${detail.name || detail.address}`);
+      if (detail.startedAtMs) lines.push(`SSS: ${new Date(detail.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (detail.essAtMs && detail.essAtMs !== detail.finishedAtMs) lines.push(`ESS: ${new Date(detail.essAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (detail.finishedAtMs) lines.push(`Goal: ${new Date(detail.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (Number.isFinite(detail.madeKm)) lines.push(`Made: ${detail.madeKm.toFixed(2)} km / ${(Number(detail.totalKm)||0).toFixed(2)} km`);
+      if (Number.isFinite(detail.avgKmh)) lines.push(`Avg: ${detail.avgKmh.toFixed(1)} km/h`);
+
+      const splitRows = [];
+      for (let i=0;i<tps.length;i++) {
+        if (!hits[i]) continue;
+        const tp = tps[i];
+        const label = tp.kind || `TP${i+1}`;
+        const tm = new Date(hits[i]).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        const prevT = (i>0 && hits[i-1]) ? hits[i-1] : (detail.startedAtMs || null);
+        const split = prevT ? ctx.fmtAge(Math.max(0, Math.round((hits[i]-prevT)/1000))) : '';
+        splitRows.push(`<tr><td>${ctx.esc(label)}</td><td>${ctx.esc(tm)}</td><td>${ctx.esc(split)}</td></tr>`);
+      }
+      const maxKm = Math.max(1, ...rows.map(r => Number(r.madeKm)||0));
+      const chart = rows.slice(0,6).map(r => {
+        const km = Number(r.madeKm)||0;
+        const pct = Math.max(0, Math.min(100, (km / maxKm) * 100));
+        return `<div style="display:flex;gap:6px;align-items:center;margin:2px 0"><span style="width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc((r.name||r.address).slice(0,12))}</span><span style="flex:1;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><span style="display:block;height:8px;width:${pct.toFixed(1)}%;background:var(--accent)"></span></span><span style="width:52px;text-align:right">${km.toFixed(1)}km</span></div>`;
+      }).join('');
+      detailEl.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(lines.join(' · '))}</div>` +
+        (splitRows.length ? `<div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>TP</th><th>Time</th><th>Split</th></tr></thead><tbody>${splitRows.join('')}</tbody></table></div>` : '') +
+        (chart ? `<div style="margin-top:8px"><div style="margin-bottom:4px">Progress</div>${chart}</div>` : '');
+    }
+  }
+}
+
+const taskLayer = L.geoJSON(null, {
+  style: f => {
+    const p = f?.properties || {};
+    if (p.__featureType === 'course') return { color: p.__color || '#38bdf8', weight: 3, opacity: 0.95, dashArray: '8 5' };
+    if (p.__featureType === 'cylinder') return { color: p.__color || '#f5c451', weight: 2, opacity: 0.9, fillColor: p.__color || '#f5c451', fillOpacity: taskPrefs.fillOpacity };
+    return { color: p.__color || '#fff', weight: 1, opacity: 0.8 };
+  },
+  pointToLayer: (f, latlng) => {
+    const p = f?.properties || {};
+    if (p.__featureType === 'arrow') {
+      const b = Number(p.__bearingDeg) || 0;
+      return L.marker(latlng, {
+        icon: L.divIcon({ className: 'task-arrow-icon', html: `<svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(${b.toFixed(1)}deg)"><path d="M7 1.5 L12 11.5 L7 8.8 L2 11.5 Z" fill="#38bdf8" stroke="#0b1116" stroke-width="1"/></svg>`, iconSize: [14, 14], iconAnchor: [7, 7] }),
+        interactive: false, keyboard: false
+      });
+    }
+    if (p.__featureType === 'point') {
+      // numbered diamond waypoint marker (launch = 0); click opens the TP popup
+      if (!taskPrefs.showLabels) return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1 });
+      return L.marker(latlng, {
+        icon: L.divIcon({ className: 'task-tp-marker', html: taskTpMarkerSvg(p.num, p.__color || '#f5c451'), iconSize: [26, 26], iconAnchor: [13, 13] }),
+        keyboard: false
+      });
+    }
+    return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1 });
+  },
+  onEachFeature: (f, l) => {
+    const p = f?.properties || {};
+    if (p.__featureType === 'arrow') return;
+    l.on('click', (e) => {
+      L.DomEvent.stopPropagation(e.originalEvent || e);
+      L.popup({ ...ctx.POPUP_OPTIONS }).setLatLng(e.latlng).setContent(taskTpPopupHtml(p)).openOn(ctx.map);
+    });
+  }
+});
+function getActiveTaskEntry() { return savedTasks.find(t => t.id === activeTaskId) || null; }
+function renderSavedTasks() {
+  const list = $('savedTaskList');
+  if (!list) return;
+  if (!savedTasks.length) { list.innerHTML = '<span class="airspace-empty">No saved tasks</span>'; return; }
+  list.innerHTML = savedTasks.map(t =>
+    `<span class="bookmark-item airspace-item${t.id === activeTaskId ? '' : ' is-disabled'}">` +
+    `<button type="button" class="bookmark-pill" data-task="${ctx.esc(t.id)}" title="Show ${ctx.esc(t.name)}">${ctx.esc(t.name)}</button>` +
+    `<button type="button" class="bookmark-delete icon-close" data-task-delete="${ctx.esc(t.id)}" title="Delete ${ctx.esc(t.name)}" aria-label="Delete ${ctx.esc(t.name)}">×</button>` +
+    `</span>`
+  ).join('');
+}
+function syncTaskRulesUI() {
+  const task = activeTask();
+  const dir = $('taskDirSelect');
+  const mode = $('taskStartModeSelect');
+  const wh = $('taskWindowHoursInput');
+  const bm = $('taskBeforeMinInput');
+  const essSel = $('taskEssSelect');
+  const goalSel = $('taskGoalSelect');
+  if (dir) dir.value = String(task?.sss?.direction || 'EXIT').toUpperCase() === 'ENTER' ? 'ENTER' : 'EXIT';
+  if (mode) mode.value = (String(task?.startMode || 'regatta').toLowerCase() === 'fixed') ? 'fixed' : 'regatta';
+  if (wh) wh.value = String(Number.isFinite(Number(task?.windowHoursAfter)) ? Number(task.windowHoursAfter) : 6);
+  if (bm) bm.value = String(Number.isFinite(Number(task?.windowBeforeMin)) ? Number(task.windowBeforeMin) : 90);
+  const tps = task?.turnpoints || [];
+  const opts = tps.map((tp, i) => `<option value="${i}">${i+1} ${ctx.esc(tp.kind||'TP')} ${ctx.esc(tp.name||'')}</option>`).join('');
+  if (essSel) { essSel.innerHTML = opts; essSel.value = String(Number.isInteger(task?.essIndex) ? task.essIndex : Math.max(0,tps.length-1)); essSel.disabled = !task; }
+  if (goalSel) { goalSel.innerHTML = opts; goalSel.value = String(Number.isInteger(task?.goalIndex) ? task.goalIndex : Math.max(0,tps.length-1)); goalSel.disabled = !task; }
+  for (const id of ['taskDirSelect','taskStartModeSelect','taskWindowHoursInput','taskBeforeMinInput','btnTaskApplyRules']) { const el=$(id); if (el) el.disabled = !task; }
+  const hint = $('taskRulesHint');
+  if (hint) {
+    if (!task) { hint.textContent = 'Load a task to edit rules.'; }
+    else {
+      const srcLabel = (s, defNote) => s === 'file' ? 'from file' : s === 'edited' ? 'edited' : `default${defNote || ''}`;
+      hint.textContent = `Direction ${dir?.value || 'EXIT'} (${srcLabel(task?.sss?.directionSource)})`
+        + ` · procedure ${mode?.value === 'fixed' ? 'fixed gate (no starts before SSS)' : 'regatta/window'} (${srcLabel(task?.startModeSource, ' — not in .xctsk')})`
+        + ` · window -${bm?.value || 0} min (${srcLabel(task?.windowBeforeMinSource)}) to +${wh?.value || 6} h (${srcLabel(task?.windowHoursAfterSource)})`
+        + ` · task-local time.`;
+    }
+  }
+}
+function applyTaskRulesFromUI() {
+  const task = activeTask();
+  if (!task) return;
+  task.sss = task.sss || {};
+  task.sss.direction = ($('taskDirSelect')?.value === 'ENTER') ? 'ENTER' : 'EXIT';
+  task.startMode = ($('taskStartModeSelect')?.value === 'fixed') ? 'fixed' : 'regatta';
+  task.windowHoursAfter = Math.max(0.5, Number($('taskWindowHoursInput')?.value) || 6);
+  task.windowBeforeMin = Math.max(0, Number($('taskBeforeMinInput')?.value) || 0);
+  task.sss.directionSource = 'edited';
+  task.startModeSource = 'edited';
+  task.windowHoursAfterSource = 'edited';
+  task.windowBeforeMinSource = 'edited';
+  const ess = parseInt($('taskEssSelect')?.value || '', 10);
+  const goal = parseInt($('taskGoalSelect')?.value || '', 10);
+  if (Number.isInteger(ess)) task.essIndex = ess;
+  if (Number.isInteger(goal)) task.goalIndex = goal;
+  if (Array.isArray(task.turnpoints)) {
+    if (Number.isInteger(task.essIndex) && task.turnpoints[task.essIndex]) task.turnpoints[task.essIndex].kind = 'ESS';
+    if (Number.isInteger(task.goalIndex) && task.turnpoints[task.goalIndex]) task.turnpoints[task.goalIndex].kind = 'GOAL';
+  }
+  computeTaskMeta(task);
+  // preserve explicit choices
+  if (Number.isInteger(ess)) task.essIndex = ess;
+  if (Number.isInteger(goal)) task.goalIndex = goal;
+  saveSavedTasks();
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  renderTaskSummary();
+  syncTaskRulesUI();
+  setTaskActionStatus('Rules applied. Participant detection restarted for this task.');
+  ctx.showToast('Task rules applied.', 1800);
+}
+function renderTaskSummary() {
+  const el = $('taskSummary');
+  const tpList = $('taskTpList');
+  const zoomBtn = $('btnTaskZoom');
+  const clearBtn = $('btnTaskClear');
+  const publishBtn = $('btnTaskPublish');
+  const buildBtn = $('btnTaskBuildResults');
+  const copyBtn = $('btnTaskCopyLink');
+  const qrBtn = $('btnTaskQr');
+  const dlBtn = $('btnTaskDownload');
+  const task = activeTask();
+  if (zoomBtn) zoomBtn.disabled = !task;
+  if (clearBtn) clearBtn.disabled = !task;
+  if (publishBtn) publishBtn.disabled = !task;
+  if (buildBtn) buildBtn.disabled = !task || !getActiveTaskEntry()?.serverId;
+  if (copyBtn) copyBtn.disabled = !task;
+  if (qrBtn) qrBtn.disabled = !task;
+  if (dlBtn) dlBtn.disabled = !task;
+  if (!task) {
+    if (el) el.textContent = 'No task loaded. Import an XCTrack .xctsk file to get started.';
+    if (tpList) tpList.innerHTML = '';
+    const chip = $('compStatusChip'); if (chip) { chip.textContent = 'No task'; chip.className = 'comp-chip'; }
+    const st = $('taskActionStatus'); if (st) st.textContent = '';
+    syncTaskRulesUI();
+    if (!pendingTaskImport?.task) syncActiveTaskDetails(null);
+    return;
+  }
+  const dist = Number(task.distanceKm);
+  const tpCount = (task.turnpoints || []).length;
+  let when = [task.date, task.sssTime].filter(Boolean).join(' ');
+  const epoch = taskSssEpochMs(task);
+  if (Number.isFinite(epoch)) {
+    const d = new Date(epoch);
+    when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+  }
+  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || task.tz || '';
+  const mode = String(task.startMode||'regatta') === 'fixed' ? 'Fixed gate' : 'Regatta/window';
+  const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
+  const rules = `${dir} · ${mode}`;
+  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}` : ''}<br>${ctx.esc(rules)}</span>`;
+  const chip = $('compStatusChip');
+  if (chip) {
+    const now = Date.now();
+    const win = taskStartWindowMs(task);
+    let st = 'Ready', cls = 'comp-chip';
+    if (win && now < win.start) { st = 'Upcoming'; cls += ' is-upcoming'; }
+    else if (win && now >= win.start && now <= win.end) { st = 'Live'; cls += ' is-live'; }
+    else if (win && now > win.end) { st = 'Ended'; cls += ' is-ended'; }
+    if (getActiveTaskEntry()?.cachedResults) { st = 'Cached results'; cls = 'comp-chip is-cached'; }
+    chip.textContent = st;
+    chip.className = cls;
+  }
+  if (tpList) {
+    tpList.innerHTML = (task.turnpoints || []).map((tp, i) => {
+      const kind = String(tp.kind || 'TP').toUpperCase();
+      const cls = kind === 'SSS' ? 'is-sss' : (kind === 'ESS' || kind === 'FINISH' ? 'is-ess' : (kind === 'GOAL' ? 'is-goal' : ''));
+      const cum = (task.legs || []).slice(0, i).reduce((s, l) => s + (Number(l.distKm)||0), 0);
+      const leg = (task.legs || []).find(l => l.from === i);
+      const legTxt = leg ? ` · next ${leg.distKm.toFixed(1)}km` : '';
+      const meta = `${Math.round(Number(tp.radiusM)||0)}m${Number.isFinite(tp.altM) ? ` · ${Math.round(tp.altM)}m` : ''}${i>0 ? ` · cum ${cum.toFixed(1)}km` : ''}${legTxt}`;
+      const label = tp.name || kind;
+      return `<div class="comp-tp ${cls}" data-task-tp="${i}" title="Zoom to ${ctx.esc(label)}"><span class="tp-kind">${ctx.esc(kind)}</span><span class="tp-name" title="${ctx.esc(label)}">${ctx.esc(label)}</span><span class="tp-meta">${ctx.esc(meta)}</span></div>`;
+    }).join('');
+  }
+  syncTaskRulesUI();
+  if (!pendingTaskImport?.task) syncActiveTaskDetails(task);
+}
+function syncTaskLayer() {
+  taskLayer.clearLayers();
+  const task = activeTask();
+  if (!task) {
+    if (ctx.map.hasLayer(taskLayer)) ctx.map.removeLayer(taskLayer);
+    sync3DTask();
+    renderTaskSummary();
+    renderSavedTasks();
+    renderCompetitionParticipants();
+    return;
+  }
+  computeTaskMeta(task); // ensure distances/edge route are up to date
+  taskLayer.addData(taskToGeoJSON(task));
+  if (!ctx.map.hasLayer(taskLayer)) taskLayer.addTo(ctx.map);
+  sync3DTask();
+  renderTaskSummary();
+  renderSavedTasks();
+  renderCompetitionParticipants();
+}
+function s3dClearTaskGroup() {
+  const g = ctx.s3dArrowLayer?.taskGroup;
+  if (!g) return;
+  while (g.children.length) { const c = g.children.pop(); ctx.s3dDisposeObject(c); }
+}
+// Turnpoint labels for the 3D view: DOM overlay driven by the same projection
+// used for aircraft markers (terrain-aware in mercator, ground-project on globe),
+// reusing the bulk-label pane pattern. Cleared on 3D pause/task clear.
+const s3dTaskLabelEls = [];
+function s3dTaskLabelPane() {
+  const host = ctx.map3d?.getCanvasContainer?.() || $('map3d') || ctx.map3d?.getContainer();
+  if (!host) return null;
+  let pane = host.querySelector('.ogn-3d-task-label-pane');
+  if (!pane) {
+    pane = document.createElement('div');
+    pane.className = 'ogn-3d-task-label-pane';
+    host.appendChild(pane);
+  }
+  return pane;
+}
+function s3dTaskClearLabels() {
+  for (const el of s3dTaskLabelEls) el?.remove();
+  s3dTaskLabelEls.length = 0;
+}
+function s3dUpdateTaskLabels() {
+  const task = activeTask();
+  const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused && task &&
+    ctx.map.hasLayer(taskLayer) && taskPrefs.showLabels !== false);
+  if (!active) { s3dTaskClearLabels(); s3dCloseTaskPopup(); return; }
+  const pane = s3dTaskLabelPane();
+  if (!pane) return;
+  const numLabels = taskTpNumberLabels(task);
+  const entries = [];
+  (task.turnpoints || []).forEach((tp, i) => {
+    if (Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon)) entries.push({ tp, label: numLabels[i] });
+  });
+  const w = ctx.map3d.getCanvas().clientWidth, h = ctx.map3d.getCanvas().clientHeight;
+  for (let i = 0; i < entries.length; i++) {
+    const { tp, label } = entries[i];
+    let el = s3dTaskLabelEls[i];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'ogn-3d-task-label';
+      el.addEventListener('click', (ev) => {
+        ev.stopPropagation();
+        s3dOpenTaskPopup(Number(el.dataset.tpIndex));
+      });
+      pane.appendChild(el);
+      s3dTaskLabelEls[i] = el;
+    }
+    el.dataset.tpIndex = String(task.turnpoints.indexOf(tp));
+    const kind = String(tp.kind || 'TP').toUpperCase();
+    const html = taskTpMarkerSvg(label, taskColor(kind));
+    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
+    const altM = Number.isFinite(tp.altM) ? tp.altM : 0;
+    const pt = ctx.s3dProject3DPoint(tp.lon, tp.lat, altM, 60);
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < -60 || pt.y < -60 || pt.x > w + 60 || pt.y > h + 60) {
+      el.style.display = 'none';
+      continue;
+    }
+    el.style.display = '';
+    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
+  }
+  for (let i = entries.length; i < s3dTaskLabelEls.length; i++) s3dTaskLabelEls[i]?.remove();
+  s3dTaskLabelEls.length = entries.length;
+  // keep the open TP popup anchored to its marker
+  s3dRepositionTaskPopup(task, pane, w, h);
+}
+// 3D turnpoint popup: click a diamond marker -> TP details (same content as 2D)
+let s3dTaskPopupTpIndex = null;
+function s3dTaskPopupEl(pane) {
+  let el = pane.querySelector('.ogn-3d-task-popup');
+  if (!el) {
+    el = document.createElement('div');
+    el.className = 'ogn-3d-task-popup';
+    el.hidden = true;
+    pane.appendChild(el);
+  }
+  return el;
+}
+function s3dCloseTaskPopup() {
+  const pane = ctx.map3d ? s3dTaskLabelPane() : null;
+  const el = pane?.querySelector('.ogn-3d-task-popup');
+  if (el) el.hidden = true;
+  s3dTaskPopupTpIndex = null;
+}
+function s3dOpenTaskPopup(tpIndex) {
+  const task = activeTask();
+  const tp = task?.turnpoints?.[tpIndex];
+  const pane = s3dTaskLabelPane();
+  if (!task || !tp || !pane) return;
+  const el = s3dTaskPopupEl(pane);
+  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
+  el.innerHTML = `<button type="button" class="icon-close tp-popup-close" title="Close" aria-label="Close">✕</button>${taskTpPopupHtml(p)}`;
+  el.hidden = false;
+  s3dTaskPopupTpIndex = tpIndex;
+  el.querySelector('.tp-popup-close')?.addEventListener('click', (ev) => { ev.stopPropagation(); s3dCloseTaskPopup(); });
+  s3dRepositionTaskPopup(task, pane, ctx.map3d.getCanvas().clientWidth, ctx.map3d.getCanvas().clientHeight);
+}
+function s3dRepositionTaskPopup(task, pane, w, h) {
+  if (s3dTaskPopupTpIndex == null) return;
+  const el = pane.querySelector('.ogn-3d-task-popup');
+  const tp = task?.turnpoints?.[s3dTaskPopupTpIndex];
+  if (!el || !tp) { s3dCloseTaskPopup(); return; }
+  const altM = Number.isFinite(tp.altM) ? tp.altM : 0;
+  const pt = ctx.s3dProject3DPoint(tp.lon, tp.lat, altM, 60);
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < 0 || pt.y < 0 || pt.x > w || pt.y > h) {
+    el.style.display = 'none';
+    return;
+  }
+  el.style.display = '';
+  el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, calc(-100% - 10px))`;
+}
+function s3dBuildTaskVolumes(task) {
+  const THREE = ctx.s3dThree();
+  const Mc = window.maplibregl?.MercatorCoordinate;
+  const group = ctx.s3dArrowLayer?.taskGroup;
+  if (!THREE || !Mc || !group) return;
+  s3dClearTaskGroup();
+  if (!task) return;
+  const tps = (task.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon));
+  const baseAlpha = Math.max(0.02, Math.min(0.5, Number(taskPrefs.fillOpacity) || 0.18));
+  const firstTp = tps[0] || null;
+  const firstAltMsl = Number.isFinite(firstTp?.altM) ? Number(firstTp.altM) : 0;
+  const taskCeilMsl = firstAltMsl + 5500; // +5500m AGL of first turnpoint, normalized to MSL for equal cylinder heights
+  for (let i = 0; i < tps.length; i++) {
+    const tp = tps[i];
+    const kind = String(tp.kind || 'TP').toUpperCase();
+    const color = new THREE.Color(ctx.s3dResolveColor(taskColor(kind), ctx.THEME.yellow));
+    const radiusM = Math.max(1, Number(tp.radiusM) || 400);
+    // cylinder polygon ring
+    const ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 48);
+    const n = ring.length - 1;
+    if (n < 3) continue;
+    const floorRef = 'GND';
+    const floorM = 0;
+    const top = new Array(n), bot = new Array(n);
+    let ok = true;
+    for (let k = 0; k < n; k++) {
+      const lon = ring[k][0], lat = ring[k][1];
+      const fM = ctx.s3dAirspaceTerrainFloor(lon, lat, floorM, floorRef);
+      const cM = Math.max(fM + 100, taskCeilMsl);
+      const mcB = Mc.fromLngLat([lon, lat], fM);
+      const mcT = Mc.fromLngLat([lon, lat], cM);
+      if (!mcB || !mcT) { ok = false; break; }
+      bot[k] = [mcB.x, mcB.y, mcB.z];
+      top[k] = [mcT.x, mcT.y, mcT.z];
+    }
+    if (!ok) continue;
+    const wallPos = [];
+    for (let k = 0; k < n; k++) {
+      const j = (k + 1) % n;
+      const b0 = bot[k], b1 = bot[j], t1 = top[j], t0 = top[k];
+      wallPos.push(b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2], b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2]);
+    }
+    if (wallPos.length) {
+      const wallGeom = new THREE.BufferGeometry();
+      wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+      wallGeom.computeVertexNormals();
+      const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.45, side: THREE.DoubleSide, depthWrite: false });
+      const wallMesh = new THREE.Mesh(wallGeom, wallMat);
+      wallMesh.renderOrder = -0.5;
+      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+      wallMesh.userData.taskKind = 'wall';
+      group.add(wallMesh);
+    }
+    // cap
+    try {
+      const pts2 = ring.slice(0, n).map(p => new THREE.Vector2(p[0], p[1]));
+      const tris = THREE.ShapeUtils.triangulateShape(pts2, []);
+      if (Array.isArray(tris) && tris.length) {
+        const capPos = [];
+        for (const tri of tris) for (const idx of tri) { const t = top[idx]; if (t) capPos.push(t[0], t[1], t[2]); }
+        if (capPos.length) {
+          const capGeom = new THREE.BufferGeometry();
+          capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
+          capGeom.computeVertexNormals();
+          const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
+          const capMesh = new THREE.Mesh(capGeom, capMat);
+          capMesh.renderOrder = -0.5;
+          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+          capMesh.userData.taskKind = 'cap';
+          group.add(capMesh);
+        }
+      }
+    } catch (_) {}
+    // outline
+    const outlinePos = [];
+    for (let k = 0; k < n; k++) { const j = (k + 1) % n; outlinePos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); outlinePos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
+    const edgeStep = Math.max(1, Math.floor(n / 8));
+    for (let k = 0; k < n; k += edgeStep) outlinePos.push(bot[k][0],bot[k][1],bot[k][2], top[k][0],top[k][1],top[k][2]);
+    if (outlinePos.length) {
+      const lineGeom = new THREE.BufferGeometry();
+      lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
+      const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
+      const line = new THREE.LineSegments(lineGeom, lineMat);
+      line.renderOrder = -0.4;
+      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+      group.add(line);
+    }
+  }
+}
+function sync3DTask() {
+  if (!ctx.map3dReady) return;
+  const task = activeTask();
+  const active = !!task && ctx.map.hasLayer(taskLayer);
+  if (!active) {
+    ctx.s3dSetData(ctx.S3D_TASK, ctx.S3D_EMPTY_FC);
+    s3dClearTaskGroup();
+    s3dTaskClearLabels();
+    return;
+  }
+  const fc = taskToGeoJSON(task);
+  // paint per-feature __color is used; opacity from prefs
+  const mode = taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes';
+  if (mode === 'flat') {
+    s3dClearTaskGroup();
+    ctx.s3dSetData(ctx.S3D_TASK, fc);
+    try { if (ctx.map3d.getLayer('ogn-3d-task-fill')) ctx.map3d.setPaintProperty('ogn-3d-task-fill', 'fill-opacity', Math.max(0, taskPrefs.fillOpacity)); } catch(_) {}
+    try { if (ctx.map3d.getLayer('ogn-3d-task-line')) ctx.map3d.setPaintProperty('ogn-3d-task-line', 'line-opacity', 0.9); } catch(_) {}
+  } else {
+    const canBuild = !!(ctx.s3dThree() && window.maplibregl?.MercatorCoordinate && ctx.s3dArrowLayer?.taskGroup);
+    if (!canBuild) {
+      ctx.s3dSetData(ctx.S3D_TASK, fc);
+    } else {
+      // Cylinders become Three.js volumes; legs/arrows keep the flat dashed
+      // course + symbol arrows (only cylinders carry volume).
+      ctx.s3dSetData(ctx.S3D_TASK, taskCourseGeoJSON(task));
+      s3dBuildTaskVolumes(task);
+    }
+  }
+  s3dUpdateTaskLabels();
+}
+
+// Competitions modal (Phase 1 MVP)
+const competitionsModal = $('competitionsModal');
+const btnCompetitions = $('btnCompetitions');
+function openCompetitions(restoreFocus = false) {
+  if (!competitionsModal || !competitionsModal.hidden) return;
+  ctx.closeToolbarMenu(false);
+  competitionsModal.hidden = false;
+  btnCompetitions?.setAttribute('aria-expanded', 'true');
+  renderSavedTasks();
+  renderTaskSummary();
+  renderCompetitionParticipants();
+  syncTaskSettingsUI();
+  loadSharedCompetitions();
+  if (restoreFocus) $('competitionsClose')?.focus();
+}
+function closeCompetitions(restoreFocus = false) {
+  if (!competitionsModal || competitionsModal.hidden) return;
+  competitionsModal.hidden = true;
+  btnCompetitions?.setAttribute('aria-expanded', 'false');
+  if (restoreFocus) btnCompetitions?.focus();
+}
+function toggleCompetitions(restoreFocus = false) {
+  if (!competitionsModal) return;
+  if (competitionsModal.hidden) openCompetitions(restoreFocus);
+  else closeCompetitions(restoreFocus);
+}
+btnCompetitions?.addEventListener('click', e => { e.stopPropagation(); toggleCompetitions(true); });
+$('competitionsClose')?.addEventListener('click', e => { e.stopPropagation(); closeCompetitions(true); });
+competitionsModal?.addEventListener('click', e => e.stopPropagation());
+
+function syncTaskSettingsUI() {
+  const flat = $('taskModeFlat');
+  const vol = $('taskModeVolumes');
+  if (flat) { flat.classList.toggle('active', taskPrefs.mode3d === 'flat'); flat.setAttribute('aria-pressed', String(taskPrefs.mode3d === 'flat')); }
+  if (vol) { vol.classList.toggle('active', taskPrefs.mode3d !== 'flat'); vol.setAttribute('aria-pressed', String(taskPrefs.mode3d !== 'flat')); }
+  const op = $('taskOpacity');
+  if (op) op.value = String(Math.round((taskPrefs.fillOpacity || 0.18) * 100));
+  const lbl = $('taskShowLabels');
+  if (lbl) lbl.checked = taskPrefs.showLabels !== false;
+}
+function syncActiveTaskDetails(task) {
+  const box = $('taskImportMeta');
+  if (!box || pendingTaskImport?.task) return;
+  if (!task) { box.hidden = true; box.open = false; return; }
+  box.hidden = false; // visible but collapsed by default
+  const nameEl = $('taskNameInput');
+  const dateEl = $('taskDateInput');
+  const timeEl = $('taskTimeInput');
+  const tzEl = $('taskTzInput');
+  if (nameEl) nameEl.value = String(task.name || '');
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  let dateVal = String(task.date || '');
+  let timeVal = String(task.sssTime || '');
+  const epoch = Number(task.sssEpochMs);
+  if (Number.isFinite(epoch)) {
+    const d = new Date(epoch);
+    const pad = n => String(n).padStart(2,'0');
+    dateVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+    timeVal = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  if (dateEl) dateEl.value = dateVal;
+  if (timeEl) timeEl.value = timeVal;
+  if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  const hint = $('taskImportHint');
+  if (hint) hint.textContent = 'Edit and save to update the active competition.';
+}
+function showTaskImportMeta(task, opts = {}) {
+  pendingTaskImport = task ? { task, ...opts } : null;
+  const box = $('taskImportMeta');
+  if (box) { box.hidden = !task; if (task) box.open = true; }
+  if (!task) { syncActiveTaskDetails(activeTask()); return; }
+  const nameEl = $('taskNameInput');
+  const dateEl = $('taskDateInput');
+  const timeEl = $('taskTimeInput');
+  const tzEl = $('taskTzInput');
+  if (nameEl) nameEl.value = String(task.name || '');
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  let dateVal = String(task.date || '');
+  let timeVal = String(task.sssTime || '');
+  const epoch = Number(task.sssEpochMs);
+  if (Number.isFinite(epoch)) {
+    const d = new Date(epoch);
+    const pad = n => String(n).padStart(2,'0');
+    dateVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
+    timeVal = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+  }
+  if (dateEl) dateEl.value = dateVal;
+  if (timeEl) timeEl.value = timeVal;
+  task.tz = browserTz;
+  if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  const hint = $('taskImportHint');
+  const needs = taskRequiresMeta(task);
+  const msgs = [];
+  if (needs.nameMissing) msgs.push('Name is required.');
+  if (needs.timeMissing) msgs.push('Date and SSS time are required if missing from the task file.');
+  if (hint) hint.textContent = msgs.join(' ') || 'Review and save the task.';
+}
+function finalizeTaskImport() {
+  const editingActive = !pendingTaskImport?.task && !!activeTask();
+  const task = pendingTaskImport?.task || activeTask();
+  if (!task) return;
+  task.name = String($('taskNameInput')?.value || task.name || '').trim().slice(0, 80);
+  task.date = String($('taskDateInput')?.value || '').trim();
+  task.sssTime = String($('taskTimeInput')?.value || '').trim();
+  task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  task.sssEpochMs = taskLocalToEpochMs(task.date, task.sssTime, task.tz);
+  const needs = taskRequiresMeta(task);
+  if (needs.nameMissing) { ctx.showToast('Competition name is required.', 2600); $('taskNameInput')?.focus(); return; }
+  if (needs.timeMissing) { ctx.showToast('Date and SSS time are required.', 2600); ($('taskDateInput')?.value ? $('taskTimeInput') : $('taskDateInput'))?.focus(); return; }
+  computeTaskMeta(task);
+  if (pendingTaskImport?.task) {
+    const id = (globalThis.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `task${Date.now()}`;
+    const entry = { id, name: task.name, task, enabled: true };
+    savedTasks.push(entry);
+    activeTaskId = id;
+    saveActiveTaskId();
+    competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+    saveSavedTasks();
+    showTaskImportMeta(null);
+    resetCompetitionParticipants();
+    syncTaskLayer();
+    renderSavedTasks();
+    renderTaskSummary();
+    const b = taskBounds(task);
+    if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+    ctx.showToast(`Task "${task.name}" loaded.`, 2600);
+    return;
+  }
+  const entry = getActiveTaskEntry();
+  if (entry) { entry.name = task.name; entry.task = task; }
+  saveSavedTasks();
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  renderTaskSummary();
+  ctx.showToast('Competition details saved.', 1800);
+}
+
+$('btnTaskImport')?.addEventListener('click', () => $('taskFile')?.click());
+$('taskFile')?.addEventListener('change', async e => {
+  const file = e.target.files?.[0];
+  if (!file) return;
+  if (file.size > 2 * 1024 * 1024) { ctx.showToast(`"${file.name}" is too large.`, 3200); e.target.value = ''; return; }
+  try {
+    const text = await file.text();
+    const task = parseXcTrackTask(text, file.name);
+    // If required fields are missing, prompt. Otherwise save immediately.
+    const needs = taskRequiresMeta(task);
+    if (needs.nameMissing || needs.timeMissing) {
+      showTaskImportMeta(task);
+      ctx.showToast('Please confirm task name, date and SSS time.', 2800);
+    } else {
+      pendingTaskImport = { task };
+      // Fill fields then finalize directly
+      showTaskImportMeta(task);
+      finalizeTaskImport();
+    }
+  } catch (err) {
+    console.warn('Task import failed', err);
+    ctx.showToast('Could not parse task file. Use a valid XCTrack .xctsk/.json task.', 3600);
+  }
+  e.target.value = '';
+});
+$('btnTaskSave')?.addEventListener('click', finalizeTaskImport);
+$('btnTaskApplyRules')?.addEventListener('click', applyTaskRulesFromUI);
+$('taskTpList')?.addEventListener('click', e => {
+  const row = e.target.closest('[data-task-tp]');
+  if (!row) return;
+  const task = activeTask(); if (!task) return;
+  const idx = parseInt(row.dataset.taskTp, 10);
+  const tp = task.turnpoints?.[idx];
+  if (!tp || !Number.isFinite(tp.lat) || !Number.isFinite(tp.lon)) return;
+  ctx.map.setView([tp.lat, tp.lon], Math.max(ctx.map.getZoom(), 13), { animate: true });
+});
+$('btnTaskCancelImport')?.addEventListener('click', () => { showTaskImportMeta(null); });
+$('btnTaskZoom')?.addEventListener('click', () => {
+  const task = activeTask();
+  const b = taskBounds(task);
+  if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+});
+$('btnTaskClear')?.addEventListener('click', () => {
+  activeTaskId = null;
+  saveActiveTaskId();
+  competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
+  compDetailAddr = null;
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  ctx.showToast('Task cleared from map.', 2000);
+});
+$('btnTaskDownload')?.addEventListener('click', downloadActiveTask);
+$('btnTaskCopyLink')?.addEventListener('click', async () => {
+  const url = activeTaskShareUrl();
+  if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
+  try { await navigator.clipboard.writeText(url); ctx.showToast('Task link copied.', 2200); } catch (_) { prompt('Copy task link:', url); }
+});
+$('btnTaskQr')?.addEventListener('click', () => {
+  const url = activeTaskShareUrl();
+  const box = $('taskQrBox');
+  const link = $('taskQrLink');
+  if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
+  if (box && !box.hidden && link?.dataset.url === url) { box.hidden = true; return; }
+  if (link) { link.textContent = url; link.dataset.url = url; }
+  if (box) box.hidden = false;
+});
+$('btnTaskOpenLink')?.addEventListener('click', () => { const url = $('taskQrLink')?.dataset.url; if (url) window.open(url, '_blank', 'noopener'); });
+$('btnTaskNativeShare')?.addEventListener('click', async () => {
+  const url = $('taskQrLink')?.dataset.url; if (!url) return;
+  if (navigator.share) { try { await navigator.share({ title: activeTask()?.name || 'Competition task', url }); } catch (_) {} }
+  else { try { await navigator.clipboard.writeText(url); ctx.showToast('Task link copied.', 2000); } catch (_) { prompt('Copy task link:', url); } }
+});
+$('btnTaskPublish')?.addEventListener('click', () => { publishActiveTask(); });
+$('btnTaskRefreshShared')?.addEventListener('click', () => { loadSharedCompetitions(); });
+
+function competitionListMembers() {
+  const task = activeTask();
+  if (!task) return [];
+  const seen = new Set();
+  const out = [];
+  const push = (address, flagged) => {
+    const addr = String(address || '').trim();
+    if (!addr || seen.has(addr) || compIsRemoved(addr)) return;
+    seen.add(addr);
+    out.push({ address: addr, participant: competitionParticipants.get(addr) || null, flagged });
+  };
+  // Curated (flagged) and auto-detected pilots share one list, ordered by live
+  // competition standing with the same keys as the panel leaderboard.
+  for (const addr of (competitionPilotOverrides.add || [])) push(addr, true);
+  for (const addr of competitionParticipants.keys()) push(addr, compOverrideHas(competitionPilotOverrides.add, addr));
+  const nameOf = (m) => {
+    if (m.participant?.name) return m.participant.name;
+    const live = ctx.findAircraftByAddress(m.address);
+    return live ? ctx.displayName(live) : m.address.toUpperCase();
+  };
+  const statusRank = s => s === 'goal' ? 0 : s === 'started' ? 1 : s === 'landed' ? 2 : 3;
+  out.sort((a, b) => {
+    const pa = a.participant || {}, pb = b.participant || {};
+    const ra = statusRank(pa.status), rb = statusRank(pb.status);
+    if (ra !== rb) return ra - rb;
+    if (pa.status === 'goal' && pb.status === 'goal') {
+      const df = (pa.finishedAtMs || 0) - (pb.finishedAtMs || 0);
+      if (df) return df;
+    }
+    const dm = (Number(pb.madeKm) || 0) - (Number(pa.madeKm) || 0);
+    if (Math.abs(dm) > 0.01) return dm;
+    const dt = (pa.startedAtMs || pa.armedAtMs || 0) - (pb.startedAtMs || pb.armedAtMs || 0);
+    if (dt) return dt;
+    return nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true });
+  });
+  return out;
+}
+
+// Rank + distance-to-goal progress for the Competition sidebar cards. The bar
+// fills with km made of the task total, so the unfilled part is what's still
+// left to goal; made/total is printed underneath the other card metrics.
+function compCardStatsHtml(rank, p) {
+  const total = Math.max(0, Number(p?.totalKm) || 0);
+  const made = Math.max(0, Number(p?.madeKm) || 0);
+  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(made / total * 100))) : 0;
+  const remain = Math.max(0, total - made);
+  const label = total > 0 ? `${made.toFixed(1)} / ${total.toFixed(1)} km` : `${made.toFixed(1)} km`;
+  return `<span class="comp-card-stats" title="Rank ${rank} · ${remain.toFixed(1)} km to goal">`
+    + `<span class="comp-rank">#${rank}</span>`
+    + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
+    + `<span class="comp-progress-fill" style="width:${pct}%"></span></span>`
+    + `<span class="comp-km">${ctx.esc(label)}</span></span>`;
+}
+
+function renderCompLiveSummary() {
+  const head = $('compSectionHead');
+  const body = $('compLiveSummary');
+  const title = $('compListTitle');
+  const count = $('compListCount');
+  const task = activeTask();
+  // Only live aircraft can wear the real aircraft-list card (identical markup,
+  // same controls). Flagged pilots who are offline keep their flag and reappear
+  // here when they are live again.
+  const seenLive = new Set();
+  const rows = [];
+  for (const m of competitionListMembers()) {
+    const a = ctx.findAircraftByAddress(m.address);
+    if (!a || seenLive.has(a.address)) continue;
+    seenLive.add(a.address);
+    rows.push({ a, member: m });
+  }
+  if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
+  if (count) count.textContent = String(rows.length);
+  if (head) head.hidden = !task;
+  if (body) body.hidden = !task || compListCollapsed;
+  const caret = head?.querySelector('.section-caret');
+  if (caret) caret.textContent = compListCollapsed ? '▸' : '▾';
+  const btn = $('compListToggle');
+  if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
+  if (!body || !task) return;
+  if (!rows.length) {
+    body.innerHTML = '<span class="airspace-empty" style="padding:6px 14px;display:block">No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.</span>';
+    return;
+  }
+  // The three sidebar sections share one scroll container; keep its position
+  // stable across the 5-second rebuilds.
+  const scroller = body.closest('.sidebar-sections');
+  const scrollTop = scroller ? scroller.scrollTop : 0;
+  const now = ctx.serverNow();
+  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant))).join('')}</div>`;
+  if (scroller) scroller.scrollTop = scrollTop;
+}
+
+$('compListToggle')?.addEventListener('click', () => {
+  compListCollapsed = !compListCollapsed;
+  try { localStorage.setItem('ogn_competition_list_collapsed', compListCollapsed ? '1' : '0'); } catch (_) {}
+  renderCompLiveSummary();
+});
+
+$('btnTaskBuildResults')?.addEventListener('click', async () => {
+  const entry = getActiveTaskEntry();
+  const serverId = entry?.serverId;
+  if (!serverId) { ctx.showToast('Publish/load a shared competition first.', 2600); return; }
+  const token = String($('compAdminToken')?.value || '').trim() || getTaskPublishToken(serverId);
+  if (!token) { ctx.showToast('Admin token required to generate results.', 3000); return; }
+  if (!confirm('Generate standings from last 24h tracks on server? (admin action)')) return;
+  try {
+    ctx.showToast('Generating results…', 2000); setTaskActionStatus('Generating cached results from 24h tracks…');
+    const res = await fetch('ogn-proxy.php?competition_build_results=1', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: serverId, token }) });
+    const data = await res.json().catch(()=>null);
+    if (!res.ok || !data?.ok) { ctx.showToast('Generate failed: ' + (data?.error || res.status), 3500); return; }
+    if (entry) { entry.cachedResults = data.results || null; saveSavedTasks(); }
+    seedCompetitionFromResults(data.results?.rows || []);
+    renderCachedCompetitionResults(data.results || null);
+    ctx.showToast(`Results generated (${(data.results?.rows||[]).length} pilots).`, 2800); setTaskActionStatus(`Cached results ready (${(data.results?.rows||[]).length} pilots, unofficial).`);
+  } catch (_) { ctx.showToast('Generate failed.', 2600); }
+});
+$('sharedTaskList')?.addEventListener('click', e => {
+  const del = e.target.closest('[data-shared-delete]');
+  if (del) { e.stopPropagation(); deleteSharedCompetition(del.dataset.sharedDelete); return; }
+  const pill = e.target.closest('[data-shared-task]');
+  if (!pill) return;
+  e.stopPropagation();
+  loadSharedCompetitionById(pill.dataset.sharedTask);
+});
+
+function compPilotAddrInput() { return String($('compPilotAddr')?.value || '').trim(); }
+function setCompPilotAddrInput(v) { const el = $('compPilotAddr'); if (el) el.value = v || ''; }
+function compCurrentAuthToken(serverId) { return getTaskPublishToken(serverId) || String($('compAdminToken')?.value || '').trim() || null; }
+$('btnCompPilotPick')?.addEventListener('click', () => {
+  const addr = Array.from(ctx.selectedTracks.keys())[0];
+  if (addr) setCompPilotAddrInput(addr);
+  else ctx.showToast('Select an aircraft first.', 2000);
+});
+function persistActiveTaskOverrides() {
+  const entry = getActiveTaskEntry();
+  if (!entry) return;
+  entry.pilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
+  saveSavedTasks();
+}
+function toggleCompetitionPilot(addr) {
+  if (!activeTask()) { ctx.showToast('Load a competition task first.', 2200); return; }
+  addr = String(addr||'').trim(); if (!addr) return;
+  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
+  const exists = competitionPilotOverrides.add.includes(addr) || (!!competitionParticipants.get(addr) && !competitionPilotOverrides.remove.includes(addr));
+  mutateCompOverrides(o => {
+    if (exists) { o.add = o.add.filter(x=>x!==addr); if (!o.remove.includes(addr)) o.remove.push(addr); o.retrieve = o.retrieve.filter(x=>x!==addr); }
+    else { if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); }
+  });
+  persistActiveTaskOverrides();
+  ctx.render();
+  ctx.showToast(exists ? 'Removed from competition list' : 'Added to competition list', 1600);
+}
+function mutateCompOverrides(mutator) {
+  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
+  mutator(competitionPilotOverrides);
+  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
+  applyCompetitionOverrides();
+  renderCompetitionParticipants();
+  persistActiveTaskOverrides();
+  scheduleCompetitionSnapshotPush(true);
+}
+$('btnCompPilotAdd')?.addEventListener('click', () => {
+  const addr = compPilotAddrInput(); if (!addr) return;
+  mutateCompOverrides(o => { if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); });
+  ctx.showToast(`Pilot added: ${addr}`, 1800);
+});
+$('btnCompPilotRemove')?.addEventListener('click', () => {
+  const addr = compPilotAddrInput(); if (!addr) return;
+  mutateCompOverrides(o => { if (!o.remove.includes(addr)) o.remove.push(addr); o.add = o.add.filter(x=>x!==addr); o.retrieve = o.retrieve.filter(x=>x!==addr); });
+  ctx.showToast(`Pilot removed: ${addr}`, 1800);
+});
+$('btnCompPilotRetrieve')?.addEventListener('click', () => {
+  const addr = compPilotAddrInput(); if (!addr) return;
+  mutateCompOverrides(o => { if (o.retrieve.includes(addr)) o.retrieve = o.retrieve.filter(x=>x!==addr); else { o.retrieve.push(addr); if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); } });
+  ctx.showToast(`Retrieve toggled: ${addr}`, 1800);
+});
+$('btnCompSaveOverrides')?.addEventListener('click', async () => {
+  const entry = getActiveTaskEntry();
+  const serverId = entry?.serverId;
+  if (!serverId) { ctx.showToast('Publish/load a shared competition first.', 2600); return; }
+  const token = compCurrentAuthToken(serverId);
+  if (!token) { ctx.showToast('Uploader token (this browser) or admin token required.', 3000); return; }
+  try {
+    const res = await fetch('ogn-proxy.php?competition_update=1', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: serverId, token, pilot_overrides: competitionPilotOverrides }) });
+    const data = await res.json().catch(()=>null);
+    if (!res.ok || !data?.ok) { ctx.showToast('Save failed: ' + (data?.error || res.status), 3000); return; }
+    ctx.showToast('Pilot overrides saved.', 2200);
+  } catch (_) { ctx.showToast('Save failed.', 2400); }
+});
+$('taskModeFlat')?.addEventListener('click', () => { taskPrefs.mode3d = 'flat'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
+$('taskModeVolumes')?.addEventListener('click', () => { taskPrefs.mode3d = 'volumes'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
+$('taskOpacity')?.addEventListener('input', e => {
+  taskPrefs.fillOpacity = Math.max(0, Math.min(0.4, Number(e.target.value) / 100));
+  saveTaskPrefs();
+  // update 2D styles
+  taskLayer.setStyle(f => {
+    const p = f?.properties || {};
+    if (p.__featureType === 'course') return { color: p.__color || '#38bdf8', weight: 3, opacity: 0.95, dashArray: '8 5' };
+    if (p.__featureType === 'cylinder') return { color: p.__color || '#f5c451', weight: 2, opacity: 0.9, fillColor: p.__color || '#f5c451', fillOpacity: taskPrefs.fillOpacity };
+    return { color: p.__color || '#fff', weight: 1, opacity: 0.8 };
+  });
+  sync3DTask();
+});
+$('taskShowLabels')?.addEventListener('change', e => { taskPrefs.showLabels = !!e.target.checked; saveTaskPrefs(); syncTaskLayer(); });
+
+$('savedTaskList')?.addEventListener('click', e => {
+  const del = e.target.closest('[data-task-delete]');
+  if (del) {
+    e.stopPropagation();
+    const id = del.dataset.taskDelete;
+    const entry = savedTasks.find(t => t.id === id);
+    savedTasks = savedTasks.filter(t => t.id !== id);
+    if (activeTaskId === id) { activeTaskId = null; saveActiveTaskId(); competitionPilotOverrides = { add: [], remove: [], retrieve: [] }; resetCompetitionParticipants(); }
+    saveSavedTasks();
+    syncTaskLayer();
+    if (entry) ctx.showToast(`Removed task "${entry.name}"`, 2000);
+    return;
+  }
+  const pill = e.target.closest('[data-task]');
+  if (!pill) return;
+  e.stopPropagation();
+  const id = pill.dataset.task;
+  const entry = savedTasks.find(t => t.id === id);
+  if (!entry) return;
+  activeTaskId = id;
+  saveActiveTaskId();
+  competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  refreshSharedTaskState(entry);
+  const b = taskBounds(entry.task);
+  if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+});
+
+$('compParticipantsList')?.addEventListener('click', e => {
+  const ret = e.target.closest('[data-comp-retrieve]');
+  if (ret) {
+    e.stopPropagation();
+    const addr = ret.dataset.compRetrieve;
+    if (!addr) return;
+    setCompPilotAddrInput(addr);
+    mutateCompOverrides(o => { if (o.retrieve.includes(addr)) o.retrieve = o.retrieve.filter(x=>x!==addr); else { o.retrieve.push(addr); if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); } });
+    return;
+  }
+  const row = e.target.closest('[data-comp-focus]');
+  if (!row) return;
+  e.stopPropagation();
+  const addr = row.dataset.compFocus;
+  if (!addr) return;
+  compDetailAddr = addr;
+  renderCompetitionParticipants();
+  const a = ctx.findAircraftByAddress(addr);
+  if (a) ctx.openAircraftOnMap(addr, a);
+  else ctx.showToast('Pilot not currently in live view.', 2200);
+});
+
+function taskPublishTokens() {
+  try { return JSON.parse(localStorage.getItem('ogn_comp_pub_tokens') || '{}') || {}; } catch (_) { return {}; }
+}
+function saveTaskPublishToken(id, token) {
+  try { const m = taskPublishTokens(); m[id] = token; localStorage.setItem('ogn_comp_pub_tokens', JSON.stringify(m)); } catch (_) {}
+}
+function getTaskPublishToken(id) { return taskPublishTokens()[id] || null; }
+
+function activeTaskShareUrl() {
+  const entry = getActiveTaskEntry();
+  const id = entry?.serverId;
+  if (!id) return null;
+  const u = new URL(window.location.href);
+  u.searchParams.set('task', id);
+  return u.toString();
+}
+function downloadActiveTask() {
+  const task = activeTask();
+  if (!task) return;
+  const name = (task.name || 'task').replace(/[^a-z0-9._-]+/gi, '_').slice(0, 60) || 'task';
+  const blob = new Blob([JSON.stringify(task, null, 2)], { type: 'application/json' });
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob);
+  a.download = name + '.xctsk';
+  document.body.appendChild(a); a.click(); a.remove();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+async function publishActiveTask() {
+  const entry = getActiveTaskEntry();
+  const task = entry?.task;
+  if (!entry || !task) return;
+  const needs = taskRequiresMeta(task);
+  if (needs.nameMissing || needs.timeMissing) { ctx.showToast('Name, date and SSS time are required before publish.', 3200); return; }
+  try {
+    const startsAtMs = (task.date && task.sssTime) ? taskLocalToEpochMs(task.date, task.sssTime, task.tz || null) : NaN;
+    const startsAt = Number.isFinite(startsAtMs) ? Math.floor(startsAtMs / 1000) : 0;
+    const res = await fetch('ogn-proxy.php?competition_publish=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ name: task.name, task, starts_at: startsAt, date: task.date, sss_time: task.sssTime, tz: task.tz || null })
+    });
+    const data = await res.json().catch(() => null);
+    if (!res.ok || !data || data.error) { ctx.showToast('Publish failed: ' + (data?.error || res.status), 3200); return; }
+    if (data.deduped) { ctx.showToast('Task already published (same task).', 2600); }
+    if (data.competition?.id) {
+      entry.serverId = data.competition.id;
+      if (data.delete_token) saveTaskPublishToken(data.competition.id, data.delete_token);
+      saveSavedTasks(); renderSavedTasks(); renderTaskSummary();
+      const url = activeTaskShareUrl();
+      if (url) { try { await navigator.clipboard.writeText(url); ctx.showToast('Published. Share link copied.', 3200); } catch(_) { ctx.showToast('Published. Task ID: ' + data.competition.id, 3200); } }
+      else ctx.showToast('Published.', 2200);
+      setTaskActionStatus('Published. Share link ready.');
+      loadSharedCompetitions();
+    }
+  } catch (err) { console.warn('publish failed', err); ctx.showToast('Publish failed.', 2600); setTaskActionStatus('Publish failed.'); }
+}
+async function deleteSharedCompetition(id) {
+  const token = getTaskPublishToken(id) || String($('compAdminToken')?.value || '').trim();
+  if (!token) { ctx.showToast('Uploader token (this browser) or admin token required.', 2800); return; }
+  if (!confirm('Delete this shared competition?')) return;
+  try {
+    const res = await fetch('ogn-proxy.php?competition_delete=1', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({id, token}) });
+    const data = await res.json().catch(()=>null);
+    if (!res.ok || !data?.ok) { ctx.showToast('Delete failed: ' + (data?.error || res.status), 2800); return; }
+    for (const t of savedTasks) { if (t.serverId === id) t.serverId = null; }
+    saveSavedTasks();
+    ctx.showToast('Competition deleted.', 2000);
+    loadSharedCompetitions();
+  } catch (_) { ctx.showToast('Delete failed.', 2400); }
+}
+
+async function loadSharedCompetitions() {
+  const list = $('sharedTaskList');
+  if (list) list.innerHTML = '<span class="airspace-empty">Loading…</span>';
+  try {
+    const res = await fetch('ogn-proxy.php?competitions=1', { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    const rows = Array.isArray(data?.competitions) ? data.competitions : [];
+    if (!list) return;
+    if (!rows.length) { list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>'; return; }
+    list.innerHTML = rows.map(r => {
+      const when = r.starts_at ? new Date(r.starts_at*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
+      const meta = [when, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
+      const canDelete = !!getTaskPublishToken(r.id) || !!String($('compAdminToken')?.value||'').trim();
+      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" title="Load ${ctx.esc(r.name||'Task')}">${ctx.esc(r.name||'Task')}${meta?` <span style=\"color:var(--muted)\">· ${ctx.esc(meta)}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
+    }).join('');
+  } catch (err) {
+    if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
+  }
+}
+async function loadSharedCompetitionById(id) {
+  if (!id) return;
+  try {
+    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(id), { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    const comp = data?.competition;
+    if (!res.ok || !comp || !comp.task) { ctx.showToast('Competition not found (may have expired).', 3200); return; }
+    const task = comp.task;
+    task.name = comp.name || task.name || 'Competition task';
+    if (comp.starts_at) { const d = new Date(comp.starts_at*1000); task.date = task.date || d.toISOString().slice(0,10); task.sssTime = task.sssTime || d.toTimeString().slice(0,5); }
+    computeTaskMeta(task);
+    task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || task.tz || null;
+    const entry = { id: 'srv_' + comp.id, serverId: comp.id, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides) };
+    // replace existing same serverId
+    savedTasks = savedTasks.filter(t => t.serverId !== comp.id);
+    savedTasks.push(entry);
+    activeTaskId = entry.id;
+    saveActiveTaskId();
+    competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
+    saveSavedTasks();
+    resetCompetitionParticipants();
+    if (!seedCompetitionParticipants(comp.participants)) seedCompetitionFromResults(comp.results?.rows || []);
+    syncTaskLayer();
+    renderSavedTasks();
+    renderTaskSummary();
+    if (comp.results) renderCachedCompetitionResults(comp.results);
+    const b = taskBounds(task);
+    if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+    ctx.showToast(`Loaded competition "${task.name}"`, 2600);
+  } catch (err) { console.warn('load competition failed', err); ctx.showToast('Could not load competition.', 2600); }
+}
+// Seed the participants map from server-built result rows (backfill for a task
+// published mid-race). Only started/goal/landed rows; 'armed' is live territory.
+function seedCompetitionFromResults(rows) {
+  if (!Array.isArray(rows)) return 0;
+  let n = 0;
+  for (const r of rows) {
+    const addr = String(r?.address || '').trim();
+    if (!addr || compIsRemoved(addr)) continue;
+    if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
+    const prev = competitionParticipants.get(addr);
+    if (prev && prev.status !== 'armed' && prev.status !== 'outside') continue; // live terminal state wins
+    competitionParticipants.set(addr, {
+      ...r,
+      name: prev?.name || r.name || addr,
+      lastInside: prev ? (prev.lastInside ?? null) : null,
+      lastSeenMs: prev ? Math.max(prev.lastSeenMs || 0, r.startedAtMs || 0) : (r.finishedAtMs || r.essAtMs || r.startedAtMs || Date.now()),
+      retrieve: prev ? (prev.retrieve || compIsRetrieve(addr)) : compIsRetrieve(addr),
+      address: addr,
+      source: 'server',
+    });
+    n++;
+  }
+  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  return n;
+}
+// Re-score a seeded participant from its last known position using the current
+// progress model — snapshots/results pushed by older builds carry stale made/avg.
+function recomputeSeededProgress(task, p) {
+  if (!task || !p || !Number.isFinite(p.lastLat) || !Number.isFinite(p.lastLon)) return p;
+  try {
+    const prog = computeTaskProgress(task, { lat: p.lastLat, lon: p.lastLon }, p);
+    if (prog) {
+      p.tpIndexReached = prog.tpIndexReached;
+      p.madeKm = prog.madeKm;
+      p.remainingKm = prog.remainingKm;
+      p.totalKm = prog.totalKm;
+      p.nextIdx = prog.nextIdx; p.goalIdx = prog.goalIdx; p.essIdx = prog.essIdx;
+      p.avgKmh = (p.startedAtMs && Number.isFinite(p.madeKm))
+        ? p.madeKm / Math.max(0.001, ((p.finishedAtMs || ctx.serverNow()) - p.startedAtMs) / 3600000)
+        : null;
+    }
+  } catch (_) {}
+  return p;
+}
+// Seed participants from a server snapshot (last-writer-wins baseline for refresh).
+function seedCompetitionParticipants(list) {
+  if (!Array.isArray(list)) return 0;
+  let n = 0;
+  for (const p of list) {
+    if (!p || !p.address || competitionParticipants.has(p.address) || compIsRemoved(p.address)) continue;
+    const row = recomputeSeededProgress(activeTask(), { ...p, address: String(p.address), lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+    competitionParticipants.set(String(p.address), row);
+    n++;
+  }
+  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  return n;
+}
+// Push the live standings snapshot to the shared store so refreshes and other
+// viewers can seed from it. Uploader-token gated; throttled, best-effort.
+let compSnapshotLastPushAtMs = 0;
+let compSnapshotPushTimer = null;
+const compSnapshotSessionStartMs = Date.now();
+function scheduleCompetitionSnapshotPush(soon = false) {
+  const entry = getActiveTaskEntry();
+  if (!entry?.serverId || !competitionParticipants.size) return;
+  if (compSnapshotPushTimer) return;
+  const anchor = compSnapshotLastPushAtMs || compSnapshotSessionStartMs;
+  const wait = Math.max(500, anchor + (soon ? 5000 : 30000) - Date.now());
+  compSnapshotPushTimer = setTimeout(() => {
+    compSnapshotPushTimer = null;
+    pushCompetitionSnapshot();
+  }, Math.min(wait, 30000));
+}
+async function pushCompetitionSnapshot() {
+  const entry = getActiveTaskEntry();
+  const serverId = entry?.serverId;
+  if (!serverId) return;
+  const token = compCurrentAuthToken(serverId);
+  if (!token) return;
+  const participants = [...competitionParticipants.values()];
+  if (!participants.length) return;
+  compSnapshotLastPushAtMs = Date.now();
+  try {
+    await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants }) });
+  } catch (_) {}
+}
+// Pull latest overrides/results/participants snapshot for a shared task
+// (used on task load and after browser refresh / autoload).
+async function refreshSharedTaskState(entry) {
+  const serverId = entry?.serverId;
+  if (!serverId) return;
+  try {
+    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(serverId), { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    const comp = data?.competition;
+    if (!res.ok || !comp) return;
+    if (comp.pilot_overrides) {
+      competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
+      entry.pilotOverrides = competitionPilotOverrides;
+      applyCompetitionOverrides();
+    }
+    if (comp.results) entry.cachedResults = comp.results;
+    if (Array.isArray(comp.participants) && comp.participants.length) {
+      if (!competitionParticipants.size) {
+        seedCompetitionParticipants(comp.participants);
+      } else {
+        // Live detection already ran: merge only terminal statuses (started/
+        // goal/landed) so a refresh race can't lose pilots who already started.
+        let merged = 0;
+        for (const p of comp.participants) {
+          if (!p || !p.address || competitionParticipants.has(p.address) || compIsRemoved(p.address)) continue;
+          if (p.status !== 'started' && p.status !== 'goal' && p.status !== 'landed') continue;
+          const row = recomputeSeededProgress(activeTask(), { ...p, address: String(p.address), lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+          competitionParticipants.set(String(p.address), row);
+          merged++;
+        }
+        if (merged) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+      }
+      // A snapshot pushed before any start holds only 'armed' rows; backfill
+      // terminal statuses from the (newer) server-built results.
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows);
+    } else if (comp.results?.rows?.length) {
+      // No live snapshot yet (e.g. task published mid-race): backfill the
+      // leaderboard from server-built results.
+      seedCompetitionFromResults(comp.results.rows);
+    }
+    saveSavedTasks();
+    renderTaskSummary();
+    renderCompetitionParticipants();
+  } catch (_) {}
+}
+let _loadedTaskFromUrl = null;
+function maybeLoadTaskFromHash() {
+  const m = (location.hash || '').match(/(?:^#|&)task=([^&]+)/);
+  const qp = new URLSearchParams(location.search).get('task');
+  const id = (qp || (m && m[1])) ? decodeURIComponent(qp || m[1]) : null;
+  if (id && _loadedTaskFromUrl !== id) { _loadedTaskFromUrl = id; loadSharedCompetitionById(id); }
+}
+
+// One-time wiring, called from app.js at the position the inline block used to
+// occupy (layer + OVERLAY_KEYS + startup autoload keep their boot ordering).
+export function initCompetitions(context) {
+  ctx = context;
+  renderSavedTasks();
+
+  // Autoload the previously active competition task (refresh survival) and
+  // refresh its shared server state (overrides, results, standings snapshot).
+  if (activeTaskId) {
+    const autoloadEntry = getActiveTaskEntry();
+    if (autoloadEntry) {
+      competitionPilotOverrides = normalizeCompOverrides(autoloadEntry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+      // Defer the first layer/render pass past module evaluation: taskLayer.addTo
+      // fires overlayadd → saveMenuPrefs, which reads UI state declared later in
+      // app.js (e.g. varioTrackMode). The task layer itself exists at import.
+      setTimeout(syncTaskLayer, 0);
+      setTimeout(() => refreshSharedTaskState(autoloadEntry), 2500);
+    } else {
+      activeTaskId = null;
+      saveActiveTaskId();
+    }
+  }
+
+  // Share links: #task=<id> (legacy) and ?task=<id>.
+window.addEventListener('hashchange', maybeLoadTaskFromHash);
+setTimeout(maybeLoadTaskFromHash, 1200);
+}
+
+export function getTaskLayer() { return taskLayer; }
+export function compTaskMode3d() { return taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes'; }
+export function compPilotIsInList(addr) {
+  return !compIsRemoved(addr) &&
+    (competitionParticipants.has(addr) || compOverrideHas(competitionPilotOverrides.add, addr));
+}
+export function isCompetitionsOpen() { return !!competitionsModal && !competitionsModal.hidden; }
+
+export {
+  activeTask,
+  aircraftInActiveTaskArea,
+  compIsRetrieve,
+  evaluateCompetitionStarts,
+  evaluateCompetitionReplay,
+  sync3DTask,
+  s3dUpdateTaskLabels,
+  s3dTaskClearLabels,
+  s3dCloseTaskPopup,
+  toggleCompetitionPilot,
+  closeCompetitions,
+};

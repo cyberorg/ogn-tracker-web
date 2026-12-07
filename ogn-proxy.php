@@ -1708,6 +1708,420 @@ if (isset($_GET['search']) && $_GET['search'] === '1') {
     exit;
 }
 
+// --- Competitions (thin shared task store, 24h) ---
+if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GET['competition_publish']) || isset($_GET['competition_update']) || isset($_GET['competition_delete']) || isset($_GET['competition_build_results'])) {
+    header('Cache-Control: no-store');
+    $compAdminToken = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
+    if ($compAdminToken === '') {
+        $confPath = __DIR__ . '/../conf.php';
+        if (is_readable($confPath)) {
+            $conf = @include $confPath;
+            if (is_array($conf) && !empty($conf['OGN_COMP_ADMIN_TOKEN'])) $compAdminToken = trim((string)$conf['OGN_COMP_ADMIN_TOKEN']);
+            elseif (defined('OGN_COMP_ADMIN_TOKEN')) $compAdminToken = trim((string)OGN_COMP_ADMIN_TOKEN);
+        }
+    }
+    $compNow = time();
+    try {
+        $db = new SQLite3($dbFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
+        $db->busyTimeout(3000);
+        $db->exec('CREATE TABLE IF NOT EXISTS competitions (
+            id TEXT PRIMARY KEY,
+            name TEXT NOT NULL,
+            task_json TEXT NOT NULL,
+            task_hash TEXT,
+            center_lat REAL,
+            center_lon REAL,
+            bounds_json TEXT,
+            starts_at INTEGER NOT NULL,
+            ends_at INTEGER,
+            turnpoint_count INTEGER,
+            distance_km REAL,
+            pilot_overrides_json TEXT,
+            created_at INTEGER NOT NULL,
+            expires_at INTEGER NOT NULL,
+            delete_token_hash TEXT,
+            source TEXT
+        )');
+        $db->exec('CREATE INDEX IF NOT EXISTS idx_comp_expires ON competitions(expires_at)');
+        $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_comp_hash ON competitions(task_hash)');
+        // lightweight migration for cached results
+        try { $db->exec('ALTER TABLE competitions ADD COLUMN results_json TEXT'); } catch (Throwable $e) {}
+        try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
+        try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
+        // purge expired
+        $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now');
+        $del->bindValue(':now', $compNow, SQLITE3_INTEGER);
+        $del->execute();
+
+        $compBody = null;
+        if ($_SERVER['REQUEST_METHOD'] === 'POST') {
+            $raw = file_get_contents('php://input');
+            if (is_string($raw) && $raw !== '') {
+                $dec = json_decode($raw, true);
+                if (is_array($dec)) $compBody = $dec;
+            }
+        }
+        $compParam = function(string $k) use ($compBody): ?string {
+            if (isset($_POST[$k])) return (string)$_POST[$k];
+            if (is_array($compBody) && array_key_exists($k, $compBody)) {
+                $v = $compBody[$k];
+                if (is_scalar($v) || $v === null) return $v === null ? null : (string)$v;
+                return json_encode($v, JSON_UNESCAPED_SLASHES);
+            }
+            return isset($_GET[$k]) ? (string)$_GET[$k] : null;
+        };
+        $compJsonParam = function(string $k) use ($compBody) {
+            if (is_array($compBody) && array_key_exists($k, $compBody)) return $compBody[$k];
+            if (isset($_POST[$k])) { $d = json_decode((string)$_POST[$k], true); return $d === null ? $_POST[$k] : $d; }
+            return null;
+        };
+        $compTokenOk = function(array $row, ?string $token) use ($compAdminToken): bool {
+            $token = trim((string)$token);
+            if ($token === '') return false;
+            if ($compAdminToken !== '' && hash_equals($compAdminToken, $token)) return true;
+            $hash = (string)($row['delete_token_hash'] ?? '');
+            return $hash !== '' && hash_equals($hash, hash('sha256', $token));
+        };
+
+        if (isset($_GET['competition_id'])) {
+            $id = trim((string)$_GET['competition_id']);
+            $st = $db->prepare('SELECT * FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if (!$row) { http_response_code(404); echo json_encode(['error' => 'not_found']); exit; }
+            $task = json_decode((string)$row['task_json'], true);
+            echo json_encode(['competition' => [
+                'id' => $row['id'], 'name' => $row['name'], 'task' => $task,
+                'center_lat' => $row['center_lat'], 'center_lon' => $row['center_lon'],
+                'starts_at' => (int)$row['starts_at'], 'ends_at' => $row['ends_at'] !== null ? (int)$row['ends_at'] : null,
+                'turnpoint_count' => $row['turnpoint_count'] !== null ? (int)$row['turnpoint_count'] : null,
+                'distance_km' => $row['distance_km'] !== null ? (float)$row['distance_km'] : null,
+                'pilot_overrides' => json_decode((string)($row['pilot_overrides_json'] ?: '{}'), true),
+                'participants' => json_decode((string)($row['participants_json'] ?: 'null'), true),
+                'results' => json_decode((string)($row['results_json'] ?: 'null'), true),
+                'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
+                'created_at' => (int)$row['created_at'], 'expires_at' => (int)$row['expires_at'],
+            ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            exit;
+        }
+
+        if (isset($_GET['competitions'])) {
+            $rows = [];
+            $st = $db->prepare('SELECT id,name,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
+            $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $res = $st->execute();
+            while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
+                $rows[] = [
+                    'id'=>$r['id'], 'name'=>$r['name'],
+                    'center_lat'=>$r['center_lat']!==null?(float)$r['center_lat']:null,
+                    'center_lon'=>$r['center_lon']!==null?(float)$r['center_lon']:null,
+                    'starts_at'=>(int)$r['starts_at'],
+                    'ends_at'=>$r['ends_at']!==null?(int)$r['ends_at']:null,
+                    'turnpoint_count'=>$r['turnpoint_count']!==null?(int)$r['turnpoint_count']:null,
+                    'distance_km'=>$r['distance_km']!==null?(float)$r['distance_km']:null,
+                    'created_at'=>(int)$r['created_at'], 'expires_at'=>(int)$r['expires_at'],
+                ];
+            }
+            echo json_encode(['competitions' => $rows], JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+
+        if (isset($_GET['competition_publish'])) {
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error'=>'method_not_allowed']); exit; }
+            // simple rate limit (best-effort)
+            $ip = preg_replace('/[^a-zA-Z0-9_.:-]/', '_', (string)($_SERVER['REMOTE_ADDR'] ?? 'unknown'));
+            $rlFile = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_comp_pub_' . hash('sha256', $ip) . '.json';
+            $rlNow = time(); $rlWindow = 600; $rlMax = 10;
+            $rl = ['start'=>$rlNow,'count'=>0];
+            if (is_readable($rlFile)) { $d = json_decode((string)@file_get_contents($rlFile), true); if (is_array($d)) $rl = array_merge($rl, $d); }
+            if (($rlNow - (int)$rl['start']) > $rlWindow) { $rl = ['start'=>$rlNow,'count'=>0]; }
+            if ((int)$rl['count'] >= $rlMax) { http_response_code(429); echo json_encode(['error'=>'rate_limited']); exit; }
+            $rl['count'] = (int)$rl['count'] + 1;
+            @file_put_contents($rlFile, json_encode($rl), LOCK_EX);
+            $task = $compJsonParam('task');
+            if (!is_array($task)) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
+            $name = trim((string)($compParam('name') ?? ($task['name'] ?? '')));
+            $startsAt = (int)($compParam('starts_at') ?? 0);
+            $endsAtRaw = $compParam('ends_at');
+            $endsAt = ($endsAtRaw !== null && $endsAtRaw !== '') ? (int)$endsAtRaw : null;
+            $date = trim((string)($compParam('date') ?? ($task['date'] ?? '')));
+            $sssTime = trim((string)($compParam('sss_time') ?? ($task['sssTime'] ?? '')));
+            if ($startsAt <= 0 && $date !== '' && $sssTime !== '') {
+                $ts = strtotime($date . ' ' . $sssTime);
+                if ($ts !== false) $startsAt = (int)$ts;
+            }
+            if ($name === '' || $startsAt <= 0) { http_response_code(400); echo json_encode(['error'=>'name_and_start_required']); exit; }
+            if (strlen($name) > 120) { http_response_code(400); echo json_encode(['error'=>'name_too_long']); exit; }
+            $tpsCheck = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
+            if (count($tpsCheck) < 2 || count($tpsCheck) > 80) { http_response_code(400); echo json_encode(['error'=>'invalid_turnpoint_count']); exit; }
+            // normalize task basics
+            $task['name'] = $name;
+            $task['date'] = $date ?: date('Y-m-d', $startsAt);
+            $task['sssTime'] = $sssTime ?: date('H:i', $startsAt);
+            $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($taskJson === false || strlen($taskJson) > 500000) { http_response_code(400); echo json_encode(['error'=>'task_too_large']); exit; }
+            $taskHash = hash('sha256', $taskJson);
+            // dedupe by hash
+            $st = $db->prepare('SELECT id, delete_token_hash FROM competitions WHERE task_hash = :h AND expires_at >= :now LIMIT 1');
+            $st->bindValue(':h', $taskHash, SQLITE3_TEXT);
+            $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $existing = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if ($existing) {
+                // Republish of an identical task: rotate the delete token so the
+                // republishing client owns the record (24h ephemeral store,
+                // last-publisher-wins) and can build results / delete / update.
+                $newToken = bin2hex(random_bytes(16));
+                $st = $db->prepare('UPDATE competitions SET delete_token_hash=:h WHERE id=:id');
+                $st->bindValue(':h', hash('sha256', $newToken), SQLITE3_TEXT);
+                $st->bindValue(':id', $existing['id'], SQLITE3_TEXT);
+                $st->execute();
+                echo json_encode(['competition' => ['id'=>$existing['id']], 'delete_token'=>$newToken, 'deduped' => true], JSON_UNESCAPED_SLASHES);
+                exit;
+            }
+            $id = bin2hex(random_bytes(8));
+            $deleteToken = bin2hex(random_bytes(16));
+            $deleteHash = hash('sha256', $deleteToken);
+            $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
+            $turnpointCount = count($tps);
+            $distanceKm = isset($task['distanceKm']) && is_numeric($task['distanceKm']) ? (float)$task['distanceKm'] : null;
+            $centerLat = null; $centerLon = null;
+            if ($turnpointCount > 0) {
+                $lats=0; $lons=0; $n=0;
+                foreach ($tps as $tp) { $la = $tp['lat'] ?? ($tp['waypoint']['lat'] ?? null); $lo = $tp['lon'] ?? ($tp['waypoint']['lon'] ?? null); if (is_numeric($la)&&is_numeric($lo)) { $lats+=(float)$la; $lons+=(float)$lo; $n++; } }
+                if ($n>0) { $centerLat=$lats/$n; $centerLon=$lons/$n; }
+            }
+            $boundsJson = isset($task['bounds']) ? json_encode($task['bounds'], JSON_UNESCAPED_SLASHES) : null;
+            $expiresAt = max($startsAt, $endsAt ?: $startsAt, $compNow) + 24*3600;
+            $st = $db->prepare('INSERT INTO competitions (id,name,task_json,task_hash,center_lat,center_lon,bounds_json,starts_at,ends_at,turnpoint_count,distance_km,pilot_overrides_json,created_at,expires_at,delete_token_hash,source) VALUES (:id,:name,:task_json,:task_hash,:center_lat,:center_lon,:bounds_json,:starts_at,:ends_at,:turnpoint_count,:distance_km,:pilot_overrides_json,:created_at,:expires_at,:delete_token_hash,:source)');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->bindValue(':name', $name, SQLITE3_TEXT);
+            $st->bindValue(':task_json', $taskJson, SQLITE3_TEXT);
+            $st->bindValue(':task_hash', $taskHash, SQLITE3_TEXT);
+            $st->bindValue(':center_lat', $centerLat);
+            $st->bindValue(':center_lon', $centerLon);
+            $st->bindValue(':bounds_json', $boundsJson);
+            $st->bindValue(':starts_at', $startsAt, SQLITE3_INTEGER);
+            $st->bindValue(':ends_at', $endsAt);
+            $st->bindValue(':turnpoint_count', $turnpointCount, SQLITE3_INTEGER);
+            $st->bindValue(':distance_km', $distanceKm);
+            $st->bindValue(':pilot_overrides_json', json_encode(['add'=>[], 'remove'=>[], 'retrieve'=>[]], JSON_UNESCAPED_SLASHES));
+            $st->bindValue(':created_at', $compNow, SQLITE3_INTEGER);
+            $st->bindValue(':expires_at', $expiresAt, SQLITE3_INTEGER);
+            $st->bindValue(':delete_token_hash', $deleteHash, SQLITE3_TEXT);
+            $st->bindValue(':source', 'upload', SQLITE3_TEXT);
+            $st->execute();
+            echo json_encode(['competition' => ['id'=>$id,'name'=>$name,'starts_at'=>$startsAt,'expires_at'=>$expiresAt], 'delete_token'=>$deleteToken], JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+
+        if (isset($_GET['competition_update'])) {
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error'=>'method_not_allowed']); exit; }
+            $id = trim((string)($compParam('id') ?? ''));
+            $token = (string)($compParam('token') ?? '');
+            if ($id === '') { http_response_code(400); echo json_encode(['error'=>'missing_id']); exit; }
+            $st = $db->prepare('SELECT * FROM competitions WHERE id=:id LIMIT 1');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if (!$row) { http_response_code(404); echo json_encode(['error'=>'not_found']); exit; }
+            if (!$compTokenOk($row, $token)) { http_response_code(403); echo json_encode(['error'=>'forbidden']); exit; }
+            $name = trim((string)($compParam('name') ?? $row['name']));
+            $startsAt = (int)($compParam('starts_at') ?? $row['starts_at']);
+            $date = trim((string)($compParam('date') ?? ''));
+            $sssTime = trim((string)($compParam('sss_time') ?? ''));
+            if ($startsAt <= 0 && $date !== '' && $sssTime !== '') { $ts=strtotime($date.' '.$sssTime); if ($ts!==false) $startsAt=(int)$ts; }
+            $overrides = $compJsonParam('pilot_overrides');
+            $overridesJson = $row['pilot_overrides_json'];
+            if (is_array($overrides)) {
+                $clean = [
+                    'add' => array_values(array_filter(array_map('strval', is_array($overrides['add'] ?? null) ? $overrides['add'] : []))),
+                    'remove' => array_values(array_filter(array_map('strval', is_array($overrides['remove'] ?? null) ? $overrides['remove'] : []))),
+                    'retrieve' => array_values(array_filter(array_map('strval', is_array($overrides['retrieve'] ?? null) ? $overrides['retrieve'] : []))),
+                ];
+                $overridesJson = json_encode($clean, JSON_UNESCAPED_SLASHES);
+            }
+            $task = $compJsonParam('task');
+            $taskJson = $row['task_json'];
+            if (is_array($task)) { $task['name']=$name; $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE); }
+            // live standings snapshot pushed by the active client (last-writer-wins)
+            $participants = $compJsonParam('participants');
+            $participantsJson = $row['participants_json'] ?? null;
+            if (is_array($participants)) {
+                $clean = [];
+                $seen = [];
+                foreach ($participants as $p) {
+                    if (!is_array($p)) continue;
+                    $addr = trim((string)($p['address'] ?? ''));
+                    if ($addr === '' || isset($seen[$addr])) continue;
+                    $seen[$addr] = true;
+                    $clean[] = $p;
+                    if (count($clean) >= 400) break;
+                }
+                $participantsJson = json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                if ($participantsJson === false || strlen($participantsJson) > 400000) $participantsJson = ($row['participants_json'] ?? null);
+            }
+            $expiresAt = max($startsAt, (int)$row['created_at'], $compNow) + 24*3600;
+            $st = $db->prepare('UPDATE competitions SET name=:name, starts_at=:starts_at, expires_at=:expires_at, pilot_overrides_json=:pilot_overrides_json, task_json=:task_json, participants_json=:participants_json WHERE id=:id');
+            $st->bindValue(':name', $name, SQLITE3_TEXT);
+            $st->bindValue(':starts_at', $startsAt, SQLITE3_INTEGER);
+            $st->bindValue(':expires_at', $expiresAt, SQLITE3_INTEGER);
+            $st->bindValue(':pilot_overrides_json', $overridesJson, SQLITE3_TEXT);
+            $st->bindValue(':task_json', $taskJson, SQLITE3_TEXT);
+            $st->bindValue(':participants_json', $participantsJson, SQLITE3_TEXT);
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->execute();
+            echo json_encode(['ok'=>true, 'id'=>$id, 'expires_at'=>$expiresAt], JSON_UNESCAPED_SLASHES);
+            exit;
+        }
+
+        if (isset($_GET['competition_delete'])) {
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST' && $_SERVER['REQUEST_METHOD'] !== 'DELETE') { http_response_code(405); echo json_encode(['error'=>'method_not_allowed']); exit; }
+            $id = trim((string)($compParam('id') ?? ''));
+            $token = (string)($compParam('token') ?? '');
+            if ($id === '') { http_response_code(400); echo json_encode(['error'=>'missing_id']); exit; }
+            $st = $db->prepare('SELECT * FROM competitions WHERE id=:id LIMIT 1');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if (!$row) { http_response_code(404); echo json_encode(['error'=>'not_found']); exit; }
+            if (!$compTokenOk($row, $token)) { http_response_code(403); echo json_encode(['error'=>'forbidden']); exit; }
+            $st = $db->prepare('DELETE FROM competitions WHERE id=:id');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->execute();
+            echo json_encode(['ok'=>true]);
+            exit;
+        }
+
+        if (isset($_GET['competition_build_results'])) {
+            if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error'=>'method_not_allowed']); exit; }
+            $id = trim((string)($compParam('id') ?? ''));
+            $token = (string)($compParam('token') ?? '');
+            if ($id === '') { http_response_code(400); echo json_encode(['error'=>'missing_id']); exit; }
+            $st = $db->prepare('SELECT * FROM competitions WHERE id=:id LIMIT 1');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if (!$row) { http_response_code(404); echo json_encode(['error'=>'not_found']); exit; }
+            if (!$compTokenOk($row, $token)) { http_response_code(403); echo json_encode(['error'=>'forbidden']); exit; }
+            $task = json_decode((string)$row['task_json'], true);
+            if (!is_array($task)) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
+            $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
+            if (count($tps) < 2) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
+            $sssIndex = isset($task['sssIndex']) ? (int)$task['sssIndex'] : 0;
+            $essIndex = isset($task['essIndex']) ? (int)$task['essIndex'] : (count($tps)-1);
+            $goalIndex = isset($task['goalIndex']) ? (int)$task['goalIndex'] : $essIndex;
+            if ($sssIndex < 0 || $sssIndex >= count($tps)) $sssIndex = 0;
+            if ($essIndex < 0 || $essIndex >= count($tps)) $essIndex = count($tps)-1;
+            if ($goalIndex < 0 || $goalIndex >= count($tps)) $goalIndex = $essIndex;
+            $sss = $tps[$sssIndex];
+            $sssLat = (float)($sss['lat'] ?? 0); $sssLon = (float)($sss['lon'] ?? 0); $sssR = max(1.0, (float)($sss['radiusM'] ?? 400));
+            $dir = strtoupper((string)($task['sss']['direction'] ?? 'EXIT'));
+            if ($dir !== 'ENTER' && $dir !== 'EXIT') $dir = 'EXIT';
+            // FAI CIVL: task distance = SSS -> Goal, edge-to-edge
+            $scoringTotal = 0.0;
+            foreach (($task['legs'] ?? []) as $lg) {
+                $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
+                if ($lf >= $sssIndex && $lt <= $goalIndex) $scoringTotal += (float)($lg['distKm'] ?? 0);
+            }
+            $total = $scoringTotal > 0 ? $scoringTotal : (float)($task['distanceKm'] ?? 0);
+            $startsAt = (int)$row['starts_at'];
+            $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
+            $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
+            $fromTs = $startsAt - 3*3600;
+            $toTs = $startsAt + 12*3600;
+            // bounds
+            $minLat=999; $maxLat=-999; $minLon=999; $maxLon=-999;
+            foreach ($tps as $tp) { $la=(float)($tp['lat']??0); $lo=(float)($tp['lon']??0); if ($la==0 && $lo==0) continue; $minLat=min($minLat,$la); $maxLat=max($maxLat,$la); $minLon=min($minLon,$lo); $maxLon=max($maxLon,$lo); }
+            if ($minLat>900) { http_response_code(400); echo json_encode(['error'=>'invalid_bounds']); exit; }
+            $pad = 0.5; $minLat-=$pad; $maxLat+=$pad; $minLon-=$pad; $maxLon+=$pad;
+            // candidate aircraft in bounds/time window (distinct ids)
+            $stc = $db->prepare('SELECT DISTINCT id FROM tracks WHERE ts >= :fromTs AND ts <= :toTs AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon LIMIT 500');
+            $stc->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
+            $stc->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
+            $stc->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+            $stc->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+            $stc->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+            $stc->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+            $resIds = $stc->execute();
+            $ids = [];
+            while ($rr = $resIds->fetchArray(SQLITE3_ASSOC)) $ids[] = (string)$rr['id'];
+            $results = [];
+            $distKm = function($lat1,$lon1,$lat2,$lon2) {
+                $R=6371.0; $dLat=deg2rad($lat2-$lat1); $dLon=deg2rad($lon2-$lon1);
+                $a=sin($dLat/2)*sin($dLat/2)+cos(deg2rad($lat1))*cos(deg2rad($lat2))*sin($dLon/2)*sin($dLon/2);
+                return $R*2*atan2(sqrt($a), sqrt(1-$a));
+            };
+            foreach ($ids as $aid) {
+                $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
+                $stt->bindValue(':id', $aid, SQLITE3_TEXT);
+                $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
+                $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
+                $resPts = $stt->execute();
+                $pts=[]; while($p=$resPts->fetchArray(SQLITE3_ASSOC)) $pts[]=$p;
+                if (count($pts) < 5) continue;
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $name=$aid;
+                foreach ($pts as $p) {
+                    $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
+                    $dSss=$distKm($lat,$lon,$sssLat,$sssLon)*1000.0;
+                    $inside = $dSss <= $sssR;
+                    // Regatta rules: a later valid start replaces the earlier one
+                    // and course progress resets (SSS=0 from the new start).
+                    if ($insidePrev !== null) {
+                        $crossed = ($dir==='EXIT') ? ($insidePrev===true && $inside===false) : ($insidePrev===false && $inside===true);
+                        if ($crossed && $ts >= $startsAt-$beforeMin*60 && $ts <= $startsAt+$afterH*3600) {
+                            $startedAt = $ts; $reached = $sssIndex; $tpHits = [];
+                        }
+                    }
+                    if ($startedAt !== null) {
+                        for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
+                            $tp=$tps[$i]; $d=$distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0; $r=max(1.0,(float)($tp['radiusM']??400));
+                            if ($d <= $r) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
+                        }
+                    }
+                    $insidePrev = $inside; $lastPt=$p;
+                }
+                if ($startedAt === null && $reached <= $sssIndex) continue;
+                // made km: legs fully between SSS and the furthest reached TP
+                $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
+                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0); }
+                if ($reached >= $goalIndex) $made = $total;
+                $status = ($reached >= $goalIndex) ? 'goal' : ($startedAt ? 'started' : 'armed');
+                $finishedAt = $tpHits[$goalIndex] ?? null;
+                $essAt = $tpHits[$essIndex] ?? null;
+                $elapsed = ($finishedAt && $startedAt) ? max(1,$finishedAt-$startedAt) : null;
+                $avg = ($elapsed && $made>0) ? ($made / ($elapsed/3600.0)) : null;
+                $results[] = [
+                    'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
+                    'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
+                    'madeKm'=>round($made,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
+                    'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
+                ];
+            }
+            usort($results, function($a,$b){
+                $ra = ($a['status']==='goal'?0:($a['status']==='started'?1:2));
+                $rb = ($b['status']==='goal'?0:($b['status']==='started'?1:2));
+                if ($ra!==$rb) return $ra-$rb;
+                if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
+                return ($b['madeKm']??0) <=> ($a['madeKm']??0);
+            });
+            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($ids),'rows'=>array_slice($results,0,200)];
+            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
+            $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
+            $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->execute();
+            echo json_encode(['ok'=>true,'id'=>$id,'results'=>$payload], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            exit;
+        }
+
+        http_response_code(400);
+        echo json_encode(['error' => 'bad_competition_request']);
+        exit;
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['error' => 'competition_error']);
+        exit;
+    }
+}
+
 // --- 6. Live Viewport Endpoint ---
 if (!isset($_GET['live']) || $_GET['live'] !== '1') {
     http_response_code(400);

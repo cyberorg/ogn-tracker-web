@@ -650,6 +650,20 @@ try {
     $tcStmt->execute([':cutoff' => $cutoff]);
     foreach ($tcStmt as $r) $thermalCells[] = $r;
 
+    // ---- Competitions (shared tasks, 24h) ---------------------------------
+    $compRows = [];
+    $compTotal = 0;
+    try {
+        $compStmt = $pdo->prepare('SELECT id,name,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 50');
+        $compStmt->execute([':now' => $generatedAt]);
+        foreach ($compStmt as $r) $compRows[] = $r;
+        $compTotal = count($compRows);
+    } catch (Throwable $e) {
+        // Table may not exist yet; keep insights healthy.
+        $compRows = [];
+        $compTotal = 0;
+    }
+
     // ---- Misc counts ------------------------------------------------------
     $ddbTotal = (int)$pdo->query('SELECT COUNT(*) FROM ddb')->fetchColumn();
     $namesTotal = (int)$pdo->query('SELECT COUNT(*) FROM names')->fetchColumn();
@@ -924,6 +938,28 @@ $genDuration = microtime(true) - $generationStarted;
     echo sectionCard('Alerts seen', $alertAircraft . ' aircraft affected',
         ($alertHtml ?: '<div class="ins-empty">No alerts in the database.</div>')
         . '<p class="ins-note">Labels only; trailing packet text is stripped. Alert records are keyed per aircraft and status.</p>');
+
+    // Competitions (shared tasks, 24h).
+    $compHtml = '';
+    if ($compTotal > 0) {
+        $compRowsHtml = [];
+        foreach ($compRows as $cr) {
+            $cid = (string)($cr['id'] ?? '');
+            $cname = trim((string)($cr['name'] ?? 'Task'));
+            $start = isset($cr['starts_at']) ? (int)$cr['starts_at'] : 0;
+            $startTxt = $start > 0 ? date('Y-m-d H:i', $start) : '—';
+            $dist = isset($cr['distance_km']) && is_numeric($cr['distance_km']) ? n(round((float)$cr['distance_km'], 1)) . ' km' : '—';
+            $tps = isset($cr['turnpoint_count']) && is_numeric($cr['turnpoint_count']) ? n((int)$cr['turnpoint_count']) : '—';
+            $link = $cid !== '' ? '<a href="index.html#task=' . rawurlencode($cid) . '" style="color:var(--accent-ink)">' . h($cname) . '</a>' : h($cname);
+            $compRowsHtml[] = [$link, $startTxt, $dist, $tps];
+        }
+        $compHtml = simpleTable(['Task', 'SSS (server time)', 'Distance', 'TPs'], $compRowsHtml)
+            . '<p class="ins-note">Shared competition tasks (24h). Click a task to open it on the tracker.</p>';
+    } else {
+        $compHtml = '<div class="ins-empty">No shared competitions in the last 24h.</div>'
+            . '<p class="ins-note">Published tasks appear here for 24 hours.</p>';
+    }
+    echo sectionCard('Competitions (24h)', $compTotal . ' shared task' . ($compTotal === 1 ? '' : 's'), $compHtml);
 
     echo '<h3 class="ins-section" id="network">Network</h3>';
 
