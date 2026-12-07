@@ -1295,6 +1295,11 @@ export function updateReplayFocusMarker() {
   }
   if (isNew) G.scheduleMarkerLabelUpdate(true);
   G.syncRecenterButton();
+  // The watch HUD gates on the followed address, but nothing on the plain
+  // replay-follow path re-synced it — its values used to freeze at the last
+  // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
+  // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
+  G.syncWatchHud();
 }
 
 export function stopReplayPlayback() {
@@ -2024,6 +2029,10 @@ export function focusReplayAircraft(address, opts = {}) {
   if (!addr) return false;
   const wasPlaying = G.replayRafId !== null;
   G.replayFollowAddress = addr;
+  // The instrument HUD (and its vario sound button) gates on the followed
+  // address — a plain replay focus used to leave it hidden until some later
+  // camera-mode event happened to call syncWatchHud.
+  G.syncWatchHud();
   // Restore the previous replay G.aircraft's live track and hide the new one.
   G.syncTrackLayersOnMap();
   G.sync3DTracks();
