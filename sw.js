@@ -1,3 +1,6 @@
+// Precache (N4): code assets are network-first, so CACHE only needs a bump
+// when something in SHELL must reach *offline* users fresh — icons, manifest,
+// or offline-fallback-critical files. Index/code changes do NOT require it.
 const CACHE = 'ogn-shell-v332-igc';
 const SHELL = [
   './',
@@ -8,6 +11,11 @@ const SHELL = [
   './replay.js',
   './s3d-models.js',
   './tz-lookup.js',
+  // F7: guide.html precached (27 KB) so the guide opens offline. Its
+  // screenshots (23 MB) are deliberately NOT precached — they ride the
+  // stale-while-revalidate path once viewed, which makes the guide fully
+  // offline-capable after one online visit.
+  './guide.html',
   './manifest.json',
   './icons/icon-192.png',
   './icons/icon-512.png',
@@ -16,13 +24,17 @@ const SHELL = [
 ];
 
 self.addEventListener('install', (event) => {
-  // Activate this build immediately instead of waiting for every tab to close.
-  // The old service worker used to keep serving its cached app.js/s3d-models.js
-  // until then, so model fixes never appeared on a normal refresh.
-  event.waitUntil(Promise.all([
-    self.skipWaiting(),
-    caches.open(CACHE).then((cache) => cache.addAll(SHELL))
-  ]));
+  // N5: no unconditional skipWaiting — a deploy must never hijack an open tab
+  // (mid-replay/follow reloads lose the session). The waiting worker activates
+  // only when the user taps the update banner's Refresh (SKIP_WAITING message)
+  // or on the next natural reload once the old worker has no clients left.
+  // Precache per file (not atomic addAll): one unavailable asset (404 icon,
+  // CDN hiccup) must not block the whole update; a missing entry just falls
+  // back to network later.
+  event.waitUntil((async () => {
+    const cache = await caches.open(CACHE);
+    await Promise.allSettled(SHELL.map((u) => cache.add(u)));
+  })());
 });
 
 self.addEventListener('activate', (event) => {
@@ -58,7 +70,7 @@ self.addEventListener('fetch', (event) => {
       try {
         const fresh = await fetch(req);
         const cache = await caches.open(CACHE);
-        cache.put('./index.html', fresh.clone());
+        cache.put('./index.html', fresh.clone()).catch(() => {});
         return fresh;
       } catch (_) {
         return (await caches.match('./index.html')) || Response.error();
@@ -75,7 +87,7 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(CACHE);
       try {
         const fresh = await fetch(req);
-        if (fresh && fresh.ok) cache.put(req, fresh.clone());
+        if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
         return fresh;
       } catch (_) {
         return (await cache.match(req, { ignoreSearch: true })) || Response.error();

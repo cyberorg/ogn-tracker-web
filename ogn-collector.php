@@ -1570,3 +1570,14 @@ if ($doFinalPrune) {
 
 flock($lockFp, LOCK_UN);
 fclose($lockFp);
+
+// F2 dead-man's switch: a run that reaches this point completed cleanly.
+// An external uptime monitor (healthchecks.io & co.) watches the URL from
+// OGN_COLLECTOR_PING_URL; if the cron or collector dies, no ping arrives and
+// the monitor alerts the operator. The ping itself must never break a run:
+// short timeout, errors swallowed, unset URL = no-op.
+$pingUrl = getenv('OGN_COLLECTOR_PING_URL');
+if ($pingUrl !== false && $pingUrl !== '') {
+    $ctx = stream_context_create(['http' => ['timeout' => 4.0, 'ignore_errors' => true]]);
+    @file_get_contents($pingUrl, false, $ctx);
+}

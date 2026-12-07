@@ -1654,6 +1654,10 @@ export function maybeUpdateReplayTrackLine(wallNow) {
 // and tell the user (throttled — scrubbing can retry every few seconds).
 let replayFetchWarnAt = 0;
 function warnReplayFetch(kind, err) {
+  // Supersede aborts (scrub/focus races replacing the in-flight request) are
+  // not failures: proxyFetch turns timeouts into a plain Error, so any
+  // AbortError reaching here is a supersede — skip the log/toast for those.
+  if (err?.name === 'AbortError') return;
   console.warn(`replay ${kind} failed`, err);
   const now = Date.now();
   if (now - replayFetchWarnAt > 30000) {
@@ -1700,7 +1704,7 @@ export async function loadReplayTrack() {
         .sort((a, b) => a[3] - b[3]);
     } else {
       const params = new URLSearchParams({ track: '1', id: G.replayFollowAddress, since: String(since), full: '1' });
-      const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+      const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack });
       if (!res.ok || seq !== G.replayTrackSeq || !G.replayActive || G.replayFollowAddress !== addrAtRequest) return;
       const data = await res.json();
       if (seq !== G.replayTrackSeq || !G.replayActive || G.replayFollowAddress !== addrAtRequest) return;
@@ -1799,7 +1803,7 @@ export async function loadReplaySlice() {
   const signal = G.replaySliceAbort.signal;
   G.lastReplaySliceFetchAtMs = performance.now();
   try {
-    const res = await fetch(`ogn-proxy.php?${params}`, { signal });
+    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
     if (!res.ok || seq !== G.replaySliceSeq || !G.replayActive) return;
     const data = await res.json();
     if (seq !== G.replaySliceSeq || !G.replayActive) return;

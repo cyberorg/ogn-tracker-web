@@ -8,3 +8,14 @@
 AddType application/manifest+json .webmanifest
 AddType image/png .png
 
+# N4: run index.html through PHP so its asset stamps are filemtime()-based
+# (single-sourced — a changed asset can never ship under a stale ?v=).
+# Scoped to index.html only: guide.html and other .html files stay inert even
+# if they later contain PHP-looking sample text. Hosts that ignore this
+# (e.g. nginx) degrade gracefully: the stamps render as inert query strings,
+# assets still load, only cache-busting is lost — no breakage.
+<Files "index.html">
+  AddType application/x-httpd-php .html
+  AddHandler application/x-httpd-php .html
+</Files>
+

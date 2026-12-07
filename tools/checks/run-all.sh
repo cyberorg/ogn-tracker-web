@@ -1,0 +1,16 @@
+#!/bin/sh
+# F4 harness runner: everything that must pass before a push.
+# defs gate (N6) + syntax lint + pure-parser unit tests.
+# Runs locally (pre-push hook) and in GitHub Actions (.github/workflows/ci.yml).
+# Probes (headless) are NOT part of pre-push — run them only when needed.
+# Usage: sh tools/checks/run-all.sh [repo-path]  (default: this repo's root)
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+REPO="${1:-$(cd "$DIR/../.." && pwd)}"
+echo "== defs check (N6) =="
+node "$DIR/defs-check.mjs" "$REPO"
+echo "== syntax lint =="
+node "$DIR/lint.mjs" "$REPO"
+echo "== unit tests (replay parsers) =="
+node "$DIR/unit-replay.test.mjs" "$REPO"
+echo "== all checks passed =="

@@ -1,0 +1,13 @@
+# CI: the same gate as the local pre-push hook — defs completeness (N6),
+# syntax lint, replay-parser unit tests. Fast (~30 s), no browser needed.
+name: CI
+on:
+  push:
+  pull_request:
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: defs gate + syntax lint + parser unit tests
+        run: sh tools/checks/run-all.sh

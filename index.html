@@ -16,7 +16,7 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=20261207aft1">
+<link rel="stylesheet" href="style.css?v=<?php echo filemtime(__DIR__ . '/style.css'); ?>">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -162,6 +162,7 @@
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <a class="tool-link" href="guide.html" title="Read the guide — flying, tracking and replay">📖 Guide</a>
         <button id="btnHardRefresh" type="button" title="Clear cache and reload">↻ Refresh</button>
+        <button id="btnDiagnostics" type="button" title="Copy a diagnostics report (build, data age, last fetch error) for bug reports">🩺 Diagnostics</button>
         <button id="btnExitPwa" type="button" title="Exit app" hidden>✕ Exit</button>
         <div class="shortcuts-control" id="installAppControl">
           <button id="btnInstallApp" type="button" title="Install Paratracker" hidden>⬇ Install</button>
@@ -179,6 +180,8 @@
             <dl class="shortcuts-list">
               <div><dt>/</dt><dd>Open aircraft search</dd></div>
               <div><dt>R</dt><dd>Toggle replay</dd></div>
+              <div><dt>Space</dt><dd>Play or pause replay</dd></div>
+              <div><dt>← →</dt><dd>Scrub replay ±60 s</dd></div>
               <div><dt>M</dt><dd>Toggle measure tool</dd></div>
               <div><dt>F</dt><dd>Follow active or focused aircraft</dd></div>
               <div><dt>C</dt><dd>Copy coordinates (focused or active aircraft)</dd></div>
@@ -274,7 +277,7 @@
         <button type="button" id="feedStatusRetry" class="feed-status-retry">Retry</button>
       </div>
       <div class="status-row">
-        <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span></div>
+        <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span><span id="buildStamp" class="build-stamp" aria-hidden="true"></span></div>
         <button type="button" id="listBackToMap" class="list-back-to-map" aria-label="Return to map" title="Return to map">↑</button>
       </div>
       <div class="section-head section-head-toggle" id="alertsSectionHead" hidden>
@@ -343,7 +346,7 @@
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.heat@0.2.0/dist/leaflet-heat.js"></script>
-<script src="tz-lookup.js?v=20261201xxxxx"></script>
+<script src="tz-lookup.js?v=<?php echo filemtime(__DIR__ . '/tz-lookup.js'); ?>"></script>
 <script>
 window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -375,12 +378,23 @@ window.addEventListener('appinstalled', () => {
     }
   } catch {}
 </script>
-<script type="module" src="app.js?v=20261208em3"></script>
+<script type="module" src="app.js?v=<?php echo filemtime(__DIR__ . '/app.js'); ?>"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     let refreshing = false;
     let hadController = !!navigator.serviceWorker.controller;
+    let userRequestedRefresh = false;
+    // N5: an in-session controller change only auto-reloads when the app is
+    // idle. A replay/follow/camera/selection session must never be yanked —
+    // the update banner stays up and the user picks the moment.
+    const appIsBusy = () => {
+      try {
+        const g = window.__OGN_G;
+        return !!g && !!(g.replayActive || g.followedAddress || g.replayChaseActive ||
+          g.replayFpvActive || g.followChaseActive || g.followFpvActive || g.selectedTracks?.size);
+      } catch (_) { return false; }
+    };
     const showUpdateBanner = (worker) => {
       if (!worker || document.getElementById('pwaUpdateBanner')) return;
       const banner = document.createElement('div');
@@ -397,6 +411,7 @@ if ('serviceWorker' in navigator) {
         btn.textContent = 'Refreshing…';
         btn.style.opacity = '0.7';
         btn.style.cursor = 'default';
+        userRequestedRefresh = true;
         worker.postMessage({ type: 'SKIP_WAITING' });
         setTimeout(() => { if (!refreshing) { refreshing = true; window.location.reload(); } }, 4000);
       };
@@ -416,6 +431,7 @@ if ('serviceWorker' in navigator) {
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) { hadController = true; return; }
       if (refreshing) return;
+      if (!userRequestedRefresh && appIsBusy()) return;
       refreshing = true;
       window.location.reload();
     });

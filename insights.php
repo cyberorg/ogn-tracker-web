@@ -50,7 +50,7 @@ if (!$doGenerate) {
     http_response_code(503);
     ?><!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Paratracker — Insights</title>
-<link rel="stylesheet" href="style.css?v=20261130zzux129"></head><body>
+<link rel="stylesheet" href="style.css?v=<?php echo filemtime(__DIR__ . '/style.css'); ?>"></head><body>
 <div class="app"><header><div class="brand"><div class="logo">✈</div><div>
 <h1>Paratracker — Insights</h1><div class="sub">Waiting for the scheduled refresh</div>
 </div><nav style="margin-left:auto;font-size:13px"><a href="index.html" style="color:var(--accent-ink)">← Tracker</a> · <a href="guide.html" style="color:var(--accent-ink)">📖 Guide</a></nav></div></header><main><div class="ins-page">
@@ -705,7 +705,7 @@ $genDuration = microtime(true) - $generationStarted;
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Cache-Control" content="no-store">
 <title>Paratracker — Insights</title>
-<link rel="stylesheet" href="style.css?v=20261130zzux129">
+<link rel="stylesheet" href="style.css?v=<?php echo filemtime(__DIR__ . '/style.css'); ?>">
 <style>
   header{cursor:default}
   main{display:block!important}
