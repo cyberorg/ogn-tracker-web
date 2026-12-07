@@ -518,7 +518,7 @@ function distMeters(lat1, lon1, lat2, lon2) {
   return haversineKm(lat1, lon1, lat2, lon2) * 1000;
 }
 
-let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null;
+let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null;
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -578,6 +578,22 @@ if (location.hash.length > 1) {
       }
     }
     pendingHashView = parseHashViewToken(viewToken);
+    // F1 shareable replay links: #lat,lon,zoom,addr,view,ts,range,cam —
+    // written by updateUrlHash during server replay. Older parsers (and
+    // corner-chip coordinate hashes) ignore the extras, so plain links stay
+    // fully compatible.
+    const rpTs = parseInt(parts[5] ?? '', 10);
+    const rpRange = parseInt(parts[6] ?? '', 10);
+    const rpCam = String(parts[7] ?? '').toLowerCase();
+    if (Number.isFinite(rpTs) && rpTs > 0) {
+      // Store the range raw — REPLAY_RANGE_MINUTES is declared later in the
+      // module (TDZ here); the apply-time hook clamps it.
+      pendingHashReplay = {
+        tsMs: rpTs * 1000,
+        range: Number.isFinite(rpRange) ? rpRange : null,
+        cam: (rpCam === 'cc' || rpCam === 'fpv') ? rpCam : ''
+      };
+    }
   }
 }
 
@@ -594,6 +610,18 @@ const satelliteLabelsLayer = L.tileLayer('https://services.arcgisonline.com/ArcG
 const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 16, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
 });
+
+// N8: a failed Leaflet/markercluster CDN script used to kill module evaluation
+// with a blank app shell and no explanation. Show a readable reload card
+// instead (classic script tags have no error surface of their own).
+if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
+  const card = document.createElement('div');
+  card.style.cssText = 'position:absolute;inset:0;display:grid;place-items:center;padding:24px;text-align:center;color:#c7d4dc;font:600 15px/1.5 system-ui,sans-serif;background:#101923;z-index:99999';
+  card.innerHTML = 'The map library failed to load — check your connection.<br><button type="button" style="margin-top:14px;padding:11px 20px;border-radius:999px;border:0;background:#57d3b0;color:#0b121a;font:700 14px system-ui,sans-serif;cursor:pointer">Reload</button>';
+  card.querySelector('button').addEventListener('click', () => location.reload());
+  document.body.appendChild(card);
+  throw new Error('Leaflet failed to load');
+}
 
 const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 16, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
 
@@ -2486,9 +2514,10 @@ function s3dCreateArrowLayer() {
         // projection is stale so the focused aircraft never loses its model.
         if (item.onScreen === false && !emphasized) continue;
         // Focused gliders, paragliders and hang gliders use their track-dot
-        // colour so the 3D wing/body matches the list/track marker.
+        // colour so the 3D wing/body matches the list/track marker. Emergency
+        // aircraft are the exception: they keep the red from --marker-color.
         const trackDotType = type === 1 || type === 6 || type === 7 || type === 20;
-        if (trackDotType && emphasized && liveAddr) {
+        if (trackDotType && emphasized && liveAddr && !isEmergency(item.popupData || {})) {
           const track = selectedTracks.get(liveAddr);
           if (track && track.color) color = s3dResolveColor(track.color, color);
         }
@@ -4162,7 +4191,11 @@ function s3dMarkerPxForType(type) {
 
 function s3dRefreshMarkerStyle(item) {
   if (!item) return;
-  const type = getResolvedType(item.popupData || {});
+  // popupData is the type source for live/replay markers. Markers without it
+  // (the alert:last pin) keep the type their upsert passed via opts.s3dType.
+  const type = item.popupData
+    ? getResolvedType(item.popupData)
+    : (Number(item.s3dType) > 0 ? item.s3dType : 0);
   const color = s3dResolveColor(s3dMarkerColor(item), THEME.accent);
   item.s3dType = type;
   item.s3dColor = color;
@@ -4268,7 +4301,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     });
     item = {
       el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
-      popupData, onClick: opts.onClick, s3dShowName: false,
+      popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false,
       replaySig: opts.replaySig || '',
       haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
@@ -4277,6 +4310,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   } else {
     item.key = key;
     item.popupData = popupData;
+    if (opts.s3dType != null) item.s3dType = opts.s3dType;
     if (opts.replaySig != null) item.replaySig = opts.replaySig;
     // The callback captures the address/payload from the upsert that created the
     // marker. Refresh it on every update so a reused key cannot act on stale data.
@@ -5021,15 +5055,18 @@ async function ensure3DMap() {
           const rect = canvas.getBoundingClientRect();
           const x = ((e.point.x) / rect.width) * 2 - 1;
           const y = -((e.point.y) / rect.height) * 2 + 1;
-          if (THREE && s3dLastMainMatrix && s3dArrowLayer.camera) {
-            s3dArrowLayer.camera.projectionMatrix.fromArray(s3dLastMainMatrix);
-            s3dArrowLayer.camera.projectionMatrixInverse.copy(s3dArrowLayer.camera.projectionMatrix).invert();
+          if (THREE && s3dLastMainMatrix) {
+            // Inverse of the layer's VP matrix maps NDC back to mercator world
+            // space. Do NOT use THREE's unproject() with the layer camera: the
+            // arrow layer keeps camera.matrixWorld at inv(VP) with an identity
+            // projection for its own rendering (re-set every frame), so
+            // unproject's extra matrixWorld application collapsed near and far
+            // into the same point — a zero-length ray that hit nothing.
+            const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
+            const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
+            const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
             const ray = new THREE.Raycaster();
             ray.params.Line.threshold = 0.00005;
-            const cam = s3dArrowLayer.camera;
-            // mainMatrix is VP (view baked into projection, matrixWorld identity).
-            const near = new THREE.Vector3(x, y, -1).unproject(cam);
-            const far = new THREE.Vector3(x, y, 1).unproject(cam);
             ray.set(near, far.sub(near).normalize());
             const targets = s3dArrowLayer.airspaceGroup.children.filter(c => c.isMesh);
             const hits = ray.intersectObjects(targets, false);
@@ -7620,9 +7657,20 @@ function updateUrlHash(force = false) {
     _urlHashLastMs = Date.now();
     _urlHashTimer = null;
     const c = map.getCenter();
-    const aircraft = activeTrackAddress ? encodeURIComponent(activeTrackAddress) : '';
+    // F1: during server replay the link carries the moment itself — followed
+    // aircraft, playhead ts, range and camera mode — so a shared URL reopens
+    // the exact sky. IGC replay is browser-local and is never linkable.
+    const serverReplay = replayActive && replaySource === 'server' && replayFollowAddress;
+    const aircraft = serverReplay
+      ? encodeURIComponent(replayFollowAddress)
+      : (activeTrackAddress ? encodeURIComponent(activeTrackAddress) : '');
     const view = typeof getCurrentViewToken === 'function' ? getCurrentViewToken() : '';
-    const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}`;
+    let replaySuffix = '';
+    if (serverReplay && Number.isFinite(replayTsMs) && replayTsMs > 0) {
+      const cam = replayCameraModeName();
+      replaySuffix = `,${Math.floor(replayTsMs / 1000)},${replayRangeIndex},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
+    }
+    const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}${replaySuffix}`;
     // Preserve any list-mode history marker when the map hash changes.
     if (location.hash !== hash) history.replaceState(history.state, '', hash);
   };
@@ -9182,9 +9230,8 @@ function ensureLiveFollowSmoothRaf() {
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
     // Live vario beeper rides the same cadence as the replay playback loop —
-    // follow, chase and FPV alike. The tick above returns early without a
-    // followed target, so the beeper is driven only while following.
-    if (hudVarioSoundOn) updateVarioAudio(nowMs);
+    // chase and FPV, the modes whose button is visible.
+    if ((followChaseActive || followFpvActive) && hudVarioSoundOn) updateVarioAudio(nowMs);
     else if (!replayActive && varioAudio.nextBeepAt) stopVarioAudio();
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
     const interval = (followFpvActive || followChaseActive) ? 16 : (map3dActive && map3dReady ? 66 : 100);
@@ -9720,9 +9767,13 @@ function syncWatchHud(force) {
   el.hidden = !active || watchHudCollapsed;
   syncWatchHudRestoreButton();
   const soundBtn = document.getElementById('hudSoundBtn');
-  // The vario beeper follows the watched target in every mode that shows the
-  // HUD — replay (any camera mode) and live (follow, chase and FPV alike).
-  if (soundBtn) soundBtn.hidden = false;
+  // Vario beeper is a camera-mode instrument in live flight: chase and FPV
+  // only. Plain live follow/select hide it — the live-follow drive pauses
+  // behind the mobile list overlay and a selection has no drive at all, so
+  // a visible button there would promise sound that may not come. Replay
+  // shows it in every mode; the playback loop drives it there.
+  const liveBeepMode = !replayActive && (!!followChaseActive || !!followFpvActive);
+  if (soundBtn) soundBtn.hidden = !(replayActive || liveBeepMode);
   syncHudSoundButton();
   syncFpvAttitude(force || wasActive !== active);
   if (wasActive !== active) {
@@ -9989,10 +10040,11 @@ function varioBeepProfile(climb) {
 }
 
 function updateVarioAudio(nowMs = performance.now()) {
-  // Replay beeps when the replay vario sound is on; live beeps in every
-  // camera mode (follow, chase, FPV) when the HUD sound toggle is on — the
-  // toggle click doubles as the user gesture AudioContext needs.
-  const liveOn = !replayActive && hudVarioSoundOn;
+  // Replay beeps when the replay vario sound is on; live beeps in chase/FPV
+  // when the HUD sound toggle is on — the toggle click doubles as the user
+  // gesture AudioContext needs. The camera-mode check keeps any stray call
+  // from plain live follow/select inert (their drive site never fires).
+  const liveOn = !replayActive && hudVarioSoundOn && (!!followChaseActive || !!followFpvActive);
   if (replayActive ? !varioSoundOn : !liveOn) return;
   const a = ensureVarioAudio();
   if (!a) return;
@@ -10657,6 +10709,10 @@ function removeTrack(address) {
     if (entry.layer) map.removeLayer(entry.layer);
     selectedTracks.delete(address);
   }
+  // Unselecting the alert aircraft dismisses its last-known pin + popup.
+  if (lastKnownAlert3DData && canonicalAddress(lastKnownAlert3DData.address || '') === address) {
+    clearLastKnownAlertVisuals();
+  }
   if (!replayActive && followedAddress === address) {
     disableFollowCameraMode({ noCamera: true });
     toggleFollow(address, { noFocus: true });
@@ -10681,6 +10737,8 @@ function clearAllTracks() {
     if (entry.layer) map.removeLayer(entry.layer);
   }
   selectedTracks.clear();
+  // Unselect-all dismisses the last-known alert pin + popup with the rest.
+  if (lastKnownAlert3DData) clearLastKnownAlertVisuals();
   activeTrackAddress = null;
   updateListHint();
   updateUrlHash();
@@ -11131,14 +11189,29 @@ function clearLastKnownAlertVisuals() {
   const item = map3dDomMarkers.get(lastKnownAlert3DKey);
   if (item?.el) item.el.remove();
   map3dDomMarkers.delete(lastKnownAlert3DKey);
+  // Null the data so syncAll3DData's upsertLastKnownAlert3D cannot resurrect
+  // the pin after a clear, and close any open alert popup.
+  lastKnownAlert3DData = null;
+  lastKnownAlertPopupHtml = '';
+  for (const [k, st] of [...map3dDomPopupState.entries()]) {
+    if (String(k).startsWith('alert:')) {
+      try { if (st.popup?.isOpen()) st.popup.remove(); } catch (_) {}
+      map3dDomPopupState.delete(k);
+    }
+  }
 }
 
 function upsertLastKnownAlert3D() {
   const a = lastKnownAlert3DData;
   if (!a || !map3dReady || !map3dActive || !map3d) return;
   const iconHtml = markerIcon(a).options.html;
+  // popupData stays null on purpose: with it set, the click path would run the
+  // default live-popup handler (and toggleSelection) on top of the alert
+  // popup. The model type rides opts.s3dType instead — without it the render
+  // loop resolves type 0 and the pin always rendered as the dart fallback.
   s3dUpsertDomMarker(lastKnownAlert3DKey, a.lat, a.lon, a.altitude, iconHtml, null, {
     selected: true,
+    s3dType: getResolvedType(a),
     iconSig: `alert-last:${a.lat.toFixed(5)},${a.lon.toFixed(5)},${a.altitude ?? ''}`,
     onClick: () => openAlertPopup3D(lastKnownAlert3DKey, lastKnownAlertPopupHtml, lastKnownAlert3DData)
   });
@@ -11220,7 +11293,12 @@ function jumpToAlertAddress(address) {
   }
   const item = alerts24hHistory.get(key) || alerts24hHistory.get(rawKey);
   if (item && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
-    if (window.innerWidth <= 800) $('map').scrollIntoView({ behavior: 'smooth', block: 'start' });
+    // Mobile: exit the list overlay so the map and the alert pin are visible.
+    // The old scrollIntoView was a no-op while list-mode covered the map.
+    revealMapForListAction();
+    // Select like the live branch so the unselect/cancel controls appear;
+    // without this the pin+popup looked selected with no way to cancel.
+    if (!selectedTracks.has(key)) toggleSelection(key, false);
     const nowMs = serverNow();
     const lastSeenMs = item.latestTsMs || item.tsMs;
     const lastSeenAge = fmtAge(Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000)));
@@ -11332,9 +11410,17 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       // Use the requested 3D focus zoom, or follow the 2D zoom +1 by default,
       // before computing the altitude correction and centering on the rendered
       // aircraft rather than its ground shadow.
-      const zoom3D = Number.isFinite(zoom3DOverride)
+      let zoom3D = Number.isFinite(zoom3DOverride)
         ? Math.max(2, Math.min(16, zoom3DOverride))
         : Math.max(2, Math.min(16, map.getZoom() + 1));
+      // Focus exits the globe (user decision, Dec 2026): the WebGL marker
+      // layer never renders in globe projection, so a focus that stays under
+      // the globe threshold would leave the aircraft halo+name only, with
+      // the 3D model appearing on the next zoom change. Raise such framing
+      // zooms to the standard focus zoom so the view lands in terrain 3D.
+      if (autoGlobeActive && zoom3D < GLOBE_AUTO_EXIT_ZOOM) {
+        zoom3D = Math.max(zoom3D, SELECT_FOCUS_ZOOM_3D);
+      }
       if (Number.isFinite(zoom3DOverride)) pending3DFocusZoom = null;
       if (Number.isFinite(zoom3DOverride)) pending3DFocusAddress = null;
       const before = map3d.getCenter();
@@ -13472,12 +13558,12 @@ function updateCoverageLayer() {
       const dist = fmtDistanceKm(haversineKm(rx.lat, rx.lon, a.lat, a.lon));
       L.polyline([[rx.lat, rx.lon], [a.lat, a.lon]], {
         color, weight: 2.5, opacity: 0.85, dashArray: '6 4'
-      }).bindTooltip(`${displayName(rx)} → ${displayName(a)} · ${a.snr.toFixed(1)} dB · ${dist}`, { sticky: true })
+      }).bindTooltip(`${esc(displayName(rx))} → ${esc(displayName(a))} · ${a.snr.toFixed(1)} dB · ${dist}`, { sticky: true })
         .addTo(coverageLayer);
     } else {
       L.circleMarker([a.lat, a.lon], {
         radius: 20, color, fillColor: color, fillOpacity: 0.22, weight: 2
-      }).bindTooltip(`${a.receiver || 'Receiver'} → ${displayName(a)} · ${a.snr.toFixed(1)} dB`)
+      }).bindTooltip(`${esc(a.receiver || 'Receiver')} → ${esc(displayName(a))} · ${a.snr.toFixed(1)} dB`)
         .addTo(coverageLayer);
     }
   }
@@ -14522,7 +14608,7 @@ async function fetchThermals(force = false, layer = null) {
         l.setLatLngs(pts);
         sync3DThermalsFromActive();
       }
-    } catch (e) {}
+    } catch (e) { console.warn('thermal layer fetch failed', e); }
   }
 }
 
@@ -17408,6 +17494,9 @@ function handleReplayScrub() {
   updateReplayTrackLine();
   syncReplayTrackUi();
   loadReplaySlice();
+  // F1: keep the URL in step with the scrubbed moment (debounced — a drag
+  // coalesces into one write and the released position lands within 1 s).
+  updateUrlHash();
 }
 $('replaySlider').addEventListener('input', handleReplayScrub);
 $('replaySlider').addEventListener('change', handleReplayScrub);
@@ -17418,6 +17507,9 @@ for (const evt of ['pointerdown', 'touchstart']) {
 $('replayPlay').addEventListener('click', () => {
   if (replayRafId !== null) stopReplayPlayback();
   else startReplayPlayback();
+  // F1: a pause is the moment a user is most likely to share — write it to
+  // the URL immediately so the copied link carries this exact time.
+  updateUrlHash(true);
 });
 /** Tap for one step; press-and-hold (mouse or touch) repeats, accelerating slightly. */
 function bindReplaySpeedHold(id, delta) {
@@ -17548,9 +17640,17 @@ function syncClearAirspaceButton() {
 }
 
 $('btnAirspace').addEventListener('click', () => $('airspaceFile').click());
+// N7: refuse oversized airspace files before reading them into memory — the
+// UK's full OpenAir set is ~1.3 MB, so 16 MB is generous headroom.
+const AIRSPACE_IMPORT_MAX_BYTES = 16 * 1024 * 1024;
 $('airspaceFile').addEventListener('change', async e => {
   const file = e.target.files[0];
   if (!file) return;
+  if (file.size > AIRSPACE_IMPORT_MAX_BYTES) {
+    showToast(`"${file.name}" is too large to load (over ${AIRSPACE_IMPORT_MAX_BYTES >> 20} MB)`, 3200);
+    e.target.value = '';
+    return;
+  }
   const text = await file.text();
   try {
     const gj = file.name.toLowerCase().endsWith('.txt') ? parseOpenAirToGeoJson(text) : JSON.parse(text);
@@ -17604,7 +17704,7 @@ $('locate').addEventListener('click', () => {
       const lat = parseFloat(data.latitude), lon = parseFloat(data.longitude);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) throw new Error();
       const place = [data.city, data.country].filter(Boolean).join(', ');
-      showLocation(lat, lon, 10, place ? `Approximate location (IP: ${place})` : 'Approximate location (IP)');
+      showLocation(lat, lon, 10, place ? `Approximate location (IP: ${esc(place)})` : 'Approximate location (IP)');
     } catch (e) {
       clearTimeout(timer); resetBtn();
       showToast('Could not determine your location.', 3200);
@@ -17630,7 +17730,43 @@ updateSearchUi();
 renderBookmarks();
 renderFeedStatusBanner();
 $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
-if (hashSelectAddress) loadHashAircraft(hashSelectAddress);
+if (hashSelectAddress) {
+  const hashAircraftLoad = loadHashAircraft(hashSelectAddress);
+  // F1: a replay link reopens the shared moment once the aircraft selection
+  // has landed — enter replay at the linked time; the B2 preserve fix keeps
+  // the moment through the focus switch when the track covers it, and the
+  // camera token engages after the track settles.
+  if (pendingHashReplay) {
+    const rp = pendingHashReplay;
+    pendingHashReplay = null;
+    const rpAddr = canonicalAddress(hashSelectAddress);
+    Promise.resolve(hashAircraftLoad).finally(() => {
+      try {
+        setReplayMode(true);
+        if (rp.range != null) { replayRangeIndex = Math.max(0, Math.min(REPLAY_RANGE_MINUTES.length - 1, rp.range)); syncReplayRangeButton(); }
+        replayWindowStartMs = replayWindowStartForAnchor(rp.tsMs, replaySpanMs(), serverNow());
+        replayTsMs = rp.tsMs;
+        updateReplaySliderFromTs();
+        lastReplaySliceMinute = null;
+        loadReplaySlice();
+        focusReplayAircraft(rpAddr);
+        // The camera engage needs the 3D map ready, which can take ~10 s on a
+        // cold load — retry until it sticks or a 30 s budget runs out.
+        if (rp.cam) {
+          let tries = 0;
+          const engageCam = () => {
+            if (!replayActive || tries >= 20) return;
+            tries++;
+            let okCam = false;
+            try { okCam = setReplayCameraMode(rp.cam); } catch (e) {}
+            if (!okCam) setTimeout(engageCam, 1500);
+          };
+          setTimeout(engageCam, 1500);
+        }
+      } catch (e) { console.warn('hash replay link failed', e); }
+    });
+  }
+}
 fetchBircomNodes(true);
 fetchLive(true);
 setInterval(() => fetchLive(false), 5000);

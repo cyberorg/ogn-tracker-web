@@ -3082,7 +3082,9 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
         built = s3dSailplaneModelClassic(gliderColor, 2);
       } catch (err) {
         console.warn('classic sailplane template failed', err);
-        built = null;
+        // N9: mirror the unselected path's fallback so the FOCUSED glider
+        // degrades to the old model instead of having no model at all.
+        try { built = s3dSailplaneModel(gliderColor, true); } catch (err2) { console.warn('sailplane fallback failed', err2); built = null; }
       }
     } else {
       // One sailplane family for every glider marker: unselected markers use

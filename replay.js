@@ -163,7 +163,7 @@ export function syncReplayTrackUi() {
     const label = `${idx + 1}/${count}`;
     const cycleBtn = G.$('replayTrackCycle');
     if (cycleBtn) {
-      cycleBtn.hidden = count < 2;
+      cycleBtn.hidden = count < 1;
       if (!cycleBtn.hidden) {
         cycleBtn.textContent = label;
         cycleBtn.title = `Next IGC track (${label} of ${count})`;
@@ -181,7 +181,7 @@ export function syncReplayTrackUi() {
   // at the end, so every track stays reachable without two separate controls.
   const cycleBtn = G.$('replayTrackCycle');
   if (cycleBtn) {
-    cycleBtn.hidden = !hasTracks || count < 2;
+    cycleBtn.hidden = !hasTracks;
     if (!cycleBtn.hidden) {
       cycleBtn.textContent = label;
       cycleBtn.title = `Next track (${label} of ${count})`;
@@ -196,7 +196,7 @@ export function syncReplayTrackUi() {
 export function jumpToReplayTrack(delta) {
   if (G.replaySource === 'igc') {
     const tracks = [...G.igcTracks.values()].filter(t => t.visible);
-    if (tracks.length < 2) return;
+    if (tracks.length < 1) return;
     const idx = Math.max(0, tracks.findIndex(t => t.id === G.replayFollowAddress));
     const next = tracks[(idx + delta + tracks.length) % tracks.length];
     G.replayFollowAddress = next.id;
@@ -210,7 +210,7 @@ export function jumpToReplayTrack(delta) {
     syncReplayTrackUi();
     return;
   }
-  if (G.replayTrackSegments.length < 2) return;
+  if (G.replayTrackSegments.length < 1) return;
   const idx = (currentReplayTrackIndex() + delta + G.replayTrackSegments.length) % G.replayTrackSegments.length;
   G.replayTsMs = G.replayTrackSegments[idx].startTs * 1000;
   G.replayWindowStartMs = G.replayTsMs;
@@ -1257,7 +1257,7 @@ export function updateReplayFocusMarker() {
   const metricsText = replayFocusMetricsText(pos);
   const igcStats = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).stats : null;
   const statsText = igcStats ? ` · ${(igcStats.distanceM/1000).toFixed(1)}km` : '';
-  const tooltip = `${label}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
+  const tooltip = `${G.esc(label)}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
   const hudSig = metricsText;
   const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress));
   const isNew = !G.replayFocusMarker;
@@ -1649,6 +1649,19 @@ export function maybeUpdateReplayTrackLine(wallNow) {
   updateReplayProgressLine(wallNow);
 }
 
+// N3: replay fetch failures used to be swallowed with an empty catch, making
+// "the request failed" look exactly like "no aircraft in the sky". Log them,
+// and tell the user (throttled — scrubbing can retry every few seconds).
+let replayFetchWarnAt = 0;
+function warnReplayFetch(kind, err) {
+  console.warn(`replay ${kind} failed`, err);
+  const now = Date.now();
+  if (now - replayFetchWarnAt > 30000) {
+    replayFetchWarnAt = now;
+    try { G.showToast?.('Replay data failed to load — retrying on the next update', 2600); } catch {}
+  }
+}
+
 export async function loadReplayTrack() {
   G.replayTrackPoints = [];
   G.replayTrackSegments = [];
@@ -1702,7 +1715,7 @@ export async function loadReplayTrack() {
     updateReplayTrackLine();
     syncReplayTrackUi();
     if (seq === G.replayTrackSeq) G.replayTrackAbort = null;
-  } catch (e) {}
+  } catch (e) { warnReplayFetch('track load', e); }
 }
 
 export async function loadReplaySlice() {
@@ -1741,7 +1754,7 @@ export async function loadReplaySlice() {
       if (hasFocus && pt.id === G.replayFollowAddress) continue;
       const name = G.esc(pt.label);
       const color = t.color || G.THEME.accent;
-      const tooltip = `${pt.label}${pt.alt != null ? ' · ' + G.fmtAlt(pt.alt) : ''}${Number.isFinite(pt.speed) ? ' · ' + G.fmtWindSpeed(pt.speed * 3.6) : ''}${Number.isFinite(pt.climb) ? ' · ' + G.fmtClimb(pt.climb) : ''}`;
+      const tooltip = `${G.esc(pt.label)}${pt.alt != null ? ' · ' + G.fmtAlt(pt.alt) : ''}${Number.isFinite(pt.speed) ? ' · ' + G.fmtWindSpeed(pt.speed * 3.6) : ''}${Number.isFinite(pt.climb) ? ' · ' + G.fmtClimb(pt.climb) : ''}`;
       let marker = existingById.get(pt.id);
       if (marker) {
         marker.setLatLng([pt.lat, pt.lon]);
@@ -1805,7 +1818,7 @@ export async function loadReplaySlice() {
           html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" title="${name}">${name}</div>`,
           iconSize: [16, 16], iconAnchor: [8, 8]
         })
-      }).bindTooltip(`${p.label}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
+      }).bindTooltip(`${G.esc(p.label)}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
       marker._replayId = p.id;
       // In replay a tap switches the followed G.aircraft; popups stay disabled.
       marker.on('click', () => focusReplayAircraft(p.id));
@@ -1816,7 +1829,7 @@ export async function loadReplaySlice() {
     G.sync3DReplayPoints();
     if (hasFocus && !G.replayChaseActive && !G.replayFpvActive) G.centerOnFollowed(false, true, 0.2, false);
     if (seq === G.replaySliceSeq) G.replaySliceAbort = null;
-  } catch (e) {}
+  } catch (e) { warnReplayFetch('slice load', e); }
 }
 
 export function syncIgcReplayUi() {
@@ -1956,8 +1969,21 @@ export function syncIgcReplayWindow() {
   updateReplayTimeReadout(G.replayTsMs);
 }
 
+// N7: refuse oversized imports before reading them into memory. An IGC with
+// 1 Hz fixes for a 10-hour flight is ~1.5 MB, so 10 MB is generous headroom;
+// the old filter's trailing `|| f.name` also accepted literally any file.
+const IGC_IMPORT_MAX_BYTES = 10 * 1024 * 1024;
 export async function importIgcFiles(fileList) {
-  const files = Array.from(fileList || []).filter(f => /\.igc$/i.test(f.name) || f.type === 'application/octet-stream' || f.type === '' || f.name);
+  const files = [];
+  for (const f of Array.from(fileList || [])) {
+    if (!/\.igc$/i.test(f.name) && f.type !== 'application/octet-stream' && f.type !== '') continue;
+    if (f.size > IGC_IMPORT_MAX_BYTES) {
+      console.warn('IGC import skipped (too large):', f.name, f.size);
+      try { G.showToast?.(`${f.name} is too large to import (over ${IGC_IMPORT_MAX_BYTES >> 20} MB)`, 3200); } catch {}
+      continue;
+    }
+    files.push(f);
+  }
   if (!files.length) { G.showToast('No IGC files selected', 2200); return; }
   let added = 0;
   let firstNewId = null;
@@ -2028,6 +2054,13 @@ export function focusReplayAircraft(address, opts = {}) {
   const addr = String(address).toLowerCase();
   if (!addr) return false;
   const wasPlaying = G.replayRafId !== null;
+  // B2 fix: a mid-replay dot tap must keep the user's chosen moment. Capture
+  // it before the reset; the track-load callback below keeps it when the
+  // newly focused track actually covers that time. No prevTs (fresh replay
+  // entry) or an uncovered moment falls back to the track start, and the
+  // explicit popup-Replay path (setReplayMode startAtTrackStart) never comes
+  // through here.
+  const prevTsMs = G.replayActive && Number.isFinite(G.replayTsMs) ? G.replayTsMs : null;
   G.replayFollowAddress = addr;
   // The instrument HUD (and its vario sound button) gates on the followed
   // address — a plain replay focus used to leave it hidden until some later
@@ -2045,7 +2078,11 @@ export function focusReplayAircraft(address, opts = {}) {
   syncReplayDirectionButton();
   syncReplayFollowLabel();
   G.syncRecenterButton();
-  G.$('replaySlider').value = '0';
+  // B2: without a moment to keep, zero the slider for the load as before;
+  // with one, leave it in place — a zero-flash followed by a jump back is
+  // its own visible glitch. replayTsFromSlider() re-reads the unchanged
+  // slider, which equals the preserved moment either way.
+  if (prevTsMs == null) G.$('replaySlider').value = '0';
   G.lastReplayScrubValue = null;
   stopReplayPlayback();
   G.replayTsMs = replayTsFromSlider();
@@ -2055,8 +2092,21 @@ export function focusReplayAircraft(address, opts = {}) {
   G.replayTrackPromise.then(() => {
     if (!G.replayActive || G.replayFollowAddress !== addr) return;
     if (G.replayTrackSegments.length) {
-      G.replayTsMs = G.replayTrackSegments[0].startTs * 1000;
-      G.replayWindowStartMs = G.replayTsMs;
+      const startMs = G.replayTrackSegments[0].startTs * 1000;
+      const endMs = G.replayTrackSegments[G.replayTrackSegments.length - 1].endTs * 1000;
+      // Keep the scrubbed moment when this track covers it (±60 s: slice
+      // fixes arrive in ±60 s windows anyway). Otherwise the aircraft wasn't
+      // flying then and its track start is the honest answer.
+      if (prevTsMs != null && prevTsMs >= startMs - 60000 && prevTsMs <= endMs + 60000) {
+        G.replayTsMs = Math.max(startMs, Math.min(endMs, prevTsMs));
+        // Re-anchor the window around the preserved moment (B6 helper, which
+        // clamps server windows inside the 24 h history and IGC inside the
+        // track bounds) so the slider keeps mapping correctly.
+        G.replayWindowStartMs = replayWindowStartForAnchor(G.replayTsMs, G.replaySpanMs(), G.serverNow());
+      } else {
+        G.replayTsMs = startMs;
+        G.replayWindowStartMs = startMs;
+      }
       updateReplaySliderFromTs();
     }
     G.lastReplaySliceMinute = null;

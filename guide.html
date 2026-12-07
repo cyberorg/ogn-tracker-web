@@ -323,7 +323,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, AGL, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only; the vario beeper is controlled from the 🔇 sound button on the instrument HUD — shown whenever the HUD is, in replay and live alike, any camera mode.</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, AGL, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only; the vario beeper is controlled from the 🔇 sound button on the instrument HUD — shown in replay (any view) and in live chase and first-person.</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li>
         </ul>
         <div class="tip"><b>On the hill:</b> the map polls every 5–20 s, which is easy on a phone data plan — but a lit, live map is the battery's main cost. Keep a charger in the car and dim the screen when the phone is just a spectator.</div>
@@ -362,10 +362,10 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       </div>
       <figure class="shot">
         <div class="shot-duo">
-          <img src="guide/screenshots/08-airspace-2d.png" alt="Real UK airspace over London loaded from an OpenAir file: Heathrow CTR, London TMA and restricted zones with altitude labels" loading="lazy">
-          <img src="guide/screenshots/09-airspace-3d.png" alt="The same UK airspace as 3D volumes over satellite imagery with Heathrow below" loading="lazy">
+          <img src="guide/screenshots/08-airspace-2d.jpg" alt="Airspace zones loaded from a pilot's own file on the 2D map, with class colours and altitude labels on every zone" loading="lazy">
+          <img src="guide/screenshots/09-airspace-3d.jpg" alt="The same airspace as 3D volumes over satellite imagery" loading="lazy">
         </div>
-        <figcaption>UK airspace loaded from an OpenAir file — zones and ceilings on the 2D map (left); the same zones as volumes over satellite imagery (right).</figcaption>
+        <figcaption>Airspace loaded from a pilot's own file — zones and ceilings on the 2D map (left); the same zones as volumes over satellite imagery (right).</figcaption>
       </figure>
     </div>
 
@@ -424,14 +424,14 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <h3>Hear the sky — vario sound</h3>
         <span class="where">The <b>🔇 Vario</b> button on the instrument HUD</span>
         <p>Turn it on and the flight you're following gets a vario voice: beeps speed up and rise in pitch as the pilot climbs into lift — the same sound you'd hear on their harness. No beeps means glide, drift or sink; the instrument is being honest. Suddenly you're not watching the track, you're flying it in your head.</p>
-        <div class="tip"><b>Pilot tip:</b> unmute your device first — the beeper sounds in replay and live flight, any camera mode, and it remembers your choice.</div>
+        <div class="tip"><b>Pilot tip:</b> unmute your device first — in replay the beeper sounds in any view; in live flight it rides along in chase and first-person. It remembers your choice.</div>
       </div>
       <figure class="shot">
         <div class="shot-duo">
           <img src="guide/screenshots/14b-replay-vario.png" alt="Replay on the 3D satellite map: a followed glider climbing with the vario sound button active on the instrument HUD" loading="lazy">
-          <img src="guide/screenshots/vario-live.png" alt="Live follow on the 3D satellite map: the instrument HUD with the vario sound button active while tracking a glider in real time" loading="lazy">
+          <img src="guide/screenshots/vario-live.png" alt="Live chase on the 3D satellite map: the instrument HUD with the vario sound button active while tracking a glider in real time" loading="lazy">
         </div>
-        <figcaption>The vario sound button on the instrument HUD — active on a replayed climb (left) and on a live-followed glider (right). One tap, and the flight you're watching gets a vario voice.</figcaption>
+        <figcaption>The vario sound button on the instrument HUD — active on a replayed climb (left) and in live chase (right). One tap, and the flight you're watching gets a vario voice.</figcaption>
       </figure>
     </div>
 
@@ -564,7 +564,7 @@ Tracker: index.html#46.9480,7.4474,12,ravigurung</div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 5a7 7 0 0 1 7 7m0 0-3-3m3 3 3-3M12 19a7 7 0 0 1-7-7m0 0 3 3m-3-3-3 3"/></svg>
         <h3>Share a view</h3>
-        <p>The link remembers the map, the zoom and the selected pilot. Send it to the group; they land exactly where you are looking.</p>
+        <p>The link remembers the map, the zoom, the selected pilot — and, while replaying, the exact moment and camera. Send it to the group; they land exactly where you are looking.</p>
         <span class="where">Copy the <b>address bar</b> — that's it</span>
       </div>
       <div class="card">

@@ -15,7 +15,7 @@
 <title>Paratracker</title>
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
-<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.css">
+<link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
 <link rel="stylesheet" href="style.css?v=20261207aft1">
 </head>
 <body>
@@ -361,7 +361,7 @@ window.addEventListener('appinstalled', () => {
   window.__load3DLibs = (() => {
     let p;
     return () => (p ||= Promise.all([
-      import('https://unpkg.com/maplibre-gl@^6.0.0/dist/maplibre-gl.mjs'),
+      import('https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.mjs'),
       import('https://unpkg.com/three@0.182.0/build/three.module.js')
     ]).then(([m, t]) => {
       window.maplibregl = m.default || m;
@@ -375,7 +375,7 @@ window.addEventListener('appinstalled', () => {
     }
   } catch {}
 </script>
-<script type="module" src="app.js?v=20261207beep1"></script>
+<script type="module" src="app.js?v=20261208em3"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
