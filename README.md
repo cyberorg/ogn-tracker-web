@@ -43,7 +43,7 @@ Wind aloft shows you the wind speed and direction at different altitudes above a
 
 ## Quick start
 
-Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, and a writable directory for the SQLite database and cache. A modern browser with ES module support is required for the 3D stack; for strict CSP or offline/self-hosted setups, host the MapLibre/Three.js assets locally and adjust imports/CSP.
+Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, a writable temp directory for caches, and a writable directory **outside the web root** for the SQLite database (the app creates it one level above its own directory, so it is never reachable by URL). A modern browser with ES module support is required for the 3D stack; for strict CSP or offline/self-hosted setups, host the MapLibre/Three.js assets locally and adjust imports/CSP.
 
 1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`.
 2. Start the collector every minute:
@@ -60,7 +60,7 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
    The worker is optional; without it, `ogn-proxy.php` computes sounding data on demand.
 
-4. Open `index.html`. Tables, indexes and migrations are created automatically.
+4. Open `index.html`. Tables, indexes and migrations are created automatically. The database is created at `ogn-live.sqlite` **one directory above the app directory** (outside the web root). If a legacy copy exists inside the app directory, it keeps being used until you move it: `mv ogn-live.sqlite* ..` (include the `-wal`/`-shm` files, and do it while the collector is idle).
 5. For the insights dashboard, generate snapshots every four hours as the web-server user:
 
    ```cron
@@ -119,7 +119,7 @@ Responses are cached by endpoint and viewport size (a few seconds up to 10 minut
 | [OpenStreetMap / OpenFreeMap / Esri / OpenTopoMap](https://www.openstreetmap.org/copyright) | 2D and 3D basemap layers |
 | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) | 3D elevation and hillshade |
 
-All OGN data is stored locally in `ogn-live.sqlite`; normal page loads do not query upstream services.
+All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory above the app (outside the web root — it is never web-downloadable). Normal page loads do not query upstream services.
 
 ---
 
@@ -136,7 +136,7 @@ All OGN data is stored locally in `ogn-live.sqlite`; normal page loads do not qu
 | `app.js` | Parsing, filters, units, map/3D rendering, replay, popups, follow/focus and export |
 | `style.css` | Dark responsive styling for the map, controls, list, popups and insights page |
 | `tz-lookup.js` | Browser timezone lookup for local timestamps |
-| `.htaccess` | Blocks direct access to the database and lock files |
+| `.htaccess` | Defense-in-depth: denies direct access to any sqlite/lock files left inside the app directory (the database itself lives outside the web root). Note some hosts ignore `.htaccess` — keep the database above the web root regardless |
 
 ---
 
