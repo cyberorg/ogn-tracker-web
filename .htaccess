@@ -8,23 +8,21 @@
 AddType application/manifest+json .webmanifest
 AddType image/png .png
 
-# N4: run index.html through PHP so its asset stamps are filemtime()-based
+# N4: run .html through PHP so index.html's asset stamps are filemtime()-based
 # (single-sourced — a changed asset can never ship under a stale ?v=).
-# Scoped to index.html only: guide.html and other .html files stay inert even
-# if they later contain PHP-looking sample text. Hosts that ignore this
-# (e.g. nginx) degrade gracefully: the stamps render as inert query strings,
-# assets still load, only cache-busting is lost — no breakage.
-<Files "index.html">
-  AddType application/x-httpd-php .html
-  AddHandler application/x-httpd-php .html
-  # DirectAdmin/LiteSpeed ignores the generic names above and uses versioned
-  # lsphp handler names instead. Unmatched candidates are inert no-ops; the
-  # one matching the installed PHP routes index.html through it. Prune to the
-  # winner once the first numeric stamp shows up on prod.
-  AddHandler application/x-httpd-lsphp74 .html
-  AddHandler application/x-httpd-lsphp80 .html
-  AddHandler application/x-httpd-lsphp81 .html
-  AddHandler application/x-httpd-lsphp82 .html
-  AddHandler application/x-httpd-lsphp83 .html
-</Files>
+# AddType/AddHandler are NOT valid inside <Files> — they must sit at top level.
+# This makes every .html parse as PHP: keep PHP-looking text out of guide.html.
+# Hosts that ignore all of these (e.g. nginx local dev) degrade gracefully —
+# stamps render as inert query strings, assets still load, only cache-busting
+# is lost. Candidates cover the generic + DirectAdmin/LiteSpeed lsphp names;
+# unmatched ones are inert. Prune to the winner once prod shows numeric stamps.
+AddType application/x-httpd-php .html
+AddHandler application/x-httpd-php .html
+AddHandler application/x-httpd-lsphp74 .html
+AddHandler application/x-httpd-lsphp80 .html
+AddHandler application/x-httpd-lsphp81 .html
+AddHandler application/x-httpd-lsphp82 .html
+AddHandler application/x-httpd-lsphp83 .html
+AddHandler application/x-httpd-lsphp84 .html
+AddHandler application/x-httpd-lsphp85 .html
 
