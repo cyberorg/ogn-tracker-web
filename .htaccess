@@ -8,21 +8,15 @@
 AddType application/manifest+json .webmanifest
 AddType image/png .png
 
-# N4: run .html through PHP so index.html's asset stamps are filemtime()-based
-# (single-sourced — a changed asset can never ship under a stale ?v=).
-# AddType/AddHandler are NOT valid inside <Files> — they must sit at top level.
-# This makes every .html parse as PHP: keep PHP-looking text out of guide.html.
-# Hosts that ignore all of these (e.g. nginx local dev) degrade gracefully —
-# stamps render as inert query strings, assets still load, only cache-busting
-# is lost. Candidates cover the generic + DirectAdmin/LiteSpeed lsphp names;
-# unmatched ones are inert. Prune to the winner once prod shows numeric stamps.
-AddType application/x-httpd-php .html
-AddHandler application/x-httpd-php .html
-AddHandler application/x-httpd-lsphp74 .html
-AddHandler application/x-httpd-lsphp80 .html
-AddHandler application/x-httpd-lsphp81 .html
-AddHandler application/x-httpd-lsphp82 .html
-AddHandler application/x-httpd-lsphp83 .html
-AddHandler application/x-httpd-lsphp84 .html
-AddHandler application/x-httpd-lsphp85 .html
+# N4: single-sourced mtime asset stamps. The host ignores AddHandler/AddType
+# for .html (tried: generic + versioned lsphp names), so / and /index.html are
+# internally rewritten to index.php, which includes index.html as a PHP
+# template. The URL stays /index.html; guide.html is untouched. Hosts without
+# mod_rewrite (nginx local dev) serve the stamps inert — assets still load,
+# only cache-busting is lost.
+<IfModule mod_rewrite.c>
+RewriteEngine On
+RewriteRule ^$ index.php [L]
+RewriteRule ^index\.html$ index.php [L]
+</IfModule>
 
