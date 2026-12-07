@@ -870,8 +870,25 @@ function renderCachedCompetitionResults(results) {
   const body = rows.map((r,i)=>`<tr><td>${i+1}</td><td>${ctx.esc(r.name||r.address||'')}</td><td>${ctx.esc(r.status||'')}</td><td>${Number.isFinite(r.madeKm)?r.madeKm.toFixed(1)+'km':''}</td><td>${r.startedAtMs?new Date(r.startedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td><td>${r.finishedAtMs?new Date(r.finishedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td></tr>`).join('');
   el.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(meta)}</div><div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>SSS</th><th>Goal</th></tr></thead><tbody>${body || '<tr><td colspan="6">No results</td></tr>'}</tbody></table></div>`;
 }
+// A reload drops the in-memory live cache, so members whose last packet is
+// older than the Active window would have no card. Fetch their last-known
+// position once per membership change (app.js puts it in lastKnownCache).
+let restoredMembersKey = '';
+function maybeRestoreCompetitionMembers() {
+  if (!ctx?.restoreCompMemberPositions) return;
+  const addrs = [...new Set([
+    ...competitionParticipants.keys(),
+    ...(competitionPilotOverrides.add || [])
+  ])].filter(a => a && !compIsRemoved(a)).map(String).sort();
+  const key = addrs.join('|');
+  if (key === restoredMembersKey) return;
+  restoredMembersKey = key;
+  ctx.restoreCompMemberPositions(addrs);
+}
+
 function renderCompetitionParticipants() {
   renderCompLiveSummary();
+  maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
   const count = $('compParticipantsCount');
   const rows = [...competitionParticipants.values()];

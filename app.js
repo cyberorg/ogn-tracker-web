@@ -7317,6 +7317,7 @@ initCompetitions({
   get renderAircraftList() { return renderAircraftList; },
   get buildRowHtml() { return buildRowHtml; },
   get render() { return render; },
+  get restoreCompMemberPositions() { return restoreCompMemberPositions; },
   get openAircraftOnMap() { return openAircraftOnMap; },
   get selectedTracks() { return selectedTracks; },
   get closeToolbarMenu() { return closeToolbarMenu; }
@@ -7767,6 +7768,35 @@ function showHashLookupMessage(msg) {
   setStatus('error', msg);
   showToast(msg, 6000);
   showMessagePopup(msg);
+}
+
+// Restore competition members whose last packet is older than the Active
+// window (and therefore absent from a fresh live payload after a reload) from
+// the server's 24h last-known store into lastKnownCache, which rebuildAircraftArray
+// already turns into cards. Only missing, non-Bircom members are fetched.
+async function restoreCompMemberPositions(addresses) {
+  const list = [...new Set((addresses || []).map(canonicalAddress).filter(Boolean))];
+  if (!list.length) return;
+  let added = 0;
+  for (const addr of list) {
+    if (isBircomAddress(addr) || findAircraftByAddress(addr)) continue;
+    try {
+      const res = await proxyFetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(addr)}`, { cache: 'no-store' });
+      if (!res.ok) continue;
+      const data = await res.json();
+      if (!data?.found || !data.raw) continue;
+      const tsMs = (Number(data.timestamp) || 0) * 1000;
+      const id = canonicalAddress(data.id || addr);
+      lastKnownCache.set(id, {
+        raw: data.raw,
+        hex_id: data.hex_id || id,
+        received_at: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        timestamp: tsMs
+      });
+      added++;
+    } catch (_) {}
+  }
+  if (added) { rebuildAircraftArray(); render(); }
 }
 
 async function loadHashAircraft(id) {
