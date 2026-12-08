@@ -12946,6 +12946,22 @@ async function fetchBircomNodes(force = false) {
   }
 }
 
+// Two relay packets for one device (FLR/FNT/OGN share the same 24-bit hex) can
+// be cached under different callsigns. Keep metadata that only the older relay
+// carried, but let the fresher packet own the position/telemetry.
+function mergeDuplicateAircraftMeta(newer, older) {
+  for (const k of ['streamName', 'callsign', 'registration', 'model', 'ddbAircraftType']) {
+    if (!newer[k] && older[k]) newer[k] = older[k];
+  }
+  if (!newer.weather && older.weather) newer.weather = older.weather;
+  // An emergency squawk from an older relay must not vanish just because the
+  // newer packet (often from a different relay) carries no status token.
+  if (!parseEmergencyStatus(newer.aprsPacket) && parseEmergencyStatus(older.aprsPacket)) {
+    newer.aprsPacket = older.aprsPacket;
+  }
+  return newer;
+}
+
 function rebuildAircraftArray() {
   const now = serverNow();
   const maxAgeMs = (Number($('markerWindow').value) || 900) * 1000;
@@ -13137,6 +13153,26 @@ function rebuildAircraftArray() {
     activeDeviceKeys.add(deviceGroupKey(a));
     aircraft.push(a);
   }
+
+  // aprsCache is keyed by relay callsign, and competition members keep their
+  // stale alias packets past the active window. Collapse entries belonging to
+  // the same device so one aircraft never yields two cards/markers. Stations
+  // keep the separate name/coordinate dedup in the loop above.
+  const byDevice = new Map();
+  const dedupedAircraft = [];
+  for (const a of aircraft) {
+    const key = deviceGroupKey(a);
+    const idx = byDevice.get(key);
+    if (idx === undefined || getResolvedType(a) === 15 || getResolvedType(dedupedAircraft[idx]) === 15) {
+      byDevice.set(key, dedupedAircraft.length);
+      dedupedAircraft.push(a);
+      continue;
+    }
+    const prev = dedupedAircraft[idx];
+    const aIsFresh = (Number(a.receivedAtMs) || 0) >= (Number(prev.receivedAtMs) || 0);
+    dedupedAircraft[idx] = mergeDuplicateAircraftMeta(aIsFresh ? a : prev, aIsFresh ? prev : a);
+  }
+  aircraft = dedupedAircraft;
 
   record24hAlerts(aircraft, now);
   checkPinnedNotifications();
@@ -15961,6 +15997,18 @@ async function fetchLive(force = false) {
         buddies.has(hex) || pinnedAircraft.has(hex) || followedKey === hex || compPilotIsInList(hex));
       if (!keep) aprsCache.delete(existingId);
     }
+    // Index cached packets by device hex: a relay alias switch (FNT -> FLR)
+    // otherwise leaves a second packet for the same aircraft alive forever for
+    // competition members, producing a stale duplicate card.
+    const cacheKeysByHex = new Map();
+    for (const [cacheId, cached] of aprsCache) {
+      const directHex = aircraftHexId(cached?.hex_id) || aircraftHexId(cacheId);
+      const parsed = directHex ? null : parseAprsLineCached(cached?.raw, cached?.timestamp);
+      const hex = directHex || aircraftHexId(parsed?.ddbId) || aircraftHexId(parsed?.address);
+      if (!hex) continue;
+      if (!cacheKeysByHex.has(hex)) cacheKeysByHex.set(hex, []);
+      cacheKeysByHex.get(hex).push(cacheId);
+    }
     for (const [id, pkt] of Object.entries(incoming)) {
       if (!knownIds.has(id)) sawUnknown = true;
       knownIds.set(id, nowAttemptMs);
@@ -15968,6 +16016,14 @@ async function fetchLive(force = false) {
       const prev = aprsCache.get(id);
       const raw = pkt.raw || '';
       const deviceId = String(pkt.hex_id || pkt.device_id || '');
+      const incomingHex = aircraftHexId(deviceId) || aircraftHexId(id);
+      if (incomingHex) {
+        for (const otherId of cacheKeysByHex.get(incomingHex) || []) {
+          if (otherId === id) continue;
+          const other = aprsCache.get(otherId);
+          if (other && tsMs > (Number(other.timestamp) || 0)) aprsCache.delete(otherId);
+        }
+      }
       const streamName = extractStreamName(raw);
       if (streamName) rawNamedIds.add(id);
       if (streamName && nameCache.get(id) !== streamName) {
