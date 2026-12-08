@@ -1104,7 +1104,10 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
       // A grounded pilot stays frozen: no further progress, no clock, no
       // unfreeze on a later moving packet (user decision).
-      if ((cur.status === 'landed' || cur.frozenByResults) && Number.isFinite(cur.frozenMadeKm)) {
+      // Landed pilots stay frozen at their last moving fix. Rows seeded from
+      // server results are a baseline only — live detection keeps re-scoring
+      // them so the leaderboard order continues to move between syncs.
+      if (cur.status === 'landed' && Number.isFinite(cur.frozenMadeKm)) {
         cur.madeKm = cur.frozenMadeKm;
         if (Number.isFinite(cur.frozenAvgKmh)) cur.avgKmh = cur.frozenAvgKmh;
         else {
@@ -2340,8 +2343,8 @@ $('btnTaskBuildResults')?.addEventListener('click', async () => {
     const data = await res.json().catch(()=>null);
     if (!res.ok || !data?.ok) { ctx.showToast('Generate failed: ' + (data?.error || res.status), 3500); return; }
     if (entry) { entry.cachedResults = data.results || null; saveSavedTasks(); }
-    // Manual generate wins over live detection: overwrite and freeze the
-    // standings cards from the server-built rows immediately.
+    // Manual generate wins over live detection: show the server-built rows
+    // immediately; subsequent live ticks keep re-scoring them.
     seedCompetitionFromResults(data.results?.rows || [], true);
     renderCachedCompetitionResults(data.results || null);
     ctx.showToast(`Results generated (${(data.results?.rows||[]).length} pilots).`, 2800); setTaskActionStatus(`Cached results ready (${(data.results?.rows||[]).length} pilots, unofficial).`);
@@ -2650,8 +2653,6 @@ function seedCompetitionFromResults(rows, force = false) {
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
     const prev = competitionParticipants.get(addr);
     if (prev && prev.status !== 'armed' && prev.status !== 'outside' && !force) continue; // live terminal state wins
-    const made = Number(r?.madeKm);
-    const avg = Number(r?.avgKmh);
     competitionParticipants.set(addr, {
       ...r,
       name: prev?.name || r.name || addr,
@@ -2660,13 +2661,6 @@ function seedCompetitionFromResults(rows, force = false) {
       retrieve: prev ? (prev.retrieve || compIsRetrieve(addr)) : compIsRetrieve(addr),
       address: addr,
       source: 'server',
-      // A manual "Generate results" overwrites live rows and freezes their
-      // server numbers until the next generate/refresh.
-      ...(force ? {
-        frozenByResults: true,
-        frozenMadeKm: Number.isFinite(made) ? made : 0,
-        frozenAvgKmh: Number.isFinite(avg) ? avg : null,
-      } : {}),
     });
     n++;
   }
@@ -2679,7 +2673,7 @@ function recomputeSeededProgress(task, p) {
   if (!task || !p || !Number.isFinite(p.lastLat) || !Number.isFinite(p.lastLon)) return p;
   // A landed pilot's distance/time are frozen; never re-score them from the
   // last position (which may now be stale or a resumed-but-still-landed fix).
-  if ((p.status === 'landed' || p.frozenByResults) && Number.isFinite(p.frozenMadeKm)) {
+  if (p.status === 'landed' && Number.isFinite(p.frozenMadeKm)) {
     p.madeKm = p.frozenMadeKm;
     if (Number.isFinite(p.frozenAvgKmh)) p.avgKmh = p.frozenAvgKmh;
     else {
@@ -2794,6 +2788,34 @@ async function refreshSharedTaskState(entry) {
     renderCompetitionParticipants();
   } catch (_) {}
 }
+// Non-admin viewers cannot press "Generate results", so poll the public
+// competition endpoint and mirror the server's cached standings into the
+// sidebar every 30 s. The server itself refreshes that cache from tracks.
+let lastCompResultsSig = '';
+async function syncCompetitionResultsFromServer() {
+  const entry = getActiveTaskEntry();
+  const serverId = entry?.serverId;
+  if (!serverId || G.replayActive) return;
+  try {
+    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(serverId), { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    const comp = data?.competition;
+    if (!res.ok || !comp) return;
+    if (comp.results) entry.cachedResults = comp.results;
+    const rows = Array.isArray(comp.results?.rows) ? comp.results.rows : [];
+    const sig = rows.map(r => `${r.address}:${r.status}:${r.tpIndexReached}:${r.madeKm}:${r.avgKmh}`).join('|');
+    if (!rows.length || sig === lastCompResultsSig) return;
+    lastCompResultsSig = sig;
+    seedCompetitionFromResults(rows, true);
+    saveSavedTasks();
+    renderTaskSummary();
+    renderCompetitionParticipants();
+  } catch (_) {}
+}
+setInterval(() => { syncCompetitionResultsFromServer(); }, 30000);
+document.addEventListener('visibilitychange', () => {
+  if (!document.hidden) syncCompetitionResultsFromServer();
+});
 let _loadedTaskFromUrl = null;
 function maybeLoadTaskFromHash() {
   const m = (location.hash || '').match(/(?:^#|&)task=([^&]+)/);
