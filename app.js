@@ -82,6 +82,19 @@ const WATCH_HUD_COLLAPSE_ICON = CHIP_COLLAPSE_ICON_DOWN;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
 const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
+// One random palette colour shared by every competition aircraft. Picked once
+// and persisted so the fleet keeps the same identity across reloads.
+const COMP_STRIPE_COLOR_KEY = 'ogn_comp_stripe_color';
+const compStripeColor = (() => {
+  const pick = () => TRACK_COLORS[Math.floor(Math.random() * TRACK_COLORS.length)];
+  try {
+    const saved = localStorage.getItem(COMP_STRIPE_COLOR_KEY);
+    if (TRACK_COLORS.includes(saved)) return saved;
+    const chosen = pick();
+    localStorage.setItem(COMP_STRIPE_COLOR_KEY, chosen);
+    return chosen;
+  } catch (_) { return pick(); }
+})();
 const LIVE_TRACK_MAX_POINTS = 1500; // matches the backend's non-full track thinning target
 
 const $ = id => document.getElementById(id);
@@ -1065,7 +1078,7 @@ const S3D_UNSELECTED_MARKER_SCALE = 0.9;
 // meshes. Sailplanes are exempt from the zoom gate (they use the flattened
 // mid-quality classic model whenever flying), but stationary aircraft of every
 // type are gated at all zooms. (Zoom <= 5 is covered by bulk clustering.)
-const S3D_MODEL_ZOOM_GATE = 12;
+const S3D_MODEL_ZOOM_GATE = 9;
 // Recommended native clusterMaxZoom: match the bulk-entry zoom (clustering stops at zoom 5).
 const S3D_BULK_CLUSTER_MAX_ZOOM = S3D_BULK_MAX_ZOOM;
 // Wide 3D views are easiest to read with a level, north-up camera.
@@ -12488,6 +12501,9 @@ function getInferredStatus(a) {
 }
 function typeStripeColor(a) {
   if (isEmergency(a)) return 'var(--red)';
+  // Competition members share one palette colour — on list rows, 2D/3D markers,
+  // 3D models and popups — so the fleet reads as one group. Emergency red wins.
+  if (a?.address && typeof compPilotIsInList === 'function' && compPilotIsInList(a.address)) return compStripeColor;
   if (a?.bircomStation || (a?.bircom && BIRCOM_STATION_IDS.has(String(a.bircomNodeId || a.address || '').replace(/^bircom:/i, '')))) return BIRCOM_COLOR;
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
 }

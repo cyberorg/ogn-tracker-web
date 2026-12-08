@@ -655,9 +655,14 @@ function flymasterAprsLine(array $r): string {
     $agl = max(0, (int)round((float)($r['agl'] ?? 0)));
     $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
     $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
-    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d !W05!%s %+dfpm %dmAGL',
+    // The pilot name comes from the feeder's pilot_list; the client resolves
+    // stream names from the APRS Name="..." token, so include it here instead
+    // of leaving the synthetic address as the displayed name.
+    $pilotName = str_replace('"', "'", clean_ogn_name($r['name'] ?? ''));
+    $nameToken = $pilotName !== '' ? ' Name="' . $pilotName . '"' : '';
+    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d !W05!%s %+dfpm %dmAGL%s',
         $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
-        $course, $knots, $feet, $statusToken, $fpm, $agl);
+        $course, $knots, $feet, $statusToken, $fpm, $agl, $nameToken);
 }
 function flymasterLatest(PDO $pdo, string $id): ?array {
     try {
@@ -810,16 +815,28 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
     // thinning below to stay light on the client.
     $full = isset($_GET['full']) && $_GET['full'] === '1';
 
+    // Flymaster history lives in its own DB; its newest point is part of the
+    // cache key so a replay track does not stay stale for the cache TTL.
+    $fmPdo = open_fm_db($dbFile);
+    $fmStamp = 0;
+    if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
+        try {
+            $fmSt = $fmPdo->prepare('SELECT MAX(ts_ms) FROM flymaster_tracks WHERE lower(address) = :id');
+            $fmSt->execute([':id' => $id]);
+            $fmStamp = (int)$fmSt->fetchColumn();
+        } catch (Throwable $e) {}
+    }
+
     if ($since !== false && $since !== null) {
         $cutoff     = max($now - 86400, min($now, $since));
-        $cacheKey   = 'trk4_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : ''));
+        $cacheKey   = 'trk5_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : '') . '_fm' . $fmStamp);
         $metaWindow = max(0, $now - $cutoff);
     } else {
         $window = filter_input(INPUT_GET, 'window', FILTER_VALIDATE_INT);
         if ($window === false || $window === null) $window = 900;
         $window     = max(60, min(86400, $window));
         $cutoff     = $now - $window;
-        $cacheKey   = 'trk4_' . md5($id . '_win_' . $window . ($full ? '_full' : ''));
+        $cacheKey   = 'trk5_' . md5($id . '_win_' . $window . ($full ? '_full' : '') . '_fm' . $fmStamp);
         $metaWindow = $window;
     }
 
@@ -862,6 +879,32 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
                 'alt' => $row['alt'] !== null ? (float)$row['alt'] : null,
                 'ts' => (int)$row['ts'],
             ];
+        }
+        // Flymaster points are not in the OGN tracks table. Merge them here so
+        // replaying a Flymaster address yields the same point format ([lat,lon,
+        // alt,ts seconds]) and a usable instrument HUD.
+        if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
+            try {
+                $fmTracks = $fmPdo->prepare('
+                    SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
+                    WHERE lower(address) = :id AND ts_ms >= :cut
+                    ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                ');
+                $fmTracks->bindValue(':id', $id, PDO::PARAM_STR);
+                $fmTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                $fmTracks->execute();
+                while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
+                    $ts = intdiv((int)$fmRow['ts_ms'], 1000);
+                    if ($ts < $cutoff) continue;
+                    $rows[] = [
+                        'id' => $id,
+                        'lat' => (float)$fmRow['lat'],
+                        'lon' => (float)$fmRow['lon'],
+                        'alt' => $fmRow['alt'] !== null ? (float)$fmRow['alt'] : null,
+                        'ts'  => $ts,
+                    ];
+                }
+            } catch (Throwable $e) {}
         }
         $rows = clean_merged_track_rows($rows, $id);
         $points = [];
