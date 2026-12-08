@@ -1016,8 +1016,14 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         : null;
       cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
       cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
-      // progress for started/goal/landed participants
-      if (cur.status === 'started' || cur.status === 'goal' || cur.status === 'landed') {
+      // A grounded pilot stays frozen: no further progress, no clock, no
+      // unfreeze on a later moving packet (user decision).
+      if (cur.status === 'landed' && Number.isFinite(cur.frozenMadeKm)) {
+        cur.madeKm = cur.frozenMadeKm;
+        const startMs = compEpochMs(cur.startedAtMs);
+        const endMs = compEpochMs(cur.landedAtMs) || startMs;
+        cur.avgKmh = startMs && endMs > startMs ? cur.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+      } else if (cur.status === 'started' || cur.status === 'goal') {
         const prevReached = Number(cur.tpIndexReached) || 0;
         const prog = computeTaskProgress(task, a, cur, prevSample);
         if (prog) {
@@ -1058,20 +1064,26 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
             changed = true;
             if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
           }
-          // landed heuristic (only if not finished)
+          // Landing: speed ~0 (km/h) and AGL ~0 with a small tolerance,
+          // sustained for a short confirmation window. The clock is frozen at
+          // the last moving fix, not at the confirmation time.
           if (!prog.finished && cur.status !== 'goal') {
-            const slow = Number.isFinite(a.speed) ? a.speed < 2 : false;
-            const lowAgl = Number.isFinite(a.agl) ? a.agl < 60 : false;
-            const old = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
-            if (!slow) cur.lastMoveAtMs = now;
-            if (slow && (lowAgl || !Number.isFinite(a.agl)) && old > 5*60*1000) cur.status = 'landed';
-            else if (!slow && cur.status === 'landed') cur.status = 'started';
+            const stopped = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+            const onGround = Number.isFinite(a.agl) && a.agl <= 10;
+            if (!stopped) cur.lastMoveAtMs = now;
+            const stillFor = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
+            if (stopped && onGround && stillFor >= 60 * 1000) {
+              cur.status = 'landed';
+              cur.landedAtMs = compEpochMs(cur.lastMoveAtMs) || now;
+              cur.frozenMadeKm = Number.isFinite(cur.madeKm) ? cur.madeKm : (prog.madeKm || 0);
+              changed = true;
+            }
           }
           // Stop the clock at the pilot's last observation, not at "now": a
           // still-flying pilot from an earlier task must keep the average they
           // actually achieved rather than dividing by hours of silence.
           const startMs = compEpochMs(cur.startedAtMs);
-          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(a.receivedAtMs) || now;
+          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(cur.landedAtMs) || compEpochMs(a.receivedAtMs) || now;
           const elapsedHr = startMs && endMs > startMs ? Math.max(0.001, (endMs - startMs) / 3600000) : null;
           cur.avgKmh = elapsedHr ? (cur.madeKm / elapsedHr) : null;
         }
@@ -2565,6 +2577,14 @@ function seedCompetitionFromResults(rows) {
 // progress model — snapshots/results pushed by older builds carry stale made/avg.
 function recomputeSeededProgress(task, p) {
   if (!task || !p || !Number.isFinite(p.lastLat) || !Number.isFinite(p.lastLon)) return p;
+  // A landed pilot's distance/time are frozen; never re-score them from the
+  // last position (which may now be stale or a resumed-but-still-landed fix).
+  if (p.status === 'landed' && Number.isFinite(p.frozenMadeKm)) {
+    p.madeKm = p.frozenMadeKm;
+    const startMs = compEpochMs(p.startedAtMs), endMs = compEpochMs(p.landedAtMs);
+    p.avgKmh = startMs && endMs > startMs ? p.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+    return p;
+  }
   try {
     const prog = computeTaskProgress(task, { lat: p.lastLat, lon: p.lastLon }, p);
     if (prog) {

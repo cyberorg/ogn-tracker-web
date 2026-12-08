@@ -2026,6 +2026,26 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = (string)($fn['name'] ?? '');
                 }
             }
+            // One device can arrive under several relay callsigns. Canonicalise
+            // to the 24-bit hex (from the callsign or the collector's ddb_id)
+            // and scan one merged timeline per device, so results never contain
+            // duplicate alias rows for the same aircraft.
+            $devices = [];
+            $stHex = $db->prepare('SELECT ddb_id FROM aircraft WHERE id = :id ORDER BY timestamp DESC LIMIT 1');
+            foreach (array_values(array_unique($ids)) as $rawId) {
+                $hex = callsign_hex_id($rawId);
+                if ($hex === '') {
+                    try {
+                        $stHex->bindValue(':id', $rawId, SQLITE3_TEXT);
+                        $rowHex = $stHex->execute()->fetchArray(SQLITE3_ASSOC);
+                        if ($rowHex) $hex = callsign_hex_id((string)($rowHex['ddb_id'] ?? ''));
+                    } catch (Throwable $e) {}
+                }
+                $key = $hex !== '' ? $hex : strtolower($rawId);
+                if (!isset($devices[$key])) $devices[$key] = ['address' => $key, 'ids' => []];
+                $devices[$key]['ids'][] = $rawId;
+            }
+            $devices = array_values($devices);
             $results = [];
             $R = (strtoupper((string)($task['earthModel'] ?? '')) === 'FAI_SPHERE') ? 6371.0088 : 6371.0;
             $distKm = function($lat1,$lon1,$lat2,$lon2) use ($R) {
@@ -2060,20 +2080,40 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 }
                 return $allow;
             };
-            foreach ($ids as $aid) {
-                $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
-                $stt->bindValue(':id', $aid, SQLITE3_TEXT);
-                $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
-                $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
-                $resPts = $stt->execute();
-                $pts=[]; while($p=$resPts->fetchArray(SQLITE3_ASSOC)) $pts[]=$p;
-                if (!empty($fmPoints[$aid])) {
-                    $pts = array_merge($pts, $fmPoints[$aid]);
-                    usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
+            // Landed client snapshots refine the server's own track-based
+            // detection; they are never required for it (pilots can be offline).
+            $snapLanded = [];
+            try {
+                $stSnap = $db->prepare('SELECT participants_json FROM competitions WHERE id = :id LIMIT 1');
+                $stSnap->bindValue(':id', $id, SQLITE3_TEXT);
+                $snapRaw = $stSnap->execute()->fetchArray(SQLITE3_ASSOC);
+                $snap = json_decode((string)($snapRaw['participants_json'] ?? ''), true);
+                $snapRows = is_array($snap) && isset($snap['rows']) && is_array($snap['rows']) ? $snap['rows'] : (is_array($snap) ? $snap : []);
+                foreach ($snapRows as $sr) {
+                    $saddr = strtolower(trim((string)($sr['address'] ?? '')));
+                    if ($saddr !== '' && (string)($sr['status'] ?? '') === 'landed' && !empty($sr['landedAtMs'])) $snapLanded[$saddr] = $sr;
                 }
+            } catch (Throwable $e) {}
+            foreach ($devices as $dev) {
+                $aid = $dev['address'];
+                $pts = [];
+                foreach ($dev['ids'] as $pid) {
+                    $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
+                    $stt->bindValue(':id', $pid, SQLITE3_TEXT);
+                    $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
+                    $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
+                    $resPts = $stt->execute();
+                    while ($p = $resPts->fetchArray(SQLITE3_ASSOC)) $pts[] = $p;
+                    if (!empty($fmPoints[$pid])) $pts = array_merge($pts, $fmPoints[$pid]);
+                }
+                // Keep every alias fix at the same timestamp — different relays
+                // can carry different positions, and dropping one can hide a TP.
+                usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
                 if (count($pts) < 5) continue;
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $lastPt=null;
-                $name = $fmNames[$aid] ?? $aid;
+                $landedTs=null; $landedReached=null; $stillSince=null; $minAlt=null;
+                $name = $aid;
+                foreach ($dev['ids'] as $pid) { if (!empty($fmNames[$pid])) { $name = $fmNames[$pid]; break; } }
                 foreach ($pts as $p) {
                     $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
                     if ($sssLine && $sssPrev) {
@@ -2117,33 +2157,68 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($d <= $r + $allow) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
                     }
+                    // Landing proxy: stationary (<=30 m per sample) for >=60 s
+                    // at the aircraft's lowest observed altitude (+/-10 m).
+                    // AGL is not stored in tracks, so absolute altitude near
+                    // the airfield's elevation is the closest available proxy.
+                    $altVal = (float)($p['alt'] ?? 0);
+                    if (!is_finite($altVal)) $altVal = 0.0;
+                    if ($minAlt === null || $altVal < $minAlt) $minAlt = $altVal;
+                    if ($startedAt !== null && $reached < $goalIndex) {
+                        $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 999.0;
+                        if ($stepM > 30.0) $stillSince = null;
+                        elseif ($stillSince === null && $lastPt !== null) $stillSince = (int)$lastPt['ts'];
+                        if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
+                            abs($altVal - $minAlt) <= 10.0) {
+                            $landedTs = $stillSince; $landedReached = $reached;
+                        }
+                    }
                     $insidePrev = $inside; $lastPt=$p;
                 }
+                if ($landedTs !== null && $landedReached !== null) $reached = $landedReached;
                 if ($startedAt === null && $reached <= $sssIndex) continue;
                 // made km: legs fully between SSS and the furthest reached TP
                 $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
                 $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0); }
                 if ($reached >= $goalIndex) $made = $total;
-                $status = ($reached >= $goalIndex) ? 'goal' : ($startedAt ? 'started' : 'armed');
+                $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $finishedAt = $tpHits[$goalIndex] ?? null;
                 $essAt = $tpHits[$essIndex] ?? null;
-                $elapsed = ($finishedAt && $startedAt) ? max(1,$finishedAt-$startedAt) : null;
+                $endTs = $finishedAt ?: $landedTs;
+                $elapsed = ($endTs && $startedAt) ? max(1,$endTs-$startedAt) : null;
                 $avg = ($elapsed && $made>0) ? ($made / ($elapsed/3600.0)) : null;
+                // A landed client snapshot refines the time/distance, but the
+                // server's own detection stands when no snapshot is available.
+                if ($status !== 'goal' && isset($snapLanded[$aid])) {
+                    $snapRow = $snapLanded[$aid];
+                    $status = 'landed';
+                    $snapLandedTs = (int)round((float)$snapRow['landedAtMs'] / 1000.0);
+                    if ($snapLandedTs > 0) $landedTs = $snapLandedTs;
+                    if (isset($snapRow['frozenMadeKm']) && is_numeric($snapRow['frozenMadeKm'])) $made = (float)$snapRow['frozenMadeKm'];
+                    if (isset($snapRow['tpIndexReached']) && is_numeric($snapRow['tpIndexReached'])) $reached = (int)$snapRow['tpIndexReached'];
+                    $finishedAt = null;
+                    $snapElapsed = ($startedAt && $landedTs && $landedTs > $startedAt) ? $landedTs - $startedAt : null;
+                    $avg = (isset($snapRow['avgKmh']) && is_numeric($snapRow['avgKmh']))
+                        ? (float)$snapRow['avgKmh']
+                        : ($snapElapsed && $made > 0 ? $made / ($snapElapsed/3600.0) : null);
+                }
                 $results[] = [
                     'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
                     'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
+                    'landedAtMs'=>$landedTs?($landedTs*1000):null,
                     'madeKm'=>round($made,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
                     'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
                 ];
             }
             usort($results, function($a,$b){
-                $ra = ($a['status']==='goal'?0:($a['status']==='started'?1:2));
-                $rb = ($b['status']==='goal'?0:($b['status']==='started'?1:2));
+                $rank = static function($s) { return $s==='goal'?0:($s==='started'?1:($s==='landed'?2:3)); };
+                $ra = $rank($a['status'] ?? '');
+                $rb = $rank($b['status'] ?? '');
                 if ($ra!==$rb) return $ra-$rb;
                 if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
                 return ($b['madeKm']??0) <=> ($a['madeKm']??0);
             });
-            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($ids),'rows'=>array_slice($results,0,200)];
+            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>array_slice($results,0,200)];
             $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
