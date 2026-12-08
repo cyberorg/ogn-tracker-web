@@ -237,6 +237,11 @@
                     <label class="comp-field"><span>SSS time (task local) *</span><input id="taskTimeInput" type="time" step="60"></label>
                   </div>
                   <label class="comp-field"><span>Timezone (browser local)</span><input id="taskTzInput" type="text" readonly placeholder="Browser local timezone"></label>
+                  <div class="comp-row comp-row-split comp-row-split-2">
+                    <label class="comp-field"><span>Flymaster group</span><input id="taskFlymasterGroup" type="text" inputmode="numeric" placeholder="8104 or bs.php?grp=8104"></label>
+                    <label class="comp-field comp-check"><span>Flymaster live feed</span><input id="taskFlymasterEnabled" type="checkbox"></label>
+                  </div>
+                  <div id="taskFlymasterHint" class="comp-muted" hidden>Flymaster needs a group. Saving will publish this task so the live feed can start.</div>
                   <div class="comp-row comp-row-actions">
                     <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskSave" title="Save imported task">Save task</button>
                     <button type="button" class="menu-compact-btn" id="btnTaskCancelImport" title="Cancel import">Cancel</button>
@@ -260,7 +265,7 @@
                   <select id="taskDirSelect"><option value="EXIT">EXIT</option><option value="ENTER">ENTER</option></select>
                 </label>
                 <label class="comp-field"><span>Start procedure</span>
-                  <select id="taskStartModeSelect"><option value="regatta">Regatta/AAT/window</option><option value="fixed">Fixed gate (no starts before SSS)</option></select>
+                  <select id="taskStartModeSelect"><option value="regatta">Regatta/AAT/window</option><option value="fixed">Fixed gate (no starts before SSS)</option><option value="elapsed">Elapsed time (each pilot's own SSS crossing)</option></select>
                 </label>
               </div>
               <div class="comp-row comp-row-split">

@@ -566,6 +566,67 @@ function merge_alert_candidates(array $candidates): array {
 }
 
 // --- 1. Last-known aircraft info (for shared links) ---
+if (isset($_GET['flymaster_config'])) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
+    header('Cache-Control: no-store');
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    $group = isset($body['group']) ? (int)$body['group'] : 0;
+    if ($group < 1 || $group > 99999999) $group = 0;
+    $enabled = !empty($body['enabled']) && $group > 0;
+    try {
+        // open_db() is query_only; config writes need a read-write connection.
+        $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $wdb->exec('PRAGMA busy_timeout=10000');
+        $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+        $st->execute([':k' => 'flymaster_config', ':v' => json_encode(['enabled' => $enabled, 'group' => $group])]);
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group]);
+    } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'config_write_failed']); }
+    exit;
+}
+
+/** Per-task Flymaster config written by the competitions panel. */
+function flymasterConfig(PDO $pdo): array {
+    try {
+        $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_config'")->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return ['enabled' => false, 'group' => 0];
+        $j = json_decode((string)$row['value'], true);
+        $group = (int)($j['group'] ?? 0);
+        return ['enabled' => !empty($j['enabled']) && $group > 0, 'group' => $group];
+    } catch (Throwable $e) { return ['enabled' => false, 'group' => 0]; }
+}
+
+/** Build the APRS-shaped line used for Flymaster targets (live feed + info). */
+function flymasterAprsLine(array $r): string {
+    $ts = (int)($r['ts_ms'] ?? 0);
+    $lat = (float)($r['lat'] ?? 0); $lon = (float)($r['lon'] ?? 0);
+    $ns = $lat >= 0 ? 'N' : 'S'; $ew = $lon >= 0 ? 'E' : 'W';
+    $la = abs($lat); $lo = abs($lon);
+    $latStr = sprintf('%02d%05.2f%s', (int)floor($la), ($la - floor($la)) * 60, $ns);
+    $lonStr = sprintf('%03d%05.2f%s', (int)floor($lo), ($lo - floor($lo)) * 60, $ew);
+    $course = str_pad((string)((int)round((float)($r['bearing'] ?? 0)) % 360), 3, '0', STR_PAD_LEFT);
+    $knots = max(0, min(999, (int)round((float)($r['speed'] ?? 0) / 1.852)));
+    $feet = max(0, min(999999, (int)round((float)($r['alt'] ?? 0) * 3.28084)));
+    $fpm = (int)round((float)($r['vario'] ?? 0) * 196.85);
+    $agl = max(0, (int)round((float)($r['agl'] ?? 0)));
+    $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
+    $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
+    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d !W05!%s %+dfpm %dmAGL',
+        $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
+        $course, $knots, $feet, $statusToken, $fpm, $agl);
+}
+function flymasterLatest(PDO $pdo, string $id): ?array {
+    try {
+        if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) return null;
+        $st = $pdo->prepare('SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms FROM flymaster_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1');
+        $st->execute([':id' => strtolower($id)]);
+        $r = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$r) return null;
+        return ['id' => strtolower((string)$r['address']), 'raw' => flymasterAprsLine($r),
+            'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
+            'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
+    } catch (Throwable $e) { return null; }
+}
+
 if (isset($_GET['info']) && $_GET['info'] === '1') {
     $id = strtolower(trim((string)($_GET['id'] ?? '')));
     if ($id === '' || !preg_match('/^[a-z0-9_-]{1,20}$/', $id)) {
@@ -616,6 +677,20 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
         $id = $canonicalId;
 
         if (!$row) {
+            // Synthetic Flymaster addresses are not in the OGN aircraft table;
+            // rebuild a last-known position from the feeder's latest row.
+            $fm = flymasterLatest($pdo, $id);
+            if ($fm) {
+                $json = json_encode([
+                    'id' => $fm['id'], 'found' => true, 'hex_id' => '', 'aliases' => [$fm['id']],
+                    'raw' => $fm['raw'], 'timestamp' => $fm['timestamp'],
+                    'lat' => $fm['lat'], 'lon' => $fm['lon'], 'name' => $fm['name'],
+                    'ddb_id' => '', 'callsign' => '', 'registration' => '', 'model' => '', 'aircraft_type' => '',
+                ], JSON_INVALID_UTF8_SUBSTITUTE);
+                if ($json !== false) cache_set($cacheDir, $cacheKey, $json);
+                echo $json !== false ? $json : '{"id":"' . $id . '","found":false}';
+                exit;
+            }
             $json = json_encode(['id' => $id, 'found' => false]);
             if ($json !== false) cache_set($cacheDir, $cacheKey, $json);
             echo $json !== false ? $json : '{"id":"' . $id . '","found":false}';
@@ -1783,6 +1858,175 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             return $hash !== '' && hash_equals($hash, hash('sha256', $token));
         };
 
+        // Server-side standings scan, shared by the manual rebuild endpoint and
+        // the automatic build that runs when a task is published.
+        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $compNow): array {
+            $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
+            if (count($tps) < 2) throw new RuntimeException('invalid_task');
+            $sssIndex = isset($task['sssIndex']) ? (int)$task['sssIndex'] : 0;
+            $essIndex = isset($task['essIndex']) ? (int)$task['essIndex'] : (count($tps)-1);
+            $goalIndex = isset($task['goalIndex']) ? (int)$task['goalIndex'] : $essIndex;
+            if ($sssIndex < 0 || $sssIndex >= count($tps)) $sssIndex = 0;
+            if ($essIndex < 0 || $essIndex >= count($tps)) $essIndex = count($tps)-1;
+            if ($goalIndex < 0 || $goalIndex >= count($tps)) $goalIndex = $essIndex;
+            $sss = $tps[$sssIndex];
+            $sssLat = (float)($sss['lat'] ?? 0); $sssLon = (float)($sss['lon'] ?? 0); $sssR = max(1.0, (float)($sss['radiusM'] ?? 400));
+            $sssLine = (strtoupper((string)($sss['shape'] ?? '')) === 'LINE') || (strtoupper((string)($task['sss']['type'] ?? '')) === 'LINE');
+            $sssPrev = $sssIndex > 0 ? $tps[$sssIndex - 1] : null;
+            $dir = strtoupper((string)($task['sss']['direction'] ?? 'EXIT'));
+            if ($dir !== 'ENTER' && $dir !== 'EXIT') $dir = 'EXIT';
+            // FAI CIVL: task distance = SSS -> Goal, edge-to-edge
+            $scoringTotal = 0.0;
+            foreach (($task['legs'] ?? []) as $lg) {
+                $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
+                if ($lf >= $sssIndex && $lt <= $goalIndex) $scoringTotal += (float)($lg['distKm'] ?? 0);
+            }
+            $total = $scoringTotal > 0 ? $scoringTotal : (float)($task['distanceKm'] ?? 0);
+            $startMode = strtolower((string)($task['startMode'] ?? 'regatta'));
+            $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
+            $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
+            $gatesMs = array_values(array_filter(array_map('intval', (array)($task['timeGatesMs'] ?? []))));
+            $takeoffOpen = (int)($task['takeoffOpenMs'] ?? 0); $takeoffClose = (int)($task['takeoffCloseMs'] ?? 0);
+            $fromTs = $startsAt - 3*3600;
+            $toTs = $startsAt + 12*3600;
+            // bounds
+            $minLat=999; $maxLat=-999; $minLon=999; $maxLon=-999;
+            foreach ($tps as $tp) { $la=(float)($tp['lat']??0); $lo=(float)($tp['lon']??0); if ($la==0 && $lo==0) continue; $minLat=min($minLat,$la); $maxLat=max($maxLat,$la); $minLon=min($minLon,$lo); $maxLon=max($maxLon,$lo); }
+            if ($minLat>900) throw new RuntimeException('invalid_bounds');
+            $pad = 0.5; $minLat-=$pad; $maxLat+=$pad; $minLon-=$pad; $maxLon+=$pad;
+            // candidate aircraft in bounds/time window (distinct ids)
+            $stc = $db->prepare('SELECT DISTINCT id FROM tracks WHERE ts >= :fromTs AND ts <= :toTs AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon LIMIT 500');
+            $stc->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
+            $stc->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
+            $stc->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+            $stc->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+            $stc->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+            $stc->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+            $resIds = $stc->execute();
+            $ids = [];
+            while ($rr = $resIds->fetchArray(SQLITE3_ASSOC)) $ids[] = (string)$rr['id'];
+            // Merge Flymaster history (appended by the feeder daemon). These
+            // points are not in the OGN tracks table, so the results scan would
+            // otherwise never see those pilots.
+            $fmPoints = []; $fmNames = [];
+            if ($db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_tracks'")) {
+                $fmp = $db->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC LIMIT 20000');
+                $fmp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
+                $fmp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
+                $fmp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+                $fmp->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+                $fmp->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+                $fmp->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+                $fmRes = $fmp->execute();
+                while ($fp = $fmRes->fetchArray(SQLITE3_ASSOC)) {
+                    $fa = (string)$fp['address'];
+                    $fmPoints[$fa][] = ['lat' => (float)$fp['lat'], 'lon' => (float)$fp['lon'],
+                        'alt' => (float)$fp['alt'], 'ts' => (int)intdiv((int)$fp['ts_ms'], 1000)];
+                }
+                foreach (array_keys($fmPoints) as $fa) if (!in_array($fa, $ids, true)) $ids[] = $fa;
+                if ($db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")) {
+                    $fnRes = $db->query('SELECT address,name FROM flymaster_positions');
+                    while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = (string)($fn['name'] ?? '');
+                }
+            }
+            $results = [];
+            $R = (strtoupper((string)($task['earthModel'] ?? '')) === 'FAI_SPHERE') ? 6371.0088 : 6371.0;
+            $distKm = function($lat1,$lon1,$lat2,$lon2) use ($R) {
+                $dLat=deg2rad($lat2-$lat1); $dLon=deg2rad($lon2-$lon1);
+                $a=sin($dLat/2)*sin($dLat/2)+cos(deg2rad($lat1))*cos(deg2rad($lat2))*sin($dLon/2)*sin($dLon/2);
+                return $R*2*atan2(sqrt($a), sqrt(1-$a));
+            };
+            foreach ($ids as $aid) {
+                $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
+                $stt->bindValue(':id', $aid, SQLITE3_TEXT);
+                $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
+                $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
+                $resPts = $stt->execute();
+                $pts=[]; while($p=$resPts->fetchArray(SQLITE3_ASSOC)) $pts[]=$p;
+                if (!empty($fmPoints[$aid])) {
+                    $pts = array_merge($pts, $fmPoints[$aid]);
+                    usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
+                }
+                if (count($pts) < 5) continue;
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[];
+                $name = $fmNames[$aid] ?? $aid;
+                foreach ($pts as $p) {
+                    $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
+                    if ($sssLine && $sssPrev) {
+                        $brg = deg2rad((function($a,$b) {
+                            $y = sin(deg2rad($b['lon']-$a['lon']))*cos(deg2rad($b['lat']));
+                            $x = cos(deg2rad($a['lat']))*sin(deg2rad($b['lat'])) - sin(deg2rad($a['lat']))*cos(deg2rad($b['lat']))*cos(deg2rad($b['lon']-$a['lon']));
+                            return (atan2($y,$x)*180/pi()+360)%360;
+                        })($sssPrev,$sss));
+                        $mPerDeg = $R*1000*pi()/180;
+                        $dNorth=($lat-$sssLat)*$mPerDeg;
+                        $dEast=($lon-$sssLon)*$mPerDeg*cos(deg2rad($sssLat));
+                        $along=$dNorth*cos($brg)+$dEast*sin($brg);
+                        $cross=-$dNorth*sin($brg)+$dEast*cos($brg);
+                        $inside = abs($cross) <= $sssR && abs($along) <= max($sssR,1000.0);
+                    } else {
+                        $dSss=$distKm($lat,$lon,$sssLat,$sssLon)*1000.0;
+                        $inside = $dSss <= $sssR;
+                    }
+                    // Regatta rules: a later valid start replaces the earlier one
+                    // and course progress resets (SSS=0 from the new start).
+                    if ($insidePrev !== null) {
+                        $crossed = ($dir==='EXIT') ? ($insidePrev===true && $inside===false) : ($insidePrev===false && $inside===true);
+                        $gateOk = ($startMode === 'elapsed');
+                        if (!$gateOk) {
+                            $gateOk = ($ts >= $startsAt-$beforeMin*60 && $ts <= $startsAt+$afterH*3600);
+                            if (count($gatesMs) > 1) {
+                                $gateOk = false;
+                                foreach ($gatesMs as $gm) { if ($ts >= $gm && $ts <= $gm + $afterH*3600) { $gateOk = true; break; } }
+                            }
+                            if ($takeoffOpen && $ts < $takeoffOpen) $gateOk = false;
+                            if ($takeoffClose && $ts > $takeoffClose) $gateOk = false;
+                        }
+                        if ($crossed && $gateOk) {
+                            $startedAt = $ts; $reached = $sssIndex; $tpHits = [];
+                        }
+                    }
+                    if ($startedAt !== null) {
+                        for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
+                            $tp=$tps[$i]; $d=$distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0; $r=max(1.0,(float)($tp['radiusM']??400));
+                            if ($d <= $r) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
+                        }
+                    }
+                    $insidePrev = $inside; $lastPt=$p;
+                }
+                if ($startedAt === null && $reached <= $sssIndex) continue;
+                // made km: legs fully between SSS and the furthest reached TP
+                $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
+                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0); }
+                if ($reached >= $goalIndex) $made = $total;
+                $status = ($reached >= $goalIndex) ? 'goal' : ($startedAt ? 'started' : 'armed');
+                $finishedAt = $tpHits[$goalIndex] ?? null;
+                $essAt = $tpHits[$essIndex] ?? null;
+                $elapsed = ($finishedAt && $startedAt) ? max(1,$finishedAt-$startedAt) : null;
+                $avg = ($elapsed && $made>0) ? ($made / ($elapsed/3600.0)) : null;
+                $results[] = [
+                    'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
+                    'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
+                    'madeKm'=>round($made,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
+                    'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
+                ];
+            }
+            usort($results, function($a,$b){
+                $ra = ($a['status']==='goal'?0:($a['status']==='started'?1:2));
+                $rb = ($b['status']==='goal'?0:($b['status']==='started'?1:2));
+                if ($ra!==$rb) return $ra-$rb;
+                if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
+                return ($b['madeKm']??0) <=> ($a['madeKm']??0);
+            });
+            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($ids),'rows'=>array_slice($results,0,200)];
+            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
+            $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
+            $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->execute();
+            return $payload;
+        };
+
         if (isset($_GET['competition_id'])) {
             $id = trim((string)$_GET['competition_id']);
             $st = $db->prepare('SELECT * FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
@@ -1791,6 +2035,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
             if (!$row) { http_response_code(404); echo json_encode(['error' => 'not_found']); exit; }
             $task = json_decode((string)$row['task_json'], true);
+            // Lazy refresh: if nobody has rebuilt the standings for over a
+            // minute, recompute from the collector's tracks on read. This keeps
+            // shared standings moving when the uploading client goes offline,
+            // without trusting any client to push new data. Best-effort: a
+            // failed scan simply returns the cached results.
+            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 60) {
+                try {
+                    // Claim the refresh so simultaneous readers don't each scan.
+                    $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id');
+                    $claim->bindValue(':t', $compNow, SQLITE3_INTEGER);
+                    $claim->bindValue(':id', $id, SQLITE3_TEXT);
+                    $claim->execute();
+                    $built = $buildCompetitionResults($task, (int)$row['starts_at'], $id);
+                    $row['results_json'] = json_encode($built, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                    $row['results_built_at'] = $built['built_at'];
+                } catch (Throwable $e) {}
+            }
             echo json_encode(['competition' => [
                 'id' => $row['id'], 'name' => $row['name'], 'task' => $task,
                 'center_lat' => $row['center_lat'], 'center_lon' => $row['center_lon'],
@@ -1862,21 +2123,17 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($taskJson === false || strlen($taskJson) > 500000) { http_response_code(400); echo json_encode(['error'=>'task_too_large']); exit; }
             $taskHash = hash('sha256', $taskJson);
-            // dedupe by hash
-            $st = $db->prepare('SELECT id, delete_token_hash FROM competitions WHERE task_hash = :h AND expires_at >= :now LIMIT 1');
+            // An identical task is already shared: deny the upload rather than
+            // taking ownership by rotating its token. Use the existing record.
+            $st = $db->prepare('SELECT id FROM competitions WHERE task_hash = :h AND expires_at >= :now LIMIT 1');
             $st->bindValue(':h', $taskHash, SQLITE3_TEXT);
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $existing = $st->execute()->fetchArray(SQLITE3_ASSOC);
             if ($existing) {
-                // Republish of an identical task: rotate the delete token so the
-                // republishing client owns the record (24h ephemeral store,
-                // last-publisher-wins) and can build results / delete / update.
-                $newToken = bin2hex(random_bytes(16));
-                $st = $db->prepare('UPDATE competitions SET delete_token_hash=:h WHERE id=:id');
-                $st->bindValue(':h', hash('sha256', $newToken), SQLITE3_TEXT);
-                $st->bindValue(':id', $existing['id'], SQLITE3_TEXT);
-                $st->execute();
-                echo json_encode(['competition' => ['id'=>$existing['id']], 'delete_token'=>$newToken, 'deduped' => true], JSON_UNESCAPED_SLASHES);
+                http_response_code(409);
+                // The ID lets a client with an admin token (or the original
+                // uploader token) offer "delete and upload as new".
+                echo json_encode(['error' => 'task_exists', 'id' => $existing['id']], JSON_UNESCAPED_SLASHES);
                 exit;
             }
             $id = bin2hex(random_bytes(8));
@@ -1911,7 +2168,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $st->bindValue(':delete_token_hash', $deleteHash, SQLITE3_TEXT);
             $st->bindValue(':source', 'upload', SQLITE3_TEXT);
             $st->execute();
-            echo json_encode(['competition' => ['id'=>$id,'name'=>$name,'starts_at'=>$startsAt,'expires_at'=>$expiresAt], 'delete_token'=>$deleteToken], JSON_UNESCAPED_SLASHES);
+            // Generate standings immediately: mid-task this is a live snapshot,
+            // after the event it is the final cached result from recent tracks.
+            // Best-effort — a failed scan must not fail the publish itself.
+            $resultsPayload = null; $resultsError = null;
+            try { $resultsPayload = $buildCompetitionResults($task, $startsAt, $id); }
+            catch (Throwable $e) { $resultsError = 'results_generation_failed'; }
+            echo json_encode([
+                'competition' => ['id'=>$id,'name'=>$name,'starts_at'=>$startsAt,'expires_at'=>$expiresAt],
+                'delete_token'=>$deleteToken,
+                'results' => $resultsPayload ? ['rows'=>count($resultsPayload['rows']), 'built_at'=>$resultsPayload['built_at'], 'track_count'=>$resultsPayload['track_count']] : null,
+                'results_error' => $resultsError,
+            ], JSON_UNESCAPED_SLASHES);
             exit;
         }
 
@@ -2003,111 +2271,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             if (!$compTokenOk($row, $token)) { http_response_code(403); echo json_encode(['error'=>'forbidden']); exit; }
             $task = json_decode((string)$row['task_json'], true);
             if (!is_array($task)) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
-            $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
-            if (count($tps) < 2) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
-            $sssIndex = isset($task['sssIndex']) ? (int)$task['sssIndex'] : 0;
-            $essIndex = isset($task['essIndex']) ? (int)$task['essIndex'] : (count($tps)-1);
-            $goalIndex = isset($task['goalIndex']) ? (int)$task['goalIndex'] : $essIndex;
-            if ($sssIndex < 0 || $sssIndex >= count($tps)) $sssIndex = 0;
-            if ($essIndex < 0 || $essIndex >= count($tps)) $essIndex = count($tps)-1;
-            if ($goalIndex < 0 || $goalIndex >= count($tps)) $goalIndex = $essIndex;
-            $sss = $tps[$sssIndex];
-            $sssLat = (float)($sss['lat'] ?? 0); $sssLon = (float)($sss['lon'] ?? 0); $sssR = max(1.0, (float)($sss['radiusM'] ?? 400));
-            $dir = strtoupper((string)($task['sss']['direction'] ?? 'EXIT'));
-            if ($dir !== 'ENTER' && $dir !== 'EXIT') $dir = 'EXIT';
-            // FAI CIVL: task distance = SSS -> Goal, edge-to-edge
-            $scoringTotal = 0.0;
-            foreach (($task['legs'] ?? []) as $lg) {
-                $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
-                if ($lf >= $sssIndex && $lt <= $goalIndex) $scoringTotal += (float)($lg['distKm'] ?? 0);
-            }
-            $total = $scoringTotal > 0 ? $scoringTotal : (float)($task['distanceKm'] ?? 0);
-            $startsAt = (int)$row['starts_at'];
-            $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
-            $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
-            $fromTs = $startsAt - 3*3600;
-            $toTs = $startsAt + 12*3600;
-            // bounds
-            $minLat=999; $maxLat=-999; $minLon=999; $maxLon=-999;
-            foreach ($tps as $tp) { $la=(float)($tp['lat']??0); $lo=(float)($tp['lon']??0); if ($la==0 && $lo==0) continue; $minLat=min($minLat,$la); $maxLat=max($maxLat,$la); $minLon=min($minLon,$lo); $maxLon=max($maxLon,$lo); }
-            if ($minLat>900) { http_response_code(400); echo json_encode(['error'=>'invalid_bounds']); exit; }
-            $pad = 0.5; $minLat-=$pad; $maxLat+=$pad; $minLon-=$pad; $maxLon+=$pad;
-            // candidate aircraft in bounds/time window (distinct ids)
-            $stc = $db->prepare('SELECT DISTINCT id FROM tracks WHERE ts >= :fromTs AND ts <= :toTs AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon LIMIT 500');
-            $stc->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
-            $stc->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
-            $stc->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
-            $stc->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
-            $stc->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
-            $stc->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
-            $resIds = $stc->execute();
-            $ids = [];
-            while ($rr = $resIds->fetchArray(SQLITE3_ASSOC)) $ids[] = (string)$rr['id'];
-            $results = [];
-            $distKm = function($lat1,$lon1,$lat2,$lon2) {
-                $R=6371.0; $dLat=deg2rad($lat2-$lat1); $dLon=deg2rad($lon2-$lon1);
-                $a=sin($dLat/2)*sin($dLat/2)+cos(deg2rad($lat1))*cos(deg2rad($lat2))*sin($dLon/2)*sin($dLon/2);
-                return $R*2*atan2(sqrt($a), sqrt(1-$a));
-            };
-            foreach ($ids as $aid) {
-                $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
-                $stt->bindValue(':id', $aid, SQLITE3_TEXT);
-                $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
-                $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
-                $resPts = $stt->execute();
-                $pts=[]; while($p=$resPts->fetchArray(SQLITE3_ASSOC)) $pts[]=$p;
-                if (count($pts) < 5) continue;
-                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $name=$aid;
-                foreach ($pts as $p) {
-                    $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
-                    $dSss=$distKm($lat,$lon,$sssLat,$sssLon)*1000.0;
-                    $inside = $dSss <= $sssR;
-                    // Regatta rules: a later valid start replaces the earlier one
-                    // and course progress resets (SSS=0 from the new start).
-                    if ($insidePrev !== null) {
-                        $crossed = ($dir==='EXIT') ? ($insidePrev===true && $inside===false) : ($insidePrev===false && $inside===true);
-                        if ($crossed && $ts >= $startsAt-$beforeMin*60 && $ts <= $startsAt+$afterH*3600) {
-                            $startedAt = $ts; $reached = $sssIndex; $tpHits = [];
-                        }
-                    }
-                    if ($startedAt !== null) {
-                        for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
-                            $tp=$tps[$i]; $d=$distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0; $r=max(1.0,(float)($tp['radiusM']??400));
-                            if ($d <= $r) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
-                        }
-                    }
-                    $insidePrev = $inside; $lastPt=$p;
-                }
-                if ($startedAt === null && $reached <= $sssIndex) continue;
-                // made km: legs fully between SSS and the furthest reached TP
-                $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
-                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0); }
-                if ($reached >= $goalIndex) $made = $total;
-                $status = ($reached >= $goalIndex) ? 'goal' : ($startedAt ? 'started' : 'armed');
-                $finishedAt = $tpHits[$goalIndex] ?? null;
-                $essAt = $tpHits[$essIndex] ?? null;
-                $elapsed = ($finishedAt && $startedAt) ? max(1,$finishedAt-$startedAt) : null;
-                $avg = ($elapsed && $made>0) ? ($made / ($elapsed/3600.0)) : null;
-                $results[] = [
-                    'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
-                    'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
-                    'madeKm'=>round($made,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
-                    'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
-                ];
-            }
-            usort($results, function($a,$b){
-                $ra = ($a['status']==='goal'?0:($a['status']==='started'?1:2));
-                $rb = ($b['status']==='goal'?0:($b['status']==='started'?1:2));
-                if ($ra!==$rb) return $ra-$rb;
-                if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
-                return ($b['madeKm']??0) <=> ($a['madeKm']??0);
-            });
-            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($ids),'rows'=>array_slice($results,0,200)];
-            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
-            $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
-            $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
-            $st->bindValue(':id', $id, SQLITE3_TEXT);
-            $st->execute();
+            try { $payload = $buildCompetitionResults($task, (int)$row['starts_at'], $id); }
+            catch (Throwable $e) { http_response_code(400); echo json_encode(['error' => $e->getMessage()]); exit; }
             echo json_encode(['ok'=>true,'id'=>$id,'results'=>$payload], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             exit;
         }
@@ -2189,10 +2354,19 @@ try {
     $updated = (int)($metaRows['updated'] ?? 0);
     $namesUpdated = (int)($metaRows['names_updated'] ?? 0);
 
+    // Flymaster rows change without touching meta.updated, so include their
+    // newest timestamp in the cache key to avoid serving a stale live payload.
+    $fmCfg = flymasterConfig($pdo);
+    $fmStamp = 0;
+    try {
+        if ($fmCfg['enabled'] && $pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) {
+            $fmStamp = (int)$pdo->query('SELECT COALESCE(MAX(ts_ms), 0) FROM flymaster_positions')->fetchColumn();
+        }
+    } catch (Throwable $e) {}
     // v2: packets sharing a device hex are collapsed to one representative.
     // v5 adds the device hex to every packet so meta-free polls can group
     // aliases too, without requiring a manual cache purge.
-    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated));
+    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp));
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -2218,6 +2392,27 @@ try {
     $names        = [];
     $ddb          = [];
     $packetByHex  = [];
+
+    // Merge recent Flymaster positions written by tools/flymaster-daemon.php.
+    // They are emitted as ordinary APRS-shaped packets so the client needs no
+    // changes; the daemon is the only place that talks to the Flymaster socket.
+    try {
+        if ($fmStamp > ($now - 300) * 1000 && $pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) {
+            $fmCols = $pdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
+            $statusExpr = in_array('status', $fmCols, true) ? 'status' : 'NULL AS status';
+            $fmSt = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id = :gid ORDER BY ts_ms DESC LIMIT 200");
+            $fmSt->bindValue(':cut', ($now - 300) * 1000, PDO::PARAM_INT);
+            $fmSt->bindValue(':gid', $fmCfg['group'], PDO::PARAM_INT);
+            $fmSt->execute();
+            $fmRows = $fmSt->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($fmRows as $r) {
+                $ts = (int)$r['ts_ms'];
+                if ($ts > ($now + 60) * 1000) continue;
+                $raw = flymasterAprsLine($r);
+                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => ''];
+            }
+        }
+    } catch (Throwable $e) {}
 
     $collectRow = static function (array $row) use (&$packets, &$names, &$ddb, &$packetByHex, $includeMeta): void {
         $id  = (string)$row['id'];

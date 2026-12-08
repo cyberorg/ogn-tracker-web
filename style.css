@@ -915,22 +915,33 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 #competitionsModal .ins-table td{padding:5px 8px;border-bottom:1px solid #22313e;white-space:nowrap}
 #competitionsModal .ins-table tr:last-child td{border-bottom:0}
 #compLiveSummary .comp-live-row:hover{background:rgba(255,255,255,.03);}
-.comp-card-stats{display:flex;align-items:center;gap:6px;margin-top:3px;min-width:0;color:var(--muted);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
-.comp-card-stats .comp-rank{flex:0 0 auto;padding:1px 5px;border-radius:999px;background:#23465c;color:#e6f6ff;font-weight:700;font-size:10px}
-.comp-card-stats .comp-progress{display:block;flex:1 1 auto;min-width:26px;height:5px;border-radius:999px;background:#2a3a48;overflow:hidden}
-.comp-card-stats .comp-progress-fill{display:block;height:100%;border-radius:999px;background:var(--accent);transition:width .35s ease}
+.comp-card-stats{display:flex;align-items:center;flex-wrap:wrap;row-gap:3px;gap:6px;margin-top:3px;min-width:0;color:var(--muted);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
+.comp-rank{display:inline-block;flex:0 0 auto;margin-right:5px;padding:1px 5px;border-radius:999px;background:#23465c;color:#e6f6ff;font-weight:700;font-size:10px;line-height:1.2;vertical-align:middle}
+.comp-card-stats .comp-progress{position:relative;display:block;flex:1 1 auto;min-width:26px;height:5px;margin-bottom:8px;border-radius:999px;background:#2a3a48}
+.comp-card-stats .comp-progress-fill{display:block;height:100%;max-width:100%;border-radius:999px;background:var(--accent);overflow:hidden;transition:width .35s ease}
+.comp-card-stats .comp-tp-mark{position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:1px;background:#8aa2b5;transform:translateX(-1px)}
+.comp-card-stats .comp-tp-mark::after{content:attr(data-num);position:absolute;top:100%;left:50%;transform:translateX(-50%);font-size:8px;line-height:1.1;color:var(--muted);white-space:nowrap}
+.comp-card-stats.comp-tp-dense .comp-tp-mark::after{display:none}
+.comp-card-stats .comp-tp-mark.reached{background:#9ce6c0}
+.comp-card-stats .comp-tp-mark.reached::after{color:#9ce6c0}
+.comp-card-stats .comp-tp-mark.next{background:var(--accent);box-shadow:0 0 0 1px #0e1821}
+.comp-card-stats .comp-tp-mark.next::after{color:var(--accent);font-weight:700}
 .comp-card-stats .comp-km{flex:0 0 auto;white-space:nowrap}
+.comp-card-stats .comp-avg{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
 .comp-btn-primary{border-color:rgba(56,189,248,.35) !important;}
 .comp-btn-danger{color:#fca5a5 !important;}
 .comp-section-primary .comp-row-actions{margin-top:0;}
 #taskTpList .comp-tp{cursor:pointer;}
 #taskTpList .comp-tp:hover{border-color:var(--focus);background:#17232f;}
 
+/* Keep the header in normal flow: sticky made the first action row scroll
+   underneath it and become unclickable in the short panel. Give the first
+   section an explicit gap so the action row never touches the header rule. */
 #competitionsModal .shortcuts-head.comp-sticky-header{
-  position:sticky;top:0;z-index:3;
-  background:#17232ff7;backdrop-filter:blur(6px);
-  padding-bottom:10px;margin-bottom:10px;border-bottom:1px solid var(--line);
+  position:static;
+  padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--line);
 }
+#competitionsModal .competitions-body > .comp-section:first-child{padding-top:12px;}
 
 @media (max-width: 700px){
   #competitionsModal.shortcuts-modal.competitions-modal{

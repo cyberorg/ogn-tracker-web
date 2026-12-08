@@ -7308,6 +7308,7 @@ initCompetitions({
   get serverNow() { return serverNow; },
   get getResolvedType() { return getResolvedType; },
   get findAircraftByAddress() { return findAircraftByAddress; },
+  get canonicalAddress() { return canonicalAddress; },
   get displayName() { return displayName; },
   get displayRegistration() { return displayRegistration; },
   get displayModel() { return displayModel; },
@@ -14085,7 +14086,7 @@ function rowSignature(a) {
   ].join('\u0001');
 }
 
-function buildRowHtml(a, now, extraMetaHtml = '') {
+function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const ageSec = Math.max(0, Math.floor((now - a.receivedAtMs) / 1000));
   const trackEntry = selectedTracks.get(a.address);
   const isSelected = trackEntry ? ' selected' : '';
@@ -14134,7 +14135,7 @@ function buildRowHtml(a, now, extraMetaHtml = '') {
 
   const label = `${displayName(a)} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
-    <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
+    <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
     <div class="meta">${esc([displayRegistration(a), displayModel(a), typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}${inferredHtml}${extraMetaHtml || ''}</div></div>
     <div class="${altClass}">${rightColHtml}</div>
   </div>`;

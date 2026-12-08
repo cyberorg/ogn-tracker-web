@@ -277,13 +277,21 @@ function movePointAlongBearing(lat, lon, bearingDegVal, distM) {
   const lon2 = lon1 + Math.atan2(Math.sin(br)*Math.sin(dr)*Math.cos(lat1), Math.cos(dr)-Math.sin(lat1)*Math.sin(lat2));
   return [lat2*180/Math.PI, ((lon2*180/Math.PI+540)%360)-180];
 }
+function taskEarthRadiusKm(task) { return String(task?.earthModel || '').toUpperCase() === 'FAI_SPHERE' ? 6371.0088 : 6371; }
+function taskHaversineKm(a, b, task) {
+  const R = taskEarthRadiusKm(task);
+  const dLat = (b.lat - a.lat) * Math.PI / 180, dLon = (b.lon - a.lon) * Math.PI / 180;
+  const la1 = a.lat * Math.PI / 180, la2 = b.lat * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.asin(Math.sqrt(h));
+}
 function computeTaskMeta(task) {
   const tps = task.turnpoints || [];
   const legs = [];
   let distKm = 0;
   for (let i = 0; i < tps.length - 1; i++) {
     const a = tps[i], b = tps[i+1];
-    const centerKm = ctx.haversineKm(a.lat, a.lon, b.lat, b.lon);
+    const centerKm = taskHaversineKm(a, b, task);
     const brg = ctx.bearingDeg(a.lat, a.lon, b.lat, b.lon);
     const r1 = Math.max(0, Number(a.radiusM)||0) / 1000;
     const r2 = Math.max(0, Number(b.radiusM)||0) / 1000;
@@ -314,9 +322,68 @@ function computeTaskMeta(task) {
   task.scoringKm = legs.filter(l => l.from >= sIdx && l.to <= gIdx).reduce((s, l) => s + (Number(l.distKm) || 0), 0);
   return task;
 }
+// XCTrack QR format 2 uses Google's polyline encoding: lon/lat are scaled by
+// 1e5, altitude and radius are plain integers (see XCTrack's PolyLine snippet).
+function decodePolylineNumbers(str) {
+  const out = [];
+  let value = 0, shift = 0;
+  for (let i = 0; i < String(str || '').length; i++) {
+    const c = str.charCodeAt(i) - 63;
+    value |= (c & 0x1f) << shift; shift += 5;
+    if (c <= 0x1f) {
+      let n = value >>> 1;
+      if (value & 1) n = ~n;
+      out.push(n | 0); value = 0; shift = 0;
+    }
+  }
+  return out;
+}
+function normalizeV2Task(raw, fileName) {
+  const waypoints = String(raw.T || raw.taskType || '').toUpperCase() === 'W';
+  const name = (fileName || '').replace(/\.(xctsk|json|txt)$/i, '') || (waypoints ? 'Waypoints' : 'XCTrack task');
+  const tps = (Array.isArray(raw.t) ? raw.t : []).map((tp, i) => {
+    const nums = decodePolylineNumbers(tp?.z);
+    if (nums.length < 2) return null;
+    const type = Number(tp?.t);
+    const kind = waypoints ? '' : (type === 2 ? 'SSS' : type === 3 ? 'ESS' : type === 1 ? 'TAKEOFF' : '');
+    return {
+      type: kind,
+      radius: Number.isFinite(nums[3]) ? Math.abs(nums[3]) : undefined,
+      waypoint: { name: String(tp?.n || `TP${i + 1}`).slice(0, 60), description: String(tp?.d || ''),
+        lat: nums[1] / 1e5, lon: nums[0] / 1e5, altSmoothed: Number.isFinite(nums[2]) ? nums[2] : 0 }
+    };
+  }).filter(Boolean);
+  if (waypoints) return { taskType: 'WAYPOINTS', version: 2, name, turnpoints: tps,
+    date: String(fileName || '').match(/(\d{4}-\d{2}-\d{2})/)?.[1] || null, sourceVersion: 2, sourceFormat: 'qr' };
+  const s = raw.s || {}, g = raw.g || {};
+  const gates = Array.isArray(s.g) ? s.g.filter(v => typeof v === 'string' && v.trim()) : [];
+  return {
+    taskType: 'CLASSIC', version: 2, name, turnpoints: tps,
+    earthModel: Number(raw.e) === 1 ? 'FAI_SPHERE' : 'WGS84',
+    sss: { type: Number(s.t) === 2 ? 'ELAPSED-TIME' : 'RACE',
+      direction: Number(s.d) === 1 ? 'ENTER' : (Number(s.d) === 2 ? 'EXIT' : null), timeGates: gates },
+    goal: { type: Number(g.t) === 1 ? 'LINE' : 'CYLINDER', deadline: g.d || null, finishAltitude: g.fa },
+    takeoff: { timeOpen: raw.to || null, timeClose: raw.tc || null },
+    extensions: raw.x || null, sssTime: gates[0] || null,
+    date: String(fileName || '').match(/(\d{4}-\d{2}-\d{2})/)?.[1] || null,
+    sourceVersion: 2, sourceFormat: 'qr',
+  };
+}
+async function parseTaskText(text, fileName) {
+  const s = String(text || '').trim();
+  if (s.startsWith('XCTSKZ:')) {
+    if (typeof DecompressionStream !== 'function') throw new Error('Compressed task needs DecompressionStream');
+    const bin = Uint8Array.from(atob(s.slice(7).replace(/\s+/g, '')), c => c.charCodeAt(0));
+    const json = await new Response(new Blob([bin]).stream().pipeThrough(new DecompressionStream('deflate'))).text();
+    return parseXcTrackTask(json, fileName);
+  }
+  return parseXcTrackTask(s.startsWith('XCTSK:') ? s.slice(6).trim() : s, fileName);
+}
 function parseXcTrackTask(input, fileName) {
-  const raw = typeof input === 'string' ? JSON.parse(input) : input;
-  if (!raw || typeof raw !== 'object') throw new Error('Not a task JSON object');
+  const parsed = typeof input === 'string' ? JSON.parse(input) : input;
+  if (!parsed || typeof parsed !== 'object') throw new Error('Not a task JSON object');
+  const raw = (Number(parsed.version) === 2 || Array.isArray(parsed.t) || parsed.T === 'W') && !Array.isArray(parsed.turnpoints)
+    ? normalizeV2Task(parsed, fileName) : parsed;
   const tpsRaw = Array.isArray(raw.turnpoints) ? raw.turnpoints : (Array.isArray(raw.points) ? raw.points : null);
   if (!tpsRaw || !tpsRaw.length) throw new Error('No turnpoints found');
   let tps = tpsRaw.map((tp, i) => normalizeTaskTurnpoint(tp, i)).filter(Boolean);
@@ -330,16 +397,24 @@ function parseXcTrackTask(input, fileName) {
   const sssDir = String(rawSssDir || 'EXIT').toUpperCase();
   const sssType = String((sss && (sss.type || sss.kind)) || 'CYLINDER').toUpperCase();
   // auto date/time: explicit fields, then XCTrack timeGates/deadline, then filename
-  const fileDate = String(fileName || '').match(/(\d{4}-\d{2}-\d{2})/)?.[1] || null;
+  const fileDate = dateFromFileName(fileName);
   const rawDate = raw.date || raw.startDate || fileDate || null;
   const timeGate = Array.isArray(sss?.timeGates) ? sss.timeGates.find(v => typeof v === 'string' && v.trim()) : null;
   const rawTime = raw.sssTime || raw.startTime || raw.gateTime || timeGate || null;
   const deadline = (typeof raw?.goal?.deadline === 'string' && raw.goal.deadline) || (typeof raw?.deadline === 'string' && raw.deadline) || null;
   const task = {
     version: 1,
+    sourceVersion: Number(raw.sourceVersion || raw.version) || null,
+    sourceFormat: raw.sourceFormat || 'file',
     name,
     taskType: String(raw.taskType || raw.type || '').toUpperCase(),
     earthModel: raw.earthModel || raw.earth_model || 'WGS84',
+    takeoff: raw.takeoff && typeof raw.takeoff === 'object' ? { ...raw.takeoff } : null,
+    takeoffUtc: raw.takeoff && typeof raw.takeoff === 'object' ? { ...raw.takeoff } : null,
+    timeGates: Array.isArray(sss?.timeGates) ? sss.timeGates.filter(v => typeof v === 'string' && v.trim()) : [],
+    timeGatesUtc: Array.isArray(sss?.timeGates) ? sss.timeGates.filter(v => typeof v === 'string' && v.trim()) : [],
+    finishAltitudeM: Number(raw?.goal?.finishAltitude) || null,
+    extensions: raw.extensions || null,
     turnpoints: tps,
     sss: { type: sssType || 'CYLINDER', direction: (sssDir === 'ENTER' ? 'ENTER' : 'EXIT'), directionSource: rawSssDir ? 'file' : 'default' },
     ess: ess ? { type: ess.type || ess.kind || 'CYLINDER', direction: String(ess.direction || '').toUpperCase() } : null,
@@ -363,12 +438,54 @@ function parseXcTrackTask(input, fileName) {
     task.sssTime = parsedSss.localTime;
     task.tz = parsedSss.tz || task.tz;
   }
+  const parsedOpen = parseTaskDateTime(task.date, task.takeoff?.timeOpen);
+  const parsedClose = parseTaskDateTime(task.date, task.takeoff?.timeClose);
+  if (parsedOpen.epochMs != null) task.takeoffOpenMs = parsedOpen.epochMs;
+  if (parsedClose.epochMs != null) task.takeoffCloseMs = parsedClose.epochMs;
+  task.timeGatesMs = (task.timeGates || []).map(g => parseTaskDateTime(task.date, g).epochMs).filter(Number.isFinite);
   const parsedDeadline = parseTaskDateTime(task.date, deadline);
   if (parsedDeadline.epochMs != null && Number.isFinite(task.sssEpochMs)) {
     const hrs = (parsedDeadline.epochMs - task.sssEpochMs) / 3600000;
     if (hrs > 0 && hrs < 48) { task.windowHoursAfter = Math.round(hrs * 100) / 100; task.windowHoursAfterSource = 'file'; }
+  } else if (deadline && task.sssTime) {
+    // No absolute date yet (e.g. filename has none): derive the length from
+    // the UTC times of day alone.
+    const s = taskTimeSeconds(task.sssTime), d = taskTimeSeconds(deadline);
+    let hrs = (d - s) / 3600;
+    if (hrs <= 0) hrs += 24;
+    if (Number.isFinite(hrs) && hrs > 0 && hrs < 48) {
+      task.windowHoursAfter = Math.round(hrs * 100) / 100;
+      task.windowHoursAfterSource = 'file';
+    }
+  }
+  // XCTrack start procedure: RACE with one time gate is a fixed gate; several
+  // time gates make a regatta window; ELAPSED-TIME starts on each pilot's own
+  // crossing, so the common-clock window is disabled.
+  const sssStartType = String((sss && (sss.type || sss.kind)) || '').toUpperCase();
+  const gates = Array.isArray(sss?.timeGates) ? sss.timeGates.filter(v => typeof v === 'string' && v.trim()) : [];
+  if (sssStartType === 'ELAPSED-TIME') {
+    task.startMode = 'elapsed'; task.startModeSource = 'file';
+    task.windowBeforeMin = 0; task.windowBeforeMinSource = 'file-elapsed';
+  } else if (sssStartType === 'RACE' && gates.length) {
+    task.startMode = gates.length === 1 ? 'fixed' : 'regatta';
+    task.startModeSource = 'file';
+    task.windowBeforeMin = 0; task.windowBeforeMinSource = 'file';
+    if (gates.length > 1) {
+      const gateSecs = gates.map(taskTimeSeconds).filter(Number.isFinite);
+      const firstSec = gateSecs.length ? Math.min(...gateSecs) : NaN;
+      const closeSec = taskTimeSeconds(sss?.timeClose);
+      let endSec = Number.isFinite(closeSec) ? closeSec : (gateSecs.length ? Math.max(...gateSecs) : NaN);
+      if (Number.isFinite(endSec) && endSec < firstSec) endSec += 24 * 3600; // past-midnight window
+      if (Number.isFinite(firstSec) && Number.isFinite(endSec) && endSec > firstSec) {
+        task.windowHoursAfter = Math.round((endSec - firstSec) / 3600 * 100) / 100;
+        task.windowHoursAfterSource = 'file';
+      }
+    }
   }
   computeTaskMeta(task);
+  if (Number.isInteger(task.sssIndex) && task.sssIndex >= 0 && /LINE/.test(String(sss?.type || ''))) {
+    task.turnpoints[task.sssIndex].shape = 'line';
+  }
   // Gate shapes per FAI/XCTrack convention: a LINE type ESS/Goal is crossed as
   // a line perpendicular to the inbound leg; everything else is a cylinder.
   const essTp = tps.find(tp => tp.kind === 'ESS');
@@ -379,7 +496,8 @@ function parseXcTrackTask(input, fileName) {
 }
 function taskRequiresMeta(task) {
   const nameMissing = !String(task?.name || '').trim();
-  const timeMissing = !(String(task?.date || '').trim() && String(task?.sssTime || '').trim());
+  const timeMissing = String(task?.taskType || '') !== 'WAYPOINTS'
+    && !(String(task?.date || '').trim() && String(task?.sssTime || '').trim());
   return { nameMissing, timeMissing };
 }
 function activeTaskBounds() {
@@ -412,12 +530,25 @@ try {
   if (savedCompListCollapsed === '0') compListCollapsed = false;
   else if (savedCompListCollapsed === '1') compListCollapsed = true;
 } catch (_) {}
+// All membership keys use app.js's canonical form (lower-case hex, prefixes
+// stripped) so overrides, server seeds and live aircraft addresses match.
+function compAddr(value) {
+  return ctx?.canonicalAddress ? ctx.canonicalAddress(value) : String(value || '').trim().toLowerCase();
+}
+// Some legacy fields store epoch seconds, others milliseconds — normalise
+// before subtracting, or an avg over yesterday's task collapses to zero.
+function compEpochMs(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 1e11 ? n * 1000 : n;
+}
 function normalizeCompOverrides(o) {
   const obj = (o && typeof o === 'object') ? o : {};
-  const clean = k => Array.from(new Set((Array.isArray(obj[k]) ? obj[k] : []).map(v => String(v||'').trim()).filter(Boolean)));
+  const clean = k => Array.from(new Set((Array.isArray(obj[k]) ? obj[k] : [])
+    .map(v => compAddr(v)).filter(Boolean)));
   return { add: clean('add'), remove: clean('remove'), retrieve: clean('retrieve') };
 }
-function compOverrideHas(list, addr) { return (list||[]).includes(String(addr||'')); }
+function compOverrideHas(list, addr) { return (list||[]).includes(compAddr(addr)); }
 function compIsRemoved(addr) { return compOverrideHas(competitionPilotOverrides.remove, addr); }
 function compIsRetrieve(addr) { return compOverrideHas(competitionPilotOverrides.retrieve, addr); }
 function applyCompetitionOverrides() {
@@ -455,6 +586,60 @@ async function ensureTaskTimezone(task) {
   task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
   const el = $('taskTzInput'); if (el) el.value = task.tz || '';
   return task.tz;
+}
+// Task files from Telegram/browser downloads often carry the date in the name
+// in several formats. Return a normalised YYYY-MM-DD string when recognisable.
+function dateFromFileName(fileName) {
+  const s = String(fileName || '');
+  let m = s.match(/(20\d{2})-(\d{2})-(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  m = s.match(/(\d{2})[-._](\d{2})[-._](20\d{2})/);
+  if (m) {
+    const d = `${m[3]}-${m[2]}-${m[1]}`;
+    const dt = new Date(d + 'T00:00:00Z');
+    if (Number.isFinite(dt.getTime()) && dt.toISOString().slice(0, 10) === d) return d;
+  }
+  m = s.match(/(20\d{2})(\d{2})(\d{2})/);
+  if (m) return `${m[1]}-${m[2]}-${m[3]}`;
+  return null;
+}
+// Accept either a bare group id or the full lt.flymaster.net/bs.php?grp=NN URL.
+function flymasterGroupFromInput(value) {
+  const s = String(value || '').trim();
+  const m = s.match(/[?&]grp=(\d{1,8})/i) || s.match(/\b(\d{1,8})\b/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function taskFlymasterConfig(task) {
+  const f = task?.flymaster || {};
+  const group = Number(f.group);
+  return { enabled: !!f.enabled && Number.isFinite(group) && group > 0, group: Number.isFinite(group) && group > 0 ? group : null };
+}
+function syncFlymasterHint() {
+  const el = $('taskFlymasterHint');
+  if (el) el.hidden = !$('taskFlymasterEnabled')?.checked;
+}
+$('taskFlymasterEnabled')?.addEventListener('change', syncFlymasterHint);
+async function syncFlymasterConfig() {
+  const cfg = taskFlymasterConfig(activeTask());
+  try {
+    await fetch('ogn-proxy.php?flymaster_config=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
+    });
+  } catch (_) {}
+}
+// HTML time inputs accept HH:MM or HH:MM:SS only — not XCTrack's HH:MM:SSZ.
+function taskTimeInputValue(value) {
+  const m = String(value || '').trim().match(/^(\d{1,2}):(\d{2})/);
+  return m ? `${m[1].padStart(2, '0')}:${m[2]}` : '';
+}
+// XCTrack gate times are HH:MM:SSZ (UTC time of day); the window length can be
+// derived from them even when the task has no absolute date yet.
+function taskTimeSeconds(value) {
+  const m = String(value || '').trim().match(/^(\d{1,2}):(\d{2})(?::(\d{2}))?/);
+  if (!m) return NaN;
+  return Number(m[1]) * 3600 + Number(m[2]) * 60 + Number(m[3] || 0);
 }
 function parseTaskDateTime(dateStr, timeStr) {
   const ds = String(dateStr || '').trim();
@@ -504,6 +689,8 @@ function taskStartWindowMs(task) {
   const t = taskSssEpochMs(task);
   if (!Number.isFinite(t)) return null;
   const mode = String(task?.startMode || 'regatta').toLowerCase();
+  // Elapsed-time starts are per pilot: there is no common-clock window to gate.
+  if (mode === 'elapsed') return null;
   const beforeMin = Number.isFinite(Number(task?.windowBeforeMin)) ? Math.max(0, Number(task.windowBeforeMin)) : 90;
   const afterHr = Number.isFinite(Number(task?.windowHoursAfter)) ? Math.max(0.5, Number(task.windowHoursAfter)) : 6;
   const start = (mode === 'fixed') ? t : (t - beforeMin*60*1000);
@@ -529,10 +716,11 @@ function isAircraftLandedForComp(a, prev, now) {
 }
 function resetCompetitionParticipants() { competitionParticipants.clear(); competitionEvalLastTs = 0; renderCompetitionParticipants(); }
 function upsertCompetitionParticipant(address, patch) {
-  const prev = competitionParticipants.get(address) || { address, status: 'armed', source: 'auto' };
-  competitionParticipants.set(address, { ...prev, ...patch, address });
+  const addr = compAddr(address);
+  const prev = competitionParticipants.get(addr) || { address: addr, status: 'armed', source: 'auto' };
+  competitionParticipants.set(addr, { ...prev, ...patch, address: addr });
 }
-function taskPointDistanceM(a, tp) { return ctx.haversineKm(a.lat, a.lon, tp.lat, tp.lon) * 1000; }
+function taskPointDistanceM(a, tp, task) { return taskHaversineKm(a, tp, task) * 1000; }
 function taskBearingDeg(lat1, lon1, lat2, lon2) {
   const toRad = d => d * Math.PI / 180, toDeg = r => r * 180 / Math.PI;
   const y = Math.sin(toRad(lon2-lon1)) * Math.cos(toRad(lat2));
@@ -543,26 +731,28 @@ function taskTpIsLine(tp) {
   const t = String(tp?.shape || tp?.type || tp?.kind || '').toUpperCase();
   return t.includes('LINE');
 }
-function taskTpReached(a, tp, prevTp) {
+function taskTpReached(a, tp, prevTp, task) {
   const r = Math.max(1, Number(tp?.radiusM) || 400);
-  const d = taskPointDistanceM(a, tp);
+  const d = taskPointDistanceM(a, tp, task);
   if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r;
   // Goal/line gate: within half-width (radius) of centerline perpendicular to inbound leg,
   // and not absurdly far along-track (use radius as along-track tolerance too).
   const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
-  const dNorth = (a.lat - tp.lat) * 111320;
-  const dEast = (a.lon - tp.lon) * 111320 * Math.cos(tp.lat * Math.PI / 180);
+  const mPerDeg = taskEarthRadiusKm(task) * 1000 * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * mPerDeg;
+  const dEast = (a.lon - tp.lon) * mPerDeg * Math.cos(tp.lat * Math.PI / 180);
   const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg); // meters along inbound bearing
   const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg); // meters cross-track
   return Math.abs(cross) <= r && Math.abs(along) <= Math.max(r, 1000);
 }
-function taskTpRemainingM(a, tp, prevTp) {
+function taskTpRemainingM(a, tp, prevTp, task) {
   const r = Math.max(1, Number(tp?.radiusM) || 400);
-  const d = taskPointDistanceM(a, tp);
+  const d = taskPointDistanceM(a, tp, task);
   if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return Math.max(0, d - r);
   const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
-  const dNorth = (a.lat - tp.lat) * 111320;
-  const dEast = (a.lon - tp.lon) * 111320 * Math.cos(tp.lat * Math.PI / 180);
+  const mPerDeg = taskEarthRadiusKm(task) * 1000 * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * mPerDeg;
+  const dEast = (a.lon - tp.lon) * mPerDeg * Math.cos(tp.lat * Math.PI / 180);
   const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg);
   const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg);
   const crossRemain = Math.max(0, Math.abs(cross) - r);
@@ -583,14 +773,14 @@ function computeTaskProgress(task, a, prev) {
   for (let i = Math.max(startIdx + 1, reached + 1); i <= goalIdx; i++) {
     const tp = tps[i]; if (!tp) break;
     const prevTp = tps[i-1];
-    if (taskTpReached(a, tp, prevTp)) reached = i;
+    if (taskTpReached(a, tp, prevTp, task)) reached = i;
     else break; // sequential; stop at first not reached
   }
   // also allow current TP if already inside next
   for (let i = reached + 1; i <= goalIdx; i++) {
     const tp = tps[i]; if (!tp) continue;
     const prevTp = tps[i-1];
-    if (taskTpReached(a, tp, prevTp)) reached = i; else break;
+    if (taskTpReached(a, tp, prevTp, task)) reached = i; else break;
   }
 
   const totalKm = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
@@ -610,8 +800,8 @@ function computeTaskProgress(task, a, prev) {
     if (next && Number.isFinite(next.lat) && Number.isFinite(next.lon)) {
       const rNext = Math.max(0, Number(next.radiusM) || 0);
       const dNextM = taskTpIsLine(next)
-        ? taskTpRemainingM(a, next, tps[nextIdx - 1])
-        : Math.max(0, taskPointDistanceM(a, next) - rNext);
+        ? taskTpRemainingM(a, next, tps[nextIdx - 1], task)
+        : Math.max(0, taskPointDistanceM(a, next, task) - rNext);
       let rem = Math.max(0, dNextM) / 1000;
       for (const leg of legs) {
         if (Number(leg.from) >= nextIdx && Number(leg.to) <= goalIdx) rem += Number(leg.distKm) || 0;
@@ -630,12 +820,17 @@ function computeTaskProgress(task, a, prev) {
 function evaluateCompetitionStarts(list, nowMs, opts = {}) {
   const task = activeTask();
   if (!task) { if (competitionParticipants.size) { competitionParticipants.clear(); renderCompetitionParticipants(); } return; }
+  if (String(task.taskType || '') === 'WAYPOINTS') return; // navigation-only task
   const sss = taskSssTurnpoint(task);
   if (!sss || !Number.isFinite(sss.tp.lat) || !Number.isFinite(sss.tp.lon) || !Number.isFinite(sss.tp.radiusM)) return;
   const dir = taskStartDirection(task);
   const win = taskStartWindowMs(task);
   const now = Number.isFinite(nowMs) ? nowMs : ctx.serverNow();
   const replayMode = !!opts.replay;
+  // A task flown yesterday is outside today's live start window. Keep the
+  // server-seeded standings instead of letting live data re-score them with a
+  // bogus elapsed time. Replay uses task-relative timestamps and is unaffected.
+  if (win && !replayMode && now > win.end) return;
   if (replayMode && competitionEvalLastTs && now < competitionEvalLastTs - 5000) {
     // scrub backward: reset derived state so standings reflect "as it happened"
     competitionParticipants.clear();
@@ -649,12 +844,16 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     if (compIsRemoved(a.address)) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
-    const distM = taskPointDistanceM(a, sss.tp);
-    const inside = distM <= Number(sss.tp.radiusM);
+    const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
+    const lineStart = taskTpIsLine(sss.tp);
+    const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
+    const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
     const prev = competitionParticipants.get(a.address);
     const wasInside = prev ? !!prev.lastInside : null;
     const airborne = isAircraftAirborneForComp(a);
-    const seenMs = Number(a.lastSeen || a.seen || a.timestamp || now);
+    // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
+    // Normalise here so crossing interpolation and lastSeenMs stay consistent.
+    const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp) || now;
     const name = aircraftNameForComp(a);
 
     if (inside && airborne) {
@@ -672,7 +871,15 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       upsertCompetitionParticipant(a.address, { name, lastInside: inside, lastSeenMs: seenMs });
     }
 
-    const canStartNow = !win || (now >= win.start && now <= win.end);
+    let canStartNow = !win || (now >= win.start && now <= win.end);
+    // Multiple regatta gates: a crossing counts only inside one gate's window.
+    const gatesMs = task.timeGatesMs || [];
+    if (canStartNow && gatesMs.length > 1) {
+      const afterMs = Math.max(0.5, Number(task.windowHoursAfter) || 6) * 3600000;
+      canStartNow = gatesMs.some(ms => now >= ms && now <= ms + afterMs);
+    }
+    if (task.takeoffOpenMs && now < task.takeoffOpenMs) canStartNow = false;
+    if (task.takeoffCloseMs && now > task.takeoffCloseMs) canStartNow = false;
     if (canStartNow && wasInside !== null && airborne) {
       const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
       if (crossed) {
@@ -682,8 +889,9 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         const prevTs = Number(prev?.lastSampleMs);
         const prevDist = Number(prev?.lastDistM);
         if (Number.isFinite(prevTs) && prevTs > 0 && prevTs < now && Number.isFinite(prevDist)) {
-          const d1 = prevDist - Number(sss.tp.radiusM);
-          const d2 = distM - Number(sss.tp.radiusM);
+          const gateR = lineStart ? 0 : (Number(sss.tp.radiusM) || 0);
+          const d1 = prevDist - gateR;
+          const d2 = distM - gateR;
           const denom = (d1 - d2);
           if (denom !== 0) {
             const f = Math.max(0, Math.min(1, d1 / denom));
@@ -724,7 +932,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
               const prevTs = Number(cur.lastSampleMs);
               if (Number.isFinite(prevTs) && prevTs < now && Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)) {
                 const prevDist = ctx.haversineKm(cur.lastLat, cur.lastLon, tp.lat, tp.lon) * 1000;
-                const curDist = taskPointDistanceM(a, tp);
+                const curDist = taskPointDistanceM(a, tp, task);
                 const r = Math.max(1, Number(tp.radiusM) || 400);
                 const d1 = prevDist - r;
                 const d2 = curDist - r;
@@ -742,7 +950,10 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           cur.goalIdx = prog.goalIdx;
           cur.essIdx = prog.essIdx;
           if (prog.essReached && !cur.essAtMs) cur.essAtMs = cur.tpReachedAtMs?.[prog.essIdx] || now;
-          if (prog.finished && cur.status !== 'goal') {
+          // goal.finishAltitude is metres AGL; only enforce it when the live
+          // fix actually carries AGL (tracks/older packets may not).
+          const altOk = !task.finishAltitudeM || !Number.isFinite(a.agl) || a.agl >= task.finishAltitudeM;
+          if (prog.finished && altOk && cur.status !== 'goal') {
             cur.status = 'goal';
             cur.finishedAtMs = cur.finishedAtMs || cur.tpReachedAtMs?.[prog.goalIdx] || now;
             changed = true;
@@ -757,7 +968,12 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
             if (slow && (lowAgl || !Number.isFinite(a.agl)) && old > 5*60*1000) cur.status = 'landed';
             else if (!slow && cur.status === 'landed') cur.status = 'started';
           }
-          const elapsedHr = cur.startedAtMs ? Math.max(0.001, ((cur.finishedAtMs || now) - cur.startedAtMs) / 3600000) : null;
+          // Stop the clock at the pilot's last observation, not at "now": a
+          // still-flying pilot from an earlier task must keep the average they
+          // actually achieved rather than dividing by hours of silence.
+          const startMs = compEpochMs(cur.startedAtMs);
+          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(a.receivedAtMs) || now;
+          const elapsedHr = startMs && endMs > startMs ? Math.max(0.001, (endMs - startMs) / 3600000) : null;
           cur.avgKmh = elapsedHr ? (cur.madeKm / elapsedHr) : null;
         }
       }
@@ -1045,7 +1261,10 @@ function syncTaskRulesUI() {
   const essSel = $('taskEssSelect');
   const goalSel = $('taskGoalSelect');
   if (dir) dir.value = String(task?.sss?.direction || 'EXIT').toUpperCase() === 'ENTER' ? 'ENTER' : 'EXIT';
-  if (mode) mode.value = (String(task?.startMode || 'regatta').toLowerCase() === 'fixed') ? 'fixed' : 'regatta';
+  if (mode) {
+    const sm = String(task?.startMode || 'regatta').toLowerCase();
+    mode.value = (sm === 'fixed' || sm === 'elapsed') ? sm : 'regatta';
+  }
   if (wh) wh.value = String(Number.isFinite(Number(task?.windowHoursAfter)) ? Number(task.windowHoursAfter) : 6);
   if (bm) bm.value = String(Number.isFinite(Number(task?.windowBeforeMin)) ? Number(task.windowBeforeMin) : 90);
   const tps = task?.turnpoints || [];
@@ -1070,7 +1289,8 @@ function applyTaskRulesFromUI() {
   if (!task) return;
   task.sss = task.sss || {};
   task.sss.direction = ($('taskDirSelect')?.value === 'ENTER') ? 'ENTER' : 'EXIT';
-  task.startMode = ($('taskStartModeSelect')?.value === 'fixed') ? 'fixed' : 'regatta';
+  const mode = String($('taskStartModeSelect')?.value || 'regatta');
+  task.startMode = (mode === 'fixed' || mode === 'elapsed') ? mode : 'regatta';
   task.windowHoursAfter = Math.max(0.5, Number($('taskWindowHoursInput')?.value) || 6);
   task.windowBeforeMin = Math.max(0, Number($('taskBeforeMinInput')?.value) || 0);
   task.sss.directionSource = 'edited';
@@ -1133,7 +1353,8 @@ function renderTaskSummary() {
     when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
   }
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || task.tz || '';
-  const mode = String(task.startMode||'regatta') === 'fixed' ? 'Fixed gate' : 'Regatta/window';
+  const mode = String(task.startMode||'regatta') === 'fixed' ? 'Fixed gate'
+    : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
   if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}` : ''}<br>${ctx.esc(rules)}</span>`;
@@ -1145,6 +1366,7 @@ function renderTaskSummary() {
     if (win && now < win.start) { st = 'Upcoming'; cls += ' is-upcoming'; }
     else if (win && now >= win.start && now <= win.end) { st = 'Live'; cls += ' is-live'; }
     else if (win && now > win.end) { st = 'Ended'; cls += ' is-ended'; }
+    else if (!win && String(task.startMode) === 'elapsed') { st = 'Elapsed'; cls += ' is-live'; }
     if (getActiveTaskEntry()?.cachedResults) { st = 'Cached results'; cls = 'comp-chip is-cached'; }
     chip.textContent = st;
     chip.className = cls;
@@ -1469,7 +1691,7 @@ function syncActiveTaskDetails(task) {
   if (nameEl) nameEl.value = String(task.name || '');
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   let dateVal = String(task.date || '');
-  let timeVal = String(task.sssTime || '');
+  let timeVal = taskTimeInputValue(task.sssTime);
   const epoch = Number(task.sssEpochMs);
   if (Number.isFinite(epoch)) {
     const d = new Date(epoch);
@@ -1480,6 +1702,11 @@ function syncActiveTaskDetails(task) {
   if (dateEl) dateEl.value = dateVal;
   if (timeEl) timeEl.value = timeVal;
   if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  const fmCfg = taskFlymasterConfig(task);
+  const fmGroupEl = $('taskFlymasterGroup'), fmEnabledEl = $('taskFlymasterEnabled');
+  if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
+  if (fmEnabledEl) fmEnabledEl.checked = fmCfg.enabled;
+  syncFlymasterHint();
   const hint = $('taskImportHint');
   if (hint) hint.textContent = 'Edit and save to update the active competition.';
 }
@@ -1495,7 +1722,7 @@ function showTaskImportMeta(task, opts = {}) {
   if (nameEl) nameEl.value = String(task.name || '');
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   let dateVal = String(task.date || '');
-  let timeVal = String(task.sssTime || '');
+  let timeVal = taskTimeInputValue(task.sssTime);
   const epoch = Number(task.sssEpochMs);
   if (Number.isFinite(epoch)) {
     const d = new Date(epoch);
@@ -1507,6 +1734,11 @@ function showTaskImportMeta(task, opts = {}) {
   if (timeEl) timeEl.value = timeVal;
   task.tz = browserTz;
   if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  const fmCfg = taskFlymasterConfig(task);
+  const fmGroupEl = $('taskFlymasterGroup'), fmEnabledEl = $('taskFlymasterEnabled');
+  if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
+  if (fmEnabledEl) fmEnabledEl.checked = fmCfg.enabled;
+  syncFlymasterHint();
   const hint = $('taskImportHint');
   const needs = taskRequiresMeta(task);
   const msgs = [];
@@ -1518,14 +1750,39 @@ function finalizeTaskImport() {
   const editingActive = !pendingTaskImport?.task && !!activeTask();
   const task = pendingTaskImport?.task || activeTask();
   if (!task) return;
+  const importedEpoch = Number(task.sssEpochMs);
+  const importedTime = taskTimeInputValue(task.sssTime);
   task.name = String($('taskNameInput')?.value || task.name || '').trim().slice(0, 80);
   task.date = String($('taskDateInput')?.value || '').trim();
   task.sssTime = String($('taskTimeInput')?.value || '').trim();
   task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-  task.sssEpochMs = taskLocalToEpochMs(task.date, task.sssTime, task.tz);
+  const fmEnabled = !!$('taskFlymasterEnabled')?.checked;
+  const fmGroup = flymasterGroupFromInput($('taskFlymasterGroup')?.value);
+  if (fmEnabled && fmGroup == null) {
+    ctx.showToast('Flymaster group is required when the live feed is enabled.', 3600);
+    $('taskFlymasterGroup')?.focus();
+    return;
+  }
+  task.flymaster = { enabled: fmEnabled && fmGroup != null, group: fmGroup };
+  // Keep the UTC instant from the file when the UI still shows its local time;
+  // only recompute when the user actually changed the field.
+  task.sssEpochMs = (Number.isFinite(importedEpoch) && importedTime && task.sssTime === importedTime)
+    ? importedEpoch : taskLocalToEpochMs(task.date, task.sssTime, task.tz);
+  // QR/XCTrack task files carry UTC time-of-day only; keep the originals for
+  // epoch math, then store display-friendly HH:MM values on the task.
+  const takeoffUtc = task.takeoffUtc || task.takeoff;
+  for (const [key, field] of [['timeOpen', 'takeoffOpenMs'], ['timeClose', 'takeoffCloseMs']]) {
+    const parsed = parseTaskDateTime(task.date, takeoffUtc?.[key]);
+    if (parsed.epochMs != null) task[field] = parsed.epochMs;
+  }
+  const gatesUtc = task.timeGatesUtc || task.timeGates;
+  task.timeGatesMs = (gatesUtc || []).map(g => parseTaskDateTime(task.date, g).epochMs).filter(Number.isFinite);
   const needs = taskRequiresMeta(task);
   if (needs.nameMissing) { ctx.showToast('Competition name is required.', 2600); $('taskNameInput')?.focus(); return; }
   if (needs.timeMissing) { ctx.showToast('Date and SSS time are required.', 2600); ($('taskDateInput')?.value ? $('taskTimeInput') : $('taskDateInput'))?.focus(); return; }
+  task.sssTime = taskTimeInputValue(task.sssTime);
+  if (task.takeoff) for (const k of ['timeOpen', 'timeClose']) if (task.takeoff[k]) task.takeoff[k] = taskTimeInputValue(task.takeoff[k]);
+  task.timeGates = (task.timeGates || []).map(taskTimeInputValue);
   computeTaskMeta(task);
   if (pendingTaskImport?.task) {
     const id = (globalThis.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `task${Date.now()}`;
@@ -1543,6 +1800,11 @@ function finalizeTaskImport() {
     const b = taskBounds(task);
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
     ctx.showToast(`Task "${task.name}" loaded.`, 2600);
+    syncFlymasterConfig();
+    if (task.flymaster?.enabled && !entry.serverId) {
+      setTaskActionStatus('Publishing task for Flymaster…');
+      publishActiveTask();
+    }
     return;
   }
   const entry = getActiveTaskEntry();
@@ -1552,6 +1814,11 @@ function finalizeTaskImport() {
   syncTaskLayer();
   renderTaskSummary();
   ctx.showToast('Competition details saved.', 1800);
+  syncFlymasterConfig();
+  if (task.flymaster?.enabled && !getActiveTaskEntry()?.serverId) {
+    setTaskActionStatus('Publishing task for Flymaster…');
+    publishActiveTask();
+  }
 }
 
 $('btnTaskImport')?.addEventListener('click', () => $('taskFile')?.click());
@@ -1561,7 +1828,8 @@ $('taskFile')?.addEventListener('change', async e => {
   if (file.size > 2 * 1024 * 1024) { ctx.showToast(`"${file.name}" is too large.`, 3200); e.target.value = ''; return; }
   try {
     const text = await file.text();
-    const task = parseXcTrackTask(text, file.name);
+    const task = await parseTaskText(text, file.name);
+    if (task.taskType === 'WAYPOINTS') ctx.showToast('Waypoint task imported — navigation only, no competition start.', 3400);
     // If required fields are missing, prompt. Otherwise save immediately.
     const needs = taskRequiresMeta(task);
     if (needs.nameMissing || needs.timeMissing) {
@@ -1604,6 +1872,7 @@ $('btnTaskClear')?.addEventListener('click', () => {
   resetCompetitionParticipants();
   syncTaskLayer();
   ctx.showToast('Task cleared from map.', 2000);
+  syncFlymasterConfig();
 });
 $('btnTaskDownload')?.addEventListener('click', downloadActiveTask);
 $('btnTaskCopyLink')?.addEventListener('click', async () => {
@@ -1635,7 +1904,7 @@ function competitionListMembers() {
   const seen = new Set();
   const out = [];
   const push = (address, flagged) => {
-    const addr = String(address || '').trim();
+    const addr = compAddr(address);
     if (!addr || seen.has(addr) || compIsRemoved(addr)) return;
     seen.add(addr);
     out.push({ address: addr, participant: competitionParticipants.get(addr) || null, flagged });
@@ -1670,17 +1939,62 @@ function competitionListMembers() {
 // Rank + distance-to-goal progress for the Competition sidebar cards. The bar
 // fills with km made of the task total, so the unfilled part is what's still
 // left to goal; made/total is printed underneath the other card metrics.
+// Per-pilot turnpoint info from the sequential progress model. The bar marks
+// are placed at each TP's edge-to-edge distance fraction along the scored
+// route; the pillboxes below repeat the same states in a compact legend.
+function compTpInfo(p, task) {
+  const tps = task?.turnpoints || [];
+  if (tps.length < 2) return [];
+  const labels = taskTpNumberLabels(task);
+  const sss = taskSssTurnpoint(task);
+  const startIdx = Number.isInteger(p?.startIdx) ? p.startIdx : (sss?.index ?? 0);
+  const goalIdx = Number.isInteger(p?.goalIdx) ? p.goalIdx
+    : (Number.isInteger(task?.goalIndex) ? task.goalIndex
+      : (Number.isInteger(task?.essIndex) ? task.essIndex : tps.length - 1));
+  const reachedIdx = Number.isFinite(Number(p?.tpIndexReached)) ? Number(p.tpIndexReached) : startIdx;
+  const nextIdx = Number.isInteger(p?.nextIdx) ? p.nextIdx : Math.min(goalIdx, reachedIdx + 1);
+  const hits = p?.tpReachedAtMs || {};
+  // Cumulative edge-to-edge distance from SSS to each TP (same basis as scoringKm).
+  const cumulative = new Map([[startIdx, 0]]);
+  let dist = 0;
+  for (const leg of (task?.legs || [])) {
+    if (leg.from < startIdx || leg.to > goalIdx) continue;
+    dist += Number(leg.distKm) || 0;
+    cumulative.set(leg.to, dist);
+  }
+  const totalKm = Math.max(0.001, Number(task?.scoringKm) || dist || 1);
+  const span = Math.max(1, goalIdx - startIdx);
+  const out = [];
+  for (let i = startIdx; i <= goalIdx && i < tps.length; i++) {
+    const hit = hits[i];
+    const state = (hit || i <= reachedIdx) ? ' reached' : (i === nextIdx ? ' next' : '');
+    const when = hit ? new Date(hit).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
+    const name = tps[i]?.name || tps[i]?.kind || `TP${i}`;
+    const tip = `${ctx.esc(name)}${when ? ` · ${when}` : (state === ' next' ? ' · next' : '')}`;
+    const frac = cumulative.has(i) ? (cumulative.get(i) / totalKm)
+      : (i === goalIdx ? 1 : (i - startIdx) / span);
+    const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
+    out.push({ label: ctx.esc(labels[i] ?? '?'), pct, state, tip });
+  }
+  return out;
+}
+
+function compRankHtml(rank) { return `<span class="comp-rank" title="Rank ${rank}">#${rank}</span>`; }
 function compCardStatsHtml(rank, p) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
   const made = Math.max(0, Number(p?.madeKm) || 0);
   const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(made / total * 100))) : 0;
   const remain = Math.max(0, total - made);
   const label = total > 0 ? `${made.toFixed(1)} / ${total.toFixed(1)} km` : `${made.toFixed(1)} km`;
-  return `<span class="comp-card-stats" title="Rank ${rank} · ${remain.toFixed(1)} km to goal">`
-    + `<span class="comp-rank">#${rank}</span>`
+  const avg = Number(p?.avgKmh);
+  const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
+  const tpInfo = compTpInfo(p, activeTask());
+  const marks = tpInfo.map(t => `<span class="comp-tp-mark${t.state}" style="left:${t.pct}%" data-num="${t.label}" title="${t.tip}"></span>`).join('');
+  return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · ${remain.toFixed(1)} km to goal · avg ${avgTxt}">`
     + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
-    + `<span class="comp-progress-fill" style="width:${pct}%"></span></span>`
-    + `<span class="comp-km">${ctx.esc(label)}</span></span>`;
+    + `<span class="comp-progress-fill" style="width:${pct}%"></span>${marks}</span>`
+    + `<span class="comp-km">${ctx.esc(label)}</span>`
+    + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
 }
 
 function renderCompLiveSummary() {
@@ -1718,7 +2032,7 @@ function renderCompLiveSummary() {
   const scroller = body.closest('.sidebar-sections');
   const scrollTop = scroller ? scroller.scrollTop : 0;
   const now = ctx.serverNow();
-  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant))).join('')}</div>`;
+  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant), compRankHtml(i + 1))).join('')}</div>`;
   if (scroller) scroller.scrollTop = scrollTop;
 }
 
@@ -1771,7 +2085,7 @@ function persistActiveTaskOverrides() {
 }
 function toggleCompetitionPilot(addr) {
   if (!activeTask()) { ctx.showToast('Load a competition task first.', 2200); return; }
-  addr = String(addr||'').trim(); if (!addr) return;
+  addr = compAddr(addr); if (!addr) return;
   competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
   const exists = competitionPilotOverrides.add.includes(addr) || (!!competitionParticipants.get(addr) && !competitionPilotOverrides.remove.includes(addr));
   mutateCompOverrides(o => {
@@ -1913,7 +2227,7 @@ function downloadActiveTask() {
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(a.href), 1000);
 }
-async function publishActiveTask() {
+async function publishActiveTask(retryAfterDelete = false) {
   const entry = getActiveTaskEntry();
   const task = entry?.task;
   if (!entry || !task) return;
@@ -1927,6 +2241,33 @@ async function publishActiveTask() {
       body: JSON.stringify({ name: task.name, task, starts_at: startsAt, date: task.date, sss_time: task.sssTime, tz: task.tz || null })
     });
     const data = await res.json().catch(() => null);
+    if (res.status === 409 && data?.error === 'task_exists') {
+      const existingId = String(data.id || '');
+      // An admin (or the original uploader) can replace the shared record.
+      const authToken = String($('compAdminToken')?.value || '').trim()
+        || (existingId ? getTaskPublishToken(existingId) : '');
+      if (authToken && existingId && !retryAfterDelete && confirm('An identical task is already published. Delete it and upload this task as new?')) {
+        try {
+          const delRes = await fetch('ogn-proxy.php?competition_delete=1', {
+            method: 'POST', headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ id: existingId, token: authToken })
+          });
+          const delData = await delRes.json().catch(() => null);
+          if (delRes.ok && delData?.ok) {
+            for (const t of savedTasks) { if (t.serverId === existingId) t.serverId = null; }
+            saveSavedTasks();
+            ctx.showToast('Existing task deleted. Publishing again…', 1800);
+            return publishActiveTask(true);
+          }
+          ctx.showToast('Could not delete the existing task: ' + (delData?.error || delRes.status), 3400);
+        } catch (_) { ctx.showToast('Could not delete the existing task.', 2800); }
+        setTaskActionStatus('Publish blocked: existing task could not be deleted.');
+        return;
+      }
+      ctx.showToast('Identical task already published on the server.', 3600);
+      setTaskActionStatus(authToken ? 'Publish cancelled: existing task kept.' : 'Publish denied: admin token needed to replace it.');
+      return;
+    }
     if (!res.ok || !data || data.error) { ctx.showToast('Publish failed: ' + (data?.error || res.status), 3200); return; }
     if (data.deduped) { ctx.showToast('Task already published (same task).', 2600); }
     if (data.competition?.id) {
@@ -1936,7 +2277,8 @@ async function publishActiveTask() {
       const url = activeTaskShareUrl();
       if (url) { try { await navigator.clipboard.writeText(url); ctx.showToast('Published. Share link copied.', 3200); } catch(_) { ctx.showToast('Published. Task ID: ' + data.competition.id, 3200); } }
       else ctx.showToast('Published.', 2200);
-      setTaskActionStatus('Published. Share link ready.');
+      setTaskActionStatus(data.results_error ? 'Published · standings generation failed'
+        : `Published · ${data.results?.rows || 0} pilots in server standings`);
       loadSharedCompetitions();
     }
   } catch (err) { console.warn('publish failed', err); ctx.showToast('Publish failed.', 2600); setTaskActionStatus('Publish failed.'); }
@@ -2004,6 +2346,7 @@ async function loadSharedCompetitionById(id) {
     const b = taskBounds(task);
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
     ctx.showToast(`Loaded competition "${task.name}"`, 2600);
+    syncFlymasterConfig();
   } catch (err) { console.warn('load competition failed', err); ctx.showToast('Could not load competition.', 2600); }
 }
 // Seed the participants map from server-built result rows (backfill for a task
@@ -2012,7 +2355,7 @@ function seedCompetitionFromResults(rows) {
   if (!Array.isArray(rows)) return 0;
   let n = 0;
   for (const r of rows) {
-    const addr = String(r?.address || '').trim();
+    const addr = compAddr(r?.address);
     if (!addr || compIsRemoved(addr)) continue;
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
     const prev = competitionParticipants.get(addr);
@@ -2043,8 +2386,10 @@ function recomputeSeededProgress(task, p) {
       p.remainingKm = prog.remainingKm;
       p.totalKm = prog.totalKm;
       p.nextIdx = prog.nextIdx; p.goalIdx = prog.goalIdx; p.essIdx = prog.essIdx;
-      p.avgKmh = (p.startedAtMs && Number.isFinite(p.madeKm))
-        ? p.madeKm / Math.max(0.001, ((p.finishedAtMs || ctx.serverNow()) - p.startedAtMs) / 3600000)
+      const startMs = compEpochMs(p.startedAtMs);
+      const endMs = compEpochMs(p.finishedAtMs) || compEpochMs(p.lastSeenMs) || ctx.serverNow();
+      p.avgKmh = (startMs && endMs > startMs && Number.isFinite(p.madeKm))
+        ? p.madeKm / Math.max(0.001, (endMs - startMs) / 3600000)
         : null;
     }
   } catch (_) {}
@@ -2055,9 +2400,10 @@ function seedCompetitionParticipants(list) {
   if (!Array.isArray(list)) return 0;
   let n = 0;
   for (const p of list) {
-    if (!p || !p.address || competitionParticipants.has(p.address) || compIsRemoved(p.address)) continue;
-    const row = recomputeSeededProgress(activeTask(), { ...p, address: String(p.address), lastInside: p.lastInside ?? null, source: p.source || 'auto' });
-    competitionParticipants.set(String(p.address), row);
+    const addr = compAddr(p?.address);
+    if (!addr || competitionParticipants.has(addr) || compIsRemoved(addr)) continue;
+    const row = recomputeSeededProgress(activeTask(), { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+    competitionParticipants.set(addr, row);
     n++;
   }
   if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
@@ -2116,10 +2462,11 @@ async function refreshSharedTaskState(entry) {
         // goal/landed) so a refresh race can't lose pilots who already started.
         let merged = 0;
         for (const p of comp.participants) {
-          if (!p || !p.address || competitionParticipants.has(p.address) || compIsRemoved(p.address)) continue;
+          const addr = compAddr(p?.address);
+          if (!addr || competitionParticipants.has(addr) || compIsRemoved(addr)) continue;
           if (p.status !== 'started' && p.status !== 'goal' && p.status !== 'landed') continue;
-          const row = recomputeSeededProgress(activeTask(), { ...p, address: String(p.address), lastInside: p.lastInside ?? null, source: p.source || 'auto' });
-          competitionParticipants.set(String(p.address), row);
+          const row = recomputeSeededProgress(activeTask(), { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+          competitionParticipants.set(addr, row);
           merged++;
         }
         if (merged) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
@@ -2161,7 +2508,7 @@ export function initCompetitions(context) {
       // fires overlayadd → saveMenuPrefs, which reads UI state declared later in
       // app.js (e.g. varioTrackMode). The task layer itself exists at import.
       setTimeout(syncTaskLayer, 0);
-      setTimeout(() => refreshSharedTaskState(autoloadEntry), 2500);
+      setTimeout(() => { syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry); }, 2500);
     } else {
       activeTaskId = null;
       saveActiveTaskId();
@@ -2176,8 +2523,9 @@ setTimeout(maybeLoadTaskFromHash, 1200);
 export function getTaskLayer() { return taskLayer; }
 export function compTaskMode3d() { return taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes'; }
 export function compPilotIsInList(addr) {
-  return !compIsRemoved(addr) &&
-    (competitionParticipants.has(addr) || compOverrideHas(competitionPilotOverrides.add, addr));
+  const key = compAddr(addr);
+  return !compIsRemoved(key) &&
+    (competitionParticipants.has(key) || compOverrideHas(competitionPilotOverrides.add, key));
 }
 export function isCompetitionsOpen() { return !!competitionsModal && !competitionsModal.hidden; }
 
