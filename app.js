@@ -18152,7 +18152,7 @@ setInterval(() => fetchBircomNodes(false), 60000);
 setInterval(() => {
   if (document.hidden || replayActive) return;
   const now = serverNow();
-  document.querySelectorAll('#aircraftList .age[data-ts]').forEach(el => {
+  document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts]').forEach(el => {
     const ts = Number(el.dataset.ts);
     if (ts) el.textContent = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));
   });

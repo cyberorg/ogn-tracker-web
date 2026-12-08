@@ -1149,6 +1149,7 @@ function maybeRestoreCompetitionMembers() {
 
 function renderCompetitionParticipants() {
   renderCompLiveSummary();
+  syncCompTaskTimer();
   maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
   const count = $('compParticipantsCount');
@@ -2059,6 +2060,36 @@ function compCardStatsHtml(rank, p) {
     + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
 }
 
+// Small floating clock on the map, visible only while the active task area is
+// in view. Counts down to SSS, then counts up from it.
+function fmtCompClock(ms) {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  const pad = n => String(n).padStart(2, '0');
+  return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+function syncCompTaskTimer() {
+  const el = $('compTaskTimer');
+  if (!el) return;
+  const task = activeTask();
+  const start = Number(task?.sssEpochMs);
+  const b = task ? activeTaskBounds() : null;
+  const view = ctx?.map?.getBounds?.();
+  const zoom = Number(ctx?.map?.getZoom?.());
+  const inView = !!b && !!view && zoom >= 9 &&
+    view.intersects(L.latLngBounds([[b.south, b.west], [b.north, b.east]]));
+  // Elapsed-time tasks have no common start instant, so there is nothing to count.
+  if (!task || !Number.isFinite(start) || start <= 0 || String(task.startMode || 'regatta') === 'elapsed' || !inView) {
+    el.hidden = true;
+    return;
+  }
+  const delta = start - ctx.serverNow();
+  const label = $('compTaskTimerLabel');
+  const value = $('compTaskTimerValue');
+  if (label) label.textContent = delta > 0 ? 'T−' : 'T+';
+  if (value) value.textContent = fmtCompClock(Math.abs(delta));
+  el.hidden = false;
+}
+
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
   const body = $('compLiveSummary');
@@ -2561,6 +2592,8 @@ function maybeLoadTaskFromHash() {
 // occupy (layer + OVERLAY_KEYS + startup autoload keep their boot ordering).
 export function initCompetitions(context) {
   ctx = context;
+  ctx.map?.on?.('moveend zoomend', syncCompTaskTimer);
+  setInterval(syncCompTaskTimer, 1000);
   renderSavedTasks();
 
   // Autoload the previously active competition task (refresh survival) and
