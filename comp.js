@@ -34,11 +34,13 @@ let savedTasks = (() => {
     if (!Array.isArray(raw)) return [];
     return raw.map((t, i) => {
       if (!t || typeof t !== 'object' || !t.task) return null;
-      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task: t.task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
+      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task: renormalizeTaskDistances(t.task), enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
     }).filter(Boolean);
   } catch (_) { return []; }
 })();
 function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null })))); } catch (_) {} }
+// Persist the one-time distance renormalisation for tasks from older builds.
+try { saveSavedTasks(); } catch (_) {}
 let activeTaskId = (() => {
   // autoload the previously active task (data itself is restored above)
   try {
@@ -123,8 +125,8 @@ function taskRoutePoints(task) {
     const C = last ? null : tps[i + 1];
     // overlapping cylinders (prev or next inside this one) have no outside
     // touch point — skip the leg (scored distance is 0 there anyway)
-    if (ctx.haversineKm(prev.lat, prev.lon, B.lat, B.lon) < rKm) continue;
-    if (C && ctx.haversineKm(C.lat, C.lon, B.lat, B.lon) < rKm) continue;
+    if (taskHaversineKm(prev, B, task) < rKm) continue;
+    if (C && taskHaversineKm(C, B, task) < rKm) continue;
     const P = last ? taskNearestRimPoint(prev, B) : taskTouchPoint(prev, B, C);
     pts.push({ lon: P.lon, lat: P.lat, altM: Number.isFinite(B.altM) ? B.altM : 0 });
     prev = P;
@@ -143,15 +145,15 @@ function taskTouchPoint(X, B, C) {
   // cross inside it. The visible arcs (±90° around each neighbor's bearing)
   // overlap whenever the course turn is < 180°.
   const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
-  const aX = ctx.bearingDeg(B.lat, B.lon, X.lat, X.lon);
-  const aC = ctx.bearingDeg(B.lat, B.lon, C.lat, C.lon);
+  const aX = taskBearingDeg(B.lat, B.lon, X.lat, X.lon);
+  const aC = taskBearingDeg(B.lat, B.lon, C.lat, C.lon);
   let d = ((aC - aX) + 360) % 360;
   if (d > 180) d -= 360; // signed shorter turn
   // true visible arc from each neighbor: half-width = acos(r / distance)
   // (tangent geometry) — a touch point inside it keeps that leg outside the
   // cylinder until exactly the touch point
-  const dX = ctx.haversineKm(X.lat, X.lon, B.lat, B.lon);
-  const dC = ctx.haversineKm(C.lat, C.lon, B.lat, B.lon);
+  const dX = taskHaversineKm(X, B, null);
+  const dC = taskHaversineKm(C, B, null);
   const halfX = Math.acos(Math.min(1, rKm / Math.max(rKm, dX))) * 180 / Math.PI;
   const halfC = Math.acos(Math.min(1, rKm / Math.max(rKm, dC))) * 180 / Math.PI;
   const ad = Math.abs(d);
@@ -165,7 +167,7 @@ function taskTouchPoint(X, B, C) {
   if (lo > hi) { const m = (lo + hi) / 2; lo = m; hi = m; } // no common visible arc
   const f = t => {
     const p = taskPointOnCircle(B, aX + d * t, rKm);
-    return ctx.haversineKm(X.lat, X.lon, p.lat, p.lon) + ctx.haversineKm(p.lat, p.lon, C.lat, C.lon);
+    return taskHaversineKm(X, p, null) + taskHaversineKm(p, C, null);
   };
   // dense sample (f can be flat/multi-valued on the arc), then refine
   let best = lo, bestV = Infinity;
@@ -185,7 +187,33 @@ function taskTouchPoint(X, B, C) {
 }
 function taskNearestRimPoint(X, B) {
   const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
-  return taskPointOnCircle(B, ctx.bearingDeg(B.lat, B.lon, X.lat, X.lon), rKm);
+  return taskPointOnCircle(B, taskBearingDeg(B.lat, B.lon, X.lat, X.lon), rKm);
+}
+// Rebuild leg distances along the FAI-style tangent route (same geometry as
+// the drawn course) from the turnpoint/radius data itself. Used on import and
+// once for tasks saved by older builds, so scoring no longer uses the
+// underestimate from centre-distance minus both radii.
+function renormalizeTaskDistances(task) {
+  const tps = (task?.turnpoints || []).filter(t => Number.isFinite(t.lat) && Number.isFinite(t.lon));
+  if (tps.length < 2) return task;
+  // The drawn course already solves the tangent/touch-point problem for
+  // overlapping cylinders. Sum it directly; legs keep their edge-to-edge
+  // values for partial progress (the server scales them to this total).
+  const route = taskRoutePoints(task);
+  if (!route || route.length < 2) return task;
+  let total = 0;
+  for (let i = 1; i < route.length; i++) total += taskHaversineKm(route[i-1], route[i], task);
+  if (!(total > 0)) return task;
+  // The first route segment is takeoff → SSS exit (the start cylinder usually
+  // overlaps the takeoff/first TP). The speed section is the rest.
+  const preStart = taskHaversineKm(route[0], route[1], task);
+  const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
+  const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
+  task.distanceKm = total;
+  task.totalTaskKm = total;
+  task.scoringKm = sIdx > 0 ? Math.max(0, total - preStart) : total;
+  task.distanceModel = 'optimized_tangent';
+  return task;
 }
 function taskCourseFeature(task) {
   const pts = taskRoutePoints(task) ||
@@ -319,7 +347,7 @@ function computeTaskMeta(task) {
   // goal are not part of the task.
   const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
   const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
-  task.scoringKm = legs.filter(l => l.from >= sIdx && l.to <= gIdx).reduce((s, l) => s + (Number(l.distKm) || 0), 0);
+  renormalizeTaskDistances(task);
   return task;
 }
 // XCTrack QR format 2 uses Google's polyline encoding: lon/lat are scaled by
@@ -848,6 +876,18 @@ function taskTpRemainingM(a, tp, prevTp, task) {
   const alongRemain = Math.abs(along) > r ? Math.max(0, Math.abs(along) - r) : 0;
   return Math.sqrt(crossRemain*crossRemain + alongRemain*alongRemain);
 }
+// Closest approach of the previous→current segment to a turnpoint centre.
+// Point-only checks miss crossings that happen between sparse fixes.
+function taskSegmentDistanceM(a, b, tp, task) {
+  if (!b || !Number.isFinite(b.lat) || !Number.isFinite(b.lon)) return taskPointDistanceM(a, tp, task);
+  const k = 111320 * Math.cos((Number(tp.lat) || 0) * Math.PI / 180);
+  const ax = (Number(a.lon) - Number(tp.lon)) * k, ay = (Number(a.lat) - Number(tp.lat)) * 111320;
+  const bx = (Number(b.lon) - Number(tp.lon)) * k, by = (Number(b.lat) - Number(tp.lat)) * 111320;
+  const dx = bx - ax, dy = by - ay, len2 = dx*dx + dy*dy;
+  if (!len2) return Math.hypot(ax, ay);
+  const t = Math.max(0, Math.min(1, -(ax*dx + ay*dy) / len2));
+  return Math.hypot(ax + t*dx, ay + t*dy);
+}
 function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
 function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
   const tps = task?.turnpoints || [];
@@ -866,7 +906,11 @@ function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
     const tp = tps[i]; if (!tp) break;
     const prevTp = tps[i-1];
     const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
-    if (taskTpReached(a, tp, prevTp, task, { allowance: allow })) reached = i;
+    const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
+    const tagged = taskTpIsLine(tp)
+      ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
+      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+    if (tagged) reached = i;
     else break; // sequential; stop at first not reached
   }
   // also allow current TP if already inside next
@@ -874,7 +918,11 @@ function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
     const tp = tps[i]; if (!tp) continue;
     const prevTp = tps[i-1];
     const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
-    if (taskTpReached(a, tp, prevTp, task, { allowance: allow })) reached = i; else break;
+    const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
+    const tagged = taskTpIsLine(tp)
+      ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
+      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+    if (tagged) reached = i; else break;
   }
 
   const totalKm = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
@@ -974,10 +1022,36 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     }
     if (task.takeoffOpenMs && now < task.takeoffOpenMs) canStartNow = false;
     if (task.takeoffCloseMs && now > task.takeoffCloseMs) canStartNow = false;
+    const gateAfterMs = Math.max(0.5, Number(task.windowHoursAfter) || 6) * 3600000;
+    const gateIndexFor = (ms) => gatesMs.findIndex(g => ms >= g && ms <= g + gateAfterMs);
+    const fixedGateMs = String(task.startMode || 'regatta') === 'fixed' && gatesMs.length === 1 ? Number(gatesMs[0]) : 0;
+    // A fixed single time gate starts everyone at the gate instant once they
+    // are seen airborne inside the (often very large) start cylinder — waiting
+    // for an exit would credit the start hours later, after the pilot has
+    // already left the start area.
+    if (fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && inside && airborne) {
+      upsertCompetitionParticipant(a.address, {
+        name, status: 'started', startedAtMs: fixedGateMs, lastInside: true, lastSeenMs: seenMs,
+        startLat: a.lat, startLon: a.lon, startAltM: Number.isFinite(a.altitude) ? a.altitude : null,
+        startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: 'fixed-gate', source: 'auto',
+        outsideSinceMs: 0, pendingStartMs: 0,
+        tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
+      });
+      changed = true;
+      if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
+    }
+    const startEligible = (ms, cur) => {
+      const prevStart = Number(cur?.startedAtMs) || 0;
+      if (!prevStart) return true;
+      // Single/fixed gate: the FIRST valid crossing wins — later in/out jitter
+      // must not reset a pilot whose real start was at the gate time.
+      if (gatesMs.length <= 1) return false;
+      return gateIndexFor(ms) > gateIndexFor(prevStart);
+    };
     if (canStartNow && wasInside !== null && airborne) {
       const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
-      if (crossed) {
-        const prevStart = prev?.startedAtMs;
+      const live = competitionParticipants.get(a.address);
+      if (crossed && startEligible(now, live)) {
         // interpolate crossing time when we have previous sample
         let startAtMs = now;
         const prevTs = Number(prev?.lastSampleMs);
@@ -992,19 +1066,31 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
             startAtMs = Math.round(prevTs + f * (now - prevTs));
           }
         }
-        if (!prevStart || startAtMs >= prevStart) {
-          upsertCompetitionParticipant(a.address, {
-            name, status: 'started', startedAtMs: startAtMs, lastInside: inside, lastSeenMs: seenMs,
-            startLat: a.lat, startLon: a.lon, startAltM: Number.isFinite(a.altitude) ? a.altitude : null,
-            startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: dir, source:'auto',
-            // CIVL regatta: a later valid start replaces the earlier one and
-            // course progress resets — the speed section is flown from the new start.
-            tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null
-          });
-          changed = true;
-          if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
-        }
+        // Do not accept a single noisy exit: hold outside for a short window,
+        // then backdate the start to the actual crossing instant.
+        upsertCompetitionParticipant(a.address, {
+          name, outsideSinceMs: now, pendingStartMs: startAtMs,
+          pendingStartLat: a.lat, pendingStartLon: a.lon,
+          pendingStartAltM: Number.isFinite(a.altitude) ? a.altitude : null,
+          pendingStartSpeedMs: Number.isFinite(a.speed) ? a.speed : null,
+        });
+      } else if (inside && live?.pendingStartMs) {
+        // Re-entered the SSS before the hold elapsed — not a real start.
+        upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0 });
       }
+    }
+    const pending = competitionParticipants.get(a.address);
+    if (pending?.pendingStartMs && !inside && airborne &&
+        now - Number(pending.outsideSinceMs || now) >= 60 * 1000 && startEligible(pending.pendingStartMs, pending)) {
+      upsertCompetitionParticipant(a.address, {
+        name, status: 'started', startedAtMs: pending.pendingStartMs, lastInside: inside, lastSeenMs: seenMs,
+        startLat: pending.pendingStartLat, startLon: pending.pendingStartLon,
+        startAltM: pending.pendingStartAltM, startSpeedMs: pending.pendingStartSpeedMs,
+        rule: dir, source: 'auto', outsideSinceMs: 0, pendingStartMs: 0,
+        tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
+      });
+      changed = true;
+      if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
     }
 
     const cur = competitionParticipants.get(a.address);
@@ -1018,11 +1104,14 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
       // A grounded pilot stays frozen: no further progress, no clock, no
       // unfreeze on a later moving packet (user decision).
-      if (cur.status === 'landed' && Number.isFinite(cur.frozenMadeKm)) {
+      if ((cur.status === 'landed' || cur.frozenByResults) && Number.isFinite(cur.frozenMadeKm)) {
         cur.madeKm = cur.frozenMadeKm;
-        const startMs = compEpochMs(cur.startedAtMs);
-        const endMs = compEpochMs(cur.landedAtMs) || startMs;
-        cur.avgKmh = startMs && endMs > startMs ? cur.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+        if (Number.isFinite(cur.frozenAvgKmh)) cur.avgKmh = cur.frozenAvgKmh;
+        else {
+          const startMs = compEpochMs(cur.startedAtMs);
+          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(cur.landedAtMs) || compEpochMs(a.receivedAtMs) || now;
+          cur.avgKmh = startMs && endMs > startMs ? cur.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+        }
       } else if (cur.status === 'started' || cur.status === 'goal') {
         const prevReached = Number(cur.tpIndexReached) || 0;
         const prog = computeTaskProgress(task, a, cur, prevSample);
@@ -2251,7 +2340,9 @@ $('btnTaskBuildResults')?.addEventListener('click', async () => {
     const data = await res.json().catch(()=>null);
     if (!res.ok || !data?.ok) { ctx.showToast('Generate failed: ' + (data?.error || res.status), 3500); return; }
     if (entry) { entry.cachedResults = data.results || null; saveSavedTasks(); }
-    seedCompetitionFromResults(data.results?.rows || []);
+    // Manual generate wins over live detection: overwrite and freeze the
+    // standings cards from the server-built rows immediately.
+    seedCompetitionFromResults(data.results?.rows || [], true);
     renderCachedCompetitionResults(data.results || null);
     ctx.showToast(`Results generated (${(data.results?.rows||[]).length} pilots).`, 2800); setTaskActionStatus(`Cached results ready (${(data.results?.rows||[]).length} pilots, unofficial).`);
   } catch (_) { ctx.showToast('Generate failed.', 2600); }
@@ -2550,7 +2641,7 @@ async function loadSharedCompetitionById(id) {
 }
 // Seed the participants map from server-built result rows (backfill for a task
 // published mid-race). Only started/goal/landed rows; 'armed' is live territory.
-function seedCompetitionFromResults(rows) {
+function seedCompetitionFromResults(rows, force = false) {
   if (!Array.isArray(rows)) return 0;
   let n = 0;
   for (const r of rows) {
@@ -2558,7 +2649,9 @@ function seedCompetitionFromResults(rows) {
     if (!addr || compIsRemoved(addr)) continue;
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
     const prev = competitionParticipants.get(addr);
-    if (prev && prev.status !== 'armed' && prev.status !== 'outside') continue; // live terminal state wins
+    if (prev && prev.status !== 'armed' && prev.status !== 'outside' && !force) continue; // live terminal state wins
+    const made = Number(r?.madeKm);
+    const avg = Number(r?.avgKmh);
     competitionParticipants.set(addr, {
       ...r,
       name: prev?.name || r.name || addr,
@@ -2567,6 +2660,13 @@ function seedCompetitionFromResults(rows) {
       retrieve: prev ? (prev.retrieve || compIsRetrieve(addr)) : compIsRetrieve(addr),
       address: addr,
       source: 'server',
+      // A manual "Generate results" overwrites live rows and freezes their
+      // server numbers until the next generate/refresh.
+      ...(force ? {
+        frozenByResults: true,
+        frozenMadeKm: Number.isFinite(made) ? made : 0,
+        frozenAvgKmh: Number.isFinite(avg) ? avg : null,
+      } : {}),
     });
     n++;
   }
@@ -2579,10 +2679,13 @@ function recomputeSeededProgress(task, p) {
   if (!task || !p || !Number.isFinite(p.lastLat) || !Number.isFinite(p.lastLon)) return p;
   // A landed pilot's distance/time are frozen; never re-score them from the
   // last position (which may now be stale or a resumed-but-still-landed fix).
-  if (p.status === 'landed' && Number.isFinite(p.frozenMadeKm)) {
+  if ((p.status === 'landed' || p.frozenByResults) && Number.isFinite(p.frozenMadeKm)) {
     p.madeKm = p.frozenMadeKm;
-    const startMs = compEpochMs(p.startedAtMs), endMs = compEpochMs(p.landedAtMs);
-    p.avgKmh = startMs && endMs > startMs ? p.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+    if (Number.isFinite(p.frozenAvgKmh)) p.avgKmh = p.frozenAvgKmh;
+    else {
+      const startMs = compEpochMs(p.startedAtMs), endMs = compEpochMs(p.landedAtMs) || compEpochMs(p.finishedAtMs);
+      p.avgKmh = startMs && endMs > startMs ? p.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+    }
     return p;
   }
   try {

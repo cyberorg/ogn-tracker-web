@@ -1972,17 +1972,78 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $sssPrev = $sssIndex > 0 ? $tps[$sssIndex - 1] : null;
             $dir = strtoupper((string)($task['sss']['direction'] ?? 'EXIT'));
             if ($dir !== 'ENTER' && $dir !== 'EXIT') $dir = 'EXIT';
-            // FAI CIVL: task distance = SSS -> Goal, edge-to-edge
-            $scoringTotal = 0.0;
+            // FAI-style optimized tangent route from the XCTrack task file.
+            // Recomputed from turnpoints/radii so tasks published by older
+            // builds get the same distance model as freshly imported ones.
+            $optR = 6371.0;
+            $optHav = static function($a, $b) use ($optR): float {
+                $dLat = deg2rad((float)$b['lat']-(float)$a['lat']); $dLon = deg2rad((float)$b['lon']-(float)$a['lon']);
+                $h = sin($dLat/2)**2 + cos(deg2rad((float)$a['lat']))*cos(deg2rad((float)$b['lat']))*sin($dLon/2)**2;
+                return $optR*2*asin(min(1.0, sqrt($h)));
+            };
+            $optBrg = static function($a, $b): float {
+                $y = sin(deg2rad((float)$b['lon']-(float)$a['lon']))*cos(deg2rad((float)$b['lat']));
+                $x = cos(deg2rad((float)$a['lat']))*sin(deg2rad((float)$b['lat'])) - sin(deg2rad((float)$a['lat']))*cos(deg2rad((float)$b['lat']))*cos(deg2rad((float)$b['lon']-(float)$a['lon']));
+                return (rad2deg(atan2($y, $x)) + 360) % 360;
+            };
+            $optCircle = static function($B, $brgDeg, $rKm): array {
+                $b = deg2rad($brgDeg);
+                $lat = (float)$B['lat'] + ($rKm/111.32)*cos($b);
+                return ['lat'=>$lat, 'lon'=>(float)$B['lon'] + ($rKm/111.32)*sin($b)/cos(deg2rad($lat))];
+            };
+            $optTouch = static function($X, $B, $C) use ($optHav, $optBrg, $optCircle): array {
+                $rKm = max(1.0, (float)($B['radiusM'] ?? 0))/1000.0;
+                $aX = $optBrg($B, $X); $aC = $optBrg($B, $C);
+                $d = fmod(($aC-$aX)+360.0, 360.0); if ($d > 180) $d -= 360;
+                $dX = $optHav($X, $B); $dC = $optHav($C, $B);
+                $halfX = rad2deg(acos(min(1.0, $rKm/max($rKm,$dX))));
+                $halfC = rad2deg(acos(min(1.0, $rKm/max($rKm,$dC))));
+                $ad = abs($d);
+                if ($ad > 0.01 && $ad < 180) { $lo = max(0.0, 1-$halfC/$ad); $hi = min(1.0, $halfX/$ad); }
+                else { $lo = 0.5; $hi = 0.5; }
+                if ($lo > $hi) { $m = ($lo+$hi)/2; $lo = $hi = $m; }
+                $f = static function($t) use ($X,$C,$B,$aX,$d,$rKm,$optHav,$optCircle): float {
+                    $p = $optCircle($B, $aX+$d*$t, $rKm);
+                    return $optHav($X,$p) + $optHav($p,$C);
+                };
+                $best=$lo; $bestV=INF;
+                for ($k=0; $k<=90; $k++) { $t=$lo+($hi-$lo)*($k/90); $v=$f($t); if ($v<$bestV) { $bestV=$v; $best=$t; } }
+                $step=($hi-$lo)/90; $a=max($lo,$best-$step); $b=min($hi,$best+$step);
+                for ($k=0; $k<40; $k++) { $m1=$a+($b-$a)/3; $m2=$b-($b-$a)/3; if ($f($m1)<=$f($m2)) $b=$m2; else $a=$m1; }
+                return $optCircle($B, $aX+$d*(($a+$b)/2), $rKm);
+            };
+            $optRoute = [$tps[0]];
+            $prevPt = $tps[0];
+            $nTps = count($tps);
+            for ($ti=1; $ti<$nTps; $ti++) {
+                $B = $tps[$ti]; $rKm = max(1.0, (float)($B['radiusM'] ?? 0))/1000.0;
+                $last = ($ti === $nTps-1); $C = $last ? null : $tps[$ti+1];
+                if ($optHav($prevPt,$B) < $rKm) continue;
+                if ($C && $optHav($C,$B) < $rKm) continue;
+                $P = $last ? $optCircle($B, $optBrg($B,$prevPt), $rKm) : $optTouch($prevPt,$B,$C);
+                $optRoute[] = $P; $prevPt = $P;
+            }
+            $routeTotal = 0.0;
+            for ($ri=1; $ri<count($optRoute); $ri++) $routeTotal += $optHav($optRoute[$ri-1], $optRoute[$ri]);
+            $preStart = count($optRoute) > 1 ? $optHav($optRoute[0], $optRoute[1]) : 0.0;
+            $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal-$preStart : $routeTotal;
+            $legTotal = 0.0;
             foreach (($task['legs'] ?? []) as $lg) {
                 $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
-                if ($lf >= $sssIndex && $lt <= $goalIndex) $scoringTotal += (float)($lg['distKm'] ?? 0);
+                if ($lf >= $sssIndex && $lt <= $goalIndex) $legTotal += (float)($lg['distKm'] ?? 0);
             }
-            $total = $scoringTotal > 0 ? $scoringTotal : (float)($task['distanceKm'] ?? 0);
+            $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
+            if (!($total > 0)) $total = $legTotal > 0 ? $legTotal : (float)($task['distanceKm'] ?? 0);
+            $legScale = ($total > 0 && $legTotal > 0) ? $total / $legTotal : 1.0;
             $startMode = strtolower((string)($task['startMode'] ?? 'regatta'));
             $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
             $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
             $gatesMs = array_values(array_filter(array_map('intval', (array)($task['timeGatesMs'] ?? []))));
+            // XCTrack stores gate times in ms; every comparison here is seconds.
+            $gatesMs = array_map(static fn($v) => $v > 100000000000 ? (int)round($v/1000) : (int)$v, $gatesMs);
+            // Fixed single time gate: the race starts at the gate instant, not
+            // at the (often hours-later) exit of the large SSS cylinder.
+            $fixedGateMs = ($startMode === 'fixed' && count($gatesMs) === 1) ? (int)$gatesMs[0] : 0;
             $takeoffOpen = (int)($task['takeoffOpenMs'] ?? 0); $takeoffClose = (int)($task['takeoffCloseMs'] ?? 0);
             $fromTs = $startsAt - 3*3600;
             $toTs = $startsAt + 12*3600;
@@ -2053,6 +2114,17 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $a=sin($dLat/2)*sin($dLat/2)+cos(deg2rad($lat1))*cos(deg2rad($lat2))*sin($dLon/2)*sin($dLon/2);
                 return $R*2*atan2(sqrt($a), sqrt(1-$a));
             };
+            // Closest approach of the previous→current segment to a gate
+            // centre — point-only checks miss crossings between sparse fixes.
+            $segDistKm = static function(array $a, array $b, array $tp): float {
+                $k = 111320.0*cos(deg2rad((float)$tp['lat']));
+                $ax = ((float)$a['lon']-(float)$tp['lon'])*$k; $ay = ((float)$a['lat']-(float)$tp['lat'])*111320.0;
+                $bx = ((float)$b['lon']-(float)$tp['lon'])*$k; $by = ((float)$b['lat']-(float)$tp['lat'])*111320.0;
+                $dx = $bx-$ax; $dy = $by-$ay; $l2 = $dx*$dx+$dy*$dy;
+                if ($l2 < 1e-9) return hypot($ax,$ay)/1000.0;
+                $t = max(0.0, min(1.0, -($ax*$dx+$ay*$dy)/$l2));
+                return hypot($ax+$t*$dx, $ay+$t*$dy)/1000.0;
+            };
             // Same rule as comp.js: fixed noise tolerance, plus a gap-based
             // allowance (capped at 200 m) only when the track heads away
             // from the previous TP and toward the next one.
@@ -2112,6 +2184,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (count($pts) < 5) continue;
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $minAlt=null;
+                $outsideSince=null; $pendingStart=null;
+                $gateAfterMs = max(0.5,$afterH)*3600;
+                $gateIndexFor = static function(int $ms) use ($gatesMs,$gateAfterMs): int {
+                    foreach ($gatesMs as $gi => $gm) { if ($ms >= $gm && $ms <= $gm + $gateAfterMs) return $gi; }
+                    return -1;
+                };
+                $startEligible = static function(int $ms) use (&$startedAt,$gatesMs,$gateIndexFor): bool {
+                    if (!$startedAt) return true;
+                    // Single/fixed gate: first valid crossing wins; later SSS
+                    // jitter must not reset a pilot whose start was on time.
+                    if (count($gatesMs) <= 1) return false;
+                    return $gateIndexFor($ms) > $gateIndexFor((int)$startedAt);
+                };
                 $name = $aid;
                 foreach ($dev['ids'] as $pid) { if (!empty($fmNames[$pid])) { $name = $fmNames[$pid]; break; } }
                 foreach ($pts as $p) {
@@ -2132,8 +2217,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $dSss=$distKm($lat,$lon,$sssLat,$sssLon)*1000.0;
                         $inside = $dSss <= $sssR;
                     }
-                    // Regatta rules: a later valid start replaces the earlier one
-                    // and course progress resets (SSS=0 from the new start).
+                    if ($fixedGateMs && !$startedAt && $ts >= $fixedGateMs && $inside) {
+                        $startedAt = $fixedGateMs; $reached = $sssIndex; $tpHits = [];
+                    }
+                    // Start gate: first valid crossing in the window wins for
+                    // fixed starts. A single noisy exit is not enough — hold
+                    // outside for 60 s, then backdate to the crossing instant.
                     if ($insidePrev !== null) {
                         $crossed = ($dir==='EXIT') ? ($insidePrev===true && $inside===false) : ($insidePrev===false && $inside===true);
                         $gateOk = ($startMode === 'elapsed');
@@ -2146,15 +2235,24 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($takeoffOpen && $ts < $takeoffOpen) $gateOk = false;
                             if ($takeoffClose && $ts > $takeoffClose) $gateOk = false;
                         }
-                        if ($crossed && $gateOk) {
-                            $startedAt = $ts; $reached = $sssIndex; $tpHits = [];
+                        if ($crossed && $gateOk && $startEligible($ts)) {
+                            $outsideSince = $ts; $pendingStart = $ts;
+                        } elseif ($inside && $pendingStart !== null) {
+                            $outsideSince = null; $pendingStart = null; // re-entered before the hold
                         }
+                    }
+                    if ($pendingStart !== null && !$inside && $outsideSince !== null &&
+                        ($ts - $outsideSince) >= 60 && $startEligible($pendingStart)) {
+                        $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
+                        $outsideSince = null; $pendingStart = null;
                     }
                     if ($startedAt !== null) {
                         for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
-                            $tp=$tps[$i]; $d=$distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0; $r=max(1.0,(float)($tp['radiusM']??400));
+                            $tp=$tps[$i]; $r=max(1.0,(float)($tp['radiusM']??400));
                             $allow = $tpAllowance($lastPt, $p, $tp, ($i>0 ? $tps[$i-1] : null), ($i+1<count($tps) ? $tps[$i+1] : null));
-                            if ($d <= $r + $allow) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
+                            $dM = $lastPt ? $segDistKm($lastPt, $p, $tp)*1000.0
+                                          : $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0;
+                            if ($dM <= $r + $allow) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
                     }
                     // Landing proxy: stationary (<=30 m per sample) for >=60 s
@@ -2179,7 +2277,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($startedAt === null && $reached <= $sssIndex) continue;
                 // made km: legs fully between SSS and the furthest reached TP
                 $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
-                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0); }
+                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0) * $legScale; }
                 if ($reached >= $goalIndex) $made = $total;
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $finishedAt = $tpHits[$goalIndex] ?? null;
