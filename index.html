@@ -273,6 +273,10 @@
                 <label class="comp-field"><span>Before-SSS buffer (min)</span><input id="taskBeforeMinInput" type="number" min="0" max="180" step="5" value="90"></label>
               </div>
               <div class="comp-row comp-row-split">
+                <label class="comp-field"><span>Task end time (local, blank = 6h after SSS)</span><input id="taskEndTimeInput" type="time" step="60"></label>
+                <span class="comp-muted">Used to stop the Flymaster feed.</span>
+              </div>
+              <div class="comp-row comp-row-split">
                 <label class="comp-field"><span>ESS TP</span><select id="taskEssSelect"></select></label>
                 <label class="comp-field"><span>Goal TP</span><select id="taskGoalSelect"></select></label>
               </div>

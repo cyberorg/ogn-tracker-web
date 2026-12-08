@@ -444,6 +444,7 @@ function parseXcTrackTask(input, fileName) {
   if (parsedClose.epochMs != null) task.takeoffCloseMs = parsedClose.epochMs;
   task.timeGatesMs = (task.timeGates || []).map(g => parseTaskDateTime(task.date, g).epochMs).filter(Number.isFinite);
   const parsedDeadline = parseTaskDateTime(task.date, deadline);
+  if (parsedDeadline.epochMs != null) task.endEpochMs = parsedDeadline.epochMs;
   if (parsedDeadline.epochMs != null && Number.isFinite(task.sssEpochMs)) {
     const hrs = (parsedDeadline.epochMs - task.sssEpochMs) / 3600000;
     if (hrs > 0 && hrs < 48) { task.windowHoursAfter = Math.round(hrs * 100) / 100; task.windowHoursAfterSource = 'file'; }
@@ -616,13 +617,57 @@ function taskFlymasterConfig(task) {
   const group = Number(f.group);
   return { enabled: !!f.enabled && Number.isFinite(group) && group > 0, group: Number.isFinite(group) && group > 0 ? group : null };
 }
+// Task end: uploaded deadline first, then the Rules field, else 6 h after SSS.
+function taskEndMs(task) {
+  const explicit = Number(task?.endEpochMs);
+  if (Number.isFinite(explicit) && explicit > 0) return explicit;
+  const sss = Number(task?.sssEpochMs) || Number(taskSssEpochMs(task)) || Date.now();
+  return sss + 6 * 3600000;
+}
+function localTimeForEpoch(ms) {
+  if (!Number.isFinite(Number(ms))) return '';
+  const d = new Date(Number(ms)), pad = n => String(n).padStart(2, '0');
+  return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+function readTaskEndInput(task) {
+  const value = String($('taskEndTimeInput')?.value || '').trim();
+  if (!value) return null;
+  let ms = taskLocalToEpochMs(task?.date, value, task?.tz);
+  if (!Number.isFinite(ms)) return null;
+  const start = Number(task?.sssEpochMs) || Number(taskSssEpochMs(task)) || 0;
+  if (start && ms < start) ms += 86400000; // past-midnight deadline
+  return ms;
+}
+// A group is valid for 24 h from the moment it was saved; after that both the
+// task JSON and the server config are cleared so the feed stops silently.
+function expireFlymasterConfig(task) {
+  const fm = task?.flymaster;
+  if (!fm?.enabled || !Number.isFinite(Number(fm.savedAtMs))) return false;
+  if (Date.now() - Number(fm.savedAtMs) < 86400000) return false;
+  task.flymaster = { enabled: false, group: null, savedAtMs: null };
+  return true;
+}
+function checkFlymasterExpiry() {
+  const task = activeTask();
+  if (!task) return;
+  const expired = expireFlymasterConfig(task);
+  const ended = !!task.flymaster?.enabled && Date.now() > taskEndMs(task);
+  if (!expired && !ended) return;
+  if (ended) task.flymaster = { enabled: false, group: null, savedAtMs: null };
+  saveSavedTasks();
+  syncFlymasterConfig();
+  syncFlymasterHint();
+  ctx.showToast(ended ? 'Task ended — Flymaster feed stopped.' : 'Flymaster group expired after 24 hours.', 3600);
+}
 function syncFlymasterHint() {
   const el = $('taskFlymasterHint');
   if (el) el.hidden = !$('taskFlymasterEnabled')?.checked;
 }
 $('taskFlymasterEnabled')?.addEventListener('change', syncFlymasterHint);
 async function syncFlymasterConfig() {
-  const cfg = taskFlymasterConfig(activeTask());
+  const task = activeTask();
+  const cfg = taskFlymasterConfig(task);
+  cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
   try {
     await fetch('ogn-proxy.php?flymaster_config=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
@@ -1265,6 +1310,8 @@ function syncTaskRulesUI() {
     const sm = String(task?.startMode || 'regatta').toLowerCase();
     mode.value = (sm === 'fixed' || sm === 'elapsed') ? sm : 'regatta';
   }
+  const endEl = $('taskEndTimeInput');
+  if (endEl) endEl.value = Number(task?.endEpochMs) > 0 ? localTimeForEpoch(task.endEpochMs) : '';
   if (wh) wh.value = String(Number.isFinite(Number(task?.windowHoursAfter)) ? Number(task.windowHoursAfter) : 6);
   if (bm) bm.value = String(Number.isFinite(Number(task?.windowBeforeMin)) ? Number(task.windowBeforeMin) : 90);
   const tps = task?.turnpoints || [];
@@ -1293,6 +1340,13 @@ function applyTaskRulesFromUI() {
   task.startMode = (mode === 'fixed' || mode === 'elapsed') ? mode : 'regatta';
   task.windowHoursAfter = Math.max(0.5, Number($('taskWindowHoursInput')?.value) || 6);
   task.windowBeforeMin = Math.max(0, Number($('taskBeforeMinInput')?.value) || 0);
+  const endInput = String($('taskEndTimeInput')?.value || '').trim();
+  if (!endInput) task.endEpochMs = null;
+  else {
+    const entered = readTaskEndInput(task);
+    const shown = localTimeForEpoch(task.endEpochMs);
+    task.endEpochMs = (endInput === shown && Number(task.endEpochMs) > 0) ? Number(task.endEpochMs) : entered;
+  }
   task.sss.directionSource = 'edited';
   task.startModeSource = 'edited';
   task.windowHoursAfterSource = 'edited';
@@ -1315,6 +1369,7 @@ function applyTaskRulesFromUI() {
   renderTaskSummary();
   syncTaskRulesUI();
   setTaskActionStatus('Rules applied. Participant detection restarted for this task.');
+  syncFlymasterConfig();
   ctx.showToast('Task rules applied.', 1800);
 }
 function renderTaskSummary() {
@@ -1756,6 +1811,11 @@ function finalizeTaskImport() {
   task.date = String($('taskDateInput')?.value || '').trim();
   task.sssTime = String($('taskTimeInput')?.value || '').trim();
   task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const endInput = String($('taskEndTimeInput')?.value || '').trim();
+  if (endInput) {
+    const enteredEnd = readTaskEndInput(task);
+    if (enteredEnd) task.endEpochMs = enteredEnd;
+  }
   const fmEnabled = !!$('taskFlymasterEnabled')?.checked;
   const fmGroup = flymasterGroupFromInput($('taskFlymasterGroup')?.value);
   if (fmEnabled && fmGroup == null) {
@@ -1763,7 +1823,9 @@ function finalizeTaskImport() {
     $('taskFlymasterGroup')?.focus();
     return;
   }
-  task.flymaster = { enabled: fmEnabled && fmGroup != null, group: fmGroup };
+  const prevFm = task.flymaster || {};
+  task.flymaster = { enabled: fmEnabled && fmGroup != null, group: fmGroup,
+    savedAtMs: fmEnabled && fmGroup != null ? (Number(prevFm.savedAtMs) || Date.now()) : null };
   // Keep the UTC instant from the file when the UI still shows its local time;
   // only recompute when the user actually changed the field.
   task.sssEpochMs = (Number.isFinite(importedEpoch) && importedTime && task.sssTime === importedTime)
@@ -2238,7 +2300,9 @@ async function publishActiveTask(retryAfterDelete = false) {
     const startsAt = Number.isFinite(startsAtMs) ? Math.floor(startsAtMs / 1000) : 0;
     const res = await fetch('ogn-proxy.php?competition_publish=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ name: task.name, task, starts_at: startsAt, date: task.date, sss_time: task.sssTime, tz: task.tz || null })
+      body: JSON.stringify({ name: task.name, task, starts_at: startsAt,
+        ends_at: Number(task.endEpochMs) > 0 ? Math.floor(Number(task.endEpochMs) / 1000) : null,
+        date: task.date, sss_time: task.sssTime, tz: task.tz || null })
     });
     const data = await res.json().catch(() => null);
     if (res.status === 409 && data?.error === 'task_exists') {
@@ -2346,6 +2410,7 @@ async function loadSharedCompetitionById(id) {
     const b = taskBounds(task);
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
     ctx.showToast(`Loaded competition "${task.name}"`, 2600);
+    checkFlymasterExpiry();
     syncFlymasterConfig();
   } catch (err) { console.warn('load competition failed', err); ctx.showToast('Could not load competition.', 2600); }
 }
@@ -2508,13 +2573,15 @@ export function initCompetitions(context) {
       // fires overlayadd → saveMenuPrefs, which reads UI state declared later in
       // app.js (e.g. varioTrackMode). The task layer itself exists at import.
       setTimeout(syncTaskLayer, 0);
-      setTimeout(() => { syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry); }, 2500);
+      setTimeout(() => { checkFlymasterExpiry(); syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry); }, 2500);
     } else {
       activeTaskId = null;
       saveActiveTaskId();
     }
   }
 
+  // Expire a Flymaster group while the page stays open past its 24 h window.
+  setInterval(checkFlymasterExpiry, 60000);
   // Share links: #task=<id> (legacy) and ?task=<id>.
 window.addEventListener('hashchange', maybeLoadTaskFromHash);
 setTimeout(maybeLoadTaskFromHash, 1200);

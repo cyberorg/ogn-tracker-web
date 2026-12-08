@@ -235,12 +235,27 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
 // Per-task config written by the competitions panel (meta.flymaster_config).
 // Null means no config has been written yet: fall back to the CLI group.
 function fmConfig(SQLite3 $db): ?array {
-    $raw = $db->querySingle("SELECT value FROM meta WHERE key='flymaster_config'");
+    if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) return null;
+    $raw = @$db->querySingle("SELECT value FROM meta WHERE key='flymaster_config'");
     if (!is_string($raw)) return null;
     $j = json_decode($raw, true);
     if (!is_array($j)) return null;
     $group = (int)($j['group'] ?? 0);
-    return ['enabled' => !empty($j['enabled']) && $group > 0, 'group' => $group];
+    $savedAt = (int)($j['saved_at'] ?? 0);
+    $endsAt = (int)($j['ends_at'] ?? 0);
+    $fresh = $savedAt > 0 && time() - $savedAt <= 86400;
+    $open = $endsAt <= 0 || time() <= $endsAt;
+    return ['enabled' => !empty($j['enabled']) && $group > 0 && $fresh && $open, 'group' => $group];
+}
+
+// No config row means the feed is OFF; an explicit env var is only a manual
+// override for testing, not a default subscription.
+function fmEffectiveConfig(SQLite3 $db, int $cliGroup): array {
+    $cfg = fmConfig($db);
+    if ($cfg !== null) return $cfg;
+    $env = getenv('OGN_FLYMASTER_GROUP');
+    if ($env && ctype_digit($env) && (int)$env > 0) return ['enabled' => true, 'group' => (int)$env];
+    return ['enabled' => false, 'group' => 0];
 }
 
 $cliGroups = array_slice($argv, 1) ?: [8104];
@@ -262,8 +277,7 @@ $pilots = [];
 $attempt = 0;
 $activeGroup = 0; $playDelay = 240; $cleared = false;
 while (!$stop) {
-    $cfg = fmConfig($db);
-    if ($cfg === null) $cfg = ['enabled' => true, 'group' => $cliGroup]; // CLI fallback
+    $cfg = fmEffectiveConfig($db, $cliGroup);
     if (!$cfg['enabled']) {
         if (!$cleared) {
             $db->exec('DELETE FROM flymaster_positions');
@@ -299,8 +313,7 @@ while (!$stop) {
             if ($frame === null) {
                 if (microtime(true) >= $nextCfgCheck) {
                     $nextCfgCheck = microtime(true) + 10;
-                    $nowCfg = fmConfig($db);
-                    if ($nowCfg === null) $nowCfg = ['enabled' => true, 'group' => $cliGroup];
+                    $nowCfg = fmEffectiveConfig($db, $cliGroup);
                     if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
                 }
                 continue;

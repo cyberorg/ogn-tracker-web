@@ -572,13 +572,18 @@ if (isset($_GET['flymaster_config'])) {
     $body = json_decode((string)file_get_contents('php://input'), true);
     $group = isset($body['group']) ? (int)$body['group'] : 0;
     if ($group < 1 || $group > 99999999) $group = 0;
+    $endsAt = isset($body['ends_at']) ? (int)$body['ends_at'] : 0;
+    if ($endsAt < 0) $endsAt = 0;
     $enabled = !empty($body['enabled']) && $group > 0;
     try {
         // open_db() is query_only; config writes need a read-write connection.
         $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $wdb->exec('PRAGMA busy_timeout=10000');
         $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
-        $st->execute([':k' => 'flymaster_config', ':v' => json_encode(['enabled' => $enabled, 'group' => $group])]);
+        $st->execute([':k' => 'flymaster_config', ':v' => json_encode([
+            'enabled' => $enabled, 'group' => $group,
+            'saved_at' => $enabled ? time() : 0, 'ends_at' => $enabled ? $endsAt : 0,
+        ])]);
         echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group]);
     } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'config_write_failed']); }
     exit;
@@ -591,7 +596,11 @@ function flymasterConfig(PDO $pdo): array {
         if (!$row) return ['enabled' => false, 'group' => 0];
         $j = json_decode((string)$row['value'], true);
         $group = (int)($j['group'] ?? 0);
-        return ['enabled' => !empty($j['enabled']) && $group > 0, 'group' => $group];
+        $savedAt = (int)($j['saved_at'] ?? 0);
+        $endsAt = (int)($j['ends_at'] ?? 0);
+        $fresh = $savedAt > 0 && time() - $savedAt <= 86400;
+        $open = $endsAt <= 0 || time() <= $endsAt;
+        return ['enabled' => !empty($j['enabled']) && $group > 0 && $fresh && $open, 'group' => $group];
     } catch (Throwable $e) { return ['enabled' => false, 'group' => 0]; }
 }
 
