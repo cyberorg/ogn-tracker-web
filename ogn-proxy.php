@@ -334,6 +334,42 @@ function open_db(string $dbFile): PDO {
     return $pdo;
 }
 
+// Flymaster has its own DB (same directory as the live DB). The daemon is its
+// only writer; these helpers are read-only, so proxy reads never contend with
+// the collector's writes to the main DB.
+function fm_db_file(string $dbFile): string {
+    return rtrim(dirname($dbFile), '/\\') . '/ogn-flymaster.sqlite';
+}
+function open_fm_db(string $dbFile): ?PDO {
+    $fm = fm_db_file($dbFile);
+    if (!is_file($fm)) return null;
+    try {
+        $pdo = new PDO('sqlite:' . $fm, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $pdo->exec('PRAGMA query_only=ON;');
+        $pdo->exec('PRAGMA busy_timeout=5000;');
+        return $pdo;
+    } catch (Throwable $e) { return null; }
+}
+function open_fm_db3(string $dbFile): ?SQLite3 {
+    $fm = fm_db_file($dbFile);
+    if (!is_file($fm)) return null;
+    try {
+        $db = new SQLite3($fm, SQLITE3_OPEN_READONLY);
+        $db->busyTimeout(5000);
+        return $db;
+    } catch (Throwable $e) { return null; }
+}
+function fm_has_table_pdo(?PDO $db, string $table): bool {
+    if (!$db) return false;
+    try { return (bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='" . $table . "'")->fetchColumn(); }
+    catch (Throwable $e) { return false; }
+}
+function fm_has_table_3(?SQLite3 $db, string $table): bool {
+    if (!$db) return false;
+    try { return (bool)$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='" . $table . "'"); }
+    catch (Throwable $e) { return false; }
+}
+
 function normalize_lon_value(float $lon): float {
     $lon = fmod($lon, 360.0);
     if ($lon < -180.0) $lon += 360.0;
@@ -659,6 +695,7 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
 
     try {
         $pdo = open_db($dbFile);
+        $fmPdo = open_fm_db($dbFile);
         // Resolve every stored alias, then return one stable ID for the device.
         // Shared links therefore keep pointing at the same hex even when the
         // newest APRS packet switches between FLR and FNT relays.
@@ -688,7 +725,7 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
         if (!$row) {
             // Synthetic Flymaster addresses are not in the OGN aircraft table;
             // rebuild a last-known position from the feeder's latest row.
-            $fm = flymasterLatest($pdo, $id);
+            $fm = $fmPdo ? flymasterLatest($fmPdo, $id) : null;
             if ($fm) {
                 $json = json_encode([
                     'id' => $fm['id'], 'found' => true, 'hex_id' => '', 'aliases' => [$fm['id']],
@@ -1808,6 +1845,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
     try {
         $db = new SQLite3($dbFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
         $db->busyTimeout(3000);
+        $fmDb3 = open_fm_db3($dbFile);
         $db->exec('CREATE TABLE IF NOT EXISTS competitions (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -1869,7 +1907,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         // Server-side standings scan, shared by the manual rebuild endpoint and
         // the automatic build that runs when a task is published.
-        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $compNow): array {
+        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $fmDb3, $compNow): array {
             $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
             if (count($tps) < 2) throw new RuntimeException('invalid_task');
             $sssIndex = isset($task['sssIndex']) ? (int)$task['sssIndex'] : 0;
@@ -1918,8 +1956,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // points are not in the OGN tracks table, so the results scan would
             // otherwise never see those pilots.
             $fmPoints = []; $fmNames = [];
-            if ($db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_tracks'")) {
-                $fmp = $db->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC LIMIT 20000');
+            if (fm_has_table_3($fmDb3, 'flymaster_tracks')) {
+                $fmp = $fmDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC LIMIT 20000');
                 $fmp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
@@ -1933,8 +1971,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         'alt' => (float)$fp['alt'], 'ts' => (int)intdiv((int)$fp['ts_ms'], 1000)];
                 }
                 foreach (array_keys($fmPoints) as $fa) if (!in_array($fa, $ids, true)) $ids[] = $fa;
-                if ($db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")) {
-                    $fnRes = $db->query('SELECT address,name FROM flymaster_positions');
+                if (fm_has_table_3($fmDb3, 'flymaster_positions')) {
+                    $fnRes = $fmDb3->query('SELECT address,name FROM flymaster_positions');
                     while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = (string)($fn['name'] ?? '');
                 }
             }
@@ -2353,6 +2391,7 @@ if (!is_file($dbFile)) {
 
 try {
     $pdo = open_db($dbFile);
+    $fmPdo = open_fm_db($dbFile);
     $now = time();
     $cutoff = $now - $window;
     $cutoff24 = $now - 86400;
@@ -2368,8 +2407,8 @@ try {
     $fmCfg = flymasterConfig($pdo);
     $fmStamp = 0;
     try {
-        if ($fmCfg['enabled'] && $pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) {
-            $fmStamp = (int)$pdo->query('SELECT COALESCE(MAX(ts_ms), 0) FROM flymaster_positions')->fetchColumn();
+        if ($fmCfg['enabled'] && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
+            $fmStamp = (int)$fmPdo->query('SELECT COALESCE(MAX(ts_ms), 0) FROM flymaster_positions')->fetchColumn();
         }
     } catch (Throwable $e) {}
     // v2: packets sharing a device hex are collapsed to one representative.
@@ -2406,10 +2445,10 @@ try {
     // They are emitted as ordinary APRS-shaped packets so the client needs no
     // changes; the daemon is the only place that talks to the Flymaster socket.
     try {
-        if ($fmStamp > ($now - 300) * 1000 && $pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) {
-            $fmCols = $pdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        if ($fmStamp > ($now - 300) * 1000 && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
+            $fmCols = $fmPdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
             $statusExpr = in_array('status', $fmCols, true) ? 'status' : 'NULL AS status';
-            $fmSt = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id = :gid ORDER BY ts_ms DESC LIMIT 200");
+            $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id = :gid ORDER BY ts_ms DESC LIMIT 200");
             $fmSt->bindValue(':cut', ($now - 300) * 1000, PDO::PARAM_INT);
             $fmSt->bindValue(':gid', $fmCfg['group'], PDO::PARAM_INT);
             $fmSt->execute();

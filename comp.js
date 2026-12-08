@@ -15,13 +15,13 @@ const TASK_PREFS_STORAGE_KEY = 'ogn_competition_task_prefs';
 let ctx = null;
 
 // --- Competition task (Phase 1 MVP: local import, 2D/3D, no server) ---
-const TASK_DEFAULT_PREFS = { mode3d: 'volumes', fillOpacity: 0.18, showLabels: true };
+const TASK_DEFAULT_PREFS = { mode3d: 'flat', fillOpacity: 0.18, showLabels: true };
 let taskPrefs = (() => {
   try {
     const raw = JSON.parse(localStorage.getItem(TASK_PREFS_STORAGE_KEY) || 'null');
     if (!raw || typeof raw !== 'object') return { ...TASK_DEFAULT_PREFS };
     return {
-      mode3d: raw.mode3d === 'flat' ? 'flat' : 'volumes',
+      mode3d: raw.mode3d === 'volumes' ? 'volumes' : 'flat',
       fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(0.6, Number(raw.fillOpacity))) : TASK_DEFAULT_PREFS.fillOpacity,
       showLabels: raw.showLabels !== false
     };

@@ -163,9 +163,32 @@ function fmDbPath(): string {
     }
     throw new RuntimeException('live SQLite database not found');
 }
+// Flymaster owns its own SQLite file so the collector stays the only writer to
+// the main DB. The per-task config still lives in the main DB and is read-only
+// from here (proxy writes it; no cross-process write contention).
+function fmStorePath(): string {
+    $env = getenv('OGN_FLYMASTER_DB');
+    if ($env) return $env; // explicit override: one file for both stores (tests)
+    return dirname(fmDbPath()) . '/ogn-flymaster.sqlite';
+}
+function fmConfigPath(): string {
+    $env = getenv('OGN_FLYMASTER_DB');
+    if ($env) return $env;
+    return fmDbPath();
+}
+function fmConfigDb(string $path): ?SQLite3 {
+    if (!is_file($path)) return null;
+    try {
+        $db = new SQLite3($path, SQLITE3_OPEN_READONLY);
+        $db->busyTimeout(5000);
+        if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) { $db->close(); return null; }
+        return $db;
+    } catch (Throwable $e) { return null; }
+}
 function fmDb(string $path): SQLite3 {
     $db = new SQLite3($path, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
     $db->busyTimeout(5000);
+    $db->exec('PRAGMA journal_mode=WAL;');
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_positions (
         address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL,
         speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
@@ -213,10 +236,10 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         $st->bindValue(':ts', $ts, SQLITE3_INTEGER);
         $st->bindValue(':g', $groupId, SQLITE3_INTEGER);
         $st->execute();
-        // Append to the results history at most once every 3 s per aircraft.
+        // Append to the results history at most once per second per aircraft.
         static $lastTrackMs = [];
         $addr = 'fly' . $groupId . '_' . $sn . 'X';
-        if (!isset($lastTrackMs[$addr]) || $ts - $lastTrackMs[$addr] >= 3000) {
+        if (!isset($lastTrackMs[$addr]) || $ts - $lastTrackMs[$addr] >= 1000) {
             $lastTrackMs[$addr] = $ts;
             $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms) VALUES (:a,:lat,:lon,:alt,:ts)');
             $ht->bindValue(':a', $addr); $ht->bindValue(':lat', $lat); $ht->bindValue(':lon', $lon);
@@ -234,7 +257,8 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
 // --- Main loop ---------------------------------------------------------------
 // Per-task config written by the competitions panel (meta.flymaster_config).
 // Null means no config has been written yet: fall back to the CLI group.
-function fmConfig(SQLite3 $db): ?array {
+function fmConfig(?SQLite3 $db): ?array {
+    if ($db === null) return null;
     if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) return null;
     $raw = @$db->querySingle("SELECT value FROM meta WHERE key='flymaster_config'");
     if (!is_string($raw)) return null;
@@ -250,7 +274,7 @@ function fmConfig(SQLite3 $db): ?array {
 
 // No config row means the feed is OFF; an explicit env var is only a manual
 // override for testing, not a default subscription.
-function fmEffectiveConfig(SQLite3 $db, int $cliGroup): array {
+function fmEffectiveConfig(?SQLite3 $db, int $cliGroup): array {
     $cfg = fmConfig($db);
     if ($cfg !== null) return $cfg;
     $env = getenv('OGN_FLYMASTER_GROUP');
@@ -262,8 +286,9 @@ $cliGroups = array_slice($argv, 1) ?: [8104];
 $cliGroups = array_values(array_filter(array_map('intval', $cliGroups)));
 if (!$cliGroups) { fwrite(STDERR, "no group ids\n"); exit(1); }
 $cliGroup = $cliGroups[0];
-$dbPath = fmDbPath();
+$dbPath = fmStorePath();
 $db = fmDb($dbPath);
+$cfgDb = fmConfigDb(fmConfigPath());
 $lockPath = sys_get_temp_dir() . '/ogn_flymaster_daemon.lock';
 $lock = fopen($lockPath, 'c');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { fwrite(STDERR, "another daemon is running\n"); exit(0); }
@@ -277,7 +302,7 @@ $pilots = [];
 $attempt = 0;
 $activeGroup = 0; $playDelay = 240; $cleared = false;
 while (!$stop) {
-    $cfg = fmEffectiveConfig($db, $cliGroup);
+    $cfg = fmEffectiveConfig($cfgDb, $cliGroup);
     if (!$cfg['enabled']) {
         if (!$cleared) {
             $db->exec('DELETE FROM flymaster_positions');
@@ -313,7 +338,7 @@ while (!$stop) {
             if ($frame === null) {
                 if (microtime(true) >= $nextCfgCheck) {
                     $nextCfgCheck = microtime(true) + 10;
-                    $nowCfg = fmEffectiveConfig($db, $cliGroup);
+                    $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
                     if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
                 }
                 continue;
@@ -331,8 +356,7 @@ while (!$stop) {
             if (count($pilots) !== $pilotsBefore) fwrite(STDERR, 'pilots: ' . count($pilots) . "\n");
             if (microtime(true) >= $nextCfgCheck) {
                 $nextCfgCheck = microtime(true) + 10;
-                $nowCfg = fmConfig($db);
-                if ($nowCfg === null) $nowCfg = ['enabled' => true, 'group' => $cliGroup];
+                $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
                 if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
             }
         }
@@ -346,5 +370,6 @@ while (!$stop) {
     }
 }
 $db->close();
+if ($cfgDb) $cfgDb->close();
 fclose($lock);
 @unlink($lockPath);
