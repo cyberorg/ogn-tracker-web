@@ -16,7 +16,7 @@ const EXPIRE_SECONDS       = 86400; // 24 hours for last-known aircraft position
 const TRACK_EXPIRE_SECONDS    = 86400; // 24 hours for flight tracks
 const TRACK_MIN_INTERVAL       = 15;    // Min seconds between track points for other types
 const TRACK_MIN_INTERVAL_GLIDER = 1;    // Max 1 track point per second for glider/hang glider/paraglider
-const FLUSH_INTERVAL       = 3.0;   // Batch-write to SQLite every 3 seconds
+const FLUSH_INTERVAL       = 1.0;   // Batch-write to SQLite every second (fresh positions reach the proxy sooner)
 const DDB_SYNC_INTERVAL    = 21600; // Refresh full DDB (and PureTrack labels) every 6 hours
 const PURETRACK_LABELS_URL = 'https://puretrack.io/api/labels.json';
 const MAX_RX_RANGE_KM      = 500.0; // Reject impossible RF glitch distances
@@ -1129,17 +1129,49 @@ function flush_batch(
     return $pruneStats;
 }
 
-$errno = 0;
-$errstr = '';
-$socket = @stream_socket_client('tcp://aprs.glidernet.org:14580', $errno, $errstr, 5, STREAM_CLIENT_CONNECT);
+// aprs.glidernet.org is a DNS pool; a pool member can be unreachable or reply
+// "Server full" (observed on GLIDERN5). One attempt per minute used to lose the
+// whole minute, so try the named pool members and resolved IPs in turn.
+/** @return resource|null */
+function connect_aprs_socket() {
+    $login = "user PARAGUIDE pass -1 vers OGN-Global-Collector 1.14 filter a/90/-180/-90/180\r\n";
+    $candidates = ['aprs.glidernet.org'];
+    foreach (['glidern1', 'glidern2', 'glidern3', 'glidern5'] as $name) {
+        $candidates[] = $name . '.glidernet.org';
+    }
+    $ips = @gethostbynamel('aprs.glidernet.org');
+    if (is_array($ips)) {
+        foreach (array_slice($ips, 0, 3) as $ip) $candidates[] = $ip;
+    }
+    $seen = [];
+    $tried = 0;
+    foreach ($candidates as $host) {
+        if (isset($seen[$host]) || $tried >= 6) continue;
+        $seen[$host] = true;
+        $tried++;
+        $errno = 0;
+        $errstr = '';
+        $s = @stream_socket_client("tcp://$host:14580", $errno, $errstr, 3, STREAM_CLIENT_CONNECT);
+        if (!$s) continue;
+        stream_set_timeout($s, 2);
+        $banner = fgets($s, 1024);
+        if ($banner !== false && preg_match('/\b(full|busy|maximum|limit|denied|refused)\b/i', $banner)) {
+            fclose($s);
+            continue;
+        }
+        fwrite($s, $login);
+        return $s;
+    }
+    return null;
+}
+
+$socket = connect_aprs_socket();
 if (!$socket) {
+    error_log('ogn-collector: no OGN APRS server accepted a connection');
     flock($lockFp, LOCK_UN);
     fclose($lockFp);
     exit(1);
 }
-
-stream_set_timeout($socket, 2);
-fwrite($socket, "user PARAGUIDE pass -1 vers OGN-Global-Collector 1.14 filter a/90/-180/-90/180\r\n");
 
 $deadline  = microtime(true) + RUN_SECONDS;
 $lastFlush = microtime(true);

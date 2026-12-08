@@ -15920,7 +15920,7 @@ function livePollIntervalMs(area) {
   if (area >= 2000) return 20000;
   if (area >= 500) return 10000;
   if (area >= WIDE_VIEW_AREA) return 7000;
-  return 5000;
+  return 3000;
 }
 
 function boundsMovedSignificantly(b) {
@@ -18242,7 +18242,7 @@ if (hashSelectAddress) {
 }
 fetchBircomNodes(true);
 fetchLive(true);
-setInterval(() => fetchLive(false), 5000);
+setInterval(() => fetchLive(false), 3000);
 setInterval(() => fetchBircomNodes(false), 60000);
 
 setInterval(() => {

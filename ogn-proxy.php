@@ -2410,7 +2410,9 @@ if ($fullWorld || $viewArea >= 2000) {
 } elseif ($viewArea >= 500) {
     $liveTtl = 15;
 } else {
-    $liveTtl = 7;
+    // Below the client's 3 s poll interval so a poll normally sees fresh data
+    // collected since the last flush (a live query is ~50 ms server-side).
+    $liveTtl = 4;
 }
 
 $noCache = isset($_GET['nc']) && $_GET['nc'] !== '';
