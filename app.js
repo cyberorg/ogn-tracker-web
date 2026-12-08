@@ -2511,6 +2511,10 @@ function s3dCreateArrowLayer() {
       // One frame token for every marker projected by this WebGL render, so the
       // DOM marker pass can reuse the exact same screen points.
       const projectionFrame = ++s3dProjectionFrame;
+      // Canvas size is read once per WebGL frame; every marker projection and
+      // DOM-position pass below reuses it instead of forcing layout per marker.
+      s3dInvalidateViewportSize();
+      s3dViewportSize();
       s3dLastMainMatrix = matrix;
       const Mc = window.maplibregl?.MercatorCoordinate;
 
@@ -3664,12 +3668,22 @@ function s3dOpenPopupForKey(key, dataObj) {
 
 let s3dLastMainMatrix = null;
 
+// The projection matrix, markers and labels all need the canvas size in the
+// same WebGL frame. Reading clientWidth/clientHeight hundreds of times per
+// frame forces layout, so cache it for the frame and invalidate on resize.
+let s3dViewportSizeCache = null;
+let s3dViewportSizeDirty = true;
+function s3dInvalidateViewportSize() { s3dViewportSizeDirty = true; }
 function s3dViewportSize() {
+  if (!s3dViewportSizeDirty && s3dViewportSizeCache &&
+      (s3dViewportSizeCache.width || s3dViewportSizeCache.height)) return s3dViewportSizeCache;
   const canvas = map3d?.getCanvas?.();
-  return {
+  s3dViewportSizeCache = {
     width: canvas?.clientWidth || canvas?.width || 0,
     height: canvas?.clientHeight || canvas?.height || 0
   };
+  s3dViewportSizeDirty = false;
+  return s3dViewportSizeCache;
 }
 
 // Return the current 4x4 WebGL clip-space projection matrix MapLibre passes to
@@ -5589,6 +5603,7 @@ function resize3D() {
       }
     } catch (_) {}
     map3d.resize();
+    s3dInvalidateViewportSize();
     s3dScheduleLabelUpdate();
     positionMeasure3D();
   });
@@ -14114,19 +14129,41 @@ function ensureSearchResultMarker(a) {
   return m;
 }
 
+// Sorting, signature building and HTML serialisation all ask for the same
+// derived name/status facts for every row on each list rebuild. Cache them for
+// one rebuild (live objects are recreated on each data tick anyway).
+let rowFactsEpoch = 0;
+const rowFactsCache = new WeakMap();
+function aircraftRowFacts(a) {
+  let f = rowFactsCache.get(a);
+  if (f && f.epoch === rowFactsEpoch) return f;
+  const status = getDisplayStatus(a);
+  f = {
+    epoch: rowFactsEpoch,
+    name: displayName(a),
+    registration: displayRegistration(a),
+    model: displayModel(a),
+    emergency: isEmergency(a),
+    status,
+    inferred: getInferredStatus(a),
+    statusColor: statusColor(a, status),
+  };
+  rowFactsCache.set(a, f);
+  return f;
+}
+
 // Age text is refreshed by the 1s ticker, so it is deliberately not part of
 // this signature. Including wall-clock age would rebuild every row on each
 // render even when the underlying aircraft data has not changed.
 function rowSignature(a) {
   const track = selectedTracks.get(a.address);
+  const f = aircraftRowFacts(a);
   const rType = getResolvedType(a);
-  const statusText = getDisplayStatus(a);
-  const inferredText = getInferredStatus(a);
   const rxStats = rType === 15 ? getStationReceptionStats(a) : null;
   return [
-    a.address, displayName(a), displayRegistration(a), displayModel(a), typeName(a),
-    rType, isEmergency(a) ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
-    statusText, statusColor(a, statusText), inferredText,
+    a.address, f.name, f.registration, f.model, typeName(a),
+    rType, f.emergency ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
+    f.status, f.statusColor, f.inferred,
     track ? track.color : '', pinnedAircraft.has(a.address) ? 1 : 0,
     buddies.has(a.address) ? 1 : 0,
     compPilotIsInList(a.address) ? 1 : 0,
@@ -14141,6 +14178,7 @@ function rowSignature(a) {
 
 function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const ageSec = Math.max(0, Math.floor((now - a.receivedAtMs) / 1000));
+  const f = aircraftRowFacts(a);
   const trackEntry = selectedTracks.get(a.address);
   const isSelected = trackEntry ? ' selected' : '';
   const focusedClass = isLiveHudActive(a.address) ? ' focused' : '';
@@ -14148,13 +14186,13 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const pinnedClass = isPinned ? ' pinned' : '';
   const isBuddy = buddies.has(a.address);
   const buddyClass = isBuddy ? ' active' : '';
-  const emergClass = isEmergency(a) ? ' emergency' : '';
+  const emergClass = f.emergency ? ' emergency' : '';
   const rType = getResolvedType(a);
-  const statusText = getDisplayStatus(a);
-  const inferredText = getInferredStatus(a);
-  const statusColorValue = statusColor(a, statusText);
+  const statusText = f.status;
+  const inferredText = f.inferred;
+  const statusColorValue = f.statusColor;
   const stripeColor = typeStripeColor(a);
-  const nameText = esc(displayName(a));
+  const nameText = esc(f.name);
 
   const wxCompactHtml = a.weather ? formatWeatherHtml(a.weather, true) : '';
   const metrics = rType === 15
@@ -14186,10 +14224,10 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
     rightColHtml += `<button type="button" class="follow-btn${isFollowed ? ' active' : ''}" data-follow="${esc(a.address)}" title="${isFollowed ? 'Unfollow' : 'Follow'} ${nameText}" aria-pressed="${isFollowed}">${isFollowed ? '◎ Unfollow' : '◎ Follow'}</button>`;
   }
 
-  const label = `${displayName(a)} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
+  const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
     <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
-    <div class="meta">${esc([displayRegistration(a), displayModel(a), typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}${inferredHtml}${extraMetaHtml || ''}</div></div>
+    <div class="meta">${esc([f.registration, f.model, typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}${inferredHtml}${extraMetaHtml || ''}</div></div>
     <div class="${altClass}">${rightColHtml}</div>
   </div>`;
 }
@@ -14416,20 +14454,21 @@ function syncLiveMarkers(visible, keep, now) {
 
 function renderAircraftList(listVisible, now) {
   $('listCount').textContent = listVisible.length;
+  rowFactsEpoch++;
   const byName = (a, b) =>
-    displayName(a).localeCompare(displayName(b), undefined, { sensitivity: 'base', numeric: true });
+    aircraftRowFacts(a).name.localeCompare(aircraftRowFacts(b).name, undefined, { sensitivity: 'base', numeric: true });
   const byLatest = (x, y) =>
     (Number(y.receivedAtMs) || 0) - (Number(x.receivedAtMs) || 0);
   const statusSortCache = new WeakMap();
   const statusSortInfo = x => {
     const cached = statusSortCache.get(x);
     if (cached) return cached;
-    const fanet = getDisplayStatus(x);
+    const fanet = aircraftRowFacts(x).status;
     let info;
     if (fanet) {
       info = { rank: 0, text: fanet };
     } else {
-      const inferred = getInferredStatus(x);
+      const inferred = aircraftRowFacts(x).inferred;
       // Stationary is not a useful activity label here; treat it like no
       // status so those rows order by last seen with the other blank rows.
       info = inferred && inferred !== 'Stationary'
@@ -14443,7 +14482,7 @@ function renderAircraftList(listVisible, now) {
     // Emergency rows stay first. The followed aircraft comes next, followed by
     // every aircraft with an active track; pinned rows and the selected sort
     // only order the remaining rows (and rows within each group).
-    const ea = isEmergency(a) ? 1 : 0, eb = isEmergency(b) ? 1 : 0;
+    const ea = aircraftRowFacts(a).emergency ? 1 : 0, eb = aircraftRowFacts(b).emergency ? 1 : 0;
     if (ea !== eb) return eb - ea;
     const fa = followedAddress === a.address ? 1 : 0, fb = followedAddress === b.address ? 1 : 0;
     if (fa !== fb) return fb - fa;
