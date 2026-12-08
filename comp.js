@@ -1925,7 +1925,10 @@ $('btnTaskCancelImport')?.addEventListener('click', () => { showTaskImportMeta(n
 $('btnTaskZoom')?.addEventListener('click', () => {
   const task = activeTask();
   const b = taskBounds(task);
-  if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+  if (!b?.isValid()) return;
+  closeCompetitions(false);
+  ctx.revealMapForListAction?.();
+  ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
 });
 $('btnTaskClear')?.addEventListener('click', () => {
   activeTaskId = null;

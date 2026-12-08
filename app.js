@@ -7334,7 +7334,8 @@ initCompetitions({
   get restoreCompMemberPositions() { return restoreCompMemberPositions; },
   get openAircraftOnMap() { return openAircraftOnMap; },
   get selectedTracks() { return selectedTracks; },
-  get closeToolbarMenu() { return closeToolbarMenu; }
+  get closeToolbarMenu() { return closeToolbarMenu; },
+  get revealMapForListAction() { return revealMapForListAction; }
 });
 let fetching = false;
 let wasDisconnected = false;
