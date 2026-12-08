@@ -82,19 +82,40 @@ const WATCH_HUD_COLLAPSE_ICON = CHIP_COLLAPSE_ICON_DOWN;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
 const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
-// One random palette colour shared by every competition aircraft. Picked once
-// and persisted so the fleet keeps the same identity across reloads.
+// One colour shared by every competition aircraft. Picked from the palette
+// once and persisted; the Competition title dot can replace it with any hex.
 const COMP_STRIPE_COLOR_KEY = 'ogn_comp_stripe_color';
-const compStripeColor = (() => {
+let compStripeColor = (() => {
   const pick = () => TRACK_COLORS[Math.floor(Math.random() * TRACK_COLORS.length)];
   try {
-    const saved = localStorage.getItem(COMP_STRIPE_COLOR_KEY);
-    if (TRACK_COLORS.includes(saved)) return saved;
+    const saved = localStorage.getItem(COMP_STRIPE_COLOR_KEY) || '';
+    if (/^#[0-9a-f]{6}$/i.test(saved)) return saved;
     const chosen = pick();
     localStorage.setItem(COMP_STRIPE_COLOR_KEY, chosen);
     return chosen;
   } catch (_) { return pick(); }
 })();
+// Per-aircraft colour overrides, persisted so a chosen colour survives reloads.
+const CUSTOM_AIRCRAFT_COLORS_KEY = 'ogn_aircraft_colors_v1';
+const customAircraftColors = new Map();
+try {
+  const savedCustom = JSON.parse(localStorage.getItem(CUSTOM_AIRCRAFT_COLORS_KEY) || '{}');
+  if (savedCustom && typeof savedCustom === 'object') {
+    for (const [key, value] of Object.entries(savedCustom)) {
+      if (/^#[0-9a-f]{6}$/i.test(value)) customAircraftColors.set(canonicalAddress(key), value);
+    }
+  }
+} catch (_) {}
+function saveCustomAircraftColors() {
+  try { localStorage.setItem(CUSTOM_AIRCRAFT_COLORS_KEY, JSON.stringify(Object.fromEntries(customAircraftColors))); } catch (_) {}
+}
+// Auto-selected tracks keep their random palette colour; an explicit choice
+// (manual selection or a stored override) wins everywhere, including replay.
+function aircraftColorOverride(addr) {
+  if (!addr) return null;
+  const key = canonicalAddress(addr);
+  return autoSelectedTracks.has(key) ? null : (customAircraftColors.get(key) || null);
+}
 const LIVE_TRACK_MAX_POINTS = 1500; // matches the backend's non-full track thinning target
 
 const $ = id => document.getElementById(id);
@@ -3132,7 +3153,7 @@ function s3dSyncThreeProgress(perSegment) {
   }
   const fallbackColor = (replaySource === 'igc' && igcTracks.has(replayFollowAddress))
     ? igcTracks.get(replayFollowAddress).color
-    : (selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
+    : (aircraftColorOverride(replayFollowAddress) || selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
   s3dReplaceThreeLines(s3dArrowLayer.lines.progress,
     (perSegment || []).map(seg => {
       if (Array.isArray(seg)) {
@@ -6007,7 +6028,7 @@ function sync3DReplayPoints() {
     const addr = String(p.id).toLowerCase();
     const baseAc = findAircraftByAddress(addr);
     const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
-    const selectedColor = igcTrack ? igcTrack.color : (selectedTracks.get(addr)?.color || replayColorFor(addr));
+    const selectedColor = igcTrack ? igcTrack.color : (aircraftColorOverride(addr) || selectedTracks.get(addr)?.color || replayColorFor(addr));
     // Every replayed aircraft gets the full selected treatment: halo ring in
     // its colour, always-on label, full PBR 3D model with zoom growth. A
     // replay session holds only a handful of aircraft, so the fleet-scale
@@ -6090,7 +6111,7 @@ function sync3DReplayFocus(pos) {
   const selected = selectedTracks.has(addr);
   const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
   const metricsText = replayFocusMetricsText(pos);
-  const replayColor = igcTrack ? igcTrack.color : (selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
+  const replayColor = igcTrack ? igcTrack.color : (aircraftColorOverride(replayFollowAddress) || selectedTracks.get(replayFollowAddress)?.color || replayColorFor(replayFollowAddress));
   const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
   const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}">${label}</div>${focusHudHtml(metricsText)}</div>`;
   const popupObj = {
@@ -6234,7 +6255,7 @@ function s3dApplyReplayProgress(perSegment) {
   }
   const features = [];
   if (!s3dArrowLayer) {
-    const fallbackColor = selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
+    const fallbackColor = aircraftColorOverride(replayFollowAddress) || selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
     for (const seg of segs) {
       // IGC progress segments carry per-track colours, while server replay
       // segments are plain point arrays.
@@ -7349,6 +7370,8 @@ initCompetitions({
   get restoreCompMemberPositions() { return restoreCompMemberPositions; },
   get openAircraftOnMap() { return openAircraftOnMap; },
   get selectedTracks() { return selectedTracks; },
+  get replayActive() { return replayActive; },
+  get syncAutoTracks() { return syncAutoTracks; },
   get closeToolbarMenu() { return closeToolbarMenu; },
   get revealMapForListAction() { return revealMapForListAction; }
 });
@@ -7484,6 +7507,10 @@ function togglePin(address) {
 }
 
 const selectedTracks = new Map();
+// Tracks selected by the competition top-3 auto-sync. A manual toggle takes
+// ownership of an address so it is never auto-unselected when it drops out.
+const autoSelectedTracks = new Set();
+let autoSelectionInProgress = false;
 const buddies = new Map();
 // Starred aircraft are saved only when the star button is pressed. Restoring them also
 // selects their tracks so their HUDs, halos and list feedback come back on load.
@@ -10006,6 +10033,9 @@ function watchHudTargetActive() {
   if (!map3dReady || !map3dActive || map3dPaused) return false;
   if (replayActive) return !!replayFollowAddress;
   if (followedAddress) return true;
+  // Several selected tracks have no single owner for the instrument HUD; only
+  // an explicit follow target makes it unambiguous.
+  if (selectedTracks.size > 1) return false;
   return !!(activeTrackAddress && selectedTracks.has(activeTrackAddress));
 }
 
@@ -11000,6 +11030,7 @@ function clearAllTracks() {
     if (entry.layer) map.removeLayer(entry.layer);
   }
   selectedTracks.clear();
+  autoSelectedTracks.clear();
   // Unselect-all dismisses the last-known alert pin + popup with the rest.
   if (lastKnownAlert3DData) clearLastKnownAlertVisuals();
   activeTrackAddress = null;
@@ -11773,9 +11804,33 @@ function focusSelectedAircraftOnMap(address, fallbackAircraft = null, openPopup 
   return true;
 }
 
+// Keep the live competition top 3 selected with the full track/HUD treatment.
+// Only addresses this function selected are removed on the way down; a manual
+// selection is left alone even when it falls out of the top 3.
+function syncAutoTracks(addresses) {
+  if (replayActive || !activeTask()) { autoSelectedTracks.clear(); return; }
+  const desired = new Set((addresses || []).map(canonicalAddress).filter(Boolean));
+  autoSelectionInProgress = true;
+  try {
+    for (const addr of [...autoSelectedTracks]) {
+      if (desired.has(addr)) continue;
+      autoSelectedTracks.delete(addr);
+      if (selectedTracks.has(addr)) toggleSelection(addr, false);
+    }
+    for (const addr of desired) {
+      if (selectedTracks.has(addr)) continue;
+      autoSelectedTracks.add(addr);
+      toggleSelection(addr, false);
+    }
+  } finally {
+    autoSelectionInProgress = false;
+  }
+}
+
 function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
   address = canonicalAddress(address);
   if (!address) return;
+  if (!autoSelectionInProgress) autoSelectedTracks.delete(address);
   const target = findAircraftByAddress(address);
   // A searched aircraft gets one render free of the type preference filters.
   if (target?.search24h) oneTimeSearchBypass.add(address);
@@ -11784,7 +11839,10 @@ function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
   if (selectedTracks.has(address)) {
     removeTrack(address);
   } else {
-    selectedTracks.set(address, { color: pickTrackColor(), layer: null, points: [], reqId: 0 });
+    // A stored custom colour applies to manual selections; auto top-3 picks
+    // stay on the random palette so the group stays distinguishable.
+    const saved = autoSelectionInProgress ? null : customAircraftColors.get(address);
+    selectedTracks.set(address, { color: saved || pickTrackColor(), layer: null, points: [], reqId: 0 });
     activeTrackAddress = address;
     updateUrlHash();
     syncClearTracksButton();
@@ -12517,8 +12575,14 @@ function getInferredStatus(a) {
 }
 function typeStripeColor(a) {
   if (isEmergency(a)) return 'var(--red)';
-  // Competition members share one palette colour — on list rows, 2D/3D markers,
-  // 3D models and popups — so the fleet reads as one group. Emergency red wins.
+  const addr = a?.address ? canonicalAddress(a.address) : '';
+  // Retrieve vans keep amber, emergency red wins. An explicit per-aircraft
+  // choice beats the shared competition colour; auto-selected tracks stay
+  // on their random palette colour until the user takes ownership.
+  if (addr && typeof compIsRetrieve === 'function' && compIsRetrieve(addr)) return '#f59e0b';
+  if (addr && !autoSelectedTracks.has(addr) && customAircraftColors.has(addr)) return customAircraftColors.get(addr);
+  // Competition members share one colour — on list rows, 2D/3D markers,
+  // 3D models and popups — so the fleet reads as one group.
   if (a?.address && typeof compPilotIsInList === 'function' && compPilotIsInList(a.address)) return compStripeColor;
   if (a?.bircomStation || (a?.bircom && BIRCOM_STATION_IDS.has(String(a.bircomNodeId || a.address || '').replace(/^bircom:/i, '')))) return BIRCOM_COLOR;
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
@@ -14202,7 +14266,9 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
   const statusHtml = statusText ? `<br><span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
-  const trackDotHtml = trackEntry ? `<span class="track-dot" style="background:${trackEntry.color}" title="Track shown"></span>` : '';
+  const trackDotHtml = trackEntry
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(a.address)}" value="${esc(trackEntry.color)}" title="Change aircraft and track colour" aria-label="Change colour for ${nameText}">`
+    : '';
   const inCompArea = !!activeTask() && aircraftInActiveTaskArea(a);
   const inCompList = compPilotIsInList(a.address);
   // Members keep an active flag wherever they are; non-members only get the
@@ -14787,6 +14853,55 @@ $('aircraftList').addEventListener('click', onAircraftRowClick);
 // The sidebar Competition section renders the same unmodified aircraft cards,
 // so the same delegated handler drives its buttons and row selection.
 $('compLiveSummary')?.addEventListener('click', onAircraftRowClick);
+
+// Colour pickers: the row's track dot sets the aircraft + solid-track colour,
+// the Competition title dot sets the shared fleet colour.
+function recolorTrack(address) {
+  const entry = selectedTracks.get(address);
+  if (!entry) return;
+  if (entry.layer) { map.removeLayer(entry.layer); entry.layer = null; }
+  if (Array.isArray(entry.points) && entry.points.length >= 2) {
+    entry.layer = buildTrackLayer(entry.points, entry.color);
+    addTrackLayerIfVisible(address, entry);
+  }
+  syncVarioLegend();
+  sync3DTracks();
+}
+function onTrackColorChange(e) {
+  const input = e.target.closest?.('[data-track-color]');
+  if (!input) return;
+  const addr = canonicalAddress(input.dataset.trackColor);
+  const color = String(input.value || '').toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(color)) return;
+  const entry = selectedTracks.get(addr);
+  if (!entry) return;
+  entry.color = color;
+  autoSelectedTracks.delete(addr); // a chosen colour is a manual selection
+  customAircraftColors.set(addr, color);
+  saveCustomAircraftColors();
+  recolorTrack(addr);
+  render();
+}
+function onCompStripeChange(e) {
+  const input = e.target.closest?.('#compStripePicker');
+  if (!input) return;
+  const color = String(input.value || '').toLowerCase();
+  if (!/^#[0-9a-f]{6}$/.test(color)) return;
+  compStripeColor = color;
+  try { localStorage.setItem(COMP_STRIPE_COLOR_KEY, color); } catch (_) {}
+  render();
+}
+for (const listEl of [$('aircraftList'), $('compLiveSummary')]) {
+  listEl?.addEventListener('click', e => { if (e.target.closest?.('.track-color-input')) e.stopPropagation(); }, true);
+  listEl?.addEventListener('keydown', e => { if (e.target.closest?.('.track-color-input')) e.stopPropagation(); }, true);
+  listEl?.addEventListener('change', onTrackColorChange);
+}
+const compStripePicker = $('compStripePicker');
+if (compStripePicker) {
+  compStripePicker.value = compStripeColor;
+  compStripePicker.addEventListener('click', e => e.stopPropagation());
+  compStripePicker.addEventListener('change', onCompStripeChange);
+}
 
 function onAircraftRowKeydown(e) {
   const listEl = e.currentTarget;

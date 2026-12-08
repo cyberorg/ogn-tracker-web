@@ -327,7 +327,11 @@ export function smoothChaseBearing(target, dtMs = 0, deadbandDeg = 1.0) {
 
 export function followModeTargetAddress() {
   if (G.replayActive) return G.replayFollowAddress || null;
-  return G.followedAddress || G.activeTrackAddress || (G.selectedTracks.size === 1 ? [...G.selectedTracks.keys()][0] : null);
+  if (G.followedAddress) return G.followedAddress;
+  // Several selected tracks leave no unambiguous camera target; the
+  // follow/chase/FPV button must stay hidden until one is chosen explicitly.
+  if (G.selectedTracks.size > 1) return null;
+  return G.activeTrackAddress || (G.selectedTracks.size === 1 ? [...G.selectedTracks.keys()][0] : null);
 }
 
 /** Shared follow/CC/FPV button state for live follow and replay follow. */

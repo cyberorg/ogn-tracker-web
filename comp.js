@@ -776,10 +776,54 @@ function taskTpIsLine(tp) {
   const t = String(tp?.shape || tp?.type || tp?.kind || '').toUpperCase();
   return t.includes('LINE');
 }
-function taskTpReached(a, tp, prevTp, task) {
+// TP tag tolerance (mirrored in ogn-proxy.php's results builder): a small
+// fixed allowance covers GPS/sample noise; a suspiciously long sample gap can
+// earn up to 200 m extra, but only when the track is heading away from the
+// previous TP and toward the next one. NEVER applied to line gates.
+const TP_TAG_TOLERANCE_M = 50;
+const TP_DENSE_SAMPLE_MAX_S = 5;
+const TP_DENSE_TOLERANCE_M = 10;
+const TP_TAG_MAX_ALLOWANCE_M = 200;
+const TP_GAP_ALLOWANCE_MIN_S = 20;
+const TP_HEADING_MIN_DOT = 0.2;
+function tpUnitVector(from, to) {
+  const d = taskPointDistanceM(from, to, null);
+  if (!(d > 0)) return null;
+  const mPerDegLon = 111320 * Math.cos((Number(from.lat) || 0) * Math.PI / 180);
+  return [((Number(to.lon) - Number(from.lon)) * mPerDegLon) / d,
+          ((Number(to.lat) - Number(from.lat)) * 111320) / d];
+}
+function taskTpAllowanceM(cur, prevSample, tp, prevTp, nextTp, task) {
+  let allow = TP_TAG_TOLERANCE_M;
+  if (!prevSample || !Number.isFinite(prevSample.lat) || !Number.isFinite(prevSample.lon) ||
+      !Number.isFinite(cur?.lat) || !Number.isFinite(cur?.lon)) return allow;
+  const prevTs = Number(prevSample.receivedAtMs);
+  const dt = (Number(cur.receivedAtMs) - prevTs) / 1000;
+  // Dense samples mean a miss is a real miss, not a missing track point: only
+  // a tiny GPS-noise tolerance applies, never the gap allowance.
+  if (Number.isFinite(dt) && dt < TP_DENSE_SAMPLE_MAX_S) return TP_DENSE_TOLERANCE_M;
+  const mv = tpUnitVector(prevSample, cur);
+  if (!mv) return allow;
+  let headingOk = true;
+  if (prevTp) {
+    const u = tpUnitVector(tp, prevTp);
+    headingOk = headingOk && !!u && -(mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
+  }
+  if (nextTp) {
+    const u = tpUnitVector(tp, nextTp);
+    headingOk = headingOk && !!u && (mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
+  }
+  if (!headingOk) return allow; // noise tolerance only, no gap inference
+  if (Number.isFinite(dt) && dt >= TP_GAP_ALLOWANCE_MIN_S) {
+    const moved = taskPointDistanceM(prevSample, cur, task);
+    allow = Math.min(TP_TAG_MAX_ALLOWANCE_M, Math.max(allow, moved / 2));
+  }
+  return allow;
+}
+function taskTpReached(a, tp, prevTp, task, opts = {}) {
   const r = Math.max(1, Number(tp?.radiusM) || 400);
   const d = taskPointDistanceM(a, tp, task);
-  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r;
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r + (Number(opts.allowance) || 0);
   // Goal/line gate: within half-width (radius) of centerline perpendicular to inbound leg,
   // and not absurdly far along-track (use radius as along-track tolerance too).
   const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
@@ -805,7 +849,7 @@ function taskTpRemainingM(a, tp, prevTp, task) {
   return Math.sqrt(crossRemain*crossRemain + alongRemain*alongRemain);
 }
 function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
-function computeTaskProgress(task, a, prev) {
+function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
   const tps = task?.turnpoints || [];
   const legs = task?.legs || [];
   if (tps.length < 2 || !a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
@@ -813,19 +857,24 @@ function computeTaskProgress(task, a, prev) {
   const essIdx = (Number.isInteger(task.essIndex) && task.essIndex >= 0) ? task.essIndex : ((Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1));
   const goalIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : essIdx;
   let reached = Math.max(startIdx, Number(prev?.tpIndexReached) || startIdx);
+  const prevSample = prevSampleOverride || (Number.isFinite(prev?.lastLat) && Number.isFinite(prev?.lastLon)
+    ? { lat: prev.lastLat, lon: prev.lastLon, receivedAtMs: Number(prev.lastSampleMs) }
+    : null);
 
   // advance reached TP sequentially
   for (let i = Math.max(startIdx + 1, reached + 1); i <= goalIdx; i++) {
     const tp = tps[i]; if (!tp) break;
     const prevTp = tps[i-1];
-    if (taskTpReached(a, tp, prevTp, task)) reached = i;
+    const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
+    if (taskTpReached(a, tp, prevTp, task, { allowance: allow })) reached = i;
     else break; // sequential; stop at first not reached
   }
   // also allow current TP if already inside next
   for (let i = reached + 1; i <= goalIdx; i++) {
     const tp = tps[i]; if (!tp) continue;
     const prevTp = tps[i-1];
-    if (taskTpReached(a, tp, prevTp, task)) reached = i; else break;
+    const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
+    if (taskTpReached(a, tp, prevTp, task, { allowance: allow })) reached = i; else break;
   }
 
   const totalKm = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
@@ -960,12 +1009,17 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
 
     const cur = competitionParticipants.get(a.address);
     if (cur) {
+      // Capture the previous sample before overwriting it — the gap allowance
+      // needs the real previous position/timestamp.
+      const prevSample = Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)
+        ? { lat: cur.lastLat, lon: cur.lastLon, receivedAtMs: Number(cur.lastSampleMs) }
+        : null;
       cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
       cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
       // progress for started/goal/landed participants
       if (cur.status === 'started' || cur.status === 'goal' || cur.status === 'landed') {
         const prevReached = Number(cur.tpIndexReached) || 0;
-        const prog = computeTaskProgress(task, a, cur);
+        const prog = computeTaskProgress(task, a, cur, prevSample);
         if (prog) {
           // record newly reached TP times (interpolated when possible)
           if (!cur.tpReachedAtMs) cur.tpReachedAtMs = {};
@@ -1150,6 +1204,7 @@ function maybeRestoreCompetitionMembers() {
 function renderCompetitionParticipants() {
   renderCompLiveSummary();
   syncCompTaskTimer();
+  scheduleAutoTopSync();
   maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
   const count = $('compParticipantsCount');
@@ -2045,7 +2100,40 @@ function compTpInfo(p, task) {
   return out;
 }
 
-function compRankHtml(rank) { return `<span class="comp-rank" title="Rank ${rank}">#${rank}</span>`; }
+// Current live leaderboard top N, using the same standings order as the
+// Competition sidebar. The app mirrors these addresses into selectedTracks.
+export function competitionTopAddresses(n = 3) {
+  if (!activeTask()) return [];
+  const seen = new Set();
+  const out = [];
+  for (const m of competitionListMembers()) {
+    const a = ctx.findAircraftByAddress(m.address);
+    if (!a || seen.has(a.address)) continue;
+    seen.add(a.address);
+    out.push(a.address);
+    if (out.length >= n) break;
+  }
+  return out;
+}
+let autoTopScheduled = false;
+function scheduleAutoTopSync() {
+  if (typeof ctx.syncAutoTracks !== 'function' || autoTopScheduled) return;
+  autoTopScheduled = true;
+  // Defer so toggleSelection -> render() -> evaluateCompetitionStarts() cannot
+  // recurse back into the sync within the same tick.
+  setTimeout(() => {
+    autoTopScheduled = false;
+    try { ctx.syncAutoTracks(competitionTopAddresses(3)); } catch (_) {}
+  }, 0);
+}
+function compRankHtml(rank, participant = null, task = null) {
+  const chip = `<span class="comp-rank" title="Rank ${rank}">#${rank}</span>`;
+  const goalIndex = Number.isInteger(task?.goalIndex) ? task.goalIndex : null;
+  const reached = Number(participant?.tpIndexReached);
+  const madeGoal = String(participant?.status || '') === 'goal' || !!participant?.finishedAtMs ||
+    (goalIndex !== null && Number.isFinite(reached) && reached >= goalIndex);
+  return chip + (madeGoal ? `<span class="comp-goal" title="Goal reached">GOAL</span>` : '');
+}
 function compCardStatsHtml(rank, p) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
   const made = Math.max(0, Number(p?.madeKm) || 0);
@@ -2128,7 +2216,7 @@ function renderCompLiveSummary() {
   const scroller = body.closest('.sidebar-sections');
   const scrollTop = scroller ? scroller.scrollTop : 0;
   const now = ctx.serverNow();
-  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant), compRankHtml(i + 1))).join('')}</div>`;
+  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant), compRankHtml(i + 1, member.participant, task))).join('')}</div>`;
   if (scroller) scroller.scrollTop = scrollTop;
 }
 

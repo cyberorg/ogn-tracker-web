@@ -13,6 +13,13 @@ require_once __DIR__ . '/ogn-sounding.php';
 
 const THERMAL_CACHE_TTL = 600;
 const STALE_CACHE_MAX_AGE = 300;
+// Mirrored from comp.js: TP tag tolerance, gap-based allowance and heading gate.
+const TP_TAG_TOLERANCE_M = 50.0;
+const TP_DENSE_SAMPLE_MAX_S = 5;
+const TP_DENSE_TOLERANCE_M = 10.0;
+const TP_TAG_MAX_ALLOWANCE_M = 200.0;
+const TP_GAP_ALLOWANCE_MIN_S = 20;
+const TP_HEADING_MIN_DOT = 0.2;
 
 if (!ob_start('ob_gzhandler')) {
     ob_start();
@@ -2026,6 +2033,33 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $a=sin($dLat/2)*sin($dLat/2)+cos(deg2rad($lat1))*cos(deg2rad($lat2))*sin($dLon/2)*sin($dLon/2);
                 return $R*2*atan2(sqrt($a), sqrt(1-$a));
             };
+            // Same rule as comp.js: fixed noise tolerance, plus a gap-based
+            // allowance (capped at 200 m) only when the track heads away
+            // from the previous TP and toward the next one.
+            $tpUnit = static function(array $from, array $to) use ($distKm): array {
+                $d = $distKm((float)$from['lat'],(float)$from['lon'],(float)$to['lat'],(float)$to['lon'])*1000.0;
+                if ($d < 1.0) return [0.0, 0.0];
+                $mPerDegLon = 111320.0*cos(deg2rad((float)$from['lat']));
+                return [((float)$to['lon']-(float)$from['lon'])*$mPerDegLon/$d,
+                        ((float)$to['lat']-(float)$from['lat'])*111320.0/$d];
+            };
+            $tpAllowance = static function(?array $prevPt, array $pt, array $tp, ?array $prevTp, ?array $nextTp) use ($distKm,$tpUnit): float {
+                $allow = TP_TAG_TOLERANCE_M;
+                if (!$prevPt) return $allow;
+                $dt = (int)$pt['ts'] - (int)$prevPt['ts'];
+                // Dense samples: a miss is real, so only a tiny noise tolerance.
+                if ($dt < TP_DENSE_SAMPLE_MAX_S) return TP_DENSE_TOLERANCE_M;
+                $mv = $tpUnit($prevPt, $pt);
+                $ok = true;
+                if ($prevTp) { $u = $tpUnit($tp, $prevTp); $ok = $ok && (-($mv[0]*$u[0]+$mv[1]*$u[1]) > TP_HEADING_MIN_DOT); }
+                if ($nextTp) { $u = $tpUnit($tp, $nextTp); $ok = $ok && (($mv[0]*$u[0]+$mv[1]*$u[1]) > TP_HEADING_MIN_DOT); }
+                if (!$ok) return $allow;
+                if ($dt >= TP_GAP_ALLOWANCE_MIN_S) {
+                    $moved = $distKm((float)$prevPt['lat'],(float)$prevPt['lon'],(float)$pt['lat'],(float)$pt['lon'])*1000.0;
+                    $allow = min(TP_TAG_MAX_ALLOWANCE_M, max($allow, $moved/2.0));
+                }
+                return $allow;
+            };
             foreach ($ids as $aid) {
                 $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
                 $stt->bindValue(':id', $aid, SQLITE3_TEXT);
@@ -2038,7 +2072,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
                 }
                 if (count($pts) < 5) continue;
-                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[];
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $lastPt=null;
                 $name = $fmNames[$aid] ?? $aid;
                 foreach ($pts as $p) {
                     $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
@@ -2079,7 +2113,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if ($startedAt !== null) {
                         for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
                             $tp=$tps[$i]; $d=$distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0; $r=max(1.0,(float)($tp['radiusM']??400));
-                            if ($d <= $r) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
+                            $allow = $tpAllowance($lastPt, $p, $tp, ($i>0 ? $tps[$i-1] : null), ($i+1<count($tps) ? $tps[$i+1] : null));
+                            if ($d <= $r + $allow) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
                     }
                     $insidePrev = $inside; $lastPt=$p;
