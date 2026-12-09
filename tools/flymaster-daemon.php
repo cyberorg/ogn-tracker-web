@@ -201,9 +201,53 @@ function fmDb(string $path): SQLite3 {
     // keeps only the newest fix). One point per 20 s, pruned to 24 h.
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_ts ON flymaster_tracks(ts_ms)');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_addr_ts ON flymaster_tracks(address, ts_ms)');
+    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_health (
+        id INTEGER PRIMARY KEY CHECK(id=1), group_id INTEGER, state TEXT,
+        config_seen_at INTEGER, connected_at INTEGER, last_tick_fm INTEGER,
+        last_write_ms INTEGER, ticks_total INTEGER, rows_written INTEGER,
+        last_error TEXT, updated_at INTEGER)');
+    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_tick_minute (minute INTEGER PRIMARY KEY, ticks INTEGER, markers INTEGER)');
     return $db;
 }
-function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $playDelay): void {
+
+/** Upsert the single health row; omitted fields keep their previous values. */
+function fmHealthSet(SQLite3 $db, array $fields): void {
+    $defaults = [
+        'group_id' => 0, 'state' => 'unknown', 'config_seen_at' => 0, 'connected_at' => 0,
+        'last_tick_fm' => 0, 'last_write_ms' => 0, 'ticks_total' => 0, 'rows_written' => 0,
+        'last_error' => '', 'updated_at' => 0,
+    ];
+    $cur = $db->querySingle('SELECT group_id,state,config_seen_at,connected_at,last_tick_fm,
+        last_write_ms,ticks_total,rows_written,last_error FROM flymaster_health WHERE id=1', true);
+    $v = array_merge($defaults, is_array($cur) ? $cur : [], $fields);
+    $v['updated_at'] = time();
+    $st = $db->prepare('INSERT OR REPLACE INTO flymaster_health
+        (id,group_id,state,config_seen_at,connected_at,last_tick_fm,last_write_ms,
+         ticks_total,rows_written,last_error,updated_at)
+        VALUES (1,:g,:s,:cs,:ca,:lt,:lw,:tt,:rw,:e,:u)');
+    foreach (['g' => 'group_id', 'cs' => 'config_seen_at', 'ca' => 'connected_at', 'lt' => 'last_tick_fm',
+        'lw' => 'last_write_ms', 'tt' => 'ticks_total', 'rw' => 'rows_written', 'u' => 'updated_at'] as $key => $field) {
+        $st->bindValue(':' . $key, (int)$v[$field], SQLITE3_INTEGER);
+    }
+    $st->bindValue(':s', (string)$v['state'], SQLITE3_TEXT);
+    $st->bindValue(':e', (string)$v['last_error'], SQLITE3_TEXT);
+    $st->execute();
+}
+
+/** Record one received tick and its marker count. */
+function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): void {
+    $writeMs = (int)(($tickFm + 946684800 + $playDelay) * 1000);
+    $minute = intdiv($tickFm, 60);
+    $markers = max(0, $markers);
+    $db->exec('UPDATE flymaster_health SET state="connected", last_tick_fm=' . $tickFm
+        . ', last_write_ms=' . $writeMs . ', ticks_total=ticks_total+1'
+        . ', rows_written=rows_written+' . $markers . ', updated_at=' . time() . ' WHERE id=1');
+    $db->exec('INSERT INTO flymaster_tick_minute (minute,ticks,markers) VALUES ('
+        . $minute . ',1,' . $markers . ') ON CONFLICT(minute) DO UPDATE SET ticks=ticks+1, markers=markers+' . $markers);
+}
+
+function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $playDelay, bool $historyOnly = false): void {
     $type = (string)($msg['type'] ?? '');
     if ($type === 'pilot_list' && is_array($msg['pilots'] ?? null)) {
         foreach ($msg['pilots'] as $p) {
@@ -215,42 +259,178 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
     // Flymaster timestamps are seconds since 2000-01-01; the group adds a
     // deliberate play-out delay (groupi.php play_delay, default 240 s).
     $ts = ((int)($msg['tstamp'] ?? 0) + 946684800 + $playDelay) * 1000;
-    $st = $db->prepare('INSERT INTO flymaster_positions
-        (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id)
-        VALUES (:a,:n,:lat,:lon,:alt,:agl,:spd,:brg,:var,:st,:ts,:g)
-        ON CONFLICT(address) DO UPDATE SET name=excluded.name, lat=excluded.lat, lon=excluded.lon,
-        alt=excluded.alt, agl=excluded.agl, speed=excluded.speed, bearing=excluded.bearing,
-        vario=excluded.vario, status=excluded.status, ts_ms=excluded.ts_ms, group_id=excluded.group_id');
+    if (!$historyOnly) {
+        $st = $db->prepare('INSERT INTO flymaster_positions
+            (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id)
+            VALUES (:a,:n,:lat,:lon,:alt,:agl,:spd,:brg,:var,:st,:ts,:g)
+            ON CONFLICT(address) DO UPDATE SET name=excluded.name, lat=excluded.lat, lon=excluded.lon,
+            alt=excluded.alt, agl=excluded.agl, speed=excluded.speed, bearing=excluded.bearing,
+            vario=excluded.vario, status=excluded.status, ts_ms=excluded.ts_ms, group_id=excluded.group_id');
+    }
     foreach ($msg['markers'] as $m) {
         if (!is_array($m) || count($m) < 9) continue;
         $sn = (string)($m[1] ?? '');
         $lat = (float)$m[2] / 6e4; $lon = (float)$m[3] / 6e4;
         if ($sn === '' || abs($lat) > 90 || abs($lon) > 180 || ($lat == 0 && $lon == 0)) continue;
-        $st->bindValue(':a', 'fly' . $groupId . '_' . $sn . 'X');
-        $st->bindValue(':n', $pilots[$sn] ?? ('Flymaster ' . $sn));
-        $st->bindValue(':lat', $lat); $st->bindValue(':lon', $lon);
-        $st->bindValue(':alt', (float)($m[4] ?? 0)); $st->bindValue(':agl', (float)($m[5] ?? 0));
-        $st->bindValue(':spd', (float)($m[6] ?? 0)); $st->bindValue(':brg', (float)($m[7] ?? 0));
-        $st->bindValue(':var', (float)($m[8] ?? 0));
-        $st->bindValue(':st', isset($m[12]) && $m[12] !== '' ? (int)$m[12] : null, SQLITE3_INTEGER);
-        $st->bindValue(':ts', $ts, SQLITE3_INTEGER);
-        $st->bindValue(':g', $groupId, SQLITE3_INTEGER);
-        $st->execute();
-        // Append to the results history at most once per second per aircraft.
-        static $lastTrackMs = [];
         $addr = 'fly' . $groupId . '_' . $sn . 'X';
+        if (!$historyOnly) {
+            $st->bindValue(':a', $addr);
+            $st->bindValue(':n', $pilots[$sn] ?? ('Flymaster ' . $sn));
+            $st->bindValue(':lat', $lat); $st->bindValue(':lon', $lon);
+            $st->bindValue(':alt', (float)($m[4] ?? 0)); $st->bindValue(':agl', (float)($m[5] ?? 0));
+            $st->bindValue(':spd', (float)($m[6] ?? 0)); $st->bindValue(':brg', (float)($m[7] ?? 0));
+            $st->bindValue(':var', (float)($m[8] ?? 0));
+            $st->bindValue(':st', isset($m[12]) && $m[12] !== '' ? (int)$m[12] : null, SQLITE3_INTEGER);
+            $st->bindValue(':ts', $ts, SQLITE3_INTEGER);
+            $st->bindValue(':g', $groupId, SQLITE3_INTEGER);
+            $st->execute();
+        }
+        // Append to the results history at most once per second per aircraft.
+        // WHERE NOT EXISTS makes replay/backfill idempotent against live rows.
+        static $lastTrackMs = [];
         if (!isset($lastTrackMs[$addr]) || $ts - $lastTrackMs[$addr] >= 1000) {
             $lastTrackMs[$addr] = $ts;
-            $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms) VALUES (:a,:lat,:lon,:alt,:ts)');
-            $ht->bindValue(':a', $addr); $ht->bindValue(':lat', $lat); $ht->bindValue(':lon', $lon);
+            $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms)
+                SELECT :a,:lat,:lon,:alt,:ts WHERE NOT EXISTS
+                    (SELECT 1 FROM flymaster_tracks WHERE address=:a2 AND ts_ms=:ts2)');
+            $ht->bindValue(':a', $addr); $ht->bindValue(':a2', $addr);
+            $ht->bindValue(':lat', $lat); $ht->bindValue(':lon', $lon);
             $ht->bindValue(':alt', (float)($m[4] ?? 0)); $ht->bindValue(':ts', $ts, SQLITE3_INTEGER);
+            $ht->bindValue(':ts2', $ts, SQLITE3_INTEGER);
             $ht->execute();
         }
     }
+    fmPruneTracks($db);
+}
+
+/** Append-only history is kept across feed disable/expiry — only the live
+ *  positions table is cleared. The 24 h prune is the sole retention rule. */
+function fmPruneTracks(SQLite3 $db): void {
     static $lastPrune = 0;
-    if (time() - $lastPrune > 60) {
-        $lastPrune = time();
-        $db->exec('DELETE FROM flymaster_tracks WHERE ts_ms < ' . (($lastPrune - 86400) * 1000));
+    if (time() - $lastPrune <= 60) return;
+    $lastPrune = time();
+    $db->exec('DELETE FROM flymaster_tracks WHERE ts_ms < ' . (($lastPrune - 86400) * 1000));
+    $db->exec('DELETE FROM flymaster_tick_minute WHERE minute < ' . (intdiv($lastPrune, 60) - 1440));
+}
+
+/** One-shot historical backfill. Separate process so the live feed is never
+ *  blocked: php tools/flymaster-daemon.php --backfill <group> [start] [end]
+ *  Times are unix epoch seconds or anything strtotime() accepts; omitted times
+ *  are read from the newest competition whose task config matches the group. */
+function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
+    $lock = fopen(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_flymaster_backfill.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        fwrite(STDERR, "another backfill is running\n");
+        return 0;
+    }
+    try {
+        $db = fmDb(fmStorePath());
+        $db->exec('CREATE TABLE IF NOT EXISTS flymaster_backfill (
+            group_id INTEGER, start_ts INTEGER, end_ts INTEGER, done_at INTEGER,
+            PRIMARY KEY(group_id, start_ts))');
+        $now = time();
+        if ($startArg === null || $endArg === null) {
+            $start = $now - 3600;
+            $end = $now;
+            $cfgDb = fmConfigDb(fmConfigPath());
+            if ($cfgDb) {
+                $rows = $cfgDb->query('SELECT starts_at, ends_at, task FROM competitions ORDER BY created_at DESC LIMIT 30');
+                while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
+                    $task = json_decode((string)($r['task'] ?? ''), true);
+                    if (!is_array($task) || (int)($task['flymaster']['group'] ?? 0) !== $groupId) continue;
+                    $start = max(0, (int)($r['starts_at'] ?? 0) - 1800);
+                    $end = min($now, (int)($r['ends_at'] ?? $now));
+                    break;
+                }
+                $cfgDb->close();
+            }
+        } else {
+            $start = is_numeric($startArg) ? (int)$startArg : (int)strtotime((string)$startArg);
+            $end = is_numeric($endArg) ? (int)$endArg : (int)strtotime((string)$endArg);
+        }
+        $end = min($end, $now);
+        if ($end <= $start) { fwrite(STDERR, "backfill: empty window\n"); return 1; }
+        if ($end - $start > 6 * 3600) $end = $start + 6 * 3600;
+        $check = $db->prepare('SELECT 1 FROM flymaster_backfill WHERE group_id=:g AND start_ts=:s');
+        $check->bindValue(':g', $groupId, SQLITE3_INTEGER);
+        $check->bindValue(':s', $start, SQLITE3_INTEGER);
+        if ($check->execute()->fetchArray(SQLITE3_NUM)) {
+            fwrite(STDERR, "backfill: already done for group $groupId from " . gmdate('c', $start) . "\n");
+            return 0;
+        }
+        $playDelay = 240;
+        $meta = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $groupId, false, stream_context_create(['http' => ['timeout' => 6]]));
+        if ($meta !== false) { $j = json_decode($meta, true); if (is_array($j) && isset($j['play_delay'])) $playDelay = (int)$j['play_delay']; }
+        $startFm = $start - 946684800;
+        $endFm = $end - 946684800;
+        fwrite(STDERR, "backfill group $groupId " . gmdate('c', $start) . ' → ' . gmdate('c', $end) . " (delay $playDelay)\n");
+        $pilots = [];
+        $ticks = 0;
+        $lastTick = $startFm;
+        $deadline = microtime(true) + 3600;
+        $stop = false;
+        $attempts = 0;
+        // Flymaster can drop the replay socket mid-stream. Resume from the last
+        // stored tick (dedup makes overlap harmless) instead of losing the run.
+        while (!$stop && microtime(true) < $deadline && $attempts < 8) {
+            $attempts++;
+            $resumeFm = max($startFm, $lastTick - 2);
+            $ws = null;
+            try {
+                $ws = new WsClient('lb.flymaster.net', 8081, 10);
+                $ws->connect();
+                $ws->sendText(json_encode(['group_id' => $groupId, 'd' => $resumeFm]));
+                $ws->sendText(json_encode(['speed' => 500]));
+                fwrite(STDERR, "backfill attempt $attempts from t=$resumeFm\n");
+                $fragment = '';
+                while (!$stop && microtime(true) < $deadline) {
+                    $frame = $ws->nextFrame(1000000);
+                    if ($frame === null) break;
+                    [$op, $payload] = $frame;
+                    if ($op === 0x0) { $fragment .= $payload; $payload = $fragment; }
+                    elseif ($op !== 0x0 && $fragment !== '') { $payload = $fragment . $payload; $fragment = ''; }
+                    foreach (fmUnpack($payload) as $m) {
+                        if (!is_array($m)) continue;
+                        $tt = (int)($m['tstamp'] ?? 0);
+                        if (($m['type'] ?? '') === 'tick') {
+                            if ($tt >= $startFm && $tt <= $endFm) {
+                                fmStore($db, $m, $pilots, $groupId, $playDelay, true);
+                                $ticks++;
+                                if ($tt > $lastTick) $lastTick = $tt;
+                                if ($ticks % 300 === 0) fwrite(STDERR, "backfill ticks=$ticks t=" . gmdate('H:i:s', $tt + 946684800) . "\n");
+                            }
+                            if ($tt >= $endFm) { $stop = true; break; }
+                        } else {
+                            fmStore($db, $m, $pilots, $groupId, $playDelay, true);
+                        }
+                    }
+                }
+            } catch (Throwable $e) {
+                fwrite(STDERR, "backfill attempt $attempts failed: " . $e->getMessage() . "\n");
+            } finally {
+                if ($ws) $ws->close();
+            }
+            if (!$stop && microtime(true) < $deadline) {
+                $sleep = min(30, 2 ** $attempts);
+                fwrite(STDERR, "backfill retry in {$sleep}s\n");
+                for ($i = 0; $i < $sleep && microtime(true) < $deadline; $i++) sleep(1);
+            }
+        }
+        if (!$stop) {
+            fwrite(STDERR, "backfill incomplete: reached t=" . gmdate('H:i:s', $lastTick + 946684800) . "\n");
+            return 1;
+        }
+        $done = $db->prepare('INSERT OR REPLACE INTO flymaster_backfill (group_id,start_ts,end_ts,done_at) VALUES (:g,:s,:e,:d)');
+        $done->bindValue(':g', $groupId, SQLITE3_INTEGER);
+        $done->bindValue(':s', $start, SQLITE3_INTEGER);
+        $done->bindValue(':e', $end, SQLITE3_INTEGER);
+        $done->bindValue(':d', time(), SQLITE3_INTEGER);
+        $done->execute();
+        fwrite(STDERR, "backfill done: $ticks ticks\n");
+        return 0;
+    } finally {
+        if (isset($db)) $db->close();
+        if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
     }
 }
 
@@ -282,6 +462,15 @@ function fmEffectiveConfig(?SQLite3 $db, int $cliGroup): array {
     return ['enabled' => false, 'group' => 0];
 }
 
+if (isset($argv[1]) && $argv[1] === '--backfill') {
+    try {
+        exit(fmBackfill((int)($argv[2] ?? 8104), $argv[3] ?? null, $argv[4] ?? null));
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'backfill error: ' . $e->getMessage() . "\n");
+        exit(1);
+    }
+}
+
 $cliGroups = array_slice($argv, 1) ?: [8104];
 $cliGroups = array_values(array_filter(array_map('intval', $cliGroups)));
 if (!$cliGroups) { fwrite(STDERR, "no group ids\n"); exit(1); }
@@ -292,6 +481,7 @@ $cfgDb = fmConfigDb(fmConfigPath());
 $lockPath = sys_get_temp_dir() . '/ogn_flymaster_daemon.lock';
 $lock = fopen($lockPath, 'c');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { fwrite(STDERR, "another daemon is running\n"); exit(0); }
+fmHealthSet($db, ['state' => 'starting']);
 $stop = false;
 if (function_exists('pcntl_async_signals')) {
     pcntl_async_signals(true);
@@ -305,12 +495,20 @@ while (!$stop) {
     $cfg = fmEffectiveConfig($cfgDb, $cliGroup);
     if (!$cfg['enabled']) {
         if (!$cleared) {
+            // Clear only the live snapshot. flymaster_tracks is the historical
+            // replay/results source; wiping it here lost whole tasks whenever
+            // the config expired or was toggled off.
             $db->exec('DELETE FROM flymaster_positions');
-            $db->exec('DELETE FROM flymaster_tracks');
+            fmPruneTracks($db);
             $cleared = true;
-            fwrite(STDERR, "flymaster feed disabled; rows cleared\n");
+            fwrite(STDERR, "flymaster feed disabled; live rows cleared, history kept\n");
         }
         $pilots = []; $activeGroup = 0;
+        fmHealthSet($db, [
+            'state' => 'disabled',
+            'config_seen_at' => time(),
+            'last_error' => $cfg['group'] > 0 ? 'config disabled or expired' : 'no config row',
+        ]);
         sleep(5);
         continue;
     }
@@ -322,6 +520,7 @@ while (!$stop) {
         $meta = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $activeGroup, false, stream_context_create(['http' => ['timeout' => 6]]));
         if ($meta !== false) { $j = json_decode($meta, true); if (is_array($j) && isset($j['play_delay'])) $playDelay = (int)$j['play_delay']; }
         fwrite(STDERR, 'flymaster group ' . $activeGroup . ' (delay ' . $playDelay . "s)\n");
+        fmHealthSet($db, ['state' => 'connecting', 'group_id' => $activeGroup, 'config_seen_at' => time(), 'last_error' => '']);
     }
     $ws = null;
     $reconfigure = false;
@@ -331,6 +530,7 @@ while (!$stop) {
         $ws->connect();
         $ws->sendText(json_encode(['group_id' => $activeGroup, 'd' => 0]));
         $attempt = 0;
+        fmHealthSet($db, ['state' => 'connected', 'connected_at' => time(), 'last_error' => '']);
         fwrite(STDERR, 'connected to flymaster group ' . $activeGroup . "\n");
         $fragment = '';
         while (!$stop && !$reconfigure) {
@@ -338,6 +538,7 @@ while (!$stop) {
             if ($frame === null) {
                 if (microtime(true) >= $nextCfgCheck) {
                     $nextCfgCheck = microtime(true) + 10;
+                    fmHealthSet($db, ['config_seen_at' => time()]);
                     $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
                     if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
                 }
@@ -351,17 +552,22 @@ while (!$stop) {
                 if (is_array($msg)) {
                     if (getenv('OGN_FLYMASTER_DEBUG')) fwrite(STDERR, 'msg ' . (string)($msg['type'] ?? '?') . ' bytes=' . strlen($payload) . "\n");
                     fmStore($db, $msg, $pilots, $activeGroup, $playDelay);
+                    if (($msg['type'] ?? '') === 'tick' && is_array($msg['markers'] ?? null)) {
+                        fmHealthTick($db, (int)($msg['tstamp'] ?? 0), count($msg['markers']), $playDelay);
+                    }
                 }
             }
             if (count($pilots) !== $pilotsBefore) fwrite(STDERR, 'pilots: ' . count($pilots) . "\n");
             if (microtime(true) >= $nextCfgCheck) {
                 $nextCfgCheck = microtime(true) + 10;
+                fmHealthSet($db, ['config_seen_at' => time()]);
                 $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
                 if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
             }
         }
     } catch (Throwable $e) {
         fwrite(STDERR, 'feed error: ' . $e->getMessage() . "\n");
+        fmHealthSet($db, ['state' => 'error', 'last_error' => $e->getMessage()]);
         $attempt++;
         $sleep = min(30, max(1, 2 ** $attempt));
         for ($i = 0; $i < $sleep && !$stop; $i++) sleep(1);

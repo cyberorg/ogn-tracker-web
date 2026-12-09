@@ -133,10 +133,20 @@ export function renormalizeTaskDistances(task) {
   let total = 0;
   for (let i = 1; i < route.length; i++) total += taskHaversineKm(route[i-1], route[i], task);
   if (!(total > 0)) return task;
-  // The first route segment is takeoff → SSS exit (the start cylinder usually
-  // overlaps the takeoff/first TP). The speed section is the rest.
-  const preStart = taskHaversineKm(route[0], route[1], task);
+  // The speed section starts at the SSS edge, not at the first route point.
+  // taskRoutePoints() skips an SSS cylinder that overlaps takeoff (distance to
+  // its centre < radius), so route[1] is then the NEXT turnpoint and the whole
+  // first scoring leg would be wrongly subtracted as pre-start. Compute the
+  // edge distance directly in that case.
   const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
+  let preStart = taskHaversineKm(route[0], route[1], task);
+  const sss = tps[sIdx];
+  if (sss && sIdx > 0) {
+    const rKm = Math.max(1, Number(sss.radiusM) || 0) / 1000;
+    if (taskHaversineKm(tps[0], sss, task) < rKm) {
+      preStart = taskHaversineKm(tps[0], taskNearestRimPoint(tps[0], sss), task);
+    }
+  }
   const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
   task.distanceKm = total;
   task.totalTaskKm = total;

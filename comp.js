@@ -577,15 +577,40 @@ function syncFlymasterHint() {
   if (el) el.hidden = !$('taskFlymasterEnabled')?.checked;
 }
 $('taskFlymasterEnabled')?.addEventListener('change', syncFlymasterHint);
+
+async function syncFlymasterStatus() {
+  const el = $('taskFlymasterStatus');
+  const task = activeTask();
+  if (!el || !task?.flymaster?.enabled) { if (el) el.hidden = true; return; }
+  try {
+    const j = await fetch('ogn-proxy.php?flymaster_status=1', { cache: 'no-store' }).then(r => r.json());
+    const h = j.health;
+    el.hidden = false;
+    if (!h) { el.textContent = 'Flymaster: no feeder status yet.'; return; }
+    const lastMs = Number(h.last_write_ms) || 0;
+    const ageSec = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
+    const state = String(h.state || 'unknown');
+    const stalled = state === 'error' || state === 'disabled' || (state === 'connected' && ageSec != null && ageSec > 120);
+    const ago = ageSec == null ? '' : ` · last tick ${ctx.fmtAge(ageSec)}`;
+    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}`;
+    el.classList.toggle('comp-warn', !!stalled);
+  } catch (_) { el.hidden = true; }
+}
+
 async function syncFlymasterConfig() {
   const task = activeTask();
   const cfg = taskFlymasterConfig(task);
   cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
+  // The proxy passes this to the one-shot backfill so a task published after
+  // takeoff can still replay the earlier fixes.
+  const win = taskStartWindowMs(task);
+  cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
   try {
     await fetch('ogn-proxy.php?flymaster_config=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
     });
   } catch (_) {}
+  syncFlymasterStatus();
 }
 // HTML time inputs accept HH:MM or HH:MM:SS only — not XCTrack's HH:MM:SSZ.
 function taskTimeInputValue(value) {
@@ -2807,6 +2832,7 @@ export function initCompetitions(context) {
 
   // Expire a Flymaster group while the page stays open past its 24 h window.
   setInterval(checkFlymasterExpiry, 60000);
+  setInterval(syncFlymasterStatus, 30000);
   // Overrides are now pushed with the standings snapshot; poll them so other
   // viewers see flag/vehicle changes without reloading the task.
   setInterval(pollSharedCompOverrides, 15000);

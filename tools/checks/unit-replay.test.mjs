@@ -16,6 +16,7 @@ const repo = resolve(process.argv[2] || fileURLToPath(new URL('../../..', import
 if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
 
 const G = (await import('file://' + resolve(repo, 'globals.js'))).G;
+const { renormalizeTaskDistances } = await import('file://' + resolve(repo, 'comp-scoring.js'));
 
 // --- G stubs the tested functions rely on ---
 G.REPLAY_TRACK_GAP_S = 20 * 60;                       // 20 min gap → new segment
@@ -144,6 +145,22 @@ t('replayWindowStartForAnchor: far-past anchor clamps to 24h history', () => {
 });
 t('replayWindowStartForAnchor: future anchor clamps to now-span', () => {
   assert.equal(replayWindowStartForAnchor(NOW + 5000, SPAN, NOW), NOW - SPAN);
+});
+
+t('renormalizeTaskDistances: overlapping SSS is not subtracted as a scoring leg', () => {
+  const task = {
+    turnpoints: [
+      { kind: 'TAKEOFF', lat: 16.94665, lon: 101.12882, radiusM: 100 },
+      { kind: 'SSS', lat: 16.94665, lon: 101.12882, radiusM: 2500 },
+      { kind: 'TP', lat: 16.97268, lon: 101.28443, radiusM: 2500 },
+      { kind: 'GOAL', lat: 16.90245, lon: 101.20845, radiusM: 400 },
+    ],
+    legs: [{ from: 0, to: 1, distKm: 0 }, { from: 1, to: 2, distKm: 11.8 }, { from: 2, to: 3, distKm: 3.8 }],
+    sssIndex: 1, goalIndex: 3, earthModel: 'WGS84',
+  };
+  renormalizeTaskDistances(task);
+  const preStart = task.totalTaskKm - task.scoringKm;
+  assert.ok(preStart > 2 && preStart < 3, `pre-start should be the SSS radius (~2.5 km), got ${preStart}`);
 });
 
 console.log(`unit-replay: ${ok}/${n} passed`);

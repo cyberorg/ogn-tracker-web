@@ -25,6 +25,7 @@ $scratch = sys_get_temp_dir() . '/ogn-parity-' . getmypid();
 if (!is_dir($scratch . '/app')) @mkdir($scratch . '/app', 0777, true);
 copy($repo . '/ogn-proxy.php', $scratch . '/app/ogn-proxy.php');
 copy($repo . '/ogn-sounding.php', $scratch . '/app/ogn-sounding.php');
+copy($repo . '/track-resample.php', $scratch . '/app/track-resample.php');
 // The copied proxy resolves its DB at __DIR__ . '/../ogn-live.sqlite'.
 $dbPath = $scratch . '/ogn-live.sqlite';
 @unlink($dbPath);

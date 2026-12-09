@@ -11,6 +11,7 @@
 declare(strict_types=1);
 
 require_once __DIR__ . '/ogn-sounding.php';
+require_once __DIR__ . '/track-resample.php';
 
 const THERMAL_CACHE_TTL = 600;
 const STALE_CACHE_MAX_AGE = 300;
@@ -645,6 +646,8 @@ if (isset($_GET['flymaster_config'])) {
     if ($group < 1 || $group > 99999999) $group = 0;
     $endsAt = isset($body['ends_at']) ? (int)$body['ends_at'] : 0;
     if ($endsAt < 0) $endsAt = 0;
+    $startsAt = isset($body['starts_at']) ? (int)$body['starts_at'] : 0;
+    if ($startsAt < 0) $startsAt = 0;
     $enabled = !empty($body['enabled']) && $group > 0;
     try {
         // open_db() is query_only; config writes need a read-write connection.
@@ -654,8 +657,29 @@ if (isset($_GET['flymaster_config'])) {
         $st->execute([':k' => 'flymaster_config', ':v' => json_encode([
             'enabled' => $enabled, 'group' => $group,
             'saved_at' => $enabled ? time() : 0, 'ends_at' => $enabled ? $endsAt : 0,
+            'starts_at' => $enabled ? $startsAt : 0,
         ])]);
-        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group]);
+        // One-shot history replay in its own process: never block the request
+        // or the live daemon. The backfill is idempotent (group + start) and
+        // has its own flock, so repeated config writes are harmless.
+        if ($enabled) {
+            $php = PHP_BINARY ?: 'php';
+            $backfill = __DIR__ . '/tools/flymaster-daemon.php';
+            $log = rtrim(sys_get_temp_dir(), '/\\') . '/flymaster-backfill.log';
+            $args = escapeshellarg($php) . ' ' . escapeshellarg($backfill)
+                . ' --backfill ' . (int)$group;
+            if ($startsAt > 0) $args .= ' ' . escapeshellarg((string)($startsAt - 1800))
+                . ' ' . escapeshellarg((string)($endsAt > 0 ? $endsAt : time()));
+            $cmd = $args . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
+            if (function_exists('proc_open')) {
+                $pipes = [];
+                $proc = @proc_open($cmd, [], $pipes);
+                if (is_resource($proc)) proc_close($proc);
+            } elseif (function_exists('exec')) {
+                @exec($cmd);
+            }
+        }
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group, 'backfill' => $enabled]);
     } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'config_write_failed']); }
     exit;
 }
@@ -864,14 +888,14 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
 
     if ($since !== false && $since !== null) {
         $cutoff     = max($now - 86400, min($now, $since));
-        $cacheKey   = 'trk5_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : '') . '_fm' . $fmStamp);
+        $cacheKey   = 'trk6_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : '') . '_fm' . $fmStamp);
         $metaWindow = max(0, $now - $cutoff);
     } else {
         $window = filter_input(INPUT_GET, 'window', FILTER_VALIDATE_INT);
         if ($window === false || $window === null) $window = 900;
         $window     = max(60, min(86400, $window));
         $cutoff     = $now - $window;
-        $cacheKey   = 'trk5_' . md5($id . '_win_' . $window . ($full ? '_full' : '') . '_fm' . $fmStamp);
+        $cacheKey   = 'trk6_' . md5($id . '_win_' . $window . ($full ? '_full' : '') . '_fm' . $fmStamp);
         $metaWindow = $window;
     }
 
@@ -946,6 +970,8 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         foreach ($rows as $row) {
             $points[] = [$row['lat'], $row['lon'], $row['alt'], $row['ts']];
         }
+        // Display-only 1 Hz grid for Flymaster devices; scoring uses raw rows.
+        if (preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
 
         $total = count($points);
         if (!$full && $total > 1500) {
@@ -1010,7 +1036,7 @@ if ($binaryTracksMulti || $binaryTrackOne) {
         $cutoff = $now - $window;
     }
     $full = isset($_GET['full']) && $_GET['full'] === '1';
-    $cacheKey = 'trkbin_' . md5(implode(',', $ids) . '_' . $cutoff . ($full ? '_full' : '') . ($binaryTrackOne ? '_one' : ''));
+    $cacheKey = 'trkbin2_' . md5(implode(',', $ids) . '_' . $cutoff . ($full ? '_full' : '') . ($binaryTrackOne ? '_one' : ''));
     if (count($ids) < 1 || count($ids) > 120) {
         http_response_code(400);
         echo '{}';
@@ -1077,6 +1103,7 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             foreach ($rows as $row) {
                 $points[] = [$row['lat'], $row['lon'], $row['alt'], $row['ts']];
             }
+            if (preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
             $total = count($points);
             if (!$full && $total > 1500) {
                 $stepPx = (int)ceil($total / 1500);
@@ -2243,6 +2270,17 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $routeTotal = 0.0;
             for ($ri=1; $ri<count($optRoute); $ri++) $routeTotal += $optHav($optRoute[$ri-1], $optRoute[$ri]);
             $preStart = count($optRoute) > 1 ? $optHav($optRoute[0], $optRoute[1]) : 0.0;
+            // An SSS cylinder overlapping takeoff is skipped by the route
+            // builder, so route[1] is the next TP — not the start edge. Use the
+            // SSS edge directly instead of subtracting the first scoring leg.
+            if ($sssIndex > 0 && isset($tps[$sssIndex])) {
+                $sssTp = $tps[$sssIndex];
+                $sssRkm = max(1.0, (float)($sssTp['radiusM'] ?? 0)) / 1000.0;
+                if ($optHav($tps[0], $sssTp) < $sssRkm) {
+                    $sssExit = $optCircle($sssTp, $optBrg($sssTp, $tps[0]), $sssRkm);
+                    $preStart = $optHav($tps[0], $sssExit);
+                }
+            }
             $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal-$preStart : $routeTotal;
             $legTotal = 0.0;
             foreach (($task['legs'] ?? []) as $lg) {
@@ -2286,7 +2324,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // otherwise never see those pilots.
             $fmPoints = []; $fmNames = [];
             if (fm_has_table_3($fmDb3, 'flymaster_tracks')) {
-                $fmp = $fmDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC LIMIT 20000');
+                $fmp = $fmDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC');
                 $fmp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
@@ -2969,6 +3007,25 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
         echo json_encode(['error' => 'competition_error']);
         exit;
     }
+}
+
+// --- 5b. Flymaster feeder health (read-only) ---
+if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $health = null;
+    $minutes = [];
+    $fm = open_fm_db3($dbFile);
+    if ($fm) {
+        $row = $fm->querySingle('SELECT group_id,state,config_seen_at,connected_at,last_tick_fm,
+            last_write_ms,ticks_total,rows_written,last_error,updated_at FROM flymaster_health WHERE id=1', true);
+        if (is_array($row)) $health = $row;
+        $res = $fm->query('SELECT minute,ticks,markers FROM flymaster_tick_minute ORDER BY minute DESC LIMIT 60');
+        while ($r = $res->fetchArray(SQLITE3_ASSOC)) $minutes[] = $r;
+        $fm->close();
+    }
+    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes]);
+    exit;
 }
 
 // --- 6. Live Viewport Endpoint ---
