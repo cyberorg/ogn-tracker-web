@@ -899,7 +899,9 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           const altOk = !task.finishAltitudeM || !Number.isFinite(a.agl) || a.agl >= task.finishAltitudeM;
           if (prog.finished && altOk && cur.status !== 'goal') {
             cur.status = 'goal';
-            cur.finishedAtMs = cur.finishedAtMs || cur.tpReachedAtMs?.[prog.goalIdx] || now;
+            // Clock stops at ESS; goal shares the centre with a smaller
+            // radius, so the later goal crossing is not scored time.
+            cur.finishedAtMs = cur.finishedAtMs || cur.tpReachedAtMs?.[prog.essIdx] || cur.essAtMs || now;
             changed = true;
             if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
           }

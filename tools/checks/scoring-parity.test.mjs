@@ -145,7 +145,8 @@ function scoreClientTrack(task, samples) {
           st.madeKm = prog.madeKm;
           st.bestMadeKm = Math.max(st.bestMadeKm, prog.madeKm);
           if (prog.essReached && !st.essAtMs) st.essAtMs = now;
-          if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = now; }
+          // Scoring clock stops at ESS, not at the later goal crossing.
+          if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = st.essAtMs || now; }
           if (!prog.finished && st.status !== 'goal') {
             const stopped = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
             const onGround = Number.isFinite(a.agl) && a.agl <= 10;

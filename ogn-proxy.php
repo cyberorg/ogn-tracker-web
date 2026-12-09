@@ -2646,8 +2646,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($bestReached >= $goalIndex) $bestLeg = $total;
                 $bestMade = max($bestMade, $bestLeg, $made);
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
-                $finishedAt = $tpHits[$goalIndex] ?? null;
                 $essAt = $tpHits[$essIndex] ?? null;
+                // The scoring clock stops at ESS. Goal shares that centre but
+                // has a smaller radius, so the later goal crossing is not part
+                // of the task time (and must not set finishedAtMs).
+                $finishedAt = ($status === 'goal' && $essAt !== null)
+                    ? $essAt : ($tpHits[$goalIndex] ?? null);
                 $endTs = $finishedAt ?: $landedTs;
                 $elapsedHrVal = $elapsedHr($startedAt, $endTs);
                 $avg = ($elapsedHrVal && $made>0) ? $plausibleKmh($made / $elapsedHrVal) : null;

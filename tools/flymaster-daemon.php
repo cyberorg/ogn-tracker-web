@@ -269,9 +269,11 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         return;
     }
     if ($type !== 'tick' || !is_array($msg['markers'] ?? null)) return;
-    // Flymaster timestamps are seconds since 2000-01-01; the group adds a
-    // deliberate play-out delay (groupi.php play_delay, default 240 s).
-    $ts = ((int)($msg['tstamp'] ?? 0) + 946684800 + $playDelay) * 1000;
+    // Live markers lag wall clock by the group's play-out delay (groupi.php
+    // play_delay, default 240 s), so add it back. Replayed markers already
+    // carry the true event time — their tstamp equals the requested `d` — so
+    // adding it there shifted every backfilled fix 4 minutes late.
+    $ts = ((int)($msg['tstamp'] ?? 0) + 946684800 + ($historyOnly ? 0 : $playDelay)) * 1000;
     if (!$historyOnly) {
         $st = $db->prepare('INSERT INTO flymaster_positions
             (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id)
