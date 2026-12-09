@@ -7510,6 +7510,8 @@ const selectedTracks = new Map();
 // Tracks selected by the competition top-3 auto-sync. A manual toggle takes
 // ownership of an address so it is never auto-unselected when it drops out.
 const autoSelectedTracks = new Set();
+// Reload already-selected tracks when a different competition task becomes active.
+let lastCompTrackKey = '';
 let autoSelectionInProgress = false;
 const buddies = new Map();
 // Starred aircraft are saved only when the star button is pressed. Restoring them also
@@ -11042,7 +11044,18 @@ function clearAllTracks() {
   syncVarioLegend();
 }
 
-function trackWindowCutoffSec(nowMs = serverNow()) {
+// Competition members always show their track from the task's start gate,
+// regardless of the Track window selector.
+function compTrackSinceSec(address) {
+  const task = activeTask();
+  if (!task || !compPilotIsInList(address)) return null;
+  const startMs = Number(task.sssEpochMs) || 0;
+  return startMs > 0 ? Math.floor(startMs / 1000) : null;
+}
+
+function trackWindowCutoffSec(nowMs = serverNow(), address = null) {
+  const sinceSec = address ? compTrackSinceSec(address) : null;
+  if (sinceSec) return sinceSec;
   const seconds = Number($('trackWindow')?.value || 900);
   return Math.floor(nowMs / 1000) - (Number.isFinite(seconds) && seconds > 0 ? seconds : 900);
 }
@@ -11123,6 +11136,8 @@ async function fetchBircomTrackPoints(address, { sinceSec = null, windowSec = nu
 }
 
 function buildTrackQuery(address) {
+  const sinceSec = compTrackSinceSec(address);
+  if (sinceSec) return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&since=${sinceSec}`;
   const val = $('trackWindow').value;
   return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=${encodeURIComponent(val)}`;
 }
@@ -11808,7 +11823,17 @@ function focusSelectedAircraftOnMap(address, fallbackAircraft = null, openPopup 
 // Only addresses this function selected are removed on the way down; a manual
 // selection is left alone even when it falls out of the top 3.
 function syncAutoTracks(addresses) {
-  if (replayActive || !activeTask()) { autoSelectedTracks.clear(); return; }
+  const task = activeTask();
+  if (replayActive || !task) { autoSelectedTracks.clear(); lastCompTrackKey = ''; return; }
+  // A newly loaded task expands existing selected competition tracks from its
+  // start, while new top-3 selections get the full track via loadTrack().
+  // activeTask() returns the task body, which has no id — key on its own
+  // identity so a newly loaded task expands tracks already selected by the URL.
+  const taskKey = [task.name, task.sssEpochMs, task.scoringKm].join('|');
+  if (taskKey && taskKey !== lastCompTrackKey) {
+    lastCompTrackKey = taskKey;
+    for (const addr of selectedTracks.keys()) loadTrack(addr);
+  }
   const desired = new Set((addresses || []).map(canonicalAddress).filter(Boolean));
   autoSelectionInProgress = true;
   try {
@@ -14474,7 +14499,7 @@ function syncLiveMarkers(visible, keep, now) {
         if (trackEntry && trackEntry.points) {
           const fix = [a.lat, a.lon, a.altitude, Math.floor(a.receivedAtMs / 1000)];
           trackEntry.points.push(fix);
-          const cutoffSec = trackWindowCutoffSec(now);
+          const cutoffSec = trackWindowCutoffSec(now, key);
           let trimmed = 0;
           while (trackEntry.points.length > LIVE_TRACK_MAX_POINTS ||
                  (trackEntry.points.length > 1 && Number(trackEntry.points[0][3] || 0) < cutoffSec)) {
