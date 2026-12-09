@@ -5,7 +5,8 @@ Paratracker is a live map for pilots. See gliders, paragliders, and other aircra
 - **Live map:** [live.paratracker.in/](https://live.paratracker.in/)
 - **Insights:** [live.paratracker.in/insights.php](https://live.paratracker.in/insights.php)
 - **Pilot's guide:** [live.paratracker.in/guide.html](https://live.paratracker.in/guide.html) — a five-minute tour of every feature, from wind aloft to SAR tools
-- **Source:** [github.com/cyberorg/ogn-tracker](https://github.com/cyberorg/ogn-tracker)
+- **Source:** [github.com/cyberorg/ogn-tracker-web](https://github.com/cyberorg/ogn-tracker-web)
+- **Branches:** [`main`](https://github.com/cyberorg/ogn-tracker-web/tree/main) — current build with competitions · [`2d`](https://github.com/cyberorg/ogn-tracker-web/tree/2d) — legacy 2D line · [`3d`](https://github.com/cyberorg/ogn-tracker-web/tree/3d) — 3D experiments · `igc-replay` — IGC replay work in a separate worktree
 
 This codebase is **fully vibe-coded using Gemini and Opencode**.
 
@@ -22,6 +23,7 @@ This codebase is **fully vibe-coded using Gemini and Opencode**.
 - **Save places and aircraft.** Save your favourite locations and star aircraft you want to keep an eye on.
 - **Use it on your phone.** The map works well on mobile, and you can add it to your home screen for a quick app-like experience. On Android, tap **Install**; on iPhone/iPad, use **Add to Home Screen**.
 - **Share what you’re looking at.** The link keeps your map view and selected aircraft, so it’s easy to send to someone else.
+- **Run competitions.** Import an XCTrack task, watch live standings (GOAL → ESS → furthest distance covered), share/publish the task, and optionally feed Flymaster targets into the same board.
 
 ---
 
@@ -35,6 +37,14 @@ The 3D view lets you see flights over real terrain. It’s great for getting a f
 - **Compass:** Tap the compass to point north again and level the view.
 - **Replay:** Replay works in both 2D and 3D, with a chase view available in 3D.
 
+## Competitions
+
+Open the 🏆 menu to import an XCTrack `.xctsk` / `.xctskz` task (or a JSON task). Published tasks are stored server-side so every viewer sees the same course; results and a per-pilot seed are rebuilt from collector tracks on read.
+
+Standings are a **live estimate, not official scoring**: finishers first (earliest goal time), then ESS crossings (earliest ESS time), then `bestMadeKm` — the furthest distance-to-goal a pilot has reached on any fix. Landed pilots freeze at their last moving fix. The current top three are auto-selected with their tracks and HUD. A competition card shows rank, the high-water km, and finish/landed times, with the task-location local time in brackets when it differs from your own.
+
+A per-task Flymaster feeder is optional: it merges a Flymaster group's positions into the live map and standings, expires after 24 hours or at the task end, and requires Flymaster's permission for any redistribution of its data.
+
 ## Wind aloft
 
 Wind aloft shows you the wind speed and direction at different altitudes above a spot on the map. It’s a simple way to see what the wind is doing higher up — really useful when you’re planning a flight, choosing a launch time, or just wondering what conditions are like up there.
@@ -45,7 +55,7 @@ Wind aloft shows you the wind speed and direction at different altitudes above a
 
 Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, a writable temp directory for caches, and a writable directory **outside the web root** for the SQLite database (the app creates it one level above its own directory, so it is never reachable by URL). A modern browser with ES module support is required for the 3D stack; for strict CSP or offline/self-hosted setups, host the MapLibre/Three.js assets locally and adjust imports/CSP.
 
-1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`.
+1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `comp.js`, `comp-scoring.js`, `sw.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`. Add `guide.html` and `guide/` if you want the in-app pilot's guide available offline.
 2. Start the collector every minute:
 
    ```cron
@@ -71,11 +81,13 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
    Browser-triggered regeneration with `insights.php?fresh=1` is **disabled by default**. It is only intended for testing on a private instance: set `INSIGHTS_ALLOW_WEB_REFRESH` to `true` near the top of `insights.php` to enable it. Leave it `false` in production and use the cron job above. When disabled, `?fresh=1` is ignored and the cached snapshot is served as usual. A forced browser refresh snapshots the database and can scan 24 hours of tracks, so an unauthenticated public refresh endpoint would be an availability risk.
 
+6. Optional Flymaster feeder: copy `tools/flymaster-daemon.php`, set `OGN_FLYMASTER_DB` to a writable database path outside the web root, choose the group in the Competitions panel, and run the daemon as the collector's OS user (a 1-minute cron re-launch plus `@reboot` is fine — `flock` prevents duplicates). `OGN_FLYMASTER_DEBUG` enables verbose logging. The daemon writes only to its own Flymaster database; the collector remains the only writer of the live DB.
+
 ---
 
 ## Proxy API
 
-All endpoints are read-only `GET` requests to `ogn-proxy.php` and return JSON. Select one action parameter per request; unknown actions return HTTP 400 with `{"error": "..."}`.
+Most endpoints are read-only `GET` requests to `ogn-proxy.php` and return JSON; the competition write endpoints and `flymaster_config` require `POST` (and a token where noted). Select one action parameter per request; unknown actions return HTTP 400 with `{"error": "..."}`.
 
 Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (decimal degrees). Longitude wrapping and antimeridian crossings are handled server-side. For `sounding=1`, use `lat` and `lon` instead of bounds for local point mode. Aircraft IDs are lowercase hex/FLARM/FANET IDs; OGN and FLR/FNT aliases are merged into one device where relevant.
 
@@ -89,6 +101,13 @@ Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (d
 | `?sounding_grid=1` | — | — | Precomputed availability cells from the worker: `{generated_at, window_sec, cell_deg, band_m, cells}` |
 | `?replay=1` | bounds, `ts` (Unix seconds) | `id` to follow one aircraft/device | Snapshot bucket for `ts` floored to the minute, using fixes ±60 seconds: `{ts, aircraft: [{id, label, lat, lon, alt, ts, merged_ids}, ...]}` |
 | `?search=1` | `q` (case-insensitive text, max 80 chars) | — | Up to 200 aircraft seen in the last 24 hours matching tokens in ID, name, callsign, registration, model, type or raw APRS data: `{results: [...]}` |
+| `?competitions=1` | — | — | Non-expired shared tasks: `{competitions: [...]}` |
+| `?competition_id=<id>` | task id | — | `{competition: {task, participants, results, seed, ...}}`; results hold the unofficial standings and a per-pilot seed, rebuilt from tracks when older than a minute |
+| `?competition_publish` (POST) | `task`, `name`, `starts_at` | `ends_at`, `date`, `sss_time` | Creates a shared task; returns `id` and an uploader `delete_token`. An identical unexpired task is rejected with HTTP 409 |
+| `?competition_update` (POST) | `id`, uploader `token`, `participants` | — | Stores a live standings snapshot from the active client |
+| `?competition_delete` (POST) | `id`, `token` | — | Deletes a shared task |
+| `?competition_build_results` (POST) | `id`, `token` | — | Rebuilds unofficial results from stored tracks |
+| `?flymaster_config` (POST) | JSON `{enabled, group, ends_at}` | — | Enables/disables the optional Flymaster feeder for the current task |
 
 Examples:
 
@@ -118,6 +137,7 @@ Responses are cached by endpoint and viewport size (a few seconds up to 10 minut
 | [PureTrack](https://puretrack.io/) | User-assigned pilot/device labels |
 | [OpenStreetMap / OpenFreeMap / Esri / OpenTopoMap](https://www.openstreetmap.org/copyright) | 2D and 3D basemap layers |
 | [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) | 3D elevation and hillshade |
+| [Flymaster](https://www.flymaster.net/) (optional, local) | Per-task pilot positions fed into the live map and competition standings; redistribution of third-party data requires Flymaster's permission |
 
 All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory above the app (outside the web root — it is never web-downloadable). Normal page loads do not query upstream services.
 
@@ -134,12 +154,26 @@ All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory a
 | `insights.php` | Cached rolling 24-hour statistics dashboard and CLI generator |
 | `index.html` | Responsive app shell; loads Leaflet, MapLibre and three.js from CDNs |
 | `app.js` | Parsing, filters, units, map/3D rendering, replay, popups, follow/focus and export |
+| `comp.js` | Competitions UI, XCTrack task import, participant/progress engine, shared-store client |
+| `comp-scoring.js` | DOM-free scoring core shared by the browser and the parity harness — edit here, not in copies |
 | `style.css` | Dark responsive styling for the map, controls, list, popups and insights page |
-| `tz-lookup.js` | Browser timezone lookup for local timestamps |
+| `sw.js` | Service worker: offline shell, network-first code assets and the update banner |
+| `tz-lookup.js` | Browser timezone lookup for local timestamps (also used for task-location finish times) |
+| `tools/checks/` | Pre-push/CI gates: `G` bridge check, JS/PHP syntax lint, replay unit tests, scoring parity |
+| `tools/flymaster-daemon.php` | Optional feeder daemon for Flymaster targets (writes its own SQLite database) |
+| `guide/`, `guide/screenshots/` | In-app pilot's guide and screenshots |
 | `.htaccess` | Defense-in-depth: denies direct access to any sqlite/lock files left inside the app directory (the database itself lives outside the web root). Note some hosts ignore `.htaccess` — keep the database above the web root regardless |
+
+---
+
+## Development checks
+
+Run `bash tools/checks/run-all.sh` before pushing. The same script runs in GitHub Actions on every push/PR and as the local pre-push hook. It checks `G` bridge completeness, `node --check` on all JS and `php -l` on all PHP, 23 replay parser unit tests, and client/server competition scoring parity (the PHP harness builds a scratch SQLite database; no live data is touched).
+
+Scoring rules intentionally exist in both `comp-scoring.js` (client) and `$buildCompetitionResults()` in `ogn-proxy.php` (server). Change them together, or the parity gate fails. Deployments do not auto-reload open tabs: an update banner activates the new service worker after a user refresh.
 
 ---
 
 ## Disclaimer
 
-This tracker is for **situational awareness, flight analysis and ground tracking only**. It is **not for collision avoidance, in-flight separation, primary navigation or any safety-critical decision**. APRS coverage, receiver density, network delays and data errors can make positions, altitudes and statuses incomplete, delayed or wrong. Always rely on official aeronautical information, cockpit instruments, visual observation and applicable regulations.
+Competition standings are live estimates rather than official results. This tracker is for **situational awareness, flight analysis and ground tracking only**. It is **not for collision avoidance, in-flight separation, primary navigation or any safety-critical decision**. APRS coverage, receiver density, network delays and data errors can make positions, altitudes and statuses incomplete, delayed or wrong. Always rely on official aeronautical information, cockpit instruments, visual observation and applicable regulations.
