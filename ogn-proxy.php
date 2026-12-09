@@ -1896,7 +1896,16 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
         $db = new SQLite3($dbFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
         $db->busyTimeout(3000);
         $fmDb3 = open_fm_db3($dbFile);
-        $db->exec('CREATE TABLE IF NOT EXISTS competitions (
+        // Schema setup only when actually missing. Every public GET used to run
+        // CREATE/INDEX/ALTER attempts, opening a write transaction per request
+        // against the DB the collector flushes to every second.
+        $compCols = [];
+        try {
+            $pragma = $db->query('PRAGMA table_info(competitions)');
+            while ($pragma && ($col = $pragma->fetchArray(SQLITE3_ASSOC))) $compCols[$col['name']] = true;
+        } catch (Throwable $e) {}
+        if (!$compCols || array_diff_key(array_flip(['results_json', 'results_built_at', 'participants_json', 'seed_json']), $compCols)) {
+            $db->exec('CREATE TABLE IF NOT EXISTS competitions (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
             task_json TEXT NOT NULL,
@@ -1914,17 +1923,27 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             delete_token_hash TEXT,
             source TEXT
         )');
-        $db->exec('CREATE INDEX IF NOT EXISTS idx_comp_expires ON competitions(expires_at)');
-        $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_comp_hash ON competitions(task_hash)');
-        // lightweight migration for cached results
-        try { $db->exec('ALTER TABLE competitions ADD COLUMN results_json TEXT'); } catch (Throwable $e) {}
-        try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
-        try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
-        try { $db->exec('ALTER TABLE competitions ADD COLUMN seed_json TEXT'); } catch (Throwable $e) {}
-        // purge expired
-        $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now');
-        $del->bindValue(':now', $compNow, SQLITE3_INTEGER);
-        $del->execute();
+            $db->exec('CREATE INDEX IF NOT EXISTS idx_comp_expires ON competitions(expires_at)');
+            $db->exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_comp_hash ON competitions(task_hash)');
+            // lightweight migration for cached results
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN results_json TEXT'); } catch (Throwable $e) {}
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN seed_json TEXT'); } catch (Throwable $e) {}
+        }
+        // Purge expired only when at least one row qualifies — otherwise skip
+        // the write transaction entirely.
+        $hasExpired = false;
+        try {
+            $q = $db->prepare('SELECT 1 FROM competitions WHERE expires_at < :now LIMIT 1');
+            $q->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $hasExpired = $q->execute()->fetchArray(SQLITE3_NUM) !== false;
+        } catch (Throwable $e) {}
+        if ($hasExpired) {
+            $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now');
+            $del->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $del->execute();
+        }
 
         $compBody = null;
         if ($_SERVER['REQUEST_METHOD'] === 'POST') {
@@ -2184,7 +2203,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // can carry different positions, and dropping one can hide a TP.
                 usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
                 if (count($pts) < 5) continue;
-                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $tpHits=[]; $lastPt=null;
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $minAlt=null;
                 $outsideSince=null; $pendingStart=null;
                 $gateAfterMs = max(0.5,$afterH)*3600;
@@ -2239,7 +2258,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $crossed = ($dir==='EXIT') ? ($insidePrev===true && $inside===false) : ($insidePrev===false && $inside===true);
                         $gateOk = ($startMode === 'elapsed');
                         if (!$gateOk) {
-                            $gateOk = ($ts >= $startsAt-$beforeMin*60 && $ts <= $startsAt+$afterH*3600);
+                            // Fixed single-gate starts open AT the gate instant
+                            // (mirrors comp.js taskStartWindowMs); regatta keeps
+                            // the pre-SSS window.
+                            $winStart = ($startMode === 'fixed') ? $startsAt : $startsAt-$beforeMin*60;
+                            $gateOk = ($ts >= $winStart && $ts <= $startsAt+$afterH*3600);
                             if (count($gatesMs) > 1) {
                                 $gateOk = false;
                                 foreach ($gatesMs as $gm) { if ($ts >= $gm && $ts <= $gm + $afterH*3600) { $gateOk = true; break; } }
@@ -2249,6 +2272,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         }
                         if ($crossed && $gateOk && $startEligible($ts)) {
                             $outsideSince = $ts; $pendingStart = $ts;
+                            // Backdate to the interpolated crossing instant
+                            // (mirrors comp.js): signed distance to the SSS edge
+                            // at the previous and current fix. Line SSS gates have
+                            // no distance model here, so they keep the sample time.
+                            if (!$sssLine && $lastPt) {
+                                $d1 = $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$sssLat,$sssLon)*1000.0 - $sssR;
+                                $d2 = $distKm($lat,$lon,$sssLat,$sssLon)*1000.0 - $sssR;
+                                $den = $d1 - $d2;
+                                if ($den != 0.0) {
+                                    $f = max(0.0, min(1.0, $d1/$den));
+                                    $pendingStart = (int)round((int)$lastPt['ts'] + $f*($ts - (int)$lastPt['ts']));
+                                }
+                            }
                         } elseif ($inside && $pendingStart !== null) {
                             $outsideSince = null; $pendingStart = null; // re-entered before the hold
                         }
@@ -2262,10 +2298,29 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
                             $tp=$tps[$i]; $r=max(1.0,(float)($tp['radiusM']??400));
                             $allow = $tpAllowance($lastPt, $p, $tp, ($i>0 ? $tps[$i-1] : null), ($i+1<count($tps) ? $tps[$i+1] : null));
-                            $dM = $lastPt ? $segDistKm($lastPt, $p, $tp)*1000.0
-                                          : $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0;
-                            if ($dM <= $r + $allow) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
+                            // Line gates (mirrors comp.js taskTpReached): within
+                            // half-width of the centreline perpendicular to the
+                            // inbound leg, with a bounded along-track band; the
+                            // tolerance/allowance does not apply to them.
+                            $tpLine = (strtoupper((string)($tp['shape'] ?? '')) === 'LINE');
+                            $tagged = false;
+                            if ($tpLine && $i > 0) {
+                                $prevTp = $tps[$i-1];
+                                $brg = deg2rad($optBrg($prevTp, $tp));
+                                $mPerDeg = $R*1000.0*M_PI/180.0;
+                                $dNorth = ($lat-(float)$tp['lat'])*$mPerDeg;
+                                $dEast = ($lon-(float)$tp['lon'])*$mPerDeg*cos(deg2rad((float)$tp['lat']));
+                                $along = $dNorth*cos($brg)+$dEast*sin($brg);
+                                $cross = -$dNorth*sin($brg)+$dEast*cos($brg);
+                                $tagged = abs($cross) <= $r && abs($along) <= max($r, 1000.0);
+                            } else {
+                                $dM = $lastPt ? $segDistKm($lastPt, $p, $tp)*1000.0
+                                              : $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0;
+                                $tagged = $dM <= $r + $allow;
+                            }
+                            if ($tagged) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
+                        if ($reached > $bestReached) $bestReached = $reached;
                     }
                     // Landing proxy: stationary (<=30 m per sample) for >=60 s
                     // at the aircraft's lowest observed altitude (+/-10 m).
@@ -2290,7 +2345,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // made km: legs fully between SSS and the furthest reached TP
                 $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
                 $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0) * $legScale; }
+                // Furthest TP index seen on any fix, so a later valid re-start
+                // cannot erase the pilot's best distance covered (sidebar sort).
+                $bestMade=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $bestReached) $bestMade += (float)($leg['distKm'] ?? 0) * $legScale; }
                 if ($reached >= $goalIndex) $made = $total;
+                if ($bestReached >= $goalIndex) $bestMade = $total;
+                $bestMade = max($bestMade, $made);
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $finishedAt = $tpHits[$goalIndex] ?? null;
                 $essAt = $tpHits[$essIndex] ?? null;
@@ -2305,6 +2365,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $snapLandedTs = (int)round((float)$snapRow['landedAtMs'] / 1000.0);
                     if ($snapLandedTs > 0) $landedTs = $snapLandedTs;
                     if (isset($snapRow['frozenMadeKm']) && is_numeric($snapRow['frozenMadeKm'])) $made = (float)$snapRow['frozenMadeKm'];
+                    if (isset($snapRow['bestMadeKm']) && is_numeric($snapRow['bestMadeKm'])) $bestMade = max($bestMade, (float)$snapRow['bestMadeKm']);
+                    $bestMade = max($bestMade, $made);
                     if (isset($snapRow['tpIndexReached']) && is_numeric($snapRow['tpIndexReached'])) $reached = (int)$snapRow['tpIndexReached'];
                     $finishedAt = null;
                     $snapElapsed = ($startedAt && $landedTs && $landedTs > $startedAt) ? $landedTs - $startedAt : null;
@@ -2316,17 +2378,20 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
                     'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
                     'landedAtMs'=>$landedTs?($landedTs*1000):null,
-                    'madeKm'=>round($made,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
+                    'madeKm'=>round($made,2),'bestMadeKm'=>round($bestMade,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
                     'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
                 ];
             }
             usort($results, function($a,$b){
-                $rank = static function($s) { return $s==='goal'?0:($s==='started'?1:($s==='landed'?2:3)); };
-                $ra = $rank($a['status'] ?? '');
-                $rb = $rank($b['status'] ?? '');
-                if ($ra!==$rb) return $ra-$rb;
-                if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
-                return ($b['madeKm']??0) <=> ($a['madeKm']??0);
+                $goal = static fn($r) => ($r['status'] ?? '')==='goal' || ($r['finishedAtMs'] ?? 0) > 0;
+                $ga = $goal($a); $gb = $goal($b);
+                if ($ga!==$gb) return $ga ? -1 : 1;
+                if ($ga && $gb && ($a['finishedAtMs'] ?? 0) !== ($b['finishedAtMs'] ?? 0)) return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
+                $ess = static fn($r) => ($r['essAtMs'] ?? 0) > 0;
+                $ea = $ess($a); $eb = $ess($b);
+                if ($ea!==$eb) return $ea ? -1 : 1;
+                if ($ea && $eb && ($a['essAtMs'] ?? 0) !== ($b['essAtMs'] ?? 0)) return ($a['essAtMs']??0)-($b['essAtMs']??0);
+                return ($b['bestMadeKm']??0) <=> ($a['bestMadeKm']??0);
             });
             $validResults = array_values(array_filter($results, static function($r) {
                 return isset($r['startedAtMs']) || in_array($r['status'] ?? '', ['goal','landed'], true);
@@ -2385,6 +2450,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         'startedAtMs' => $r['startedAtMs'] ?? null,
                         'landedAtMs' => $r['landedAtMs'] ?? null,
                         'madeKm' => $r['madeKm'] ?? 0,
+                        'bestMadeKm' => $r['bestMadeKm'] ?? 0,
                         'avgKmh' => $r['avgKmh'] ?? null,
                         'frozen' => in_array($r['status'] ?? '', ['goal','landed'], true),
                         'lastLat' => $lastPt['lat'],

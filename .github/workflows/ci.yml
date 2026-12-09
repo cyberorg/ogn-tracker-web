@@ -1,5 +1,6 @@
 # CI: the same gate as the local pre-push hook — defs completeness (N6),
-# syntax lint, replay-parser unit tests. Fast (~30 s), no browser needed.
+# syntax lint, replay-parser unit tests, competition scoring parity (needs the
+# php sqlite3 extension for the scratch-DB harness). Fast (~30 s), no browser.
 name: CI
 on:
   push:
@@ -9,5 +10,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: defs gate + syntax lint + parser unit tests
+      - name: install php sqlite3 extension (scoring parity harness)
+        run: |
+          if ! php -m | grep -qi '^sqlite3$'; then
+            sudo apt-get update -y && sudo apt-get install -y --no-install-recommends php-sqlite3
+          fi
+      - name: defs gate + syntax lint + parser unit tests + scoring parity
         run: sh tools/checks/run-all.sh

@@ -1,0 +1,73 @@
+<?php
+declare(strict_types=1);
+/**
+ * CLI harness for the competition scoring parity gate.
+ *
+ * Seeds a scratch SQLite DB with the fixture tracks, then runs the REAL
+ * ogn-proxy.php competition_build_results endpoint against it (copied to a
+ * scratch dir so its __DIR__-relative DB path resolves to the scratch file)
+ * and lets the endpoint's JSON response land on stdout.
+ *
+ * Usage: php scoring-parity.php <fixtures.json> <taskKey>
+ * Env:   OGN_COMP_ADMIN_TOKEN must match the token used below.
+ * Invoked by scoring-parity.test.mjs (which passes the token via env).
+ */
+if (PHP_SAPI !== 'cli') { exit('CLI only'); }
+
+$fixturesPath = (string)($argv[1] ?? '');
+$taskKey = (string)($argv[2] ?? '');
+if ($fixturesPath === '' || $taskKey === '') { fwrite(STDERR, "usage: scoring-parity.php <fixtures.json> <taskKey>\n"); exit(2); }
+$fx = json_decode((string)file_get_contents($fixturesPath), true);
+if (!is_array($fx) || !isset($fx['tasks'][$taskKey], $fx['tracks'][$taskKey])) { fwrite(STDERR, "bad fixtures\n"); exit(2); }
+
+$repo = dirname(__DIR__, 2);
+$scratch = sys_get_temp_dir() . '/ogn-parity-' . getmypid();
+if (!is_dir($scratch . '/app')) @mkdir($scratch . '/app', 0777, true);
+copy($repo . '/ogn-proxy.php', $scratch . '/app/ogn-proxy.php');
+copy($repo . '/ogn-sounding.php', $scratch . '/app/ogn-sounding.php');
+// The copied proxy resolves its DB at __DIR__ . '/../ogn-live.sqlite'.
+$dbPath = $scratch . '/ogn-live.sqlite';
+@unlink($dbPath);
+
+$db = new SQLite3($dbPath);
+$db->exec('CREATE TABLE tracks (id TEXT NOT NULL, ts INTEGER NOT NULL, lat REAL, lon REAL, alt REAL, PRIMARY KEY (id, ts))');
+$db->exec('CREATE TABLE aircraft (id TEXT PRIMARY KEY, ddb_id TEXT, timestamp INTEGER)');
+$db->exec('CREATE TABLE competitions (
+    id TEXT PRIMARY KEY, name TEXT NOT NULL, task_json TEXT NOT NULL, task_hash TEXT,
+    center_lat REAL, center_lon REAL, bounds_json TEXT, starts_at INTEGER NOT NULL, ends_at INTEGER,
+    turnpoint_count INTEGER, distance_km REAL, pilot_overrides_json TEXT, created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL, delete_token_hash TEXT, source TEXT)');
+
+$task = $fx['tasks'][$taskKey];
+$id = 'parity-' . $taskKey;
+$startsAt = (int)floor(((float)$task['sssEpochMs']) / 1000);
+$ins = $db->prepare('INSERT INTO tracks (id, ts, lat, lon, alt) VALUES (:id, :ts, :lat, :lon, :alt)');
+foreach ($fx['tracks'][$taskKey] as $addr => $samples) {
+    foreach ($samples as $s) {
+        $ins->bindValue(':id', (string)$addr, SQLITE3_TEXT);
+        $ins->bindValue(':ts', (int)floor(((float)$s['tsMs']) / 1000), SQLITE3_INTEGER);
+        $ins->bindValue(':lat', (float)$s['lat'], SQLITE3_FLOAT);
+        $ins->bindValue(':lon', (float)$s['lon'], SQLITE3_FLOAT);
+        $ins->bindValue(':alt', (float)($s['altM'] ?? 0), SQLITE3_FLOAT);
+        $ins->execute();
+    }
+}
+$st = $db->prepare('INSERT INTO competitions (id, name, task_json, task_hash, starts_at, turnpoint_count, distance_km, created_at, expires_at, delete_token_hash, source)
+    VALUES (:id, :name, :task, :hash, :starts_at, :tps, :dist, :created, :expires, \'\', \'parity\')');
+$st->bindValue(':id', $id, SQLITE3_TEXT);
+$st->bindValue(':name', (string)$task['name'], SQLITE3_TEXT);
+$st->bindValue(':task', (string)json_encode($task, JSON_UNESCAPED_SLASHES), SQLITE3_TEXT);
+$st->bindValue(':hash', 'parity-' . $taskKey, SQLITE3_TEXT);
+$st->bindValue(':starts_at', $startsAt, SQLITE3_INTEGER);
+$st->bindValue(':tps', count($task['turnpoints'] ?? []), SQLITE3_INTEGER);
+$st->bindValue(':dist', (float)($task['distanceKm'] ?? 0), SQLITE3_FLOAT);
+$st->bindValue(':created', time(), SQLITE3_INTEGER);
+$st->bindValue(':expires', time() + 86400, SQLITE3_INTEGER);
+$st->execute();
+$db->close();
+
+$_SERVER['REQUEST_METHOD'] = 'POST';
+$_GET = ['competition_build_results' => '1', 'id' => $id, 'token' => 'parity-admin-token'];
+chdir($scratch . '/app');
+require $scratch . '/app/ogn-proxy.php';
+// The endpoint exits by itself; this line is unreachable in practice.

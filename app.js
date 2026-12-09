@@ -14240,7 +14240,8 @@ function rowSignature(a) {
   ].join('\u0001');
 }
 
-function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
+function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts = {}) {
+  const { compactAge = false, afterAgeHtml = '' } = rowOpts || {};
   const ageSec = Math.max(0, Math.floor((now - a.receivedAtMs) / 1000));
   const f = aircraftRowFacts(a);
   const trackEntry = selectedTracks.get(a.address);
@@ -14257,6 +14258,8 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const statusColorValue = f.statusColor;
   const stripeColor = typeStripeColor(a);
   const nameText = esc(f.name);
+  const ageText = compactAge ? fmtAge(ageSec).replace(' ago', '') : fmtAge(ageSec);
+  const ageAttrs = compactAge ? ' data-compact-age="1"' : '';
 
   const wxCompactHtml = a.weather ? formatWeatherHtml(a.weather, true) : '';
   const metrics = rType === 15
@@ -14277,13 +14280,13 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '') {
   const compBtnHtml = showCompBtn ? `<button type="button" class="buddy-btn${inCompList ? ' active' : ''}" data-comp-add="${esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
   const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}`;
 
-  let rightColHtml = `${fmtAlt(a.altitude)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}">${fmtAge(ageSec)}</span></div>`;
+  let rightColHtml = `${fmtAlt(a.altitude)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
   let altClass = 'alt';
   if (rType === 15) {
     altClass = 'alt station-alt';
     const rxStats = getStationReceptionStats(a);
     const heardCount = rxStats ? rxStats.count : 0;
-    rightColHtml = `${esc(`24h · ${heardCount}`)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}">${fmtAge(ageSec)}</span></div>`;
+    rightColHtml = `${esc(`24h · ${heardCount}`)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
   }
   if (rType !== 15) {
     const isFollowed = followedAddress === a.address;
@@ -18365,7 +18368,9 @@ setInterval(() => {
   const now = serverNow();
   document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts]').forEach(el => {
     const ts = Number(el.dataset.ts);
-    if (ts) el.textContent = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));
+    if (!ts) return;
+    const text = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));
+    el.textContent = el.hasAttribute('data-compact-age') ? text.replace(' ago', '') : text;
   });
   if (!$('alerts24hSummary').hidden) render24hAlertsSummary(now);
   if (!$('buddiesSummary').hidden) renderBuddiesSummary(now);

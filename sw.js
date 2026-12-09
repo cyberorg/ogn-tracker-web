@@ -1,13 +1,14 @@
 // Precache (N4): code assets are network-first, so CACHE only needs a bump
 // when something in SHELL must reach *offline* users fresh — icons, manifest,
 // or offline-fallback-critical files. Index/code changes do NOT require it.
-const CACHE = 'ogn-shell-v333-comp-split';
+const CACHE = 'ogn-shell-v334-scoring';
 const SHELL = [
   './',
   './index.html',
   './style.css',
   './app.js',
   './comp.js',
+  './comp-scoring.js',
   './globals.js',
   './replay.js',
   './s3d-models.js',

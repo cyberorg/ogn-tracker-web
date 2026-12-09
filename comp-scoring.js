@@ -1,0 +1,341 @@
+'use strict';
+// Pure competition scoring core — shared by comp.js (browser) and the parity
+// harness in tools/checks/ (node). NOTHING here may touch the DOM, localStorage,
+// ctx, G, Leaflet or app state: this module must stay importable under plain
+// node. See tools/checks/scoring-parity.test.mjs — these functions are the
+// client half of the client/server scoring parity gate, and every rule change
+// here has a matching change in ogn-proxy.php's $buildCompetitionResults().
+
+// Some legacy fields store epoch seconds, others milliseconds — normalise
+// before subtracting, or an avg over yesterday's task collapses to zero.
+export function compEpochMs(value) {
+  const n = Number(value);
+  if (!Number.isFinite(n) || n <= 0) return 0;
+  return n < 1e11 ? n * 1000 : n;
+}
+
+export function taskEarthRadiusKm(task) { return String(task?.earthModel || '').toUpperCase() === 'FAI_SPHERE' ? 6371.0088 : 6371; }
+export function taskHaversineKm(a, b, task) {
+  const R = taskEarthRadiusKm(task);
+  const dLat = (b.lat - a.lat) * Math.PI / 180, dLon = (b.lon - a.lon) * Math.PI / 180;
+  const la1 = a.lat * Math.PI / 180, la2 = b.lat * Math.PI / 180;
+  const h = Math.sin(dLat / 2) ** 2 + Math.cos(la1) * Math.cos(la2) * Math.sin(dLon / 2) ** 2;
+  return R * 2 * Math.asin(Math.sqrt(h));
+}
+export function taskPointDistanceM(a, tp, task) { return taskHaversineKm(a, tp, task) * 1000; }
+export function taskBearingDeg(lat1, lon1, lat2, lon2) {
+  const toRad = d => d * Math.PI / 180, toDeg = r => r * 180 / Math.PI;
+  const y = Math.sin(toRad(lon2-lon1)) * Math.cos(toRad(lat2));
+  const x = Math.cos(toRad(lat1))*Math.sin(toRad(lat2)) - Math.sin(toRad(lat1))*Math.cos(toRad(lat2))*Math.cos(toRad(lon2-lon1));
+  return (toDeg(Math.atan2(y,x)) + 360) % 360;
+}
+export function taskPointOnCircle(B, brgDeg, rKm) {
+  const b = brgDeg * Math.PI / 180;
+  const lat = B.lat + (rKm / 111.32) * Math.cos(b);
+  const lon = B.lon + (rKm / 111.32) * Math.sin(b) / Math.cos(lat * Math.PI / 180);
+  return { lat, lon };
+}
+export function taskTouchPoint(X, B, C) {
+  // point on B's rim minimizing |X-P| + |P-C| among the points visible from
+  // BOTH X and C — then both legs touch the cylinder exactly once and never
+  // cross inside it. The visible arcs (±90° around each neighbor's bearing)
+  // overlap whenever the course turn is < 180°.
+  const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+  const aX = taskBearingDeg(B.lat, B.lon, X.lat, X.lon);
+  const aC = taskBearingDeg(B.lat, B.lon, C.lat, C.lon);
+  let d = ((aC - aX) + 360) % 360;
+  if (d > 180) d -= 360; // signed shorter turn
+  // true visible arc from each neighbor: half-width = acos(r / distance)
+  // (tangent geometry) — a touch point inside it keeps that leg outside the
+  // cylinder until exactly the touch point
+  const dX = taskHaversineKm(X, B, null);
+  const dC = taskHaversineKm(C, B, null);
+  const halfX = Math.acos(Math.min(1, rKm / Math.max(rKm, dX))) * 180 / Math.PI;
+  const halfC = Math.acos(Math.min(1, rKm / Math.max(rKm, dC))) * 180 / Math.PI;
+  const ad = Math.abs(d);
+  let lo, hi; // interval along aX + t*d
+  if (ad > 0.01 && ad < 180) {
+    lo = Math.max(0, 1 - halfC / ad);
+    hi = Math.min(1, halfX / ad);
+  } else {
+    lo = 0.5; hi = lo; // doubled-back or degenerate: bisector
+  }
+  if (lo > hi) { const m = (lo + hi) / 2; lo = m; hi = m; } // no common visible arc
+  const f = t => {
+    const p = taskPointOnCircle(B, aX + d * t, rKm);
+    return taskHaversineKm(X, p, null) + taskHaversineKm(p, C, null);
+  };
+  // dense sample (f can be flat/multi-valued on the arc), then refine
+  let best = lo, bestV = Infinity;
+  const N = 90;
+  for (let k = 0; k <= N; k++) {
+    const t = lo + (hi - lo) * (k / N);
+    const v = f(t);
+    if (v < bestV) { bestV = v; best = t; }
+  }
+  const step = (hi - lo) / N;
+  let a = Math.max(lo, best - step), b = Math.min(hi, best + step);
+  for (let k = 0; k < 40; k++) {
+    const m1 = a + (b - a) / 3, m2 = b - (b - a) / 3;
+    if (f(m1) <= f(m2)) b = m2; else a = m1;
+  }
+  return taskPointOnCircle(B, aX + d * ((a + b) / 2), rKm);
+}
+export function taskNearestRimPoint(X, B) {
+  const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+  return taskPointOnCircle(B, taskBearingDeg(B.lat, B.lon, X.lat, X.lon), rKm);
+}
+export function taskRoutePoints(task) {
+  const tps = (task?.turnpoints || []).filter(tp => Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon));
+  if (tps.length < 2) return null;
+  const pts = [{ lon: tps[0].lon, lat: tps[0].lat, altM: Number.isFinite(tps[0].altM) ? tps[0].altM : 0 }];
+  let prev = pts[0];
+  for (let i = 1; i < tps.length; i++) {
+    const B = tps[i];
+    const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
+    const last = i === tps.length - 1;
+    const C = last ? null : tps[i + 1];
+    // overlapping cylinders (prev or next inside this one) have no outside
+    // touch point — skip the leg (scored distance is 0 there anyway)
+    if (taskHaversineKm(prev, B, task) < rKm) continue;
+    if (C && taskHaversineKm(C, B, task) < rKm) continue;
+    const P = last ? taskNearestRimPoint(prev, B) : taskTouchPoint(prev, B, C);
+    pts.push({ lon: P.lon, lat: P.lat, altM: Number.isFinite(B.altM) ? B.altM : 0 });
+    prev = P;
+  }
+  return pts.length >= 2 ? pts : null;
+}
+// Rebuild leg distances along the FAI-style tangent route (same geometry as
+// the drawn course) from the turnpoint/radius data itself. Used on import and
+// once for tasks saved by older builds, so scoring no longer uses the
+// underestimate from centre-distance minus both radii.
+export function renormalizeTaskDistances(task) {
+  const tps = (task?.turnpoints || []).filter(t => Number.isFinite(t.lat) && Number.isFinite(t.lon));
+  if (tps.length < 2) return task;
+  // The drawn course already solves the tangent/touch-point problem for
+  // overlapping cylinders. Sum it directly; legs keep their edge-to-edge
+  // values for partial progress (the server scales them to this total).
+  const route = taskRoutePoints(task);
+  if (!route || route.length < 2) return task;
+  let total = 0;
+  for (let i = 1; i < route.length; i++) total += taskHaversineKm(route[i-1], route[i], task);
+  if (!(total > 0)) return task;
+  // The first route segment is takeoff → SSS exit (the start cylinder usually
+  // overlaps the takeoff/first TP). The speed section is the rest.
+  const preStart = taskHaversineKm(route[0], route[1], task);
+  const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
+  const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
+  task.distanceKm = total;
+  task.totalTaskKm = total;
+  task.scoringKm = sIdx > 0 ? Math.max(0, total - preStart) : total;
+  task.distanceModel = 'optimized_tangent';
+  // Scale leg distances to the optimized-route basis so the client and server
+  // compute identical partial progress for the same TP index.
+  if (Array.isArray(task.legs)) {
+    let edgeTotal = 0;
+    for (const l of task.legs) {
+      if (Number(l.from) >= sIdx && Number(l.to) <= gIdx) edgeTotal += Number(l.distKm) || 0;
+    }
+    const legScale = edgeTotal > 0 ? task.scoringKm / edgeTotal : 1;
+    for (const l of task.legs) l.distKm = (Number(l.distKm) || 0) * legScale;
+    task.legScale = legScale;
+  }
+  return task;
+}
+export function taskTpIsLine(tp) {
+  const t = String(tp?.shape || tp?.type || tp?.kind || '').toUpperCase();
+  return t.includes('LINE');
+}
+// TP tag tolerance (mirrored in ogn-proxy.php's results builder): a small
+// fixed allowance covers GPS/sample noise; a suspiciously long sample gap can
+// earn up to 200 m extra, but only when the track is heading away from the
+// previous TP and toward the next one. NEVER applied to line gates.
+export const TP_TAG_TOLERANCE_M = 50;
+export const TP_DENSE_SAMPLE_MAX_S = 5;
+export const TP_DENSE_TOLERANCE_M = 10;
+export const TP_TAG_MAX_ALLOWANCE_M = 200;
+export const TP_GAP_ALLOWANCE_MIN_S = 20;
+export const TP_HEADING_MIN_DOT = 0.2;
+export function tpUnitVector(from, to) {
+  const d = taskPointDistanceM(from, to, null);
+  if (!(d > 0)) return null;
+  const mPerDegLon = 111320 * Math.cos((Number(from.lat) || 0) * Math.PI / 180);
+  return [((Number(to.lon) - Number(from.lon)) * mPerDegLon) / d,
+          ((Number(to.lat) - Number(from.lat)) * 111320) / d];
+}
+export function taskTpAllowanceM(cur, prevSample, tp, prevTp, nextTp, task) {
+  let allow = TP_TAG_TOLERANCE_M;
+  if (!prevSample || !Number.isFinite(prevSample.lat) || !Number.isFinite(prevSample.lon) ||
+      !Number.isFinite(cur?.lat) || !Number.isFinite(cur?.lon)) return allow;
+  const prevTs = Number(prevSample.receivedAtMs);
+  const dt = (Number(cur.receivedAtMs) - prevTs) / 1000;
+  // Dense samples mean a miss is a real miss, not a missing track point: only
+  // a tiny GPS-noise tolerance applies, never the gap allowance.
+  if (Number.isFinite(dt) && dt < TP_DENSE_SAMPLE_MAX_S) return TP_DENSE_TOLERANCE_M;
+  const mv = tpUnitVector(prevSample, cur);
+  if (!mv) return allow;
+  let headingOk = true;
+  if (prevTp) {
+    const u = tpUnitVector(tp, prevTp);
+    headingOk = headingOk && !!u && -(mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
+  }
+  if (nextTp) {
+    const u = tpUnitVector(tp, nextTp);
+    headingOk = headingOk && !!u && (mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
+  }
+  if (!headingOk) return allow; // noise tolerance only, no gap inference
+  if (Number.isFinite(dt) && dt >= TP_GAP_ALLOWANCE_MIN_S) {
+    const moved = taskPointDistanceM(prevSample, cur, task);
+    allow = Math.min(TP_TAG_MAX_ALLOWANCE_M, Math.max(allow, moved / 2));
+  }
+  return allow;
+}
+export function taskTpReached(a, tp, prevTp, task, opts = {}) {
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  const d = taskPointDistanceM(a, tp, task);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r + (Number(opts.allowance) || 0);
+  // Goal/line gate: within half-width (radius) of centerline perpendicular to inbound leg,
+  // and not absurdly far along-track (use radius as along-track tolerance too).
+  const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
+  const mPerDeg = taskEarthRadiusKm(task) * 1000 * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * mPerDeg;
+  const dEast = (a.lon - tp.lon) * mPerDeg * Math.cos(tp.lat * Math.PI / 180);
+  const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg); // meters along inbound bearing
+  const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg); // meters cross-track
+  return Math.abs(cross) <= r && Math.abs(along) <= Math.max(r, 1000);
+}
+export function taskTpRemainingM(a, tp, prevTp, task) {
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  const d = taskPointDistanceM(a, tp, task);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return Math.max(0, d - r);
+  const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
+  const mPerDeg = taskEarthRadiusKm(task) * 1000 * Math.PI / 180;
+  const dNorth = (a.lat - tp.lat) * mPerDeg;
+  const dEast = (a.lon - tp.lon) * mPerDeg * Math.cos(tp.lat * Math.PI / 180);
+  const along = dNorth * Math.cos(brg) + dEast * Math.sin(brg);
+  const cross = -dNorth * Math.sin(brg) + dEast * Math.cos(brg);
+  const crossRemain = Math.max(0, Math.abs(cross) - r);
+  const alongRemain = Math.abs(along) > r ? Math.max(0, Math.abs(along) - r) : 0;
+  return Math.sqrt(crossRemain*crossRemain + alongRemain*alongRemain);
+}
+// Closest approach of the previous→current segment to a turnpoint centre.
+// Point-only checks miss crossings that happen between sparse fixes.
+export function taskSegmentDistanceM(a, b, tp, task) {
+  if (!b || !Number.isFinite(b.lat) || !Number.isFinite(b.lon)) return taskPointDistanceM(a, tp, task);
+  const k = 111320 * Math.cos((Number(tp.lat) || 0) * Math.PI / 180);
+  const ax = (Number(a.lon) - Number(tp.lon)) * k, ay = (Number(a.lat) - Number(tp.lat)) * 111320;
+  const bx = (Number(b.lon) - Number(tp.lon)) * k, by = (Number(b.lat) - Number(tp.lat)) * 111320;
+  const dx = bx - ax, dy = by - ay, len2 = dx*dx + dy*dy;
+  if (!len2) return Math.hypot(ax, ay);
+  const t = Math.max(0, Math.min(1, -(ax*dx + ay*dy) / len2));
+  return Math.hypot(ax + t*dx, ay + t*dy);
+}
+export function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
+export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
+  const tps = task?.turnpoints || [];
+  const legs = task?.legs || [];
+  if (tps.length < 2 || !a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
+  const startIdx = Math.max(0, (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0);
+  const essIdx = (Number.isInteger(task.essIndex) && task.essIndex >= 0) ? task.essIndex : ((Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1));
+  const goalIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : essIdx;
+  let reached = Math.max(startIdx, Number(prev?.tpIndexReached) || startIdx);
+  const prevSample = prevSampleOverride || (Number.isFinite(prev?.lastLat) && Number.isFinite(prev?.lastLon)
+    ? { lat: prev.lastLat, lon: prev.lastLon, receivedAtMs: Number(prev.lastSampleMs) }
+    : null);
+
+  // advance reached TP sequentially
+  for (let i = Math.max(startIdx + 1, reached + 1); i <= goalIdx; i++) {
+    const tp = tps[i]; if (!tp) break;
+    const prevTp = tps[i-1];
+    const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
+    const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
+    const tagged = taskTpIsLine(tp)
+      ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
+      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+    if (tagged) reached = i;
+    else break; // sequential; stop at first not reached
+  }
+  // also allow current TP if already inside next
+  for (let i = reached + 1; i <= goalIdx; i++) {
+    const tp = tps[i]; if (!tp) continue;
+    const prevTp = tps[i-1];
+    const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, tps[i+1], task);
+    const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
+    const tagged = taskTpIsLine(tp)
+      ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
+      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+    if (tagged) reached = i; else break;
+  }
+
+  const totalKm = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
+  const nextIdx = Math.min(goalIdx, Math.max(reached, startIdx) + 1);
+  let madeKm = 0;
+  let remainingKm = 0;
+  if (reached >= goalIdx) {
+    // FAI CIVL: goal reached = full task distance credited
+    madeKm = totalKm;
+    remainingKm = 0;
+  } else {
+    // Distance-to-goal convention: straight line to the next TP edge (line
+    // gates use the perpendicular/along residual), plus edge-to-edge legs from
+    // there to goal. Cylinder interiors never count, so a pilot inside the
+    // start cylinder has madeKm ~ 0 regardless of cylinder size.
+    const next = tps[nextIdx];
+    if (next && Number.isFinite(next.lat) && Number.isFinite(next.lon)) {
+      const rNext = Math.max(0, Number(next.radiusM) || 0);
+      const dNextM = taskTpIsLine(next)
+        ? taskTpRemainingM(a, next, tps[nextIdx - 1], task)
+        : Math.max(0, taskPointDistanceM(a, next, task) - rNext);
+      let rem = Math.max(0, dNextM) / 1000;
+      for (const leg of legs) {
+        if (Number(leg.from) >= nextIdx && Number(leg.to) <= goalIdx) rem += Number(leg.distKm) || 0;
+      }
+      remainingKm = Math.max(0, rem);
+      madeKm = Math.max(0, Math.min(totalKm, totalKm - remainingKm));
+    } else {
+      remainingKm = totalKm;
+      madeKm = 0;
+    }
+  }
+  const finished = reached >= goalIdx;
+  const essReached = reached >= essIdx;
+  return { tpIndexReached: reached, nextIdx, goalIdx, essIdx, startIdx, madeKm, remainingKm, totalKm, finished, essReached };
+}
+export function taskSssTurnpoint(task) {
+  const tps = task?.turnpoints || [];
+  if (!tps.length) return null;
+  const idx = Number.isInteger(task.sssIndex) && task.sssIndex >= 0 ? task.sssIndex : tps.findIndex(tp => /^(SSS|START)$/.test(String(tp.kind||'').toUpperCase()));
+  return idx >= 0 ? { tp: tps[idx], index: idx } : null;
+}
+export function taskStartDirection(task) {
+  const d = String(task?.sss?.direction || '').toUpperCase();
+  if (d === 'ENTER' || d === 'EXIT') return d;
+  return 'EXIT'; // XCTrack common default
+}
+export function taskLocalToEpochMs(dateStr, timeStr, tz) {
+  // Always interpret date/time as browser local time (no timezone conversion).
+  const ds = String(dateStr||'').trim();
+  const ts = String(timeStr||'').trim();
+  if (!ds || !ts) return NaN;
+  const m = ds.match(/^(\d{4})-(\d{2})-(\d{2})$/);
+  const tm = ts.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
+  if (!m || !tm) return Date.parse(`${ds}T${ts}:00`);
+  const y=+m[1], mo=+m[2], d=+m[3], h=+tm[1], mi=+tm[2], s=+(tm[3]||0);
+  return new Date(y, mo-1, d, h, mi, s).getTime();
+}
+export function taskSssEpochMs(task) {
+  if (Number.isFinite(Number(task?.sssEpochMs))) return Number(task.sssEpochMs);
+  if (!task?.date || !task?.sssTime) return NaN;
+  return taskLocalToEpochMs(task.date, task.sssTime, task.tz || null);
+}
+export function taskStartWindowMs(task) {
+  const t = taskSssEpochMs(task);
+  if (!Number.isFinite(t)) return null;
+  const mode = String(task?.startMode || 'regatta').toLowerCase();
+  // Elapsed-time starts are per pilot: there is no common-clock window to gate.
+  if (mode === 'elapsed') return null;
+  const beforeMin = Number.isFinite(Number(task?.windowBeforeMin)) ? Math.max(0, Number(task.windowBeforeMin)) : 90;
+  const afterHr = Number.isFinite(Number(task?.windowHoursAfter)) ? Math.max(0.5, Number(task.windowHoursAfter)) : 6;
+  const start = (mode === 'fixed') ? t : (t - beforeMin*60*1000);
+  return { start, end: t + afterHr*60*60*1000, sss: t, mode };
+}

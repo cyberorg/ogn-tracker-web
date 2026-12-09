@@ -1,0 +1,265 @@
+// Competition scoring parity gate (item: "two engines must stay in lockstep").
+//
+//   * The client half runs the REAL extracted client code (comp-scoring.js —
+//     the same module comp.js imports) driven by scoreClientTrack(), a thin
+//     per-sample state machine mirroring comp.js evaluateCompetitionStarts.
+//   * The server half runs the REAL PHP engine: ogn-proxy.php's
+//     competition_build_results endpoint against a scratch SQLite DB seeded
+//     with the same fixture tracks (tools/checks/scoring-parity.php).
+//   * Any rule change must land in comp-scoring.js AND ogn-proxy.php (and,
+//     when intended, updated fixtures) IN ONE COMMIT — a one-sided change
+//     fails here. See AGENTS.md "Scoring parity gate".
+//
+// Loop-level rules (60 s hold, fixed-gate movement, landed thresholds) live in
+// BOTH evaluateCompetitionStarts and $buildCompetitionResults and are mirrored
+// in scoreClientTrack(); when touching them, touch all three places together.
+//
+// Usage: node tools/checks/scoring-parity.test.mjs [repo-root]
+import { spawnSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
+import { createRequire } from 'node:module';
+import * as path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import * as zlib from 'node:zlib';
+import {
+  compEpochMs, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
+  taskPointDistanceM, taskTpReached, taskTpRemainingM, computeTaskProgress, renormalizeTaskDistances,
+} from '../../comp-scoring.js';
+
+const require = createRequire(import.meta.url);
+const DIR = path.dirname(fileURLToPath(import.meta.url));
+const REPO = process.argv[2] || path.resolve(DIR, '..', '..');
+const fx = JSON.parse(readFileSync(path.join(DIR, 'fixtures', 'scoring-fixtures.json'), 'utf8'));
+
+let failures = 0;
+function check(name, cond, detail = '') {
+  if (cond) { console.log(`ok    ${name}`); return; }
+  failures++;
+  console.log(`FAIL  ${name}${detail ? ' — ' + detail : ''}`);
+}
+
+// --- JS side: thin driver over the real client scoring core ------------------
+// Mirrors the per-pilot flow of comp.js evaluateCompetitionStarts for a full
+// sample track. Deliberate simplifications (both cosmetic, both mirrored by
+// the PHP engine): TP-hit times use the tagging sample's timestamp (no
+// interpolation), and the SSS line gate keeps the sample time as the pending
+// start (no signed-distance interpolation) — exactly what ogn-proxy.php does.
+function scoreClientTrack(task, samples) {
+  const sss = taskSssTurnpoint(task);
+  const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
+  const lineStart = taskTpIsLine(sss.tp);
+  const dir = taskStartDirection(task);
+  const win = taskStartWindowMs(task);
+  const gatesMs = task.timeGatesMs || [];
+  const gateAfterMs = Math.max(0.5, Number(task.windowHoursAfter) || 6) * 3600000;
+  const gateIndexFor = (ms) => gatesMs.findIndex(g => ms >= g && ms <= g + gateAfterMs);
+  const fixedGateMs = String(task.startMode || 'regatta') === 'fixed' && gatesMs.length === 1 ? Number(gatesMs[0]) : 0;
+  const st = {
+    status: 'none', lastInside: null, startedAtMs: 0, pendingStartMs: 0, outsideSinceMs: 0,
+    tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
+    frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0,
+  };
+  const startEligible = (ms) => {
+    if (!st.startedAtMs) return true;
+    if (gatesMs.length <= 1) return false; // first valid crossing wins
+    return gateIndexFor(ms) > gateIndexFor(st.startedAtMs);
+  };
+  for (const s of samples) {
+    const a = { lat: s.lat, lon: s.lon, agl: s.aglM, altitude: s.altM, speed: s.speedMps, receivedAtMs: s.tsMs };
+    const now = s.tsMs;
+    const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
+    const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
+    const airborne = a.speed >= 5 || a.agl >= 40 || a.altitude >= 100;
+    const wasInside = st.lastInside;
+
+    if (inside && airborne && (st.status === 'none')) st.status = 'armed';
+
+    let canStartNow = !win || (now >= win.start && now <= win.end);
+    if (canStartNow && gatesMs.length > 1) {
+      canStartNow = gatesMs.some(ms => now >= ms && now <= ms + gateAfterMs);
+    }
+    if (task.takeoffOpenMs && now < task.takeoffOpenMs) canStartNow = false;
+    if (task.takeoffCloseMs && now > task.takeoffCloseMs) canStartNow = false;
+
+    // Fixed single time gate: start at the gate instant when already inside,
+    // else at the first moving (airborne) fix inside after the gate.
+    if (fixedGateMs && !st.startedAtMs && now >= fixedGateMs && inside && airborne) {
+      const alreadyInside = st.lastInside === true;
+      st.status = 'started';
+      st.startedAtMs = alreadyInside ? fixedGateMs : now;
+      st.lastInside = true;
+      st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+      st.pendingStartMs = 0; st.outsideSinceMs = 0;
+    }
+    // Crossing with a 60 s outside hold, start backdated to the crossing instant.
+    if (canStartNow && wasInside !== null && airborne) {
+      const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
+      if (crossed && startEligible(now)) {
+        let startAtMs = now;
+        if (st.lastSampleMs > 0 && st.lastSampleMs < now && Number.isFinite(st.lastDistM)) {
+          const gateR = lineStart ? 0 : (Number(sss.tp.radiusM) || 0);
+          const d1 = st.lastDistM - gateR, d2 = distM - gateR, denom = d1 - d2;
+          if (denom !== 0) {
+            const f = Math.max(0, Math.min(1, d1 / denom));
+            // Rounded to whole seconds to mirror the PHP engine (its timeline is
+            // second-resolution; the real client keeps ms — a <=500 ms cosmetic
+            // difference that the fixtures pin to the shared form).
+            startAtMs = Math.round((st.lastSampleMs + f * (now - st.lastSampleMs)) / 1000) * 1000;
+          }
+        }
+        st.outsideSinceMs = now; st.pendingStartMs = startAtMs;
+      } else if (inside && st.pendingStartMs) {
+        st.pendingStartMs = 0; st.outsideSinceMs = 0; // re-entered before the hold
+      }
+    }
+    if (st.pendingStartMs && !inside && airborne &&
+        now - st.outsideSinceMs >= 60 * 1000 && startEligible(st.pendingStartMs)) {
+      st.status = 'started';
+      st.startedAtMs = st.pendingStartMs;
+      st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+      st.pendingStartMs = 0; st.outsideSinceMs = 0;
+    }
+
+    if (st.status === 'started' || st.status === 'goal') {
+      if (!st.frozen) {
+        const prevSample = st.lastSampleMs > 0 && Number.isFinite(st.lastLat) && Number.isFinite(st.lastLon)
+          ? { lat: st.lastLat, lon: st.lastLon, receivedAtMs: st.lastSampleMs } : null;
+        const prog = computeTaskProgress(task, a, st, prevSample);
+        if (prog) {
+          st.tpIndexReached = prog.tpIndexReached;
+          st.madeKm = prog.madeKm;
+          st.bestMadeKm = Math.max(st.bestMadeKm, prog.madeKm);
+          if (prog.essReached && !st.essAtMs) st.essAtMs = now;
+          if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = now; }
+          if (!prog.finished && st.status !== 'goal') {
+            const stopped = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+            const onGround = Number.isFinite(a.agl) && a.agl <= 10;
+            if (!stopped) st.lastMoveAtMs = now;
+            const stillFor = now - (st.lastMoveAtMs || st.startedAtMs || now);
+            if (stopped && onGround && stillFor >= 60 * 1000) {
+              st.status = 'landed';
+              st.landedAtMs = st.lastMoveAtMs || now;
+              st.frozen = true; st.frozenMadeKm = st.madeKm;
+              st.bestMadeKm = Math.max(st.bestMadeKm, st.madeKm);
+            }
+          }
+        }
+      }
+    }
+    if (!st.frozen) { st.lastSampleMs = now; st.lastDistM = distM; st.lastLat = a.lat; st.lastLon = a.lon; }
+    st.lastInside = inside;
+  }
+  return st;
+}
+
+// --- run both engines --------------------------------------------------------
+function jsResults(taskKey) {
+  const task = renormalizeTaskDistances(JSON.parse(JSON.stringify(fx.tasks[taskKey]))); // like loadSavedTasks
+  const out = {};
+  for (const [addr, samples] of Object.entries(fx.tracks[taskKey])) {
+    const st = scoreClientTrack(task, samples);
+    if (st.status === 'started' || st.status === 'goal' || st.status === 'landed') out[addr] = st;
+  }
+  return { task, out };
+}
+
+function phpResults(taskKey) {
+  const env = { ...process.env };
+  delete env.HTTP_ACCEPT_ENCODING; // keep the proxy's ob_gzhandler pass-through
+  env.OGN_COMP_ADMIN_TOKEN = 'parity-admin-token';
+  const res = spawnSync('php', ['-d', 'display_errors=0', path.join(DIR, 'scoring-parity.php'),
+    path.join(DIR, 'fixtures', 'scoring-fixtures.json'), taskKey], { env, encoding: 'buffer' });
+  if (res.error || res.status !== 0) {
+    throw new Error(`php harness failed: ${res.error || res.stderr?.toString()}`);
+  }
+  let body = res.stdout;
+  if (body.length > 2 && body[0] === 0x1f && body[1] === 0x8b) body = zlib.gunzipSync(body);
+  const data = JSON.parse(body.toString('utf8'));
+  if (!data?.ok || !data?.results?.rows) throw new Error('unexpected php harness response: ' + body.toString('utf8').slice(0, 200));
+  const rows = {};
+  for (const r of data.results.rows) rows[String(r.address)] = r;
+  return { payload: data.results, rows };
+}
+
+function fmtMs(v) { return v ? new Date(v).toISOString().slice(11, 19) : String(v); }
+
+// --- per-task parity + client-side invariants --------------------------------
+const INVARIANTS = {
+  regatta: {
+    clean:        { status: 'goal', tp: 4 },
+    landed:       { status: 'landed', tp: 2 },
+    noisyexit:    { status: 'landed', tp: 2 },
+    skimdense:    { status: 'started', tp: 1 },
+    skimsparse:   { status: 'landed', tp: 3 },
+    earlyexit:    { status: 'started', tp: 2 },
+    ground:       null,
+  },
+  fixed: {
+    fixedinside:  { status: 'started', tp: 2 },
+    fixedoutside: { status: 'started', tp: 2 },
+    fixedslow:    null,
+  },
+  elapsed: {
+    clean:        { status: 'goal', tp: 4 },
+  },
+};
+
+for (const taskKey of Object.keys(fx.tasks)) {
+  const js = jsResults(taskKey);
+  const php = phpResults(taskKey);
+  const expected = INVARIANTS[taskKey] || {};
+
+  check(`${taskKey}: scoringKm (client renormalised) vs server totalKm`,
+    Object.values(php.rows).every(r => Math.abs(Number(r.totalKm) - js.task.scoringKm) <= 0.05),
+    `scoringKm=${js.task.scoringKm?.toFixed(3)} server=${php.rows[Object.keys(php.rows)[0]]?.totalKm}`);
+
+  const addrs = new Set([...Object.keys(js.out), ...Object.keys(php.rows)]);
+  for (const addr of new Set([...Object.keys(fx.tracks[taskKey]), ...addrs])) {
+    const inv = expected[addr] ?? undefined; // undefined = no invariant, compare parity only
+    const j = js.out[addr], p = php.rows[addr];
+    const jStatus = j ? j.status : null;
+    const pStatus = p ? String(p.status) : null;
+
+    // client invariant first (driver == intended client semantics)
+    if (inv === null) {
+      check(`${taskKey}/${addr}: excluded on both sides`, jStatus === null && pStatus === null,
+        `js=${jStatus} php=${pStatus}`);
+      continue;
+    }
+    if (inv) {
+      check(`${taskKey}/${addr}: client invariant ${inv.status}/tp${inv.tp}`,
+        jStatus === inv.status && j?.tpIndexReached === inv.tp,
+        `js=${jStatus ?? 'absent'}/tp${j?.tpIndexReached ?? '-'}`);
+    }
+    // parity
+    check(`${taskKey}/${addr}: presence parity`, (jStatus === null) === (pStatus === null),
+      `js=${jStatus ?? 'absent'} php=${pStatus ?? 'absent'}`);
+    if (jStatus === null || pStatus === null) continue;
+    check(`${taskKey}/${addr}: status`, jStatus === pStatus, `js=${jStatus} php=${pStatus}`);
+    check(`${taskKey}/${addr}: tpIndexReached`, j.tpIndexReached === p.tpIndexReached,
+      `js=${j.tpIndexReached} php=${p.tpIndexReached}`);
+    check(`${taskKey}/${addr}: client bestMadeKm >= madeKm`, j.bestMadeKm >= j.madeKm - 0.05,
+      `best=${j.bestMadeKm?.toFixed(2)} made=${j.madeKm?.toFixed(2)}`);
+    check(`${taskKey}/${addr}: server bestMadeKm >= madeKm`, Number(p.bestMadeKm) >= Number(p.madeKm) - 0.05,
+      `best=${p.bestMadeKm} made=${p.madeKm}`);
+    for (const f of ['startedAtMs', 'essAtMs', 'finishedAtMs', 'landedAtMs']) {
+      const jv = j[f] ? Number(compEpochMs(j[f])) : null;
+      const pv = p[f] ? Number(compEpochMs(p[f])) : null;
+      check(`${taskKey}/${addr}: ${f}`, jv === pv, `js=${jv ? fmtMs(jv) : 'null'} php=${pv ? fmtMs(pv) : 'null'}`);
+    }
+    if (jStatus === 'goal') {
+      check(`${taskKey}/${addr}: madeKm == total`, Math.abs(Number(p.madeKm) - Number(p.totalKm)) <= 0.05,
+        `made=${p.madeKm} total=${p.totalKm}`);
+      check(`${taskKey}/${addr}: client madeKm == total`, Math.abs(j.madeKm - js.task.scoringKm) <= 0.05,
+        `jsMade=${j.madeKm?.toFixed(3)} scoringKm=${js.task.scoringKm?.toFixed(3)}`);
+      check(`${taskKey}/${addr}: goal bestMadeKm == total`,
+        Math.abs(j.bestMadeKm - js.task.scoringKm) <= 0.05 && Math.abs(Number(p.bestMadeKm) - Number(p.totalKm)) <= 0.05,
+        `jsBest=${j.bestMadeKm?.toFixed(3)} phpBest=${p.bestMadeKm}`);
+    }
+  }
+}
+
+// (scratch DBs are per-process temp dirs created and removed by scoring-parity.php)
+
+console.log(failures ? `\nscoring-parity: ${failures} failure(s)` : '\nscoring-parity: OK — JS and PHP engines agree');
+process.exit(failures ? 1 : 0);
