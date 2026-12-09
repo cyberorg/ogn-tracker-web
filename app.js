@@ -1,5 +1,7 @@
 'use strict';
 import { G } from './globals.js';
+import { decodeLiveTransport } from './live-transport.js';
+import { decodeTrackTransport } from './track-transport.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode } from './replay.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
@@ -18,7 +20,7 @@ const {
 
 // Wire G for cross-module access
 (() => {
-  const defs = ["$","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","BUDDIES_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","WATCH_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_AUTO_EXIT_ZOOM","GLOBE_AUTO_MAX_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","PROXY_TIMEOUT_MS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_watchHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","addBuddy","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buddies","buddiesCollapsed","buildAlertRowHtml","buildBuddyRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraTerrainObstructed","canShowIosInstall","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","evaluateCompetitionReplay","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcReplayBaseSig","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initWatchHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","lastAltCache","lastBottomBarSpace","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLiveFetchError","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeBuddyAddress","normalizeDdbInfo","notifyPinnedEnabled","notifyStarredEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openBuddyFromSummary","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","proxyFetch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeBuddy","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderBuddiesSummary","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayColorFor","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetFpvCameraState","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreWatchHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","rowSignature","s3dAirspaceTerrainFloor","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dMarkLines","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveBuddies","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","syncMap3dGroundClamp","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncBuddyNames","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncWatchHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleBuddy","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","trimTrackEndByPx","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache"];
+  const defs = ["$","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","BUDDIES_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","WATCH_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_AUTO_EXIT_ZOOM","GLOBE_AUTO_MAX_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","PROXY_TIMEOUT_MS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_watchHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","addBuddy","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buddies","buddiesCollapsed","buildAlertRowHtml","buildBuddyRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraTerrainObstructed","canShowIosInstall","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","evaluateCompetitionReplay","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcReplayBaseSig","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initWatchHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","lastAltCache","lastBottomBarSpace","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLiveFetchError","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeBuddyAddress","normalizeDdbInfo","notifyPinnedEnabled","notifyStarredEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openBuddyFromSummary","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","proxyFetch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeBuddy","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderBuddiesSummary","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayColorFor","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetFpvCameraState","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreWatchHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","rowSignature","s3dAirspaceTerrainFloor","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dMarkLines","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveBuddies","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","syncMap3dGroundClamp","sync3DReplayFieldPositions","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncBuddyNames","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncWatchHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleBuddy","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","trimTrackEndByPx","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache"];
   for (const k of defs) {
     if (k in G) continue;
     try {
@@ -1630,8 +1632,7 @@ function aglEnsureStationary(a) {
   const entry = { stationary: false, at: now, promise: null };
   aglStationaryCache.set(a.address, entry);
   const url = `ogn-proxy.php?track=1&id=${encodeURIComponent(a.address)}&window=${AGL_STATIONARY_WINDOW_S}`;
-  entry.promise = proxyFetch(url, { cache: 'no-store' })
-    .then(res => res.ok ? res.json() : null)
+  entry.promise = readTrackPayload(url, { cache: 'no-store' })
     .then(data => {
       const points = Array.isArray(data?.points) ? data.points : [];
       const selectedPoints = selectedTracks.get(a.address)?.points;
@@ -4442,16 +4443,21 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       item._s3dTargetLon = item.lon + dLon;
       item._s3dTargetAlt = targetAlt;
       item._s3dSmoothStart = item._s3dSmoothStart || performance.now();
+      s3dSeedLiveExtrapolation(item, targetLat, targetLon, targetAlt);
       posChanged = false; // will be animated
       ensureMarkerSmoothRaf();
     } else {
       item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
       item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+      s3dSeedLiveExtrapolation(item, targetLat, targetLon, targetAlt, true);
+      item.el.classList.remove('s3d-extrapolated');
       posChanged = item.s3dProjFrame !== -1;
     }
   } else {
     item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
     item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+    item._liveExtrap = null;
+    item.el.classList.remove('s3d-extrapolated');
   }
   if (posChanged) {
     item.s3dProjFrame = -1;
@@ -6096,6 +6102,40 @@ function sync3DReplayPoints() {
   if (changed) s3dScheduleLabelUpdate();
 }
 
+// Per-frame pose update for the non-focused replay fleet. sync3DReplayPoints()
+// still owns creation/labels/colours on slice loads; this path only moves
+// existing markers, so it skips markerIcon(), innerHTML and popup rebuilds.
+function sync3DReplayFieldPositions(entries) {
+  if (map3dPaused || !map3dActive || !replayActive || !Array.isArray(entries)) return;
+  let changed = false;
+  for (const e of entries) {
+    if (!e || !Number.isFinite(e.lat) || !Number.isFinite(e.lon)) continue;
+    const item = map3dDomMarkers.get(`rpts:${e.id}`);
+    if (!item) continue;
+    const alt = Number.isFinite(e.alt) ? e.alt : null;
+    if (item.lat === e.lat && item.lon === e.lon && item.alt === alt) continue;
+    item.lat = e.lat;
+    item.lon = e.lon;
+    item.alt = alt;
+    // Force the projection cache to re-project this marker on the next frame.
+    item.s3dProjFrame = -1;
+    if (item.popupData) {
+      const p = item.popupData;
+      p.lat = e.lat;
+      p.lon = e.lon;
+      p.altitude = alt;
+      if (Number.isFinite(e.course)) p.course = e.course;
+      if (Number.isFinite(e.speed)) p.speed = e.speed * 3.6;
+      if (Number.isFinite(e.climb)) p.climb = e.climb;
+      if (Number.isFinite(e.ts)) p.receivedAtMs = e.ts * 1000;
+    }
+    changed = true;
+  }
+  if (changed) {
+    try { map3d?.triggerRepaint?.(); } catch (_) {}
+  }
+}
+
 function sync3DReplayFocus(pos) {
   if (map3dPaused || !map3d || !map3dActive) return;
   const key = 'rfocus:active';
@@ -7234,11 +7274,137 @@ clusterGroup.on('unspiderfied', () => { isSpiderfied = false; render(); });
 
 const markers = new Map();
 let markerSmoothRaf = null;
+
+// Render-only dead reckoning for ordinary live markers. The aircraft array
+// (list ages, scoring, popups) keeps raw packet values; only the 3D pose glides
+// between packets. stepLiveFollowSmooth already does this for the followed
+// aircraft — this is the same idea applied to every other live marker.
+const S3D_LIVE_EXTRAP_MAX_AGE_MS = 8000;
+// Correct a pose toward a new packet without ever walking backwards along the
+// aircraft's course: lateral/turn correction still applies, but a lagging
+// packet (receipt-time age, a slow-down, a turn) can no longer drag the marker
+// back. Used by both ordinary live markers and the followed aircraft.
+function s3dCorrectOneSided(lat, lon, targetLat, targetLon, courseDeg, alpha) {
+  if (!Number.isFinite(courseDeg)) {
+    return {
+      lat: lat + (targetLat - lat) * alpha,
+      lon: s3dWrapLon(lon + s3dWrapLon(targetLon - lon) * alpha)
+    };
+  }
+  const rad = courseDeg * Math.PI / 180;
+  const cosR = Math.cos(rad), sinR = Math.sin(rad);
+  const latM = 111320;
+  const lonM = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
+  const north = (targetLat - lat) * latM;
+  const east = s3dWrapLon(targetLon - lon) * lonM;
+  const along = north * cosR + east * sinR;
+  const lateral = -north * sinR + east * cosR;
+  const alongUse = along > 0 ? along * alpha : 0;
+  const lateralUse = lateral * alpha;
+  return {
+    lat: lat + (alongUse * cosR - lateralUse * sinR) / latM,
+    lon: s3dWrapLon(lon + (alongUse * sinR + lateralUse * cosR) / lonM)
+  };
+}
+
+function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
+  if (!item || replayActive || typeof item.key !== 'string' || !item.key.startsWith('live:')) return;
+  const p = item.popupData || {};
+  const pktMs = Number.isFinite(p.receivedAtMs) ? p.receivedAtMs : serverNow();
+  const course = Number.isFinite(p.course) ? ((p.course % 360) + 360) % 360 : null;
+  const speedMps = Number.isFinite(p.speed) ? Math.max(0, p.speed / 3.6) : 0;
+  const climbMps = Number.isFinite(p.climb) ? p.climb : 0;
+  const prev = reset ? null : item._liveExtrap;
+  let turnRateDps = 0;
+  if (prev && Number.isFinite(prev.lastPacketMs) && pktMs > prev.lastPacketMs) {
+    const dtPkt = (pktMs - prev.lastPacketMs) / 1000;
+    if (dtPkt > 0 && dtPkt < 120 && Number.isFinite(prev.lastPacketCourse) && course != null && speedMps > 0.5) {
+      const dCourse = ((course - prev.lastPacketCourse + 540) % 360) - 180;
+      const type = getResolvedType?.(p);
+      const cap = (type === 6 || type === 7 || type === 20) ? 35 : 25;
+      turnRateDps = Math.max(-cap, Math.min(cap, dCourse / dtPkt));
+    }
+  }
+  // Correct toward where this packet's fix would be now, so a fresh packet
+  // never yanks a glide backwards to the raw position.
+  const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
+  let targetLat = lat, targetLon = lon, targetAlt = alt;
+  if (ageSec < 15 && speedMps > 0.5 && course != null) {
+    const dist = speedMps * ageSec;
+    const rad = course * Math.PI / 180;
+    targetLat = lat + (dist / 111320) * Math.cos(rad);
+    targetLon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
+    if (alt != null) targetAlt = alt + climbMps * ageSec;
+  }
+  // After a data gap the old pose is no longer trustworthy: re-anchor to this
+  // packet's predicted-now in one honest jump rather than gliding back to it.
+  const gapSec = prev ? Math.max(0, (pktMs - (prev.lastPacketMs || pktMs)) / 1000) : Infinity;
+  const reAnchor = gapSec > S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000;
+  let poseLat = targetLat, poseLon = targetLon;
+  if (prev && !reAnchor) {
+    const corr = s3dCorrectOneSided(prev.lat, prev.lon, targetLat, targetLon,
+      Number.isFinite(course) ? course : prev.courseDeg, 0.25);
+    poseLat = corr.lat; poseLon = corr.lon;
+  }
+  const baseAlt = (prev && !reAnchor) ? prev.alt : targetAlt;
+  const altAlpha = (prev && !reAnchor) ? 0.25 : 1;
+  item._liveExtrap = {
+    lat: poseLat,
+    lon: poseLon,
+    alt: (baseAlt != null && targetAlt != null) ? baseAlt + (targetAlt - baseAlt) * altAlpha : (targetAlt ?? baseAlt ?? null),
+    lastPacketMs: pktMs,
+    lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
+    lastPacketCourse: course,
+    speedMps, courseDeg: course, climbMps, turnRateDps,
+    lastStepMs: performance.now(),
+    packetCount: (prev?.packetCount || 0) + 1
+  };
+  item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+  item._s3dSmoothStart = null;
+}
+
+function s3dStepLiveExtrapolation(item, nowMs) {
+  const s = item?._liveExtrap;
+  if (!s || replayActive) return null;
+  const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
+  s.lastStepMs = nowMs;
+  const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  const confidence = ageMs <= 2000 ? 1 : Math.max(0, 1 - (ageMs - 2000) / (S3D_LIVE_EXTRAP_MAX_AGE_MS - 2000));
+  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
+  if (moving && confidence > 0 && dt > 0) {
+    if (Math.abs(s.turnRateDps) > 0.5) {
+      s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
+    } else {
+      s.turnRateDps *= Math.exp(-dt / 2);
+    }
+    const dist = s.speedMps * dt * confidence;
+    const rad = s.courseDeg * Math.PI / 180;
+    s.lat += (dist / 111320) * Math.cos(rad);
+    s.lon = s3dWrapLon(s.lon + (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad));
+    if (s.alt != null) s.alt += s.climbMps * dt * confidence;
+  } else {
+    // Not moving, or the extrapolation budget expired: FREEZE the last pose.
+    // Easing back to the raw fix looked like the aircraft flying backwards.
+    // The next packet re-anchors (gap check in s3dSeedLiveExtrapolation).
+    s.turnRateDps *= Math.exp(-dt / 1.5);
+  }
+  const frozen = !moving || confidence <= 0;
+  const driftM = distMeters(s.lat, s.lon, s.lastPacketLat, s.lastPacketLon);
+  const maxDriftM = Math.max(250, s.speedMps * (S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000) * 1.2);
+  if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
+    const ratio = maxDriftM / driftM;
+    s.lat = s.lastPacketLat + (s.lat - s.lastPacketLat) * ratio;
+    s.lon = s3dWrapLon(s.lastPacketLon + s3dWrapLon(s.lon - s.lastPacketLon) * ratio);
+  }
+  return { lat: s.lat, lon: s.lon, alt: s.alt, interpolated: moving && confidence > 0 && dt > 0 };
+}
+
 function ensureMarkerSmoothRaf() {
   if (markerSmoothRaf != null) return;
   const step = () => {
     markerSmoothRaf = null;
     let any = false;
+    let needRepaint = false;
     const now = performance.now();
     const smoothOne = (m) => {
       if (!m || m._targetLat == null || m._targetLon == null) return;
@@ -7268,7 +7434,8 @@ function ensureMarkerSmoothRaf() {
       any = true;
     };
     const smooth3dOne = (item) => {
-      if (!item || item._s3dTargetLat == null || item._s3dTargetLon == null) return;
+      if (!item) return;
+      if (item._s3dTargetLat == null && !item._liveExtrap) return;
       // The followed aircraft is animated by liveFollowSmooth (dead reckoning)
       // and drawn straight from it by the WebGL render. Easing the DOM item to
       // the raw packet target here fought that render: the halo/name/HUD was
@@ -7277,7 +7444,29 @@ function ensureMarkerSmoothRaf() {
       if (isFollowedLiveMarker(item)) {
         item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
         item._s3dSmoothStart = null;
-        try { if (map3dActive) map3d?.triggerRepaint?.(); } catch (_) {}
+        item._liveExtrap = null;
+        item.el.classList.remove('s3d-extrapolated');
+        needRepaint = true;
+        return;
+      }
+      if (item._liveExtrap) {
+        const beforeLat = item.lat, beforeLon = item.lon, beforeAlt = item.alt;
+        const pose = s3dStepLiveExtrapolation(item, now);
+        if (pose) {
+          item.lat = pose.lat;
+          item.lon = pose.lon;
+          if (pose.alt != null) item.alt = pose.alt;
+          if (item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt) any = true;
+          item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
+          // The custom-layer render re-projects every marker each frame. Only
+          // position the DOM here when that loop is not running (2D/paused),
+          // otherwise this would double the per-frame matrix projections.
+          if (!map3dActive || map3dPaused) {
+            item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+            s3dUpdateDomMarkerPosition(item);
+          }
+          needRepaint = true;
+        }
         return;
       }
       let dLat = item._s3dTargetLat - item.lat;
@@ -7291,7 +7480,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dSmoothStart = null;
         item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
         s3dUpdateDomMarkerPosition(item);
-        try { if (map3dActive) map3d?.triggerRepaint?.(); } catch (_) {}
+        needRepaint = true;
         return;
       }
       if (dist < 0.00001) {
@@ -7301,7 +7490,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dSmoothStart = null;
         item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
         s3dUpdateDomMarkerPosition(item);
-        try { if (map3dActive) map3d?.triggerRepaint?.(); } catch (_) {}
+        needRepaint = true;
         return;
       }
       const dt = Math.max(16, now - (item._s3dSmoothStart || now));
@@ -7313,7 +7502,7 @@ function ensureMarkerSmoothRaf() {
       else if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
       item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
       s3dUpdateDomMarkerPosition(item);
-      try { if (map3dActive) map3d?.triggerRepaint?.(); } catch (_) {}
+      needRepaint = true;
       any = true;
     };
     for (const m of markers.values()) smoothOne(m);
@@ -7322,6 +7511,9 @@ function ensureMarkerSmoothRaf() {
       for (const item of map3dDomMarkers.values()) {
         if (item && typeof item.key === 'string' && item.key.startsWith('live:')) smooth3dOne(item);
       }
+    }
+    if (needRepaint && map3dActive) {
+      try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
     if (any) markerSmoothRaf = requestAnimationFrame(step);
   };
@@ -9417,10 +9609,17 @@ function stepLiveFollowSmooth(nowMs) {
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
       if (pktAlt != null) targetAlt = pktAlt + pktClimbMps * ageSec;
     }
-    // Gentle correction only; large alpha snaps backward when extrapolation ran ahead.
+    // Gentle, one-sided correction: a lagging packet must not drag the pose
+    // backwards along its course. After a real data gap, re-anchor in one jump.
     const corrAlpha = (followChaseActive || followFpvActive) ? 0.18 : 0.25;
-    s.lat += (targetLat - s.lat) * corrAlpha;
-    s.lon = s3dWrapLon(s.lon + s3dWrapLon(targetLon - s.lon) * corrAlpha);
+    const reAnchor = dtPkt > liveFollowExtrapMaxAgeMs(a) / 1000;
+    if (reAnchor) {
+      s.lat = targetLat; s.lon = targetLon;
+    } else {
+      const corr = s3dCorrectOneSided(s.lat, s.lon, targetLat, targetLon,
+        Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse, corrAlpha);
+      s.lat = corr.lat; s.lon = corr.lon;
+    }
     if (targetAlt != null) s.alt = (s.alt == null) ? targetAlt : s.alt + (targetAlt - s.alt) * corrAlpha;
   }
 
@@ -9456,19 +9655,16 @@ function stepLiveFollowSmooth(nowMs) {
     s.lon = s3dWrapLon(s.lon + dLng);
     if (s.alt != null) s.alt += s.climbMps * dt * confidence;
   } else {
-    // Stale/slow: gently settle to last known packet.
-    const tau = (followChaseActive || followFpvActive) ? 0.5 : 0.8;
-    const alpha = 1 - Math.exp(-dt / tau);
-    s.lat += (pktLat - s.lat) * alpha;
-    s.lon = s3dWrapLon(s.lon + s3dWrapLon(pktLon - s.lon) * alpha);
-    if (pktAlt != null) s.alt = (s.alt == null) ? pktAlt : s.alt + (pktAlt - s.alt) * alpha;
+    // Stale/slow: hold the last pose instead of easing back to the packet.
     s.turnRateDps *= Math.exp(-dt / 1.5);
   }
 
-  // Safety: don't drift too far from last packet (bad extrapolation).
+  // Safety: don't drift too far from last packet (bad extrapolation). Frozen
+  // poses are intentionally off the packet, so they skip this clamp.
+  const frozen = !moving || confidence <= 0;
   const driftM = distMeters(s.lat, s.lon, pktLat, pktLon);
   const maxDriftM = Math.max(250, s.speedMps * (maxAge / 1000) * 1.2);
-  if (Number.isFinite(driftM) && driftM > maxDriftM) {
+  if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
     const ratio = maxDriftM / driftM;
     s.lat = pktLat + (s.lat - pktLat) * ratio;
     s.lon = s3dWrapLon(pktLon + s3dWrapLon(s.lon - pktLon) * ratio);
@@ -11166,6 +11362,29 @@ function appendLiveTrackTail(entry, point) {
   return false;
 }
 
+// Single-pilot track: binary first, JSON fallback for an older proxy. Returns
+// the same {points,...} shape the track consumers already expect.
+async function readTrackPayload(url, opts = {}) {
+  const u = new URL(url, location.href);
+  const binaryParams = new URLSearchParams(u.searchParams);
+  binaryParams.delete('track');
+  binaryParams.delete('track_bin');
+  binaryParams.set('track_bin', '1');
+  const fetchOne = async (params, binary) => {
+    const res = await proxyFetch(`ogn-proxy.php?${params}`, opts);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!binary) return res.json();
+    const decoded = decodeTrackTransport(await res.arrayBuffer());
+    const points = decoded.values().next().value || [];
+    return { points };
+  };
+  try {
+    return await fetchOne(binaryParams, true);
+  } catch (e) {
+    return fetchOne(u.searchParams, false);
+  }
+}
+
 async function loadTrack(address) {
   const entry = selectedTracks.get(address);
   if (!entry) return false;
@@ -11180,9 +11399,7 @@ async function loadTrack(address) {
       const win = Number($('trackWindow')?.value || 86400);
       points = await fetchBircomTrackPoints(address, { windowSec: Number.isFinite(win) ? win : 86400 });
     } else {
-      const res = await proxyFetch(buildTrackQuery(address), { timeoutMs: PROXY_TIMEOUT_MS.fullTrack });
-      if (!res.ok) return false;
-      const data = await res.json();
+      const data = await readTrackPayload(buildTrackQuery(address), { timeoutMs: PROXY_TIMEOUT_MS.fullTrack });
       points = Array.isArray(data.points) ? data.points : [];
     }
     const current = selectedTracks.get(address);
@@ -11333,9 +11550,10 @@ async function fetchFullTrackPoints(address) {
   if (isBircomAddress(address)) {
     return fetchBircomTrackPoints(address, { windowSec: 86400, full: false });
   }
-  const res = await proxyFetch(`ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=86400&full=1`, { cache: 'no-store', timeoutMs: PROXY_TIMEOUT_MS.fullTrack });
-  if (!res.ok) return [];
-  const data = await res.json();
+  const data = await readTrackPayload(
+    `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=86400&full=1`,
+    { cache: 'no-store', timeoutMs: PROXY_TIMEOUT_MS.fullTrack }
+  );
   return Array.isArray(data.points) ? data.points : [];
 }
 
@@ -16099,6 +16317,18 @@ function boundsMovedSignificantly(b) {
   return dLat > 0.2 || dLng > 0.2 || dSpan > 0.25;
 }
 
+// Binary first, JSON fallback for hosts still serving the old proxy. The
+// decoded object has the same shape either way, so nothing downstream changes.
+async function readLivePayload(params, binary) {
+  const query = new URLSearchParams(params);
+  query.delete('live');
+  query.delete('live_bin');
+  query.set(binary ? 'live_bin' : 'live', '1');
+  const response = await proxyFetch(`ogn-proxy.php?${query}`, { timeoutMs: PROXY_TIMEOUT_MS.live });
+  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  return binary ? decodeLiveTransport(await response.arrayBuffer()) : response.json();
+}
+
 async function fetchLive(force = false) {
   if (replayActive || fetching || (document.hidden && !force)) return;
   const nowAttemptMs = Date.now();
@@ -16111,7 +16341,6 @@ async function fetchLive(force = false) {
     if (!b) throw new Error('No view bounds available');
     const shouldFetchMeta = needMeta || boundsMovedSignificantly(b);
     const params = new URLSearchParams({
-      live: '1',
       south: (Math.floor(b.getSouth() * 10) / 10).toFixed(1),
       north: (Math.ceil(b.getNorth() * 10) / 10).toFixed(1),
       west: (Math.floor(b.getWest() * 10) / 10).toFixed(1),
@@ -16124,9 +16353,13 @@ async function fetchLive(force = false) {
     // reuse the short public cache without holding stale names across updates.
     if (shouldFetchMeta && lastNameUpdated > 0) params.set('nv', String(lastNameUpdated));
 
-    const response = await proxyFetch(`ogn-proxy.php?${params}`, { timeoutMs: PROXY_TIMEOUT_MS.live });
-    if (!response.ok) throw new Error(`HTTP ${response.status}`);
-    const payload = await response.json();
+    let payload = null;
+    try {
+      payload = await readLivePayload(params, true);
+    } catch (e) {
+      // Host without ?live_bin=1 (or a corrupt payload): same request in JSON.
+      payload = await readLivePayload(params, false);
+    }
 
     let serverNamesChanged = false;
     const namesUpdated = Number(payload.names_updated) || 0;
@@ -18428,4 +18661,4 @@ setInterval(() => {
   maybeRefreshWindAloft();
 }, 1000);
 
-Object.assign(G, { sync3DReplayPoints, sync3DReplayFocus, sync3DReplayProgress, sync3DReplayTrack, sync3DReplayMode, displayName, findAircraftByAddress, isBircomAddress, fetchBircomTrackPoints, FOLLOW_MODE_ICON_CC, FOLLOW_MODE_ICON_FP, FOLLOW_MODE_ICON_F });
+Object.assign(G, { sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DReplayProgress, sync3DReplayTrack, sync3DReplayMode, displayName, findAircraftByAddress, isBircomAddress, fetchBircomTrackPoints, FOLLOW_MODE_ICON_CC, FOLLOW_MODE_ICON_FP, FOLLOW_MODE_ICON_F });

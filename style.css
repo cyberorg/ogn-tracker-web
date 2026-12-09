@@ -432,6 +432,10 @@ body.s3d-high-contrast .ogn-3d-dom-marker .glider-wrap{--marker-color:#fff}
    instead of being transform-scaled, so the edge and glow stay crisp when the
    marker is zoomed in close. z-index:-1 keeps it behind the icon and label. */
 .ogn-3d-dom-marker::after{content:"";position:absolute;left:50%;top:50%;z-index:-1;width:var(--halo-px,calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1)));height:var(--halo-px,calc(var(--marker-px,72px) * 1.45 * var(--marker-scale,1) * var(--halo-scale,1)));margin:var(--halo-margin,calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1))) 0 0 var(--halo-margin,calc(var(--marker-px,72px) * -0.725 * var(--marker-scale,1) * var(--halo-scale,1)));border-radius:50%;box-shadow:0 0 0 calc(3px * var(--halo-scale,1)) var(--halo-ring),0 0 calc(14px * var(--halo-scale,1)) var(--halo-glow);pointer-events:none;opacity:0}
+/* Live marker currently drawn at a dead-reckoned position, not an observed fix:
+   dashed halo where a halo is shown, slightly dimmed icon everywhere. */
+.ogn-3d-dom-marker.s3d-extrapolated::after{border:1px dashed var(--halo-ring);box-shadow:0 0 calc(10px * var(--halo-scale,1)) var(--halo-glow)}
+.ogn-3d-dom-marker.s3d-extrapolated .glider-wrap{opacity:.92}
 .ogn-3d-dom-marker .glider-wrap>svg,.ogn-3d-dom-marker .replay-dot{display:none!important}
 /* Zoom-gated unselected markers have no WebGL model at this zoom: show the vector icon instead */
 .ogn-3d-dom-marker:not(.s3d-model-visible) .glider-wrap>svg{display:inline!important}

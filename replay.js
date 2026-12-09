@@ -1,4 +1,18 @@
 import { G } from './globals.js';
+import { decodeTrackTransport } from './track-transport.js';
+
+// Non-focused replay aircraft keep a per-pilot fix array so the whole field can
+// be interpolated between samples every frame (the focus track already does
+// this). Server tracks are fetched once per replay window; IGC tracks already
+// live in G.igcTracks.
+const REPLAY_FIELD_MAX_TRACKS = 80;
+const REPLAY_FIELD_CONCURRENCY = 6;
+const replayFieldTracks = new Map();
+let replayFieldLoading = false;
+let replayFieldWindowSec = -1;
+let replayFieldAbort = null;
+let replayFieldSeq = 0;
+let replayFieldTooltipAtMs = 0;
 
 export function trimReplayStationaryStart(points) {
   if (!Array.isArray(points) || points.length < 2) return points || [];
@@ -1228,6 +1242,7 @@ export function updateReplayFocusMarker() {
     }
     G.sync3DReplayFocus(null);
     G.evaluateCompetitionReplay?.();
+    updateReplayFieldMarkers(G.replayTsMs);
     return;
   }
   const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
@@ -1237,6 +1252,7 @@ export function updateReplayFocusMarker() {
       G.replayFocusMarker = null;
     }
     G.sync3DReplayFocus(null);
+    updateReplayFieldMarkers(G.replayTsMs);
     return;
   }
   G.sync3DReplayFocus(pos);
@@ -1306,6 +1322,138 @@ export function updateReplayFocusMarker() {
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
   G.evaluateCompetitionReplay?.();
+  updateReplayFieldMarkers(G.replayTsMs);
+}
+
+function resetReplayFieldTracks() {
+  replayFieldSeq++;
+  if (replayFieldAbort) replayFieldAbort.abort();
+  replayFieldAbort = null;
+  replayFieldTracks.clear();
+  replayFieldLoading = false;
+  replayFieldWindowSec = -1;
+}
+
+// Fallback for a host without the binary endpoint: one JSON request per pilot,
+// bounded concurrency, same cache shape.
+async function fetchFieldTrackJson(id, signal, seq, startSec) {
+  try {
+    const res = await G.proxyFetch(
+      `ogn-proxy.php?track=1&id=${encodeURIComponent(id)}&since=${startSec}`,
+      { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
+    );
+    if (!res.ok) { replayFieldTracks.set(id, []); return; }
+    const data = await res.json();
+    if (seq !== replayFieldSeq || !G.replayActive) return;
+    const pts = (Array.isArray(data.points) ? data.points : [])
+      .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+      .sort((a, b) => a[3] - b[3]);
+    replayFieldTracks.set(id, pts);
+  } catch (e) {
+    if (e?.name !== 'AbortError') replayFieldTracks.set(id, []);
+  }
+}
+
+/** Fetch fix arrays for the field in one compact binary request. */
+function ensureReplayFieldTracks() {
+  if (!G.replayActive || G.replaySource === 'igc' || G.replayOnlyFocus || replayFieldLoading) return;
+  const startSec = Math.floor(replayWindow().start / 1000);
+  if (startSec !== replayFieldWindowSec) {
+    resetReplayFieldTracks();
+    replayFieldWindowSec = startSec;
+  }
+  if (!replayFieldAbort) replayFieldAbort = new AbortController();
+  const signal = replayFieldAbort.signal;
+  const seq = replayFieldSeq;
+  const focusId = String(G.replayFollowAddress || '').toLowerCase();
+  const ids = [];
+  const seen = new Set();
+  for (const p of G.replayPoints || []) {
+    if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    const id = String(p.id).toLowerCase();
+    if (!id || id === focusId || seen.has(id)) continue;
+    seen.add(id);
+    if (!replayFieldTracks.has(id)) ids.push(id);
+    if (ids.length >= REPLAY_FIELD_MAX_TRACKS) break;
+  }
+  if (!ids.length) return;
+  replayFieldLoading = true;
+  (async () => {
+    try {
+      const res = await G.proxyFetch(
+        `ogn-proxy.php?tracks_bin=1&ids=${encodeURIComponent(ids.join(','))}&since=${startSec}`,
+        { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
+      );
+      if (!res.ok) throw new Error(`binary track endpoint: ${res.status}`);
+      const decoded = decodeTrackTransport(await res.arrayBuffer());
+      if (seq !== replayFieldSeq || !G.replayActive) return;
+      for (const id of ids) replayFieldTracks.set(id, decoded.get(id) || []);
+      updateReplayFieldMarkers(G.replayTsMs);
+    } catch (e) {
+      if (e?.name === 'AbortError') return;
+      // Host may still be on the old proxy: fall back to per-pilot JSON.
+      let running = 0;
+      let next = 0;
+      const pump = () => {
+        while (running < REPLAY_FIELD_CONCURRENCY && next < ids.length) {
+          const id = ids[next++];
+          running++;
+          fetchFieldTrackJson(id, signal, seq, startSec).finally(() => {
+            running--;
+            pump();
+            if (!running) updateReplayFieldMarkers(G.replayTsMs);
+          });
+        }
+      };
+      pump();
+    } finally {
+      replayFieldLoading = false;
+    }
+  })();
+}
+
+/** Move every non-focused replay marker to its interpolated position. */
+export function updateReplayFieldMarkers(tsMs) {
+  if (!G.replayActive || !Number.isFinite(tsMs)) return;
+  if (G.replaySource !== 'igc') ensureReplayFieldTracks();
+  const wall = performance.now();
+  const refreshTooltip = wall - replayFieldTooltipAtMs >= 250;
+  if (refreshTooltip) replayFieldTooltipAtMs = wall;
+  const focusId = String(G.replayFollowAddress || '').toLowerCase();
+  const markers = new Map();
+  G.replayGroup?.eachLayer?.(l => { if (l._replayId) markers.set(l._replayId, l); });
+  const updates = [];
+  for (const p of G.replayPoints || []) {
+    if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    const id = String(p.id).toLowerCase();
+    if (id === focusId) continue;
+    let pos = null;
+    if (G.replaySource === 'igc') {
+      const track = G.igcTracks.get(p.id);
+      if (track) pos = igcEffectivePoint(track, tsMs);
+    } else {
+      const pts = replayFieldTracks.get(id);
+      if (pts?.length) pos = interpolateTrackPointsAt(pts, tsMs);
+    }
+    if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
+    const alt = Number.isFinite(pos.alt) ? pos.alt : null;
+    p.lat = pos.lat;
+    p.lon = pos.lon;
+    p.alt = alt;
+    if (Number.isFinite(pos.ts)) p.ts = Math.floor(pos.ts);
+    if (Number.isFinite(pos.speed)) p.speed = pos.speed;
+    if (Number.isFinite(pos.climb)) p.climb = pos.climb;
+    if (Number.isFinite(pos.course)) p.course = pos.course;
+    updates.push({ id: p.id, lat: p.lat, lon: p.lon, alt, speed: p.speed, climb: p.climb, course: p.course, ts: p.ts });
+    const marker = markers.get(p.id);
+    if (!marker) continue;
+    marker.setLatLng([p.lat, p.lon]);
+    if (refreshTooltip) {
+      const tip = `${G.esc(p.label)}${alt != null ? ' · ' + G.fmtAlt(alt) : ''}${Number.isFinite(p.ts) ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
+      if (marker._tooltipSig !== tip) { marker.setTooltipContent(tip); marker._tooltipSig = tip; }
+    }
+  }
+  if (updates.length) G.sync3DReplayFieldPositions?.(updates);
 }
 
 export function stopReplayPlayback() {
@@ -2208,6 +2356,7 @@ export function setReplayMode(on, opts = {}) {
     if (G.replayTrackAbort) { G.replayTrackAbort.abort(); G.replayTrackAbort = null; }
     G.replaySliceSeq++;
     G.replayTrackSeq++;
+    resetReplayFieldTracks();
     G.lastReplaySliceFetchAtMs = 0;
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;

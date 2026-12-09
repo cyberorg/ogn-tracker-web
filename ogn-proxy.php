@@ -4,6 +4,7 @@
  *   Live viewport: ogn-proxy.php?live=1&north=...&south=...&east=...&west=...&window=<sec>&meta=<0|1>
  *   Last known:    ogn-proxy.php?info=1&id=<aircraft_id> (24-hour last-known position for shared links)
  *   Track:         ogn-proxy.php?track=1&id=<aircraft_id>&window=<sec> (or &since=<unix_ts>, &full=1)
+ *                  binary: track_bin=1 (one id) / tracks_bin=1&ids=a,b (field), + live_bin=1
  *   Thermals:      ogn-proxy.php?thermals=1&north=...&south=...&east=...&west=...
  *   Replay:        ogn-proxy.php?replay=1&ts=<unix_ts>&north=...&south=...&east=...&west=...
  */
@@ -43,6 +44,33 @@ function cache_get(string $cacheDir, string $key, int $ttl): ?string {
         if ($data !== false) return $data;
     }
     return null;
+}
+
+/** Binary live payload: JSON header + length-prefixed packet/telemetry tables.
+ *  The small maps (names, ddb, stats, alerts, weather) stay JSON in the header;
+ *  the bulk maps hold raw APRS lines, where per-entry JSON keys/quotes are the
+ *  waste. Timestamp is uint32 seconds; strings are uint32 byte length + UTF-8. */
+function encode_live_transport(array $out): string {
+    $header = $out;
+    unset($header['packets'], $header['telemetry']);
+    $json = json_encode($header, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) throw new RuntimeException('live header encode failed');
+    $blob = pack('V', strlen($json)) . $json;
+    foreach (['packets', 'telemetry'] as $section) {
+        $entries = isset($out[$section]) && is_array($out[$section]) ? $out[$section] : [];
+        $blob .= pack('V', count($entries));
+        foreach ($entries as $id => $entry) {
+            $id = (string)$id;
+            $raw = (string)($entry['raw'] ?? '');
+            $hex = (string)($entry['hex_id'] ?? $entry['device_id'] ?? '');
+            $ts = (int)($entry['timestamp'] ?? 0);
+            $blob .= pack('V', strlen($id)) . $id;
+            $blob .= pack('V', $ts);
+            $blob .= pack('V', strlen($raw)) . $raw;
+            $blob .= pack('V', strlen($hex)) . $hex;
+        }
+    }
+    return $blob;
 }
 
 function cache_set(string $cacheDir, string $key, string $payload): void {
@@ -946,6 +974,165 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         http_response_code(500);
         header('Cache-Control: no-store');
         echo json_encode(['error' => 'Track read error']);
+    }
+    exit;
+}
+
+// --- 2b. Binary track transport (additive; JSON ?track=1 unchanged) ---
+// ?tracks_bin=1&ids=a,b,c for a whole replay field, or ?track_bin=1&id=a
+// for the same single-pilot shape as ?track=1. Points stay [lat,lon,alt,ts]
+// with each fix's own seconds; four little-endian Int16 delta planes follow a
+// uint32 length + JSON header (32767 = keyframe, -32768 = no value).
+$binaryTracksMulti = isset($_GET['tracks_bin']) && $_GET['tracks_bin'] === '1';
+$binaryTrackOne = isset($_GET['track_bin']) && $_GET['track_bin'] === '1';
+if ($binaryTracksMulti || $binaryTrackOne) {
+    header('Content-Type: application/octet-stream');
+    header('Cache-Control: public, max-age=4');
+
+    $ids = [];
+    if ($binaryTrackOne) {
+        $id = strtolower(trim((string)($_GET['id'] ?? '')));
+        if ($id !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $id)) $ids[] = $id;
+    } else {
+        foreach (explode(',', (string)($_GET['ids'] ?? '')) as $part) {
+            $id = strtolower(trim($part));
+            if ($id !== '' && preg_match('/^[a-z0-9_-]{1,20}$/', $id) && !in_array($id, $ids, true)) $ids[] = $id;
+        }
+    }
+    $now = time();
+    $since = filter_input(INPUT_GET, 'since', FILTER_VALIDATE_INT);
+    if ($since !== false && $since !== null) {
+        $cutoff = max($now - 86400, min($now, $since));
+    } else {
+        $window = filter_input(INPUT_GET, 'window', FILTER_VALIDATE_INT);
+        if ($window === false || $window === null) $window = 900;
+        $window = max(60, min(86400, $window));
+        $cutoff = $now - $window;
+    }
+    $full = isset($_GET['full']) && $_GET['full'] === '1';
+    $cacheKey = 'trkbin_' . md5(implode(',', $ids) . '_' . $cutoff . ($full ? '_full' : '') . ($binaryTrackOne ? '_one' : ''));
+    if (count($ids) < 1 || count($ids) > 120) {
+        http_response_code(400);
+        echo '{}';
+        exit;
+    }
+    if (($cached = cache_get($cacheDir, $cacheKey, 4)) !== null) {
+        echo $cached;
+        exit;
+    }
+
+    $pilots = [];
+    $plane = [[], [], [], []];
+    try {
+        $pdo = is_file($dbFile) ? open_db($dbFile) : null;
+        $fmPdo = open_fm_db($dbFile);
+        foreach ($ids as $id) {
+            $rows = [];
+            if ($pdo) {
+                $trackIds = alias_ids_for_device($pdo, $id);
+                $placeholders = implode(',', array_fill(0, count($trackIds), '?'));
+                $stmt = $pdo->prepare('
+                    SELECT lat, lon, alt, ts FROM tracks
+                    WHERE id IN (' . $placeholders . ') AND ts >= ?
+                    ORDER BY ts ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                ');
+                $params = $trackIds;
+                $params[] = $cutoff;
+                $stmt->execute($params);
+                while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
+                    $rows[] = [
+                        'id' => (string)$row['id'],
+                        'lat' => (float)$row['lat'],
+                        'lon' => (float)$row['lon'],
+                        'alt' => $row['alt'] !== null ? (float)$row['alt'] : null,
+                        'ts' => (int)$row['ts'],
+                    ];
+                }
+            }
+            if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
+                try {
+                    $fmTracks = $fmPdo->prepare('
+                        SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
+                        WHERE lower(address) = :id AND ts_ms >= :cut
+                        ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                    ');
+                    $fmTracks->bindValue(':id', $id, PDO::PARAM_STR);
+                    $fmTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                    $fmTracks->execute();
+                    while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
+                        $ts = intdiv((int)$fmRow['ts_ms'], 1000);
+                        if ($ts < $cutoff) continue;
+                        $rows[] = [
+                            'id' => $id,
+                            'lat' => (float)$fmRow['lat'],
+                            'lon' => (float)$fmRow['lon'],
+                            'alt' => $fmRow['alt'] !== null ? (float)$fmRow['alt'] : null,
+                            'ts' => $ts,
+                        ];
+                    }
+                } catch (Throwable $e) {}
+            }
+            $rows = clean_merged_track_rows($rows, $id);
+            $points = [];
+            foreach ($rows as $row) {
+                $points[] = [$row['lat'], $row['lon'], $row['alt'], $row['ts']];
+            }
+            $total = count($points);
+            if (!$full && $total > 1500) {
+                $stepPx = (int)ceil($total / 1500);
+                $thinned = [];
+                for ($i = 0; $i < $total; $i += $stepPx) $thinned[] = $points[$i];
+                if ($thinned[count($thinned) - 1][3] !== $points[$total - 1][3]) $thinned[] = $points[$total - 1];
+                $points = $thinned;
+            }
+
+            $keyframes = [];
+            $lat = 0; $lon = 0; $alt = null; $ts = 0;
+            foreach ($points as $i => $point) {
+                $la = (int)round($point[0] * 1e5);
+                $lo = (int)round($point[1] * 1e5);
+                $al = $point[2] !== null ? (int)round($point[2]) : null;
+                $t = (int)$point[3];
+                $need = $i === 0 || abs($la - $lat) > 30000 || abs($lo - $lon) > 30000 || abs($t - $ts) > 30000 ||
+                    ($al === null) !== ($alt === null) || ($al !== null && abs($al - $alt) > 30000);
+                if ($need) {
+                    $keyframes[] = [$i, $la, $lo, $al, $t];
+                    $lat = $la; $lon = $lo; $alt = $al; $ts = $t;
+                    $plane[0][] = 32767; $plane[1][] = 32767; $plane[2][] = 32767; $plane[3][] = 32767;
+                } else {
+                    $plane[0][] = $la - $lat;
+                    $plane[1][] = $lo - $lon;
+                    $plane[2][] = $al === null ? -32768 : $al - $alt;
+                    $plane[3][] = $t - $ts;
+                    $lat = $la; $lon = $lo; $ts = $t;
+                    if ($al !== null) $alt = $al;
+                }
+            }
+            $pilots[] = ['id' => $id, 'n' => count($points), 'keyframes' => $keyframes];
+        }
+
+        $meta = ['v' => 1, 'pilots' => $pilots];
+        if ($binaryTrackOne) {
+            // Keep the single-pilot response shape aligned with ?track=1 for
+            // callers that read id/window/merged_ids alongside points.
+            $meta['id'] = $ids[0];
+            $meta['window'] = $now - $cutoff;
+            $meta['merged_ids'] = $pdo ? alias_ids_for_device($pdo, $ids[0]) : [$ids[0]];
+        }
+        $header = json_encode($meta);
+        if ($header === false) throw new RuntimeException('header encode failed');
+        $blob = pack('V', strlen($header)) . $header;
+        foreach ($plane as $values) {
+            foreach (array_chunk($values, 512) as $chunk) {
+                $blob .= pack('v*', ...array_map(static fn($v) => $v & 0xffff, $chunk));
+            }
+        }
+        cache_set($cacheDir, $cacheKey, $blob);
+        echo $blob;
+    } catch (Throwable $e) {
+        http_response_code(500);
+        header('Cache-Control: no-store');
+        echo json_encode(['error' => 'Binary track read error']);
     }
     exit;
 }
@@ -2785,7 +2972,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 }
 
 // --- 6. Live Viewport Endpoint ---
-if (!isset($_GET['live']) || $_GET['live'] !== '1') {
+$binaryLive = isset($_GET['live_bin']) && $_GET['live_bin'] === '1';
+if (!$binaryLive && (!isset($_GET['live']) || $_GET['live'] !== '1')) {
     http_response_code(400);
     header('Cache-Control: no-store');
     echo json_encode(['error' => 'Missing live=1, track=1, thermals=1, or replay=1 parameter']);
@@ -2826,18 +3014,24 @@ $noCache = isset($_GET['nc']) && $_GET['nc'] !== '';
 header($noCache ? 'Cache-Control: no-store' : 'Cache-Control: public, max-age=' . $liveTtl);
 
 if (!is_file($dbFile)) {
-    echo json_encode([
+    $empty = [
         'server_time'     => time(),
         'updated'         => 0,
         'names_updated'   => 0,
-        'packets'         => new stdClass(),
-        'telemetry'       => new stdClass(),
+        'packets'         => [],
+        'telemetry'       => [],
         'station_weather' => new stdClass(),
         'names'           => new stdClass(),
         'ddb'             => new stdClass(),
         'station_stats'   => new stdClass(),
         'alerts_24h'      => [],
-    ]);
+    ];
+    if ($binaryLive) {
+        header('Content-Type: application/octet-stream');
+        echo encode_live_transport($empty);
+    } else {
+        echo json_encode($empty);
+    }
     exit;
 }
 
@@ -2866,7 +3060,7 @@ try {
     // v2: packets sharing a device hex are collapsed to one representative.
     // v5 adds the device hex to every packet so meta-free polls can group
     // aliases too, without requiring a manual cache purge.
-    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp));
+    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -3369,10 +3563,15 @@ try {
         $out['ddb']   = $ddb ?: new stdClass();
     }
 
-    $json = json_encode($out, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-    if ($json !== false) {
-        if (!$noCache) cache_set($cacheDir, $cacheKey, $json);
-        echo $json;
+    if ($binaryLive) {
+        header('Content-Type: application/octet-stream');
+        $payloadOut = encode_live_transport($out);
+    } else {
+        $payloadOut = json_encode($out, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    }
+    if ($payloadOut !== false) {
+        if (!$noCache) cache_set($cacheDir, $cacheKey, $payloadOut);
+        echo $payloadOut;
     }
 } catch (Throwable $e) {
     error_log('ogn-proxy DB error: ' . $e->getMessage() . ' at ' . basename($e->getFile()) . ':' . $e->getLine());
