@@ -2,6 +2,7 @@
 import { G } from './globals.js';
 import { decodeLiveTransport } from './live-transport.js';
 import { decodeTrackTransport } from './track-transport.js';
+import { profileTransect, profileProject, profileExtents } from './profile.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode } from './replay.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
@@ -56,6 +57,8 @@ const SOUNDING_CLOUD_TIP = 'Estimated cloud base from the nearest recent station
 const SOUNDING_WIND_TIP = 'Wind comes from fitted near-complete circles in the last hour: direction is the circular median and speed is the mean of the retained turns, grouped in 250 m altitude bands.';
 // Chevron used by the expanded chip's collapse button, matching the replay bar.
 const CHIP_COLLAPSE_ICON_DOWN = '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg>';
+// Shared chevron used by the replay bar, HUD and profile panels.
+const PANEL_CHEVRON_ICON = CHIP_COLLAPSE_ICON_DOWN;
 // Explicit info glyph: the old data-URI path rendered empty in Chrome, leaving
 // only the focus ring visible. currentColor keeps it theme-adaptive.
 const CHIP_INFO_ICON =
@@ -252,6 +255,15 @@ let savedAirspaces = [];
 let savedLocationCycleIndex = -1;
 let listHintExpanded = false;
 let measureMode = false;
+// Live topographic profile: viewport west→east transect at the centre latitude.
+let profileOn = false;
+let profileCollapsed = false;
+let profileSig = '';
+let profilePos = null; // { top } relative to .map-wrap; null = CSS default
+let profileDrag = null;
+let profileDragMoved = false;
+const PROFILE_SAMPLES = 64;
+const PROFILE_CORRIDOR_KM = 8;
 let tracksVisible = true;
 let measurePoints = [];
 let selectedMeasureIndex = -1;
@@ -306,6 +318,10 @@ try {
 
 try {
   windAloftChipCollapsed = localStorage.getItem('ogn_wind_aloft_chip_collapsed') === '1';
+  profileOn = localStorage.getItem('ogn_profile_on') === '1';
+  profileCollapsed = localStorage.getItem('ogn_profile_collapsed') === '1';
+  const rawProfilePos = JSON.parse(localStorage.getItem('ogn_profile_position') || 'null');
+  if (rawProfilePos && Number.isFinite(Number(rawProfilePos.top))) profilePos = { top: Number(rawProfilePos.top) };
   const rawPos = JSON.parse(localStorage.getItem(WIND_CHIP_POS_STORAGE_KEY) || 'null');
   if (rawPos && Number.isFinite(Number(rawPos.left)) && Number.isFinite(Number(rawPos.top))) {
     windAloftChipPos = { left: Number(rawPos.left), top: Number(rawPos.top) };
@@ -7132,7 +7148,13 @@ const baseMaps = {
   "Terrain": terrainLayer,
   "Satellite": satelliteLayer
 };
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer };
+// Profile is a UI overlay, not a Leaflet layer. A lightweight pseudo-layer
+// lets it live in the standard layers control and share save/apply behaviour.
+const profileLayer = new (L.Layer.extend({
+  onAdd() { setProfile(true); },
+  onRemove() { setProfile(false); }
+}))();
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Terrain Profile": profileLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -7167,6 +7189,36 @@ const WindAloftChipLauncherControl = L.Control.extend({
   }
 });
 windAloftChipLauncherControl = new WindAloftChipLauncherControl().addTo(map);
+
+// Collapsed terrain-profile launcher stacks in the same bottom-right corner.
+const ProfileLauncherControl = L.Control.extend({
+  options: { position: 'bottomright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-control-profile-launcher');
+    const button = L.DomUtil.create('button', 'leaflet-control-profile-launcher-btn', container);
+    button.type = 'button';
+    button.id = 'profileLauncher';
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 18h20M2 15l5-5 4 3 4-7 5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    const label = 'Show terrain profile';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    container.hidden = true;
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(button, 'click', event => {
+      L.DomEvent.preventDefault(event);
+      profileCollapsed = false;
+      try { localStorage.setItem('ogn_profile_collapsed', '0'); } catch (_) {}
+      renderProfile(true);
+    });
+    this._container = container;
+    return container;
+  }
+});
+const profileLauncherControl = new ProfileLauncherControl().addTo(map);
+function syncProfileLauncher(show) {
+  const c = profileLauncherControl?.getContainer?.();
+  if (c) c.hidden = !show;
+}
 
 // Collapsed-FPV-HUD restore button sits directly above the wind-aloft launcher
 // in the bottom-right corner stack. Visible only while FPV is active and the
@@ -7256,7 +7308,7 @@ function syncScaleControl() {
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
-const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer };
+const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer, profile: profileLayer };
 
 function currentLayerSelection() {
   const baseLayer = Object.keys(BASE_LAYER_KEYS).find(key => map.hasLayer(BASE_LAYER_KEYS[key])) || 'terrain';
@@ -10226,7 +10278,7 @@ function initWatchHudDrag() {
   try { watchHudCollapsed = localStorage.getItem(WATCH_HUD_COLLAPSED_KEY) === '1'; } catch (_) {}
   const collapseBtn = document.getElementById('hudCollapseBtn');
   if (collapseBtn) {
-    if (!collapseBtn.innerHTML) collapseBtn.innerHTML = WATCH_HUD_COLLAPSE_ICON;
+    if (!collapseBtn.innerHTML.trim()) collapseBtn.innerHTML = PANEL_CHEVRON_ICON;
     if (!collapseBtn._fpvCollapseInit) {
       collapseBtn._fpvCollapseInit = true;
       collapseBtn.addEventListener('click', (e) => {
@@ -12477,6 +12529,109 @@ function renderMeasure() {
   syncMeasureSelection();
   syncMeasure3DDots();
   updateMeasureReadout();
+}
+
+function applyProfilePosition() {
+  const panel = $('profilePanel');
+  const wrap = $('mapWrap');
+  if (!panel || !wrap || !profilePos) return;
+  const maxTop = Math.max(4, wrap.clientHeight - panel.offsetHeight - 4);
+  profilePos.top = Math.min(maxTop, Math.max(4, Number(profilePos.top) || 4));
+  panel.style.top = `${profilePos.top}px`;
+  panel.style.bottom = 'auto';
+}
+
+// Live topographic profile: a west→east terrain transect across the current
+// viewport at its centre latitude, with every in-view aircraft plotted at its
+// raw (MSL) altitude. Dem heights come from the cached Terrarium tiles.
+function renderProfile(force = false) {
+  const panel = $('profilePanel');
+  if (!panel) return;
+  const enabled = profileOn && !replayActive && !autoGlobeActive && !!currentBounds();
+  syncProfileLauncher(enabled && profileCollapsed);
+  if (!enabled || profileCollapsed) { panel.hidden = true; profileSig = ''; return; }
+  panel.hidden = false;
+  const body = $('profileBody');
+  const caret = $('profileToggle');
+  if (caret) {
+    if (!caret.innerHTML.trim()) caret.innerHTML = PANEL_CHEVRON_ICON;
+    caret.setAttribute('aria-expanded', 'true');
+  }
+  $('profilePanel')?.classList.remove('collapsed');
+  if (profilePos) applyProfilePosition();
+  body.hidden = false;
+
+  const b = currentBounds();
+  const west = b.getWest(), east = b.getEast();
+  const centerLat = (b.getNorth() + b.getSouth()) / 2;
+  const transect = profileTransect([centerLat, west], [centerLat, east], PROFILE_SAMPLES);
+  if (transect.length < 2) { panel.hidden = true; return; }
+  const terrain = transect.map(p => aglGroundElevation(p.lon, p.lat));
+  const terrainReady = terrain.filter(v => Number.isFinite(v)).length >= 2;
+
+  const plotted = [];
+  for (const a of aircraft) {
+    if (!a || a.type === 15 || !Number.isFinite(a.lat) || !Number.isFinite(a.lon) || !Number.isFinite(a.altitude)) continue;
+    if (a.lat < b.getSouth() || a.lat > b.getNorth()) continue;
+    const pr = profileProject(a.lat, a.lon, transect);
+    if (!pr || pr.lateralKm > PROFILE_CORRIDOR_KM) continue;
+    const ground = aglGroundElevation(a.lon, a.lat);
+    plotted.push({ a, f: pr.f, alt: a.altitude, agl: Number.isFinite(ground) ? a.altitude - ground : null });
+  }
+
+  // Signature: rebuild only when the view or the plotted set changes.
+  const sig = [west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
+    plotted.map(p => `${p.a.address}:${p.alt.toFixed(0)}`).join('|')].join('~');
+  if (!force && sig === profileSig) return;
+  profileSig = sig;
+
+  const W = 600, H = 120, top = 10, bottom = 14;
+  const altitudes = plotted.map(p => p.alt);
+  const { min, max, span } = profileExtents(terrain, altitudes);
+  const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
+  const xOf = f => f * W;
+
+  let terrainPath = '';
+  if (terrainReady) {
+    const pts = [];
+    for (let i = 0; i < transect.length; i++) {
+      if (!Number.isFinite(terrain[i])) continue;
+      pts.push(`${xOf(transect[i].km / (transect[transect.length - 1].km || 1)).toFixed(1)},${yOf(terrain[i]).toFixed(1)}`);
+    }
+    if (pts.length >= 2) terrainPath = `<polygon points="0,${H - bottom} ${pts.join(' ')} ${W},${H - bottom}" fill="${THEME.line}" opacity="0.35"/><polyline points="${pts.join(' ')}" fill="none" stroke="${THEME.muted}" stroke-width="1.5"/>`;
+  }
+
+  let dots = '';
+  for (const p of plotted) {
+    const color = typeStripeColor(p.a);
+    const xx = xOf(p.f).toFixed(1), yy = yOf(p.alt).toFixed(1);
+    const agl = p.agl != null ? ` AGL ${fmtAltCompact(p.agl)}` : '';
+    dots += `<g class="profile-dot" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +
+      `title="${esc(displayName(p.a) || p.a.address)} · ${esc(fmtAlt(p.alt))}${esc(agl)}">` +
+      `<circle cx="${xx}" cy="${yy}" r="5" fill="${color}" stroke="${THEME.bg}" stroke-width="1.5"/>` +
+      `<circle cx="${xx}" cy="${yy}" r="11" fill="transparent"/></g>`;
+  }
+
+  const labels = `<text x="4" y="${top + 8}" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(max))}</text>` +
+    `<text x="4" y="${H - 3}" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(min))}</text>` +
+    `<text x="${W - 4}" y="${H - 3}" fill="${THEME.muted}" font-size="9" text-anchor="end">${esc(fmtDistanceKm(transect[transect.length - 1].km || 0))}</text>`;
+  const html = terrainReady
+    ? `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Terrain profile with aircraft altitudes" role="img">${terrainPath}${dots}${labels}</svg>`
+    : `<div class="profile-loading">Loading terrain…</div>`;
+  if (body.innerHTML !== html) body.innerHTML = html;
+}
+
+function setProfile(on) {
+  profileOn = !!on;
+  // Keep the layers-control checkbox in sync (guarded: onAdd/onRemove call us).
+  const has = map?.hasLayer?.(profileLayer);
+  if (map && profileOn && !has) map.addLayer(profileLayer);
+  else if (map && !profileOn && has) map.removeLayer(profileLayer);
+  try { localStorage.setItem('ogn_profile_on', profileOn ? '1' : '0'); } catch (_) {}
+  const panel = $('profilePanel');
+  if (panel) panel.hidden = !profileOn;
+  syncProfileLauncher(profileOn && profileCollapsed);
+  if (profileOn) renderProfile(true);
 }
 
 function addMeasurePoint(lat, lon) {
@@ -15051,6 +15206,7 @@ function render() {
   sync3DLive(syncVisible);
   renderAircraftList(listVisible, now);
   finishMarkerBookkeeping(consumedSearchBypass);
+  if (profileOn) renderProfile();
   scheduleMarkerLabelUpdate();
   // Instrument HUD refresh for focused selections between follow ticks.
   syncWatchHud();
@@ -15980,11 +16136,13 @@ function ensureWindAloftChip() {
         setWindAloftChipCollapsed(true);
       }
     });
-    // Drag by the title bar; buttons and links inside it keep their own actions.
+    // Drag from anywhere on the chip — including the readings area when it
+    // isn't actually scrolling. Only controls and open info keep their own gestures.
     el.addEventListener('pointerdown', event => {
-      const handle = event.target.closest?.('.wind-aloft-chip-title');
-      if (!handle || !el.contains(handle)) return;
-      if (event.target.closest?.('button,a,[data-chip-action]')) return;
+      if (!el.contains(event.target)) return;
+      if (event.target.closest?.('button,a,[data-chip-action],.wind-aloft-chip-info')) return;
+      const scroller = event.target.closest?.('.wind-aloft-chip-scroll');
+      if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) return;
       if (event.pointerType === 'mouse' && event.button !== 0) return;
       const wrap = windAloftChipMapWrap();
       if (!wrap) return;
@@ -16000,9 +16158,9 @@ function ensureWindAloftChip() {
         startTop: chipRect.top - wrapRect.top,
         width: chipRect.width,
         height: chipRect.height,
-        handle
+        handle: el
       };
-      try { handle.setPointerCapture(event.pointerId); } catch (e) {}
+      try { el.setPointerCapture(event.pointerId); } catch (e) {}
     });
     el.addEventListener('pointermove', event => {
       const drag = windAloftChipDrag;
@@ -16028,8 +16186,8 @@ function ensureWindAloftChip() {
       windAloftChipDrag = null;
       persistWindAloftChipPosition();
     };
-    el.addEventListener('pointerup', stopChipDrag);
-    el.addEventListener('pointercancel', stopChipDrag);
+    window.addEventListener('pointerup', stopChipDrag);
+    window.addEventListener('pointercancel', stopChipDrag);
     el.addEventListener('lostpointercapture', stopChipDrag);
     // Keep wheel/touch gestures wholly inside the chip. Even when the readings
     // fit, scrolling here must never chain to the page or open the aircraft list
@@ -16734,6 +16892,7 @@ let moveTimer = null;
 map.on('moveend', () => {
   updateUrlHash();
   render24hAlertsSummary(serverNow());
+  if (profileOn) renderProfile(true);
   scheduleRender();
   clearTimeout(moveTimer);
   moveTimer = setTimeout(() => {
@@ -17012,6 +17171,13 @@ $('type').addEventListener('change', e => {
 });
 
 applySavedLayers();
+// The layers control is the source of truth for profile visibility now.
+profileOn = map.hasLayer(profileLayer);
+{
+  const panel = $('profilePanel');
+  if (panel) panel.hidden = !profileOn;
+  syncProfileLauncher(profileOn && profileCollapsed);
+}
 updateMapAttribution();
 syncBuildStamp();
 bringToFront($('mapFilterControl'));
@@ -17430,7 +17596,9 @@ document.addEventListener('touchstart', (e) => {
   // Touches on form fields and open overlay panels are for editing/using those
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
-      el.closest('#shortcutsModal') || el.closest('#competitionsModal') || el.closest('#searchPanel') || el.closest('#windAloftChip')) return;
+      el.closest('#shortcutsModal') || el.closest('#competitionsModal') || el.closest('#searchPanel') ||
+      el.closest('#windAloftChip') || el.closest('#profilePanel') || el.closest('#profileLauncher') ||
+      el.closest('#watchHud') || el.closest('.leaflet-control-watch-hud')) return;
   // In list mode the document is locked and only the list scrolls. Before
   // that, stop arming once the sidebar top is reached (8px tolerance).
   if (listMode) return;
@@ -18384,6 +18552,63 @@ $('replayTime').addEventListener('click', () => {
   }
 });
 $('btnMeasure').addEventListener('click', () => setMeasureMode(!measureMode));
+$('profileToggle')?.addEventListener('click', (e) => {
+  e.stopPropagation();
+  if (profileDragMoved) return; // pointer drag ended; don't toggle too
+  profileCollapsed = true;
+  try { localStorage.setItem('ogn_profile_collapsed', '1'); } catch (_) {}
+  renderProfile(true);
+});
+(() => {
+  const panel = $('profilePanel');
+  if (!panel) return;
+  panel.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (panel.hidden || e.target.closest('.profile-dot')) return;
+    profileDrag = { id: e.pointerId, y: e.clientY, top: panel.getBoundingClientRect().top - $('mapWrap').getBoundingClientRect().top };
+    profileDragMoved = false;
+    try { panel.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  panel.addEventListener('pointermove', (e) => {
+    if (!profileDrag || e.pointerId !== profileDrag.id) return;
+    const dy = e.clientY - profileDrag.y;
+    if (Math.abs(dy) > 4) { profileDragMoved = true; panel.classList.add('dragging'); }
+    if (!profileDragMoved) return;
+    e.preventDefault();
+    profilePos = { top: profileDrag.top + dy };
+    applyProfilePosition();
+  });
+  const stop = (e) => {
+    if (!profileDrag || e.pointerId !== profileDrag.id) return;
+    try { panel.releasePointerCapture(e.pointerId); } catch (_) {}
+    panel.classList.remove('dragging');
+    profileDrag = null;
+    if (profileDragMoved) {
+      try { localStorage.setItem('ogn_profile_position', JSON.stringify(profilePos)); } catch (_) {}
+    }
+    setTimeout(() => { profileDragMoved = false; }, 0);
+  };
+  panel.addEventListener('pointerup', stop);
+  panel.addEventListener('pointercancel', stop);
+  panel.addEventListener('lostpointercapture', stop);
+  window.addEventListener('resize', () => { if (profilePos && profileOn) applyProfilePosition(); });
+})();
+$('profileBody')?.addEventListener('click', (e) => {
+  const g = e.target.closest('.profile-dot');
+  if (!g) return;
+  const addr = g.dataset.addr;
+  if (!addr || !findAircraftByAddress(addr)) return;
+  if (!selectedTracks.has(addr)) toggleSelection(addr, false);
+  revealMapForListAction();
+  openAircraftOnMap(addr);
+});
+$('profileBody')?.addEventListener('keydown', (e) => {
+  if (e.key !== 'Enter' && e.key !== ' ') return;
+  const g = e.target.closest('.profile-dot');
+  if (!g) return;
+  e.preventDefault();
+  g.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+});
 $('measureReadout').addEventListener('click', e => {
   if (!e.target.closest('[data-measure-clear]')) return;
   e.stopPropagation();
@@ -18652,6 +18877,12 @@ render24hAlertsSummary(serverNow());
 renderBuddiesSummary(serverNow());
 for (const addr of selectedTracks.keys()) loadTrack(addr);
 syncUnitButtons();
+{
+  const btn = $('btnProfile');
+  if (btn) { btn.classList.toggle('active', profileOn); btn.setAttribute('aria-pressed', String(profileOn)); }
+  const panel = $('profilePanel');
+  if (panel) panel.hidden = !profileOn;
+}
 updateSearchUi();
 renderBookmarks();
 renderFeedStatusBanner();

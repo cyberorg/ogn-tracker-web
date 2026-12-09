@@ -1,0 +1,73 @@
+// Pure topographic-profile helpers. No DOM, map, or app state — node-importable
+// for unit tests. The app samples DEM heights elsewhere and passes them in.
+
+// Great-circle interpolation between two [lat, lon] endpoints. Returns an
+// array of { lat, lon, km } sample points (km is cumulative along the line).
+export function profileTransect(a, b, count = 64) {
+  const n = Math.max(2, Math.min(256, Math.floor(count) || 64));
+  if (!Array.isArray(a) || !Array.isArray(b) ||
+      !Number.isFinite(a[0]) || !Number.isFinite(a[1]) ||
+      !Number.isFinite(b[0]) || !Number.isFinite(b[1])) return [];
+  const R = 6371.0088;
+  const rad = Math.PI / 180;
+  const p1 = a[0] * rad, l1 = a[1] * rad, p2 = b[0] * rad, l2 = b[1] * rad;
+  const dp = p2 - p1, dl = l2 - l1;
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  const omega = 2 * Math.atan2(Math.sqrt(h), Math.sqrt(Math.max(0, 1 - h)));
+  const totalKm = R * omega;
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    const f = i / (n - 1);
+    let lat, lon;
+    if (i === 0) { lat = a[0]; lon = a[1]; }
+    else if (i === n - 1) { lat = b[0]; lon = b[1]; }
+    else if (omega < 1e-12) {
+      lat = a[0]; lon = a[1];
+    } else {
+      const A = Math.sin((1 - f) * omega) / Math.sin(omega);
+      const B = Math.sin(f * omega) / Math.sin(omega);
+      const x = A * Math.cos(p1) * Math.cos(l1) + B * Math.cos(p2) * Math.cos(l2);
+      const y = A * Math.cos(p1) * Math.sin(l1) + B * Math.cos(p2) * Math.sin(l2);
+      const z = A * Math.sin(p1) + B * Math.sin(p2);
+      lat = Math.atan2(z, Math.hypot(x, y)) / rad;
+      lon = Math.atan2(y, x) / rad;
+    }
+    out.push({ lat, lon, km: totalKm * f });
+  }
+  return out;
+}
+
+// Project a point onto the transect. Returns { f (0..1 along), lateralKm }.
+// Uses a local equirectangular approximation, accurate for viewport-sized lines.
+export function profileProject(lat, lon, transect) {
+  if (!Array.isArray(transect) || transect.length < 2 ||
+      !Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const a = transect[0], b = transect[transect.length - 1];
+  const rad = Math.PI / 180;
+  const lat0 = (a.lat + b.lat) / 2;
+  const kx = 111.320 * Math.max(0.01, Math.cos(lat0 * rad));
+  const ky = 110.574;
+  const ax = a.lon * kx, ay = a.lat * ky;
+  const bx = b.lon * kx, by = b.lat * ky;
+  const px = lon * kx, py = lat * ky;
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (!(len2 > 0)) return { f: 0, lateralKm: 0 };
+  let f = ((px - ax) * dx + (py - ay) * dy) / len2;
+  f = Math.max(0, Math.min(1, f));
+  const qx = ax + f * dx, qy = ay + f * dy;
+  return { f, lateralKm: Math.hypot(px - qx, py - qy) };
+}
+
+// Extents from terrain heights (array of numbers|null) and aircraft altitudes.
+// Returns { min, max, span } in metres, with a minimum span for flat terrain.
+export function profileExtents(terrain, altitudes, pad = 0.08) {
+  const vals = [];
+  if (Array.isArray(terrain)) for (const v of terrain) if (Number.isFinite(v)) vals.push(v);
+  if (Array.isArray(altitudes)) for (const v of altitudes) if (Number.isFinite(v)) vals.push(v);
+  if (!vals.length) return { min: 0, max: 1000, span: 1000 };
+  let min = Math.min(...vals), max = Math.max(...vals);
+  if (!(max > min)) { const mid = min; min = mid - 500; max = mid + 500; }
+  const p = (max - min) * pad;
+  return { min: min - p, max: max + p, span: (max - min) + 2 * p };
+}
