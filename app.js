@@ -11,7 +11,7 @@ if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
 const __compModule = await import(__compModuleUrl.href);
 const {
   initCompetitions, getTaskLayer, activeTask, aircraftInActiveTaskArea,
-  compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts,
+  compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay
 } = __compModule;
@@ -14256,6 +14256,7 @@ function rowSignature(a) {
     track ? track.color : '', pinnedAircraft.has(a.address) ? 1 : 0,
     buddies.has(a.address) ? 1 : 0,
     compPilotIsInList(a.address) ? 1 : 0,
+    compIsRetrieve(a.address) ? 1 : 0,
     (!!activeTask() && aircraftInActiveTaskArea(a)) ? 1 : 0,
     followedAddress === a.address ? 1 : 0,
     isLiveHudActive(a.address) ? 1 : 0,
@@ -14303,7 +14304,12 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   // "add" affordance while inside the task area.
   const showCompBtn = (inCompList || inCompArea) && rType !== 15;
   const compBtnHtml = showCompBtn ? `<button type="button" class="buddy-btn${inCompList ? ' active' : ''}" data-comp-add="${esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
-  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}`;
+  // Retrieval vehicle toggle next to the flag for anything inside the task area.
+  const isRetrieve = compIsRetrieve(a.address);
+  const retrieveBtnHtml = inCompArea && rType !== 15
+    ? `<button type="button" class="buddy-btn comp-retrieve-btn${isRetrieve ? ' active' : ''}" data-comp-retrieve="${esc(a.address)}" title="${isRetrieve ? 'Remove retrieve vehicle' : 'Mark as retrieve vehicle'}" aria-label="${isRetrieve ? 'Unmark' : 'Mark'} ${nameText} ${isRetrieve ? 'as' : 'for'} retrieve" aria-pressed="${isRetrieve}">🚐</button>`
+    : '';
+  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}${retrieveBtnHtml}`;
 
   let rightColHtml = `${fmtAlt(a.altitude)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${a.receivedAtMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
   let altClass = 'alt';
@@ -14868,6 +14874,12 @@ function onAircraftRowClick(e) {
     toggleCompetitionPilot(compAddBtn.dataset.compAdd);
     return;
   }
+  const retrieveBtn = e.target.closest('[data-comp-retrieve]');
+  if (retrieveBtn) {
+    e.stopPropagation();
+    toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve);
+    return;
+  }
   const buddyBtn = e.target.closest('.buddy-btn');
   if (buddyBtn) {
     e.stopPropagation();
@@ -14875,7 +14887,7 @@ function onAircraftRowClick(e) {
     return;
   }
   const row = e.target.closest('.aircraft');
-  if (row) selectAircraftFromList(row.dataset.key);
+  if (row) selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
 }
 $('aircraftList').addEventListener('click', onAircraftRowClick);
 // The sidebar Competition section renders the same unmodified aircraft cards,
@@ -14948,6 +14960,18 @@ function onAircraftRowKeydown(e) {
       toggleFollowFromList(followBtn.dataset.follow);
       return;
     }
+    const compAddBtn = e.target.closest('[data-comp-add]');
+    if (compAddBtn) {
+      e.preventDefault();
+      toggleCompetitionPilot(compAddBtn.dataset.compAdd);
+      return;
+    }
+    const retrieveBtn = e.target.closest('[data-comp-retrieve]');
+    if (retrieveBtn) {
+      e.preventDefault();
+      toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve);
+      return;
+    }
     const buddyBtn = e.target.closest('.buddy-btn');
     if (buddyBtn) {
       e.preventDefault();
@@ -14955,7 +14979,7 @@ function onAircraftRowKeydown(e) {
       return;
     }
     e.preventDefault();
-    selectAircraftFromList(row.dataset.key);
+    selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
   } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
     e.preventDefault();
     const rows = [...listEl.querySelectorAll('.aircraft[data-key]')];

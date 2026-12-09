@@ -2117,6 +2117,7 @@ function compRowSig(a, member, offline, task) {
     Number(p.tpIndexReached) || 0,
     Number(p.madeKm) || 0,
     Number(p.bestMadeKm) || 0,
+    compIsRetrieve(a.address) ? 1 : 0,
     Number(p.avgKmh) || 0,
     p.finishedAtMs || 0,
     p.landedAtMs || 0,
@@ -2177,6 +2178,9 @@ function renderCompLiveSummary() {
     tmp.innerHTML = html;
     const el = tmp.firstElementChild;
     el.dataset.rowSig = rowSigs.get(a.address) || '';
+    // Offline members have no live aircraft object; keep the last-known one on
+    // the row so clicking it can still open a popup.
+    el.__compAircraft = a;
     return el;
   };
   if (orderSig === lastCompOrderSig) {
@@ -2271,10 +2275,26 @@ function mutateCompOverrides(mutator) {
   competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
   mutator(competitionPilotOverrides);
   competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
+  compOverridesDirty = true;
   applyCompetitionOverrides();
   renderCompetitionParticipants();
   persistActiveTaskOverrides();
   scheduleCompetitionSnapshotPush(true);
+}
+export function toggleCompetitionRetrieve(addr) {
+  if (!activeTask()) { ctx.showToast('Load a competition task first.', 2200); return; }
+  addr = compAddr(addr); if (!addr) return;
+  const on = compIsRetrieve(addr);
+  mutateCompOverrides(o => {
+    if (on) o.retrieve = o.retrieve.filter(x => x !== addr);
+    else {
+      if (!o.retrieve.includes(addr)) o.retrieve.push(addr);
+      if (!o.add.includes(addr)) o.add.push(addr);
+      o.remove = o.remove.filter(x => x !== addr);
+    }
+  });
+  ctx.render();
+  ctx.showToast(on ? 'Retrieve vehicle removed' : 'Marked as retrieve vehicle', 1600);
 }
 $('btnCompPilotAdd')?.addEventListener('click', () => {
   const addr = compPilotAddrInput(); if (!addr) return;
@@ -2288,8 +2308,7 @@ $('btnCompPilotRemove')?.addEventListener('click', () => {
 });
 $('btnCompPilotRetrieve')?.addEventListener('click', () => {
   const addr = compPilotAddrInput(); if (!addr) return;
-  mutateCompOverrides(o => { if (o.retrieve.includes(addr)) o.retrieve = o.retrieve.filter(x=>x!==addr); else { o.retrieve.push(addr); if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); } });
-  ctx.showToast(`Retrieve toggled: ${addr}`, 1800);
+  toggleCompetitionRetrieve(addr);
 });
 $('btnCompSaveOverrides')?.addEventListener('click', async () => {
   const entry = getActiveTaskEntry();
@@ -2356,7 +2375,7 @@ $('compParticipantsList')?.addEventListener('click', e => {
     const addr = ret.dataset.compRetrieve;
     if (!addr) return;
     setCompPilotAddrInput(addr);
-    mutateCompOverrides(o => { if (o.retrieve.includes(addr)) o.retrieve = o.retrieve.filter(x=>x!==addr); else { o.retrieve.push(addr); if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); } });
+    toggleCompetitionRetrieve(addr);
     return;
   }
   const row = e.target.closest('[data-comp-focus]');
@@ -2605,6 +2624,7 @@ function seedCompetitionParticipants(list) {
 // viewers can seed from it. Uploader-token gated; throttled, best-effort.
 let compSnapshotLastPushAtMs = 0;
 let compSnapshotPushTimer = null;
+let compOverridesDirty = false; // local override edits not yet acknowledged by the server
 const compSnapshotSessionStartMs = Date.now();
 function scheduleCompetitionSnapshotPush(soon = false) {
   const entry = getActiveTaskEntry();
@@ -2620,14 +2640,44 @@ function scheduleCompetitionSnapshotPush(soon = false) {
 async function pushCompetitionSnapshot() {
   const entry = getActiveTaskEntry();
   const serverId = entry?.serverId;
-  if (!serverId) return;
+  if (!serverId) { compOverridesDirty = false; return; }
   const token = compCurrentAuthToken(serverId);
-  if (!token) return;
+  if (!token) { compOverridesDirty = false; return; } // viewer: server stays authoritative
   const participants = [...competitionParticipants.values()];
-  if (!participants.length) return;
+  if (!participants.length) { compOverridesDirty = false; return; }
   compSnapshotLastPushAtMs = Date.now();
   try {
-    await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants }) });
+    // Overrides travel with the snapshot so flag/retrieve changes reach other
+    // viewers without the manual "Save overrides" step.
+    const res = await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants, pilot_overrides: competitionPilotOverrides }) });
+    const data = await res.json().catch(() => null);
+    if (res.ok && data?.ok) compOverridesDirty = false;
+  } catch (_) { compOverridesDirty = false; } // let the poll restore server truth
+}
+// Compare overrides without depending on array order (normalization preserves
+// insertion order, which differs between clients).
+function compOverridesSig(o) {
+  const n = normalizeCompOverrides(o || {});
+  return ['add', 'remove', 'retrieve'].map(k => (n[k] || []).slice().sort().join(',')).join('|');
+}
+// Lightweight shared-state poll: apply only remote overrides, never force-reseed
+// standings from results (live re-scoring stays authoritative between syncs).
+async function pollSharedCompOverrides() {
+  const entry = getActiveTaskEntry();
+  if (!entry?.serverId || compOverridesDirty) return;
+  try {
+    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId), { cache: 'no-store' });
+    const data = await res.json().catch(() => null);
+    const comp = data?.competition;
+    if (!res.ok || !comp) return;
+    const remote = normalizeCompOverrides(comp.pilot_overrides || {});
+    if (compOverridesSig(remote) === compOverridesSig(competitionPilotOverrides)) return;
+    competitionPilotOverrides = remote;
+    entry.pilotOverrides = remote;
+    saveSavedTasks();
+    applyCompetitionOverrides();
+    renderCompetitionParticipants();
+    ctx.render();
   } catch (_) {}
 }
 // Apply the server's cached seed tracks (history since the SSS crossing) to the
@@ -2680,7 +2730,7 @@ async function refreshSharedTaskState(entry) {
     const data = await res.json().catch(() => null);
     const comp = data?.competition;
     if (!res.ok || !comp) return;
-    if (comp.pilot_overrides) {
+    if (comp.pilot_overrides && !compOverridesDirty) {
       competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
       entry.pilotOverrides = competitionPilotOverrides;
       applyCompetitionOverrides();
@@ -2757,6 +2807,9 @@ export function initCompetitions(context) {
 
   // Expire a Flymaster group while the page stays open past its 24 h window.
   setInterval(checkFlymasterExpiry, 60000);
+  // Overrides are now pushed with the standings snapshot; poll them so other
+  // viewers see flag/vehicle changes without reloading the task.
+  setInterval(pollSharedCompOverrides, 15000);
   // Share links: #task=<id> (legacy) and ?task=<id>.
 window.addEventListener('hashchange', maybeLoadTaskFromHash);
 setTimeout(maybeLoadTaskFromHash, 1200);
