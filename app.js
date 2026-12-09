@@ -3744,14 +3744,33 @@ function s3dProjectMercatorWithMatrix(mx, my, mz, m) {
 
 function s3dGlobePointOnFront(lng, lat, pt) {
   if (!autoGlobeActive || !map3d || !pt) return true;
-  if (typeof map3d.unproject !== 'function') return true;
   try {
-    const back = map3d.unproject([pt.x, pt.y]);
-    if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng)) return false;
-    // A point on the far side of the globe can still project to screen; it
-    // unprojects to a very different location. Reject it so markers/labels
-    // don't appear on the opposite side of the globe.
-    return Math.abs(back.lat - lat) <= 60 && Math.abs(s3dWrapLon(back.lng - lng)) <= 60;
+    const c = map3d.getCenter?.();
+    if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return true;
+    const toRad = Math.PI / 180;
+    const lat1 = c.lat * toRad, lat2 = lat * toRad;
+    const dLat = (lat - c.lat) * toRad;
+    const dLon = s3dWrapLon(lng - c.lng) * toRad;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+    const ang = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a))); // radians, center angle
+    const R = 6371008.8;
+    const zoom = Number(map3d.getZoom?.());
+    if (!Number.isFinite(zoom)) return ang <= Math.PI / 2;
+    // Visible horizon from camera distance above a sphere: cos(h)=R/(R+h).
+    // Derive camera distance from the same perspective projection used for 3D.
+    const canvas = map3d.getCanvas?.();
+    const heightPx = canvas?.clientHeight || canvas?.height || 0;
+    const pitchRad = ((Number(map3d.getPitch?.()) || 0) * toRad);
+    const metersPerPixel = 40075016.686 * Math.max(0.01, Math.cos(c.lat * toRad)) / (512 * Math.pow(2, zoom));
+    const halfFovTan = Math.tan(Math.atan(3 / 4));
+    const cameraToCenterDistancePx = (0.5 / halfFovTan) * heightPx;
+    const cameraToCenterM = cameraToCenterDistancePx * metersPerPixel;
+    // Approx eye distance from globe center (ignore target elevation for the
+    // horizon test; small vs R and only makes the guard slightly conservative).
+    const h = Math.max(0, Math.cos(pitchRad) * cameraToCenterM);
+    const horizon = Math.acos(Math.min(1, R / (R + h)));
+    // Small margin: keep points just at the limb from flickering.
+    return ang <= (horizon + 0.035);
   } catch (err) {
     return true;
   }
@@ -4133,20 +4152,13 @@ function s3dUpdateDomMarkerPosition(item) {
       }
       return;
     }
-    if (autoGlobeActive && typeof map3d.unproject === 'function') {
-      try {
-        const back = map3d.unproject([pt.x, pt.y]);
-        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
-            Math.abs(back.lat - pos.lat) > 60 ||
-            Math.abs(s3dWrapLon(back.lng - pos.lon)) > 60) {
-          item.onScreen = false;
-          if (item.s3dLastDisplay !== 'none') {
-            item.el.style.display = 'none';
-            item.s3dLastDisplay = 'none';
-          }
-          return;
-        }
-      } catch (err) {}
+    if (autoGlobeActive && !s3dGlobePointOnFront(pos.lon, pos.lat, pt)) {
+      item.onScreen = false;
+      if (item.s3dLastDisplay !== 'none') {
+        item.el.style.display = 'none';
+        item.s3dLastDisplay = 'none';
+      }
+      return;
     }
     px = pt.x;
     py = pt.y;
