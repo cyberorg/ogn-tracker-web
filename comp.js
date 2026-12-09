@@ -2411,7 +2411,7 @@ function renderCompLiveSummary() {
   const orderSig = rows.map(r => r.a.address).join('|');
   const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task)]));
   const buildRow = ({ a, member, offline }, i) => {
-    const html = ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant) + compFinishMetaHtml(member.participant), compRankHtml(i + 1, member.participant, task) + (offline ? `<span class="comp-offline" title="Offline — last known position">OFFLINE</span>` : ''));
+    const html = ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant) + compFinishMetaHtml(member.participant), compRankHtml(i + 1, member.participant, task) + (offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : ''));
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     const el = tmp.firstElementChild;
