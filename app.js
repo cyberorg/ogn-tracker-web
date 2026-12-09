@@ -4126,6 +4126,14 @@ function s3dUpdateMarkerFx(item, px, py, pos = null) {
 
 function s3dUpdateDomMarkerPosition(item) {
   if (!item || !item.el || !map3d) return;
+  // Globe view shows only the native bulk cluster layer: hide every full DOM
+  // marker (SVG icon + name + halo), including priority/selected aircraft.
+  // (The WebGL marker layer does not render in globe projection anyway.)
+  if (autoGlobeActive) {
+    item.onScreen = false;
+    if (item.s3dLastDisplay !== 'none') { item.el.style.display = 'none'; item.s3dLastDisplay = 'none'; }
+    return;
+  }
   // Clustered bulk hides ordinary full markers, but priority aircraft
   // (selected/followed/pinned/emergency) keep their real 3D marker.
   if (s3dBulkZoomActive() && !s3dIsBulkPriority(item.popupData || {})) {
@@ -7568,6 +7576,7 @@ initCompetitions({
   get map3dReady() { return map3dReady; },
   get map3dActive() { return map3dActive; },
   get map3dPaused() { return map3dPaused; },
+  get autoGlobeActive() { return autoGlobeActive; },
   get POPUP_OPTIONS() { return POPUP_OPTIONS; },
   get THEME() { return THEME; },
   get S3D_TASK() { return S3D_TASK; },

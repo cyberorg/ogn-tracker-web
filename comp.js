@@ -1404,7 +1404,9 @@ function s3dTaskClearLabels() {
 }
 function s3dUpdateTaskLabels() {
   const task = activeTask();
-  const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused && task &&
+  // Globe view shows only the native bulk cluster layer: no DOM TP diamonds
+  // over the task area (nor their popups).
+  const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused && !ctx.autoGlobeActive && task &&
     ctx.map.hasLayer(taskLayer) && taskPrefs.showLabels !== false);
   if (!active) { s3dTaskClearLabels(); s3dCloseTaskPopup(); return; }
   const pane = s3dTaskLabelPane();
