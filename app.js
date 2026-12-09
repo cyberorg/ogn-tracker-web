@@ -2564,8 +2564,13 @@ function s3dCreateArrowLayer() {
         let projectedPt = null;
         if (autoGlobeActive) {
           projectedPt = map3d.project?.([rLon, rLat]);
-          if (projectedPt && Number.isFinite(projectedPt.x) && Number.isFinite(projectedPt.y)) {
+          if (projectedPt && Number.isFinite(projectedPt.x) && Number.isFinite(projectedPt.y) && s3dGlobePointOnFront(rLon, rLat, projectedPt)) {
             s3dSetCachedScreenProjection(item, projectedPt, null, projectionFrame);
+          } else {
+            projectedPt = null;
+            item.s3dProjFrame = -1;
+            item.s3dProjX = undefined;
+            item.s3dProjY = undefined;
           }
         } else if (Mc && matrix) {
           const mcTmp = Mc.fromLngLat([rLon, rLat], elevation);
@@ -3737,6 +3742,21 @@ function s3dProjectMercatorWithMatrix(mx, my, mz, m) {
   return { x, y };
 }
 
+function s3dGlobePointOnFront(lng, lat, pt) {
+  if (!autoGlobeActive || !map3d || !pt) return true;
+  if (typeof map3d.unproject !== 'function') return true;
+  try {
+    const back = map3d.unproject([pt.x, pt.y]);
+    if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng)) return false;
+    // A point on the far side of the globe can still project to screen; it
+    // unprojects to a very different location. Reject it so markers/labels
+    // don't appear on the opposite side of the globe.
+    return Math.abs(back.lat - lat) <= 60 && Math.abs(s3dWrapLon(back.lng - lng)) <= 60;
+  } catch (err) {
+    return true;
+  }
+}
+
 function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   if (!autoGlobeActive) {
@@ -3755,7 +3775,9 @@ function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M)
     return null;
   }
   // Globe projection has no altitude-aware mainMatrix; use MapLibre project().
-  return map3d.project?.([lng, lat]) || null;
+  const pt = map3d.project?.([lng, lat]) || null;
+  if (!pt || !s3dGlobePointOnFront(lng, lat, pt)) return null;
+  return pt;
 }
 
 function isFollowedLiveMarker(item) {
@@ -7393,8 +7415,12 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   const maxDriftM = Math.max(250, s.speedMps * (S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000) * 1.2);
   if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
     const ratio = maxDriftM / driftM;
-    s.lat = s.lastPacketLat + (s.lat - s.lastPacketLat) * ratio;
-    s.lon = s3dWrapLon(s.lastPacketLon + s3dWrapLon(s.lon - s.lastPacketLon) * ratio);
+    const clampedLat = s.lastPacketLat + (s.lat - s.lastPacketLat) * ratio;
+    const clampedLon = s3dWrapLon(s.lastPacketLon + s3dWrapLon(s.lon - s.lastPacketLon) * ratio);
+    // Never pull the pose backward along course; keep lateral correction.
+    const corr = s3dCorrectOneSided(s.lat, s.lon, clampedLat, clampedLon, s.courseDeg, 1);
+    s.lat = corr.lat;
+    s.lon = corr.lon;
   }
   return { lat: s.lat, lon: s.lon, alt: s.alt, interpolated: moving && confidence > 0 && dt > 0 };
 }
@@ -9666,8 +9692,14 @@ function stepLiveFollowSmooth(nowMs) {
   const maxDriftM = Math.max(250, s.speedMps * (maxAge / 1000) * 1.2);
   if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
     const ratio = maxDriftM / driftM;
-    s.lat = pktLat + (s.lat - pktLat) * ratio;
-    s.lon = s3dWrapLon(pktLon + s3dWrapLon(s.lon - pktLon) * ratio);
+    const clampedLat = pktLat + (s.lat - pktLat) * ratio;
+    const clampedLon = s3dWrapLon(pktLon + s3dWrapLon(s.lon - pktLon) * ratio);
+    // Never pull the pose backward along course (lagging/stale packet clamp),
+    // which reads as an FPV back-step/stutter. Keep lateral correction.
+    const courseDeg = Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse;
+    const corr = s3dCorrectOneSided(s.lat, s.lon, clampedLat, clampedLon, courseDeg, 1);
+    s.lat = corr.lat;
+    s.lon = corr.lon;
   }
 
   return s;
