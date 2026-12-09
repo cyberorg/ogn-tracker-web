@@ -125,7 +125,18 @@ function scoreClientTrack(task, samples) {
     }
 
     if (st.status === 'started' || st.status === 'goal') {
-      if (!st.frozen) {
+      // Freeze before the TP progress pass: stationary fixes on the landing
+      // field must not tag ESS/goal and inflate the distance high-water.
+      const stoppedNow = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+      const onGroundNow = Number.isFinite(a.agl) && a.agl <= 10;
+      if (!stoppedNow) st.lastMoveAtMs = now;
+      const stillForNow = now - (st.lastMoveAtMs || st.startedAtMs || now);
+      if (st.status !== 'goal' && stoppedNow && onGroundNow && stillForNow >= 60 * 1000) {
+        st.status = 'landed';
+        st.landedAtMs = st.lastMoveAtMs || now;
+        st.frozen = true; st.frozenMadeKm = st.madeKm;
+        st.bestMadeKm = Math.max(st.bestMadeKm, st.madeKm);
+      } else if (!st.frozen) {
         const prevSample = st.lastSampleMs > 0 && Number.isFinite(st.lastLat) && Number.isFinite(st.lastLon)
           ? { lat: st.lastLat, lon: st.lastLon, receivedAtMs: st.lastSampleMs } : null;
         const prog = computeTaskProgress(task, a, st, prevSample);

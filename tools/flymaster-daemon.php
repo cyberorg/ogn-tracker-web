@@ -192,6 +192,10 @@ function fmDb(string $path): SQLite3 {
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_positions (
         address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL,
         speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
+    // pilot_list names must survive a replay/backfill: the live positions table
+    // only keeps the newest snapshot per address, so most pilots never appear.
+    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_names (
+        sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER)');
     $cols = $db->query('PRAGMA table_info(flymaster_positions)');
     $hasStatus = false;
     while ($col = $cols->fetchArray(SQLITE3_ASSOC)) if ($col['name'] === 'status') $hasStatus = true;
@@ -250,8 +254,17 @@ function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): v
 function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $playDelay, bool $historyOnly = false): void {
     $type = (string)($msg['type'] ?? '');
     if ($type === 'pilot_list' && is_array($msg['pilots'] ?? null)) {
+        $nm = $db->prepare('INSERT INTO flymaster_names (sn,name,group_id,updated_at) VALUES (:sn,:name,:g,:u)
+            ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, updated_at=excluded.updated_at');
         foreach ($msg['pilots'] as $p) {
-            if (is_array($p) && isset($p['sn'])) $pilots[(string)$p['sn']] = (string)($p['nm'] ?? ('Flymaster ' . $p['sn']));
+            if (!is_array($p) || !isset($p['sn'])) continue;
+            $sn = (string)$p['sn'];
+            $pilots[$sn] = (string)($p['nm'] ?? ('Flymaster ' . $sn));
+            $nm->bindValue(':sn', $sn, SQLITE3_TEXT);
+            $nm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
+            $nm->bindValue(':g', $groupId, SQLITE3_INTEGER);
+            $nm->bindValue(':u', time(), SQLITE3_INTEGER);
+            $nm->execute();
         }
         return;
     }

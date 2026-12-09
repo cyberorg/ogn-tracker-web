@@ -2268,11 +2268,10 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $optRoute[] = $P; $prevPt = $P;
             }
             $routeTotal = 0.0;
-            for ($ri=1; $ri<count($optRoute); $ri++) $routeTotal += $optHav($optRoute[$ri-1], $optRoute[$ri]);
+            for ($ri = 1; $ri < count($optRoute); $ri++) $routeTotal += $optHav($optRoute[$ri-1], $optRoute[$ri]);
             $preStart = count($optRoute) > 1 ? $optHav($optRoute[0], $optRoute[1]) : 0.0;
             // An SSS cylinder overlapping takeoff is skipped by the route
-            // builder, so route[1] is the next TP — not the start edge. Use the
-            // SSS edge directly instead of subtracting the first scoring leg.
+            // builder, so route[1] is the next TP — not the start edge.
             if ($sssIndex > 0 && isset($tps[$sssIndex])) {
                 $sssTp = $tps[$sssIndex];
                 $sssRkm = max(1.0, (float)($sssTp['radiusM'] ?? 0)) / 1000.0;
@@ -2281,14 +2280,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $preStart = $optHav($tps[0], $sssExit);
                 }
             }
-            $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal-$preStart : $routeTotal;
+            $eIdx = (isset($task['essIndex']) && (int)$task['essIndex'] > $sssIndex && (int)$task['essIndex'] < $goalIndex)
+                ? (int)$task['essIndex'] : $goalIndex;
+            // ESS and goal sharing a centre: the radius difference between
+            // them is not part of the speed section.
+            if ($eIdx < $goalIndex && isset($tps[$eIdx], $tps[$goalIndex])
+                && $optHav($tps[$eIdx], $tps[$goalIndex]) < 0.1) {
+                $preStart += max(0.0, ((float)($tps[$eIdx]['radiusM'] ?? 0)
+                    - (float)($tps[$goalIndex]['radiusM'] ?? 0)) / 1000.0);
+            }
+            $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal - $preStart : $routeTotal;
+            $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
+            if (!($total > 0)) $total = (float)($task['distanceKm'] ?? 0);
             $legTotal = 0.0;
             foreach (($task['legs'] ?? []) as $lg) {
                 $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
                 if ($lf >= $sssIndex && $lt <= $goalIndex) $legTotal += (float)($lg['distKm'] ?? 0);
             }
-            $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
-            if (!($total > 0)) $total = $legTotal > 0 ? $legTotal : (float)($task['distanceKm'] ?? 0);
             $legScale = ($total > 0 && $legTotal > 0) ? $total / $legTotal : 1.0;
             $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
             $startMode = strtolower((string)($task['startMode'] ?? 'regatta'));
@@ -2302,7 +2310,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $fixedGateMs = ($startMode === 'fixed' && count($gatesMs) === 1) ? (int)$gatesMs[0] : 0;
             $takeoffOpen = (int)($task['takeoffOpenMs'] ?? 0); $takeoffClose = (int)($task['takeoffCloseMs'] ?? 0);
             $fromTs = $startsAt - 3*3600;
-            $toTs = $startsAt + 12*3600;
+            // Long tasks need a window derived from the task deadline, not a
+            // fixed 12 h after the gate. Cap at 24 h (the history TTL).
+            $taskEndSec = (int)round((float)($task['endEpochMs'] ?? 0) / 1000.0);
+            $toTs = $taskEndSec > $startsAt ? $taskEndSec + 2*3600 : $startsAt + 12*3600;
+            $toTs = max($toTs, $startsAt + 6*3600);
+            $toTs = min($toTs, $fromTs + 24*3600);
             // bounds
             $minLat=999; $maxLat=-999; $minLon=999; $maxLon=-999;
             foreach ($tps as $tp) { $la=(float)($tp['lat']??0); $lo=(float)($tp['lon']??0); if ($la==0 && $lo==0) continue; $minLat=min($minLat,$la); $maxLat=max($maxLat,$la); $minLon=min($minLon,$lo); $maxLon=max($maxLon,$lo); }
@@ -2341,6 +2354,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (fm_has_table_3($fmDb3, 'flymaster_positions')) {
                     $fnRes = $fmDb3->query('SELECT address,name FROM flymaster_positions');
                     while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = (string)($fn['name'] ?? '');
+                }
+                if (fm_has_table_3($fmDb3, 'flymaster_names')) {
+                    $fnRes = $fmDb3->query('SELECT sn,name,group_id FROM flymaster_names');
+                    while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) {
+                        $addr = 'fly' . (int)($fn['group_id'] ?? 0) . '_' . (string)$fn['sn'] . 'X';
+                        if ((string)($fn['name'] ?? '') !== '') $fmNames[$addr] = (string)$fn['name'];
+                    }
                 }
             }
             // One device can arrive under several relay callsigns. Canonicalise
@@ -2547,7 +2567,26 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
                         $outsideSince = null; $pendingStart = null;
                     }
-                    if ($startedAt !== null) {
+                    // Landing proxy: stationary (<=30 m per sample) for >=60 s
+                    // at the aircraft's lowest observed altitude (+/-10 m).
+                    // AGL is not stored in tracks, so absolute altitude near
+                    // the airfield's elevation is the closest available proxy.
+                    // Detect it BEFORE the TP loop: once landed, later fixes
+                    // (often stationary on a goal field that shares the ESS
+                    // centre) must not tag gates or raise the high-water.
+                    $altVal = (float)($p['alt'] ?? 0);
+                    if (!is_finite($altVal)) $altVal = 0.0;
+                    if ($minAlt === null || $altVal < $minAlt) $minAlt = $altVal;
+                    $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 999.0;
+                    if ($startedAt !== null && $reached < $goalIndex) {
+                        if ($stepM > 30.0) $stillSince = null;
+                        elseif ($stillSince === null && $lastPt !== null) $stillSince = (int)$lastPt['ts'];
+                        if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
+                            abs($altVal - $minAlt) <= 10.0) {
+                            $landedTs = $stillSince; $landedReached = $reached;
+                        }
+                    }
+                    if ($startedAt !== null && $landedTs === null) {
                         for ($i=max($sssIndex+1,$reached+1); $i<=max($goalIndex,$essIndex); $i++) {
                             $tp=$tps[$i]; $r=max(1.0,(float)($tp['radiusM']??400));
                             $allow = $tpAllowance($lastPt, $p, $tp, ($i>0 ? $tps[$i-1] : null), ($i+1<count($tps) ? $tps[$i+1] : null));
@@ -2594,22 +2633,6 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             }
                         }
                     }
-                    // Landing proxy: stationary (<=30 m per sample) for >=60 s
-                    // at the aircraft's lowest observed altitude (+/-10 m).
-                    // AGL is not stored in tracks, so absolute altitude near
-                    // the airfield's elevation is the closest available proxy.
-                    $altVal = (float)($p['alt'] ?? 0);
-                    if (!is_finite($altVal)) $altVal = 0.0;
-                    if ($minAlt === null || $altVal < $minAlt) $minAlt = $altVal;
-                    if ($startedAt !== null && $reached < $goalIndex) {
-                        $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 999.0;
-                        if ($stepM > 30.0) $stillSince = null;
-                        elseif ($stillSince === null && $lastPt !== null) $stillSince = (int)$lastPt['ts'];
-                        if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
-                            abs($altVal - $minAlt) <= 10.0) {
-                            $landedTs = $stillSince; $landedReached = $reached;
-                        }
-                    }
                     $insidePrev = $inside; $lastPt=$p;
                 }
                 if ($landedTs !== null && $landedReached !== null) $reached = $landedReached;
@@ -2648,7 +2671,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 }
                 $results[] = [
-                    'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
+                    'address'=>$aid,'name'=>$name,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
                     'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
                     'landedAtMs'=>$landedTs?($landedTs*1000):null,
                     'madeKm'=>round($made,2),'bestMadeKm'=>round($bestMade,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,

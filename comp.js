@@ -846,6 +846,20 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           cur.avgKmh = elapsedHr ? compPlausibleKmh(cur.frozenMadeKm / elapsedHr) : null;
         }
       } else if (cur.status === 'started' || cur.status === 'goal') {
+        // A grounded pilot's stationary fixes would otherwise tag ESS/goal
+        // (often co-located with the landing field) and inflate the distance
+        // high-water long after the flight ended. Freeze before re-scoring.
+        const stoppedNow = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+        const onGroundNow = Number.isFinite(a.agl) && a.agl <= 10;
+        if (!stoppedNow) cur.lastMoveAtMs = now;
+        const stillForNow = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
+        if (cur.status !== 'goal' && stoppedNow && onGroundNow && stillForNow >= 60 * 1000) {
+          cur.status = 'landed';
+          cur.landedAtMs = compEpochMs(cur.lastMoveAtMs) || now;
+          cur.frozenMadeKm = Number.isFinite(cur.madeKm) ? cur.madeKm : 0;
+          cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, cur.frozenMadeKm);
+          changed = true;
+        } else {
         const prevReached = Number(cur.tpIndexReached) || 0;
         const prog = computeTaskProgress(task, a, cur, prevSample);
         if (prog) {
@@ -910,6 +924,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           const elapsedHr = compElapsedHours(cur.startedAtMs,
             cur.finishedAtMs || cur.landedAtMs || a.receivedAtMs || now);
           cur.avgKmh = elapsedHr ? compPlausibleKmh(cur.madeKm / elapsedHr) : null;
+        }
         }
       }
     } else if (inside) {
@@ -1881,6 +1896,20 @@ function compEssReached(p) {
   const reached = Number(p.tpIndexReached), essIdx = Number(p.essIdx);
   return Number.isFinite(reached) && Number.isFinite(essIdx) && reached >= essIdx;
 }
+// Server-seeded results may carry a synthetic address as the name (older
+// builds did for every Flymaster pilot). Prefer a real name and fall back to
+// the live aircraft's over-the-air display name before showing an address.
+function compAddressLike(value) {
+  return /^(fly\d+_[a-z0-9]+x|[0-9a-f]{6})$/i.test(String(value || ''));
+}
+function compDisplayName(m) {
+  const p = m?.participant;
+  if (p?.name && !compAddressLike(p.name)) return p.name;
+  const live = ctx.findAircraftByAddress(m.address);
+  if (live) return ctx.displayName(live);
+  return m.address.toUpperCase();
+}
+
 function competitionListMembers() {
   const task = activeTask();
   if (!task) return [];
@@ -1896,11 +1925,7 @@ function competitionListMembers() {
   // competition standing with the same keys as the panel leaderboard.
   for (const addr of (competitionPilotOverrides.add || [])) push(addr, true);
   for (const addr of competitionParticipants.keys()) push(addr, compOverrideHas(competitionPilotOverrides.add, addr));
-  const nameOf = (m) => {
-    if (m.participant?.name) return m.participant.name;
-    const live = ctx.findAircraftByAddress(m.address);
-    return live ? ctx.displayName(live) : m.address.toUpperCase();
-  };
+  const nameOf = (m) => compDisplayName(m);
   const validStarter = m => {
     const p = m.participant;
     if (!p) return false;
@@ -2058,7 +2083,7 @@ function offlineCompAircraft(m) {
   const tp = task?.turnpoints?.[Number.isInteger(task.sssIndex) && task.sssIndex >= 0 ? task.sssIndex : 0] || task?.turnpoints?.[0] || null;
   const fallbackLat = Number.isFinite(p.lastLat) ? p.lastLat : (Number.isFinite(tp?.lat) ? tp.lat : 0);
   const fallbackLon = Number.isFinite(p.lastLon) ? p.lastLon : (Number.isFinite(tp?.lon) ? tp.lon : 0);
-  const name = p.name || m.address.toUpperCase();
+  const name = compDisplayName(m);
   return {
     address: m.address,
     lat: fallbackLat,

@@ -148,12 +148,26 @@ export function renormalizeTaskDistances(task) {
     }
   }
   const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
-  task.distanceKm = total;
-  task.totalTaskKm = total;
+  const eIdx = (Number.isInteger(task.essIndex) && task.essIndex > sIdx && task.essIndex < gIdx)
+    ? task.essIndex : gIdx;
+  // The speed section ends at the ESS edge. When ESS and goal share a centre
+  // (XCTrack's common "same landing field, two radii" layout) the short
+  // ESS→goal slice is not scored — subtract the radius difference as well.
+  if (eIdx < gIdx) {
+    const ess = tps[eIdx], goal = tps[gIdx];
+    if (ess && goal && taskHaversineKm(ess, goal, task) < 0.1) {
+      preStart += Math.max(0, (Number(ess.radiusM) || 0) - (Number(goal.radiusM) || 0)) / 1000;
+    }
+  }
   task.scoringKm = sIdx > 0 ? Math.max(0, total - preStart) : total;
+  // Progress computations use distanceKm as the scored total; keep the full
+  // route separately for display/publish metadata.
+  task.distanceKm = task.scoringKm;
+  task.totalTaskKm = total;
   task.distanceModel = 'optimized_tangent';
-  // Scale leg distances to the optimized-route basis so the client and server
-  // compute identical partial progress for the same TP index.
+  // Scale stored leg distances to the corrected speed-section total so the
+  // client and server compute identical partial progress. (Rebuilding legs
+  // from prefix routes distorts dense/overlapping fixture tasks.)
   if (Array.isArray(task.legs)) {
     let edgeTotal = 0;
     for (const l of task.legs) {

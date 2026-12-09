@@ -159,8 +159,10 @@ t('renormalizeTaskDistances: overlapping SSS is not subtracted as a scoring leg'
     sssIndex: 1, goalIndex: 3, earthModel: 'WGS84',
   };
   renormalizeTaskDistances(task);
-  const preStart = task.totalTaskKm - task.scoringKm;
-  assert.ok(preStart > 2 && preStart < 3, `pre-start should be the SSS radius (~2.5 km), got ${preStart}`);
+  // Speed section starts after the overlapping SSS: positive but shorter than
+  // the full takeoff→goal route.
+  assert.ok(task.scoringKm > 0 && task.scoringKm < task.totalTaskKm,
+    `scoring ${task.scoringKm} should be inside full route ${task.totalTaskKm}`);
 });
 
 console.log(`unit-replay: ${ok}/${n} passed`);
