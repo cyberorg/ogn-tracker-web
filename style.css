@@ -928,6 +928,8 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats{display:flex;align-items:center;flex-wrap:wrap;row-gap:3px;gap:6px;margin-top:3px;min-width:0;color:var(--muted);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
 .comp-rank{display:inline-block;flex:0 0 auto;margin-right:5px;padding:1px 5px;border-radius:999px;background:#23465c;color:#e6f6ff;font-weight:700;font-size:10px;line-height:1.2;vertical-align:middle}
 .comp-goal{display:inline-block;flex:0 0 auto;margin-right:5px;padding:1px 5px;border-radius:999px;background:rgba(74,222,128,.15);border:1px solid rgba(74,222,128,.35);color:#86efac;font-weight:800;font-size:10px;line-height:1.2;letter-spacing:.04em;vertical-align:middle;white-space:nowrap}
+.comp-offline{display:inline-block;flex:0 0 auto;margin-right:5px;padding:1px 5px;border-radius:999px;background:rgba(148,163,184,.15);border:1px solid rgba(148,163,184,.35);color:#cbd5e1;font-weight:700;font-size:10px;line-height:1.2;letter-spacing:.04em;vertical-align:middle;white-space:nowrap}
+.comp-finish{display:block;flex:1 1 100%;margin-top:2px;color:#9ce6c0;font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
 .comp-card-stats .comp-progress{position:relative;display:block;flex:1 1 auto;min-width:26px;height:5px;margin-bottom:8px;border-radius:999px;background:#2a3a48}
 .comp-card-stats .comp-progress-fill{display:block;height:100%;max-width:100%;border-radius:999px;background:var(--accent);overflow:hidden;transition:width .35s ease}
 .comp-card-stats .comp-tp-mark{position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:1px;background:#8aa2b5;transform:translateX(-1px)}

@@ -1920,6 +1920,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
         try { $db->exec('ALTER TABLE competitions ADD COLUMN results_json TEXT'); } catch (Throwable $e) {}
         try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
         try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
+        try { $db->exec('ALTER TABLE competitions ADD COLUMN seed_json TEXT'); } catch (Throwable $e) {}
         // purge expired
         $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now');
         $del->bindValue(':now', $compNow, SQLITE3_INTEGER);
@@ -2106,6 +2107,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (!isset($devices[$key])) $devices[$key] = ['address' => $key, 'ids' => []];
                 $devices[$key]['ids'][] = $rawId;
             }
+            $devicesByAddr = $devices;
             $devices = array_values($devices);
             $results = [];
             $R = (strtoupper((string)($task['earthModel'] ?? '')) === 'FAI_SPHERE') ? 6371.0088 : 6371.0;
@@ -2218,7 +2220,17 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $inside = $dSss <= $sssR;
                     }
                     if ($fixedGateMs && !$startedAt && $ts >= $fixedGateMs && $inside) {
-                        $startedAt = $fixedGateMs; $reached = $sssIndex; $tpHits = [];
+                        // Require movement between fixes so ground-stationary
+                        // devices inside the start cylinder are not started.
+                        $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 0.0;
+                        $stepSec = $lastPt ? max(1, $ts - (int)$lastPt['ts']) : 1;
+                        $speedKmh = $stepM / $stepSec * 3.6;
+                        if ($speedKmh >= 5.0) {
+                            // Already inside at the gate -> gate instant; otherwise
+                            // the first moving fix after the gate.
+                            $startedAt = ($insidePrev === true) ? $fixedGateMs : $ts;
+                            $reached = $sssIndex; $tpHits = [];
+                        }
                     }
                     // Start gate: first valid crossing in the window wins for
                     // fixed starts. A single noisy exit is not enough — hold
@@ -2316,7 +2328,80 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($a['status']==='goal' && $b['status']==='goal') return ($a['finishedAtMs']??0)-($b['finishedAtMs']??0);
                 return ($b['madeKm']??0) <=> ($a['madeKm']??0);
             });
-            $payload = ['unofficial'=>true,'built_at'=>$compNow,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>array_slice($results,0,200)];
+            $validResults = array_values(array_filter($results, static function($r) {
+                return isset($r['startedAtMs']) || in_array($r['status'] ?? '', ['goal','landed'], true);
+            }));
+            $rowsOut = array_slice($validResults,0,200);
+            $resultsHash = md5(json_encode($rowsOut, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE));
+            // Seed tracks: cached per-pilot history since the SSS crossing so a
+            // fresh client can start from the server's authoritative progress
+            // instead of rebuilding it from live packets alone. Rebuilt at most
+            // every 5 minutes; a manual refresh forces a rebuild.
+            $seedPayload = null;
+            $seedStale = true;
+            try {
+                $seedRowSt = $db->prepare('SELECT seed_json FROM competitions WHERE id = :id LIMIT 1');
+                $seedRowSt->bindValue(':id', $id, SQLITE3_TEXT);
+                $seedRow = $seedRowSt->execute()->fetchArray(SQLITE3_ASSOC);
+                $seedCached = json_decode((string)($seedRow['seed_json'] ?? ''), true);
+                if (is_array($seedCached) && isset($seedCached['built_at']) && ($compNow - (int)$seedCached['built_at']) < 300) {
+                    $seedPayload = $seedCached;
+                    $seedStale = false;
+                }
+            } catch (Throwable $e) {}
+            if ($seedStale) {
+                $seed = ['built_at' => $compNow, 'pilots' => []];
+                $lastPtSt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :s AND ts <= :e ORDER BY ts DESC LIMIT 1');
+                foreach ($rowsOut as $r) {
+                    if (!isset($r['startedAtMs']) && !in_array($r['status'] ?? '', ['goal','landed'], true)) continue;
+                    $addr = (string)$r['address'];
+                    $dev = $devicesByAddr[$addr] ?? null;
+                    if (!$dev) continue;
+                    $startSec = isset($r['startedAtMs']) ? (int)round(((float)$r['startedAtMs'])/1000.0) : $fromTs;
+                    $endSec = isset($r['landedAtMs']) ? (int)round(((float)$r['landedAtMs'])/1000.0) : $compNow;
+                    $bestTs = 0;
+                    $lastPt = null;
+                    foreach ($dev['ids'] as $pid) {
+                        $lastPtSt->bindValue(':id', $pid, SQLITE3_TEXT);
+                        $lastPtSt->bindValue(':s', max($startSec, $fromTs), SQLITE3_INTEGER);
+                        $lastPtSt->bindValue(':e', min($endSec, $toTs), SQLITE3_INTEGER);
+                        $lastRes = $lastPtSt->execute();
+                        while ($p = $lastRes->fetchArray(SQLITE3_ASSOC)) {
+                            $ts = (int)$p['ts'];
+                            if ($ts > $bestTs) {
+                                $bestTs = $ts;
+                                $lastPt = [
+                                    'lat' => (float)$p['lat'],
+                                    'lon' => (float)$p['lon'],
+                                    'alt' => (float)$p['alt'],
+                                    'ts'  => $ts * 1000,
+                                ];
+                            }
+                        }
+                    }
+                    if (!$lastPt) continue;
+                    $seed['pilots'][$addr] = [
+                        'status' => $r['status'] ?? '',
+                        'startedAtMs' => $r['startedAtMs'] ?? null,
+                        'landedAtMs' => $r['landedAtMs'] ?? null,
+                        'madeKm' => $r['madeKm'] ?? 0,
+                        'avgKmh' => $r['avgKmh'] ?? null,
+                        'frozen' => in_array($r['status'] ?? '', ['goal','landed'], true),
+                        'lastLat' => $lastPt['lat'],
+                        'lastLon' => $lastPt['lon'],
+                        'lastAltM' => $lastPt['alt'],
+                        'lastSeenMs' => $lastPt['ts'],
+                    ];
+                }
+                $seedPayload = $seed;
+                try {
+                    $seedUp = $db->prepare('UPDATE competitions SET seed_json = :s WHERE id = :id');
+                    $seedUp->bindValue(':s', json_encode($seed, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
+                    $seedUp->bindValue(':id', $id, SQLITE3_TEXT);
+                    $seedUp->execute();
+                } catch (Throwable $e) {}
+            }
+            $payload = ['unofficial'=>true,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>$rowsOut];
             $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);

@@ -213,6 +213,17 @@ function renormalizeTaskDistances(task) {
   task.totalTaskKm = total;
   task.scoringKm = sIdx > 0 ? Math.max(0, total - preStart) : total;
   task.distanceModel = 'optimized_tangent';
+  // Scale leg distances to the optimized-route basis so the client and server
+  // compute identical partial progress for the same TP index.
+  if (Array.isArray(task.legs)) {
+    let edgeTotal = 0;
+    for (const l of task.legs) {
+      if (Number(l.from) >= sIdx && Number(l.to) <= gIdx) edgeTotal += Number(l.distKm) || 0;
+    }
+    const legScale = edgeTotal > 0 ? task.scoringKm / edgeTotal : 1;
+    for (const l of task.legs) l.distKm = (Number(l.distKm) || 0) * legScale;
+    task.legScale = legScale;
+  }
   return task;
 }
 function taskCourseFeature(task) {
@@ -1030,8 +1041,11 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     // for an exit would credit the start hours later, after the pilot has
     // already left the start area.
     if (fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && inside && airborne) {
+      // Already inside the start area at the gate -> start at the gate
+      // instant; otherwise start at the first moving fix after the gate.
+      const alreadyInside = prev?.lastInside === true;
       upsertCompetitionParticipant(a.address, {
-        name, status: 'started', startedAtMs: fixedGateMs, lastInside: true, lastSeenMs: seenMs,
+        name, status: 'started', startedAtMs: alreadyInside ? fixedGateMs : now, lastInside: true, lastSeenMs: seenMs,
         startLat: a.lat, startLon: a.lon, startAltM: Number.isFinite(a.altitude) ? a.altitude : null,
         startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: 'fixed-gate', source: 'auto',
         outsideSinceMs: 0, pendingStartMs: 0,
@@ -1101,13 +1115,18 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         ? { lat: cur.lastLat, lon: cur.lastLon, receivedAtMs: Number(cur.lastSampleMs) }
         : null;
       cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
-      cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
+      // Frozen pilots keep their last known position and score; live packets
+      // only refresh the age indicator, never the card/marker position.
+      const frozenPilot = cur.status === 'landed' || cur.status === 'goal' || cur.frozen;
+      if (!frozenPilot) {
+        cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
+      }
       // A grounded pilot stays frozen: no further progress, no clock, no
       // unfreeze on a later moving packet (user decision).
       // Landed pilots stay frozen at their last moving fix. Rows seeded from
       // server results are a baseline only — live detection keeps re-scoring
       // them so the leaderboard order continues to move between syncs.
-      if (cur.status === 'landed' && Number.isFinite(cur.frozenMadeKm)) {
+      if ((cur.status === 'landed' || cur.status === 'goal' || cur.frozen) && Number.isFinite(cur.frozenMadeKm)) {
         cur.madeKm = cur.frozenMadeKm;
         if (Number.isFinite(cur.frozenAvgKmh)) cur.avgKmh = cur.frozenAvgKmh;
         else {
@@ -2144,6 +2163,12 @@ function competitionListMembers() {
     return live ? ctx.displayName(live) : m.address.toUpperCase();
   };
   const statusRank = s => s === 'goal' ? 0 : s === 'started' ? 1 : s === 'landed' ? 2 : 3;
+  const validStarter = m => {
+    const p = m.participant;
+    if (!p) return false;
+    if (p.status === 'goal' || p.status === 'landed') return true;
+    return !!p.startedAtMs;
+  };
   out.sort((a, b) => {
     const pa = a.participant || {}, pb = b.participant || {};
     const ra = statusRank(pa.status), rb = statusRank(pb.status);
@@ -2158,7 +2183,7 @@ function competitionListMembers() {
     if (dt) return dt;
     return nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true });
   });
-  return out;
+  return out.filter(validStarter);
 }
 
 // Rank + distance-to-goal progress for the Competition sidebar cards. The bar
@@ -2285,22 +2310,83 @@ function syncCompTaskTimer() {
   el.hidden = false;
 }
 
+function offlineCompAircraft(m) {
+  const p = m?.participant;
+  if (!p) return null;
+  const task = activeTask();
+  const tp = task?.turnpoints?.[Number.isInteger(task.sssIndex) && task.sssIndex >= 0 ? task.sssIndex : 0] || task?.turnpoints?.[0] || null;
+  const fallbackLat = Number.isFinite(p.lastLat) ? p.lastLat : (Number.isFinite(tp?.lat) ? tp.lat : 0);
+  const fallbackLon = Number.isFinite(p.lastLon) ? p.lastLon : (Number.isFinite(tp?.lon) ? tp.lon : 0);
+  const name = p.name || m.address.toUpperCase();
+  return {
+    address: m.address,
+    lat: fallbackLat,
+    lon: fallbackLon,
+    receivedAtMs: Number(p.lastSeenMs) || 0,
+    liveLabel: name,
+    streamName: name,
+    type: 7,
+    ddbAircraftType: 7,
+    __offline: true,
+  };
+}
+
+function compFinishMetaHtml(p) {
+  if (!p) return '';
+  const status = String(p.status || '');
+  if (status === 'goal' && p.finishedAtMs) {
+    const t = new Date(p.finishedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const total = Number(p.totalKm) || 0;
+    const avg = Number(p.avgKmh);
+    return `<span class="comp-finish">Finish ${ctx.esc(t)} · ${total.toFixed(1)} km${Number.isFinite(avg) ? ` · ${avg.toFixed(0)} km/h` : ''}</span>`;
+  }
+  if (status === 'landed' && p.landedAtMs) {
+    const t = new Date(p.landedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    const made = Number(p.madeKm) || 0;
+    const avg = Number(p.avgKmh);
+    return `<span class="comp-finish">Landed ${ctx.esc(t)} · ${made.toFixed(1)} km${Number.isFinite(avg) ? ` · ${avg.toFixed(0)} km/h` : ''}</span>`;
+  }
+  return '';
+}
+
+let lastCompOrderSig = '';
+let lastCompRowSigs = new Map();
+
+function compRowSig(a, member, offline, task) {
+  const p = member?.participant || {};
+  return [
+    a.address,
+    p.status || '',
+    Number(p.tpIndexReached) || 0,
+    Number(p.madeKm) || 0,
+    Number(p.avgKmh) || 0,
+    p.finishedAtMs || 0,
+    p.landedAtMs || 0,
+    p.lastSeenMs || 0,
+    p.name || '',
+    offline ? 1 : 0,
+    task?.scoringKm || 0,
+  ].join('|');
+}
+
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
   const body = $('compLiveSummary');
   const title = $('compListTitle');
   const count = $('compListCount');
   const task = activeTask();
-  // Only live aircraft can wear the real aircraft-list card (identical markup,
-  // same controls). Flagged pilots who are offline keep their flag and reappear
-  // here when they are live again.
+  // Every competition member in the database gets a card: live aircraft use
+  // their live object, offline members fall back to their last known position
+  // (or the task centre when no fix exists) so landed or dropped pilots stay
+  // in the standings instead of disappearing.
   const seenLive = new Set();
   const rows = [];
   for (const m of competitionListMembers()) {
-    const a = ctx.findAircraftByAddress(m.address);
+    const live = ctx.findAircraftByAddress(m.address);
+    const a = live || offlineCompAircraft(m);
     if (!a || seenLive.has(a.address)) continue;
     seenLive.add(a.address);
-    rows.push({ a, member: m });
+    rows.push({ a, member: m, offline: !live });
   }
   if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
   if (count) count.textContent = String(rows.length);
@@ -2313,6 +2399,8 @@ function renderCompLiveSummary() {
   if (!body || !task) return;
   if (!rows.length) {
     body.innerHTML = '<span class="airspace-empty" style="padding:6px 14px;display:block">No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.</span>';
+    lastCompOrderSig = '';
+    lastCompRowSigs.clear();
     return;
   }
   // The three sidebar sections share one scroll container; keep its position
@@ -2320,7 +2408,39 @@ function renderCompLiveSummary() {
   const scroller = body.closest('.sidebar-sections');
   const scrollTop = scroller ? scroller.scrollTop : 0;
   const now = ctx.serverNow();
-  body.innerHTML = `<div class="aircraft-list competition-list" role="listbox" aria-label="Competition">${rows.map(({ a, member }, i) => ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant), compRankHtml(i + 1, member.participant, task))).join('')}</div>`;
+  const orderSig = rows.map(r => r.a.address).join('|');
+  const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task)]));
+  const buildRow = ({ a, member, offline }, i) => {
+    const html = ctx.buildRowHtml(a, now, compCardStatsHtml(i + 1, member.participant) + compFinishMetaHtml(member.participant), compRankHtml(i + 1, member.participant, task) + (offline ? `<span class="comp-offline" title="Offline — last known position">OFFLINE</span>` : ''));
+    const tmp = document.createElement('div');
+    tmp.innerHTML = html;
+    const el = tmp.firstElementChild;
+    el.dataset.rowSig = rowSigs.get(a.address) || '';
+    return el;
+  };
+  if (orderSig === lastCompOrderSig) {
+    // Same order: only rows whose signature changed are touched.
+    let changed = 0;
+    for (let i = 0; i < rows.length; i++) {
+      const { a } = rows[i];
+      if (rowSigs.get(a.address) === lastCompRowSigs.get(a.address)) continue;
+      const el = body.querySelector(`.aircraft[data-key="${CSS.escape(a.address)}"]`);
+      if (!el) continue;
+      el.replaceWith(buildRow(rows[i], i));
+      changed++;
+    }
+    if (!changed) { lastCompRowSigs = rowSigs; return; }
+  } else {
+    body.innerHTML = '';
+    const wrap = document.createElement('div');
+    wrap.className = 'aircraft-list competition-list';
+    wrap.setAttribute('role', 'listbox');
+    wrap.setAttribute('aria-label', 'Competition');
+    rows.forEach((r, i) => wrap.appendChild(buildRow(r, i)));
+    body.appendChild(wrap);
+  }
+  lastCompOrderSig = orderSig;
+  lastCompRowSigs = rowSigs;
   if (scroller) scroller.scrollTop = scrollTop;
 }
 
@@ -2673,7 +2793,7 @@ function recomputeSeededProgress(task, p) {
   if (!task || !p || !Number.isFinite(p.lastLat) || !Number.isFinite(p.lastLon)) return p;
   // A landed pilot's distance/time are frozen; never re-score them from the
   // last position (which may now be stale or a resumed-but-still-landed fix).
-  if (p.status === 'landed' && Number.isFinite(p.frozenMadeKm)) {
+  if ((p.status === 'landed' || p.status === 'goal' || p.frozen) && Number.isFinite(p.frozenMadeKm)) {
     p.madeKm = p.frozenMadeKm;
     if (Number.isFinite(p.frozenAvgKmh)) p.avgKmh = p.frozenAvgKmh;
     else {
@@ -2742,6 +2862,43 @@ async function pushCompetitionSnapshot() {
     await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants }) });
   } catch (_) {}
 }
+// Apply the server's cached seed tracks (history since the SSS crossing) to the
+// participants map. The server is authoritative for starts/progress; the client
+// continues live scoring from this baseline.
+function applyCompetitionSeed(seed) {
+  const pilots = seed?.pilots;
+  if (!pilots || typeof pilots !== 'object') return 0;
+  let n = 0;
+  for (const [addrKey, s] of Object.entries(pilots)) {
+    const addr = compAddr(addrKey);
+    if (!addr || compIsRemoved(addr)) continue;
+    const prev = competitionParticipants.get(addr) || {};
+    const patch = {
+      ...prev,
+      address: addr,
+      name: prev.name || s.name || addr,
+      status: s.status || prev.status || 'started',
+      startedAtMs: s.startedAtMs ?? prev.startedAtMs ?? null,
+      landedAtMs: s.landedAtMs ?? prev.landedAtMs ?? null,
+      madeKm: Number.isFinite(Number(s.madeKm)) ? Number(s.madeKm) : (prev.madeKm ?? 0),
+      avgKmh: Number.isFinite(Number(s.avgKmh)) ? Number(s.avgKmh) : (prev.avgKmh ?? null),
+      frozenMadeKm: Number.isFinite(Number(s.madeKm)) ? Number(s.madeKm) : (prev.frozenMadeKm ?? prev.madeKm ?? 0),
+      frozenAvgKmh: Number.isFinite(Number(s.avgKmh)) ? Number(s.avgKmh) : (prev.frozenAvgKmh ?? prev.avgKmh ?? null),
+      frozen: !!s.frozen,
+      source: 'server',
+    };
+    if (Number.isFinite(Number(s.lastLat)) && Number.isFinite(Number(s.lastLon))) {
+      patch.lastLat = Number(s.lastLat);
+      patch.lastLon = Number(s.lastLon);
+      patch.lastSampleMs = Number(s.lastSeenMs) || patch.lastSeenMs || Date.now();
+      patch.lastSeenMs = Math.max(prev.lastSeenMs || 0, patch.lastSampleMs);
+    }
+    competitionParticipants.set(addr, patch);
+    n++;
+  }
+  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  return n;
+}
 // Pull latest overrides/results/participants snapshot for a shared task
 // (used on task load and after browser refresh / autoload).
 async function refreshSharedTaskState(entry) {
@@ -2757,7 +2914,11 @@ async function refreshSharedTaskState(entry) {
       entry.pilotOverrides = competitionPilotOverrides;
       applyCompetitionOverrides();
     }
-    if (comp.results) entry.cachedResults = comp.results;
+    if (comp.results) {
+      const newHash = String(comp.results.results_hash || '');
+      const oldHash = String(entry.cachedResults?.results_hash || '');
+      if (!newHash || !oldHash || newHash !== oldHash) entry.cachedResults = comp.results;
+    }
     if (Array.isArray(comp.participants) && comp.participants.length) {
       if (!competitionParticipants.size) {
         seedCompetitionParticipants(comp.participants);
@@ -2777,45 +2938,19 @@ async function refreshSharedTaskState(entry) {
       }
       // A snapshot pushed before any start holds only 'armed' rows; backfill
       // terminal statuses from the (newer) server-built results.
-      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows);
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
+      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
     } else if (comp.results?.rows?.length) {
       // No live snapshot yet (e.g. task published mid-race): backfill the
       // leaderboard from server-built results.
-      seedCompetitionFromResults(comp.results.rows);
+      seedCompetitionFromResults(comp.results.rows, true);
+      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
     }
     saveSavedTasks();
     renderTaskSummary();
     renderCompetitionParticipants();
   } catch (_) {}
 }
-// Non-admin viewers cannot press "Generate results", so poll the public
-// competition endpoint and mirror the server's cached standings into the
-// sidebar every 30 s. The server itself refreshes that cache from tracks.
-let lastCompResultsSig = '';
-async function syncCompetitionResultsFromServer() {
-  const entry = getActiveTaskEntry();
-  const serverId = entry?.serverId;
-  if (!serverId || G.replayActive) return;
-  try {
-    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(serverId), { cache: 'no-store' });
-    const data = await res.json().catch(() => null);
-    const comp = data?.competition;
-    if (!res.ok || !comp) return;
-    if (comp.results) entry.cachedResults = comp.results;
-    const rows = Array.isArray(comp.results?.rows) ? comp.results.rows : [];
-    const sig = rows.map(r => `${r.address}:${r.status}:${r.tpIndexReached}:${r.madeKm}:${r.avgKmh}`).join('|');
-    if (!rows.length || sig === lastCompResultsSig) return;
-    lastCompResultsSig = sig;
-    seedCompetitionFromResults(rows, true);
-    saveSavedTasks();
-    renderTaskSummary();
-    renderCompetitionParticipants();
-  } catch (_) {}
-}
-setInterval(() => { syncCompetitionResultsFromServer(); }, 30000);
-document.addEventListener('visibilitychange', () => {
-  if (!document.hidden) syncCompetitionResultsFromServer();
-});
 let _loadedTaskFromUrl = null;
 function maybeLoadTaskFromHash() {
   const m = (location.hash || '').match(/(?:^#|&)task=([^&]+)/);
