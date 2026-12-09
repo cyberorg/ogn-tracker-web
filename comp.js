@@ -2047,16 +2047,61 @@ function offlineCompAircraft(m) {
   };
 }
 
+// Browser-local time is the primary display; the second time is the task
+// location's local time, derived once from the SSS coordinates by tz-lookup.js.
+// task.tz is the browser zone on shared-task loads, so it cannot be used here.
+const compTaskTzCache = new Map();
+function compTaskLocationTz(task) {
+  const sss = taskSssTurnpoint(task);
+  const lat = Number(sss?.tp?.lat), lon = Number(sss?.tp?.lon);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || typeof tzlookup !== 'function') return null;
+  const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
+  if (compTaskTzCache.has(key)) return compTaskTzCache.get(key);
+  let tz = null;
+  try { tz = tzlookup(lat, lon) || null; } catch (_) {}
+  compTaskTzCache.set(key, tz);
+  return tz;
+}
+function compTimeHm(ms, tz) {
+  try {
+    const parts = new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz || undefined,
+    }).formatToParts(new Date(ms));
+    return `${parts.find(p => p.type === 'hour')?.value || ''}:${parts.find(p => p.type === 'minute')?.value || ''}`;
+  } catch (_) {
+    return '';
+  }
+}
+function compTaskLocalTime(ms, tz) {
+  try {
+    const parts = new Intl.DateTimeFormat(undefined, {
+      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', timeZone: tz, timeZoneName: 'short',
+    }).formatToParts(new Date(ms));
+    const zone = parts.find(p => p.type === 'timeZoneName')?.value || '';
+    return `${compTimeHm(ms, tz)}${zone ? ` ${zone}` : ''}`;
+  } catch (_) {
+    return '';
+  }
+}
 function compFinishMetaHtml(p) {
   if (!p) return '';
+  const tz = compTaskLocationTz(activeTask());
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  const taskLocal = (ms) => {
+    // No bracket when it's the same zone — or the same clock time (e.g. a UTC
+    // browser viewing a Canary task in winter, where the IANA names differ).
+    if (!tz || tz === browserTz || compTimeHm(ms, tz) === compTimeHm(ms, null)) return '';
+    const v = compTaskLocalTime(ms, tz);
+    return v ? ` (${ctx.esc(v)})` : '';
+  };
   const status = String(p.status || '');
   if (status === 'goal' && p.finishedAtMs) {
     const t = new Date(p.finishedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<span class="comp-finish">Finish ${ctx.esc(t)}</span>`;
+    return `<span class="comp-finish">Finish ${ctx.esc(t)}${taskLocal(p.finishedAtMs)}</span>`;
   }
   if (status === 'landed' && p.landedAtMs) {
     const t = new Date(p.landedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<span class="comp-finish">Landed ${ctx.esc(t)}</span>`;
+    return `<span class="comp-finish">Landed ${ctx.esc(t)}${taskLocal(p.landedAtMs)}</span>`;
   }
   return '';
 }
