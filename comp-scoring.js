@@ -13,6 +13,19 @@ export function compEpochMs(value) {
   if (!Number.isFinite(n) || n <= 0) return 0;
   return n < 1e11 ? n * 1000 : n;
 }
+// A task elapsed under 30 s means the start/stop timestamps are inconsistent
+// (e.g. a re-started landed pilot whose landing predates the new start). Never
+// divide a few km by one second and show a five-figure average speed.
+export function compElapsedHours(startMs, endMs) {
+  const s = compEpochMs(startMs), e = compEpochMs(endMs);
+  return s > 0 && e - s >= 30000 ? (e - s) / 3600000 : null;
+}
+// Display/seed hygiene: null out impossible averages instead of propagating a
+// poisoned snapshot value back into the standings on the next load.
+export function compPlausibleKmh(value) {
+  const n = Number(value);
+  return Number.isFinite(n) && n >= 0 && n <= 400 ? n : null;
+}
 
 export function taskEarthRadiusKm(task) { return String(task?.earthModel || '').toUpperCase() === 'FAI_SPHERE' ? 6371.0088 : 6371; }
 export function taskHaversineKm(a, b, task) {

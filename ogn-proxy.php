@@ -1980,6 +1980,16 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
         $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $fmDb3, $compNow): array {
             $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
             if (count($tps) < 2) throw new RuntimeException('invalid_task');
+            // Mirror comp-scoring.js: sub-30 s elapsed means broken start/stop
+            // timestamps, and a landed snapshot's avg must be plausible before
+            // it can be copied into results/seed (poisoned values used to
+            // re-seed themselves with 10000+ km/h on every shared-task load).
+            $plausibleKmh = static function($v) {
+                return is_numeric($v) && (float)$v >= 0 && (float)$v <= 400 ? (float)$v : null;
+            };
+            $elapsedHr = static function($startTs, $endTs) {
+                return ($startTs && $endTs && ($endTs - $startTs) >= 30) ? ($endTs - $startTs) / 3600.0 : null;
+            };
             $sssIndex = isset($task['sssIndex']) ? (int)$task['sssIndex'] : 0;
             $essIndex = isset($task['essIndex']) ? (int)$task['essIndex'] : (count($tps)-1);
             $goalIndex = isset($task['goalIndex']) ? (int)$task['goalIndex'] : $essIndex;
@@ -2055,6 +2065,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
             if (!($total > 0)) $total = $legTotal > 0 ? $legTotal : (float)($task['distanceKm'] ?? 0);
             $legScale = ($total > 0 && $legTotal > 0) ? $total / $legTotal : 1.0;
+            $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
             $startMode = strtolower((string)($task['startMode'] ?? 'regatta'));
             $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
             $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
@@ -2137,6 +2148,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             };
             // Closest approach of the previous→current segment to a gate
             // centre — point-only checks miss crossings between sparse fixes.
+            // Distance still to a TP edge, mirroring comp-scoring.js's
+            // taskTpRemainingM() (line gates use the perpendicular/along-track
+            // residual). Used for the distance-to-goal high-water mark below.
+            $remainingToTpM = static function(array $fix, array $tp, ?array $prevTp, bool $line) use ($distKm, $optBrg, $R): float {
+                $r = max(1.0, (float)($tp['radiusM'] ?? 400));
+                $d = $distKm((float)$fix['lat'], (float)$fix['lon'], (float)$tp['lat'], (float)$tp['lon']) * 1000.0;
+                if (!$line || !$prevTp) return max(0.0, $d - $r);
+                $brg = deg2rad($optBrg($prevTp, $tp));
+                $mPerDeg = $R * 1000.0 * M_PI / 180.0;
+                $dNorth = ((float)$fix['lat'] - (float)$tp['lat']) * $mPerDeg;
+                $dEast = ((float)$fix['lon'] - (float)$tp['lon']) * $mPerDeg * cos(deg2rad((float)$tp['lat']));
+                $along = $dNorth*cos($brg) + $dEast*sin($brg);
+                $cross = -$dNorth*sin($brg) + $dEast*cos($brg);
+                $crossRemain = max(0.0, abs($cross) - $r);
+                $alongRemain = abs($along) > $r ? max(0.0, abs($along) - $r) : 0.0;
+                return sqrt($crossRemain*$crossRemain + $alongRemain*$alongRemain);
+            };
             $segDistKm = static function(array $a, array $b, array $tp): float {
                 $k = 111320.0*cos(deg2rad((float)$tp['lat']));
                 $ax = ((float)$a['lon']-(float)$tp['lon'])*$k; $ay = ((float)$a['lat']-(float)$tp['lat'])*111320.0;
@@ -2203,7 +2231,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // can carry different positions, and dropping one can hide a TP.
                 usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
                 if (count($pts) < 5) continue;
-                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $tpHits=[]; $lastPt=null;
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $minAlt=null;
                 $outsideSince=null; $pendingStart=null;
                 $gateAfterMs = max(0.5,$afterH)*3600;
@@ -2321,6 +2349,25 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($tagged) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
                         if ($reached > $bestReached) $bestReached = $reached;
+                        // Distance-to-goal high-water, mirroring the client's
+                        // computeTaskProgress(): total - (distance to the next
+                        // TP edge + remaining edge-to-edge legs), max per fix.
+                        if ($reached >= $goalIndex) {
+                            $bestMade = $total;
+                        } else {
+                            $nextIdx = min($goalIndex, max($sssIndex, $reached) + 1);
+                            $nextTp = $tps[$nextIdx] ?? null;
+                            if ($nextTp) {
+                                $nextLine = (strtoupper((string)($nextTp['shape'] ?? '')) === 'LINE');
+                                $remM = $remainingToTpM($p, $nextTp, ($nextIdx > 0 ? $tps[$nextIdx-1] : null), $nextLine);
+                                $rem = max(0.0, $remM) / 1000.0;
+                                foreach ($legs as $leg) {
+                                    if ((int)$leg['from'] >= $nextIdx && (int)$leg['to'] <= $goalIndex) $rem += (float)($leg['distKm'] ?? 0) * $legScale;
+                                }
+                                $madeNow = max(0.0, min($total, $total - $rem));
+                                if ($madeNow > $bestMade) $bestMade = $madeNow;
+                            }
+                        }
                     }
                     // Landing proxy: stationary (<=30 m per sample) for >=60 s
                     // at the aircraft's lowest observed altitude (+/-10 m).
@@ -2343,20 +2390,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($landedTs !== null && $landedReached !== null) $reached = $landedReached;
                 if ($startedAt === null && $reached <= $sssIndex) continue;
                 // made km: legs fully between SSS and the furthest reached TP
-                $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
                 $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0) * $legScale; }
-                // Furthest TP index seen on any fix, so a later valid re-start
-                // cannot erase the pilot's best distance covered (sidebar sort).
-                $bestMade=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $bestReached) $bestMade += (float)($leg['distKm'] ?? 0) * $legScale; }
+                // Leg-credit floor for sparse/old tracks; the per-fix
+                // distance-to-goal maximum is accumulated in $bestMade above.
+                $bestLeg=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $bestReached) $bestLeg += (float)($leg['distKm'] ?? 0) * $legScale; }
                 if ($reached >= $goalIndex) $made = $total;
-                if ($bestReached >= $goalIndex) $bestMade = $total;
-                $bestMade = max($bestMade, $made);
+                if ($bestReached >= $goalIndex) $bestLeg = $total;
+                $bestMade = max($bestMade, $bestLeg, $made);
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $finishedAt = $tpHits[$goalIndex] ?? null;
                 $essAt = $tpHits[$essIndex] ?? null;
                 $endTs = $finishedAt ?: $landedTs;
-                $elapsed = ($endTs && $startedAt) ? max(1,$endTs-$startedAt) : null;
-                $avg = ($elapsed && $made>0) ? ($made / ($elapsed/3600.0)) : null;
+                $elapsedHrVal = $elapsedHr($startedAt, $endTs);
+                $avg = ($elapsedHrVal && $made>0) ? $plausibleKmh($made / $elapsedHrVal) : null;
                 // A landed client snapshot refines the time/distance, but the
                 // server's own detection stands when no snapshot is available.
                 if ($status !== 'goal' && isset($snapLanded[$aid])) {
@@ -2370,9 +2416,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if (isset($snapRow['tpIndexReached']) && is_numeric($snapRow['tpIndexReached'])) $reached = (int)$snapRow['tpIndexReached'];
                     $finishedAt = null;
                     $snapElapsed = ($startedAt && $landedTs && $landedTs > $startedAt) ? $landedTs - $startedAt : null;
-                    $avg = (isset($snapRow['avgKmh']) && is_numeric($snapRow['avgKmh']))
-                        ? (float)$snapRow['avgKmh']
-                        : ($snapElapsed && $made > 0 ? $made / ($snapElapsed/3600.0) : null);
+                    $avg = $plausibleKmh($snapRow['avgKmh'] ?? null);
+                    if ($avg === null) {
+                        $snapHr = ($snapElapsed && $snapElapsed >= 30) ? $snapElapsed/3600.0 : null;
+                        $avg = ($snapHr && $made > 0) ? $plausibleKmh($made / $snapHr) : null;
+                    }
                 }
                 $results[] = [
                     'address'=>$aid,'name'=>$aid,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,

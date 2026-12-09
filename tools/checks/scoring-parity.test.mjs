@@ -22,7 +22,7 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 import {
-  compEpochMs, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
+  compEpochMs, compElapsedHours, compPlausibleKmh, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
   taskPointDistanceM, taskTpReached, taskTpRemainingM, computeTaskProgress, renormalizeTaskDistances,
 } from '../../comp-scoring.js';
 
@@ -37,6 +37,10 @@ function check(name, cond, detail = '') {
   failures++;
   console.log(`FAIL  ${name}${detail ? ' — ' + detail : ''}`);
 }
+
+check('avg guards: sub-30 s elapsed has no average', compElapsedHours(1796736600000, 1796736601000) === null);
+check('avg guards: normal elapsed still yields hours', Math.abs(compElapsedHours(1796736600000, 1796740200000) - 1) < 1e-9);
+check('avg guards: absurd speed rejected, normal kept', compPlausibleKmh(10135.8) === null && compPlausibleKmh(28.7) === 28.7);
 
 // --- JS side: thin driver over the real client scoring core ------------------
 // Mirrors the per-pilot flow of comp.js evaluateCompetitionStarts for a full
@@ -242,6 +246,15 @@ for (const taskKey of Object.keys(fx.tasks)) {
       `best=${j.bestMadeKm?.toFixed(2)} made=${j.madeKm?.toFixed(2)}`);
     check(`${taskKey}/${addr}: server bestMadeKm >= madeKm`, Number(p.bestMadeKm) >= Number(p.madeKm) - 0.05,
       `best=${p.bestMadeKm} made=${p.madeKm}`);
+    // PHP tracks are second-resolution and its TP tagging can happen one fix
+    // apart on sparse turns; allow ~1 km on the high-water mark (status/TP/times
+    // are still compared exactly above, and goal best == total is exact).
+    check(`${taskKey}/${addr}: bestMadeKm parity`, Math.abs(Number(p.bestMadeKm) - j.bestMadeKm) <= 1.0,
+      `js=${j.bestMadeKm?.toFixed(2)} php=${p.bestMadeKm}`);
+    for (const [side, v] of [['client', j.avgKmh], ['server', p.avgKmh]]) {
+      check(`${taskKey}/${addr}: ${side} avgKmh plausible`,
+        v == null || (Number.isFinite(Number(v)) && Number(v) >= 0 && Number(v) <= 400), String(v));
+    }
     for (const f of ['startedAtMs', 'essAtMs', 'finishedAtMs', 'landedAtMs']) {
       const jv = j[f] ? Number(compEpochMs(j[f])) : null;
       const pv = p[f] ? Number(compEpochMs(p[f])) : null;

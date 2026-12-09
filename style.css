@@ -810,7 +810,7 @@ html.list-mode .list-back-to-map{display:grid}
   input[type="text"],input[type="search"],textarea,
   .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px}
   .aircraft-list{display:grid;grid-template-columns:1fr 1fr;align-content:start;overflow:visible}
-  .aircraft{padding:9px}.pin-btn{opacity:.85}
+  .aircraft{padding:7px 5px}.pin-btn{opacity:.85}
   /* Floating card: every control on row 1, the time slider full width on row
      2. The timeline is flattened with display:contents so its vario/speed
      buttons join the button row instead of sharing the slider row. */
@@ -854,7 +854,7 @@ html.list-mode .list-back-to-map{display:grid}
   html{--header-h:0px!important}
   header{display:none!important}
   .map-wrap{height:calc(100dvh - 26px)}
-  .aircraft{padding:6px 9px;gap:8px}
+  .aircraft{padding:7px 5px;gap:8px}
   .pin-btn,.buddy-btn,.follow-btn,.buddy-remove{min-width:24px;min-height:24px}
   .footer{height:24px;padding:0 8px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
@@ -977,12 +977,26 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 }
 
 @media (min-width: 701px){
+  /* Desktop: centre the panel on the map column (main = 1fr + 350px sidebar).
+     The old right-edge sheet sat exactly on top of the Aircraft list. The
+     <=700px full-screen sheet below is unchanged. */
   #competitionsModal.shortcuts-modal.competitions-modal{
-    position:fixed !important; top:env(safe-area-inset-top, 0px) !important; right:env(safe-area-inset-right, 0px) !important; bottom:env(safe-area-inset-bottom, 0px) !important; left:auto !important;
-    width:min(520px,96vw) !important; max-width:96vw !important; height:auto !important; max-height:none !important;
-    border-radius:0 !important; overflow:auto !important; margin:0 !important;
-    border-left:1px solid var(--line); padding:14px 16px 18px calc(16px + env(safe-area-inset-left, 0px)) !important; transform:none !important;
+    position:fixed !important;
+    top:calc(50% + 6px) !important; bottom:auto !important; right:auto !important;
+    left:calc((100vw - 350px)/2) !important; transform:translate(-50%, -50%) !important;
+    width:min(720px, calc(100vw - 350px - 32px)) !important; max-width:calc(100vw - 350px - 32px) !important;
+    height:auto !important; max-height:calc(100dvh - 88px) !important;
+    border:1px solid var(--line) !important; border-radius:10px !important;
+    overflow:auto !important; overscroll-behavior:contain; margin:0 !important;
+    padding:14px 16px 18px !important; box-shadow:0 12px 40px #000c;
   }
-  #competitionsModal .competitions-body{max-height:calc(100dvh - 84px - env(safe-area-inset-top) - env(safe-area-inset-bottom));overflow:auto;overscroll-behavior:contain;-webkit-overflow-scrolling:touch;padding-right:2px;}
-  #competitionsModal .shortcuts-head.comp-sticky-header{margin:-14px -16px 10px calc(-16px - env(safe-area-inset-left, 0px));padding:14px 16px 10px calc(16px + env(safe-area-inset-left, 0px));}
+  #competitionsModal .competitions-body{max-height:none;overflow:visible;min-width:0;padding-right:0;}
+  #competitionsModal .shortcuts-head.comp-sticky-header{margin:-14px -16px 10px;padding:14px 16px 10px;}
+}
+/* At 701-800px the sidebar sits below the map, so centre on the full width. */
+@media (min-width: 701px) and (max-width: 800px){
+  #competitionsModal.shortcuts-modal.competitions-modal{
+    left:50% !important;
+    width:min(720px, calc(100vw - 32px)) !important; max-width:calc(100vw - 32px) !important;
+  }
 }

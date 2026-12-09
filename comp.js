@@ -4,7 +4,7 @@
 // through the ctx object passed to initCompetitions(); app.js keeps only the
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
-import { compEpochMs, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
+import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -685,6 +685,10 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     const prev = competitionParticipants.get(a.address);
     const wasInside = prev ? !!prev.lastInside : null;
     const airborne = isAircraftAirborneForComp(a);
+    // A landed/goal pilot stays frozen: a later gate crossing must never
+    // resurrect them with a new start newer than their landing (that produced
+    // 10000+ km/h averages and poisoned the shared snapshot).
+    const frozenStart = !!prev && (prev.status === 'goal' || prev.status === 'landed' || !!prev.frozen);
     // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
     // Normalise here so crossing interpolation and lastSeenMs stay consistent.
     const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp) || now;
@@ -705,7 +709,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       upsertCompetitionParticipant(a.address, { name, lastInside: inside, lastSeenMs: seenMs });
     }
 
-    let canStartNow = !win || (now >= win.start && now <= win.end);
+    let canStartNow = !frozenStart && (!win || (now >= win.start && now <= win.end));
     // Multiple regatta gates: a crossing counts only inside one gate's window.
     const gatesMs = task.timeGatesMs || [];
     if (canStartNow && gatesMs.length > 1) {
@@ -721,7 +725,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     // are seen airborne inside the (often very large) start cylinder — waiting
     // for an exit would credit the start hours later, after the pilot has
     // already left the start area.
-    if (fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && inside && airborne) {
+    if (!frozenStart && fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && inside && airborne) {
       // Already inside the start area at the gate -> start at the gate
       // instant; otherwise start at the first moving fix after the gate.
       const alreadyInside = prev?.lastInside === true;
@@ -775,7 +779,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       }
     }
     const pending = competitionParticipants.get(a.address);
-    if (pending?.pendingStartMs && !inside && airborne &&
+    if (!frozenStart && pending?.pendingStartMs && !inside && airborne &&
         now - Number(pending.outsideSinceMs || now) >= 60 * 1000 && startEligible(pending.pendingStartMs, pending)) {
       upsertCompetitionParticipant(a.address, {
         name, status: 'started', startedAtMs: pending.pendingStartMs, lastInside: inside, lastSeenMs: seenMs,
@@ -810,11 +814,11 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       if ((cur.status === 'landed' || cur.status === 'goal' || cur.frozen) && Number.isFinite(cur.frozenMadeKm)) {
         cur.madeKm = cur.frozenMadeKm;
         cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, cur.madeKm);
-        if (Number.isFinite(cur.frozenAvgKmh)) cur.avgKmh = cur.frozenAvgKmh;
-        else {
-          const startMs = compEpochMs(cur.startedAtMs);
-          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(cur.landedAtMs) || compEpochMs(a.receivedAtMs) || now;
-          cur.avgKmh = startMs && endMs > startMs ? cur.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+        cur.avgKmh = compPlausibleKmh(cur.frozenAvgKmh);
+        if (cur.avgKmh == null) {
+          const elapsedHr = compElapsedHours(cur.startedAtMs,
+            cur.finishedAtMs || cur.landedAtMs || a.receivedAtMs || now);
+          cur.avgKmh = elapsedHr ? compPlausibleKmh(cur.frozenMadeKm / elapsedHr) : null;
         }
       } else if (cur.status === 'started' || cur.status === 'goal') {
         const prevReached = Number(cur.tpIndexReached) || 0;
@@ -878,10 +882,9 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           // Stop the clock at the pilot's last observation, not at "now": a
           // still-flying pilot from an earlier task must keep the average they
           // actually achieved rather than dividing by hours of silence.
-          const startMs = compEpochMs(cur.startedAtMs);
-          const endMs = compEpochMs(cur.finishedAtMs) || compEpochMs(cur.landedAtMs) || compEpochMs(a.receivedAtMs) || now;
-          const elapsedHr = startMs && endMs > startMs ? Math.max(0.001, (endMs - startMs) / 3600000) : null;
-          cur.avgKmh = elapsedHr ? (cur.madeKm / elapsedHr) : null;
+          const elapsedHr = compElapsedHours(cur.startedAtMs,
+            cur.finishedAtMs || cur.landedAtMs || a.receivedAtMs || now);
+          cur.avgKmh = elapsedHr ? compPlausibleKmh(cur.madeKm / elapsedHr) : null;
         }
       }
     } else if (inside) {
@@ -1977,15 +1980,16 @@ function compRankHtml(rank, participant = null, task = null) {
 }
 function compCardStatsHtml(rank, p) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
-  const made = Math.max(0, Number(p?.madeKm) || 0);
+  // Show the same high-water mark the sidebar sorts by: current madeKm can
+  // drop when a pilot turns away from the course, while the rank does not.
+  const made = Math.max(0, Number(p?.bestMadeKm) || 0);
   const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(made / total * 100))) : 0;
-  const remain = Math.max(0, total - made);
   const label = total > 0 ? `${made.toFixed(1)} / ${total.toFixed(1)} km` : `${made.toFixed(1)} km`;
   const avg = Number(p?.avgKmh);
   const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
   const tpInfo = compTpInfo(p, activeTask());
   const marks = tpInfo.map(t => `<span class="comp-tp-mark${t.state}" style="left:${t.pct}%" data-num="${t.label}" title="${t.tip}"></span>`).join('');
-  return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · ${remain.toFixed(1)} km to goal · avg ${avgTxt}">`
+  return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · best ${made.toFixed(1)}/${total.toFixed(1)} km · avg ${avgTxt}">`
     + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
     + `<span class="comp-progress-fill" style="width:${pct}%"></span>${marks}</span>`
     + `<span class="comp-km">${ctx.esc(label)}</span>`
@@ -2048,15 +2052,11 @@ function compFinishMetaHtml(p) {
   const status = String(p.status || '');
   if (status === 'goal' && p.finishedAtMs) {
     const t = new Date(p.finishedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const total = Number(p.totalKm) || 0;
-    const avg = Number(p.avgKmh);
-    return `<span class="comp-finish">Finish ${ctx.esc(t)} · ${total.toFixed(1)} km${Number.isFinite(avg) ? ` · ${avg.toFixed(0)} km/h` : ''}</span>`;
+    return `<span class="comp-finish">Finish ${ctx.esc(t)}</span>`;
   }
   if (status === 'landed' && p.landedAtMs) {
     const t = new Date(p.landedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    const made = Number(p.madeKm) || 0;
-    const avg = Number(p.avgKmh);
-    return `<span class="comp-finish">Landed ${ctx.esc(t)} · ${made.toFixed(1)} km${Number.isFinite(avg) ? ` · ${avg.toFixed(0)} km/h` : ''}</span>`;
+    return `<span class="comp-finish">Landed ${ctx.esc(t)}</span>`;
   }
   return '';
 }
@@ -2466,7 +2466,12 @@ async function loadSharedCompetitionById(id) {
     competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
     saveSavedTasks();
     resetCompetitionParticipants();
-    if (!seedCompetitionParticipants(comp.participants)) seedCompetitionFromResults(comp.results?.rows || []);
+    seedCompetitionParticipants(comp.participants);
+    // The pushed snapshot can be hours/days old (e.g. no GOAL rows at all).
+    // Server-built results and their seed summary are authoritative — apply
+    // them here too, as refreshSharedTaskState() does on the autoload path.
+    if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
+    if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
     syncTaskLayer();
     renderSavedTasks();
     renderTaskSummary();
@@ -2512,10 +2517,10 @@ function recomputeSeededProgress(task, p) {
   if ((p.status === 'landed' || p.status === 'goal' || p.frozen) && Number.isFinite(p.frozenMadeKm)) {
     p.madeKm = p.frozenMadeKm;
     p.bestMadeKm = Math.max(Number(p.bestMadeKm) || 0, p.madeKm);
-    if (Number.isFinite(p.frozenAvgKmh)) p.avgKmh = p.frozenAvgKmh;
-    else {
-      const startMs = compEpochMs(p.startedAtMs), endMs = compEpochMs(p.landedAtMs) || compEpochMs(p.finishedAtMs);
-      p.avgKmh = startMs && endMs > startMs ? p.frozenMadeKm / ((endMs - startMs) / 3600000) : null;
+    p.avgKmh = compPlausibleKmh(p.frozenAvgKmh);
+    if (p.avgKmh == null) {
+      const elapsedHr = compElapsedHours(p.startedAtMs, p.landedAtMs || p.finishedAtMs);
+      p.avgKmh = elapsedHr ? compPlausibleKmh(p.frozenMadeKm / elapsedHr) : null;
     }
     return p;
   }
@@ -2528,10 +2533,10 @@ function recomputeSeededProgress(task, p) {
       p.remainingKm = prog.remainingKm;
       p.totalKm = prog.totalKm;
       p.nextIdx = prog.nextIdx; p.goalIdx = prog.goalIdx; p.essIdx = prog.essIdx;
-      const startMs = compEpochMs(p.startedAtMs);
-      const endMs = compEpochMs(p.finishedAtMs) || compEpochMs(p.lastSeenMs) || ctx.serverNow();
-      p.avgKmh = (startMs && endMs > startMs && Number.isFinite(p.madeKm))
-        ? p.madeKm / Math.max(0.001, (endMs - startMs) / 3600000)
+      const elapsedHr = compElapsedHours(p.startedAtMs,
+        p.finishedAtMs || p.lastSeenMs || ctx.serverNow());
+      p.avgKmh = (elapsedHr && Number.isFinite(p.madeKm))
+        ? compPlausibleKmh(p.madeKm / elapsedHr)
         : null;
     }
   } catch (_) {}
@@ -2602,9 +2607,9 @@ function applyCompetitionSeed(seed) {
       bestMadeKm: Number.isFinite(Number(s.bestMadeKm))
         ? Number(s.bestMadeKm)
         : Math.max(Number(s.madeKm) || 0, Number(prev.bestMadeKm) || 0),
-      avgKmh: Number.isFinite(Number(s.avgKmh)) ? Number(s.avgKmh) : (prev.avgKmh ?? null),
+      avgKmh: compPlausibleKmh(s.avgKmh) ?? compPlausibleKmh(prev.avgKmh),
       frozenMadeKm: Number.isFinite(Number(s.madeKm)) ? Number(s.madeKm) : (prev.frozenMadeKm ?? prev.madeKm ?? 0),
-      frozenAvgKmh: Number.isFinite(Number(s.avgKmh)) ? Number(s.avgKmh) : (prev.frozenAvgKmh ?? prev.avgKmh ?? null),
+      frozenAvgKmh: compPlausibleKmh(s.avgKmh) ?? compPlausibleKmh(prev.frozenAvgKmh) ?? compPlausibleKmh(prev.avgKmh),
       frozen: !!s.frozen,
       source: 'server',
     };
