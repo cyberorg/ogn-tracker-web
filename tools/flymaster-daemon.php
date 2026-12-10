@@ -195,11 +195,15 @@ function fmDb(string $path): SQLite3 {
     // pilot_list names must survive a replay/backfill: the live positions table
     // only keeps the newest snapshot per address, so most pilots never appear.
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_names (
-        sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER)');
+        sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT)');
     $cols = $db->query('PRAGMA table_info(flymaster_positions)');
     $hasStatus = false;
     while ($col = $cols->fetchArray(SQLITE3_ASSOC)) if ($col['name'] === 'status') $hasStatus = true;
     if (!$hasStatus) { try { $db->exec('ALTER TABLE flymaster_positions ADD COLUMN status INTEGER'); } catch (Throwable $e) {} }
+    $ncols = $db->query('PRAGMA table_info(flymaster_names)');
+    $hasIcon = false;
+    while ($col = $ncols->fetchArray(SQLITE3_ASSOC)) if ($col['name'] === 'icon') $hasIcon = true;
+    if (!$hasIcon) { try { $db->exec('ALTER TABLE flymaster_names ADD COLUMN icon TEXT'); } catch (Throwable $e) {} }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_flymaster_ts ON flymaster_positions(ts_ms)');
     // Separate append-only history for the server results scan (the live table
     // keeps only the newest fix). One point per 20 s, pruned to 24 h.
@@ -254,8 +258,9 @@ function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): v
 function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $playDelay, bool $historyOnly = false): void {
     $type = (string)($msg['type'] ?? '');
     if ($type === 'pilot_list' && is_array($msg['pilots'] ?? null)) {
-        $nm = $db->prepare('INSERT INTO flymaster_names (sn,name,group_id,updated_at) VALUES (:sn,:name,:g,:u)
-            ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, updated_at=excluded.updated_at');
+        $nm = $db->prepare('INSERT INTO flymaster_names (sn,name,group_id,updated_at,icon) VALUES (:sn,:name,:g,:u,:icon)
+            ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id,
+            updated_at=excluded.updated_at, icon=excluded.icon');
         foreach ($msg['pilots'] as $p) {
             if (!is_array($p) || !isset($p['sn'])) continue;
             $sn = (string)$p['sn'];
@@ -264,6 +269,9 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             $nm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
             $nm->bindValue(':g', $groupId, SQLITE3_INTEGER);
             $nm->bindValue(':u', time(), SQLITE3_INTEGER);
+            // The marker icon (fourbyfour.svg for cars/vehicles) is the only
+            // authoritative device-type hint in the Flymaster feed.
+            $nm->bindValue(':icon', (string)($p['i'] ?? ''), SQLITE3_TEXT);
             $nm->execute();
         }
         return;

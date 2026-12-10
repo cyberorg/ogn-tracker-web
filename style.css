@@ -97,6 +97,8 @@ details.comp-section[open]>summary.comp-section-title{margin-bottom:2px}
 .status-row>.status>#statusText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .status-row>.status>#statusUpdated,.status-row>.status>#buildStamp{flex:0 0 auto}
 .status-updated{color:var(--muted-dim);font-size:11px}
+.flymaster-dot{display:inline-block;width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 25%,transparent)}
+.flymaster-dot[hidden]{display:none}
 /* F3: visible build stamp — update-blindness cue where no SW/update banner exists (iOS over LAN-HTTP). */
 .build-stamp{color:var(--muted-dim);font-size:10px;margin-left:6px;opacity:.75;white-space:nowrap}
 .feed-status-banner{margin:8px 10px 0;padding:7px 9px;border:1px solid #6d5626;border-radius:8px;background:#2a2418;color:#ffe7b1;display:flex;align-items:flex-start;gap:7px;flex-wrap:wrap;font-size:11px;line-height:1.3}

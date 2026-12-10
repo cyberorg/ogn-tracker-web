@@ -1732,6 +1732,10 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
 
   const newest = recent[recent.length - 1];
   const hasLongSpan = newest.atMs - recent[0].atMs >= AGL_STATIONARY_MIN_SPAN_S * 1000;
+  // Prefer the newest fix's own reported AGL; fall back to the caller's DEM
+  // estimate for track-derived samples that carry no device AGL.
+  const reportedAgl = Number(newest.agl);
+  const currentAgl = Number.isFinite(reportedAgl) ? Math.max(0, reportedAgl) : groundM;
   const reportedSpeeds = recent.map(s => s.speed).filter(v => Number.isFinite(v));
   // Two distinct fixes with a reported speed are enough to infer activity.
   // Requiring a full 60s of polling made unselected aircraft stay blank while
@@ -1758,19 +1762,22 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
 
   if (speedKmh != null && speedKmh > AGL_STATIONARY_MAX_SPEED_KMH &&
       speedKmh <= AGL_WALK_MAX_SPEED_KMH &&
-      Number.isFinite(groundM) && groundM < AGL_WALK_MAX_AGL_M &&
+      Number.isFinite(currentAgl) && currentAgl < AGL_WALK_MAX_AGL_M &&
       (climbMps == null || Math.abs(climbMps) <= AGL_WALK_MAX_CLIMB_MPS) &&
       (altSpreadM == null || altSpreadM <= AGL_WALK_ALT_SPREAD_M)) return 'Walking';
 
   const airborneBySpeed = speedKmh != null && speedKmh >= AGL_AIRBORNE_MIN_SPEED_KMH;
-  const airborneByAltitude = Number.isFinite(groundM) && groundM > AGL_AIRBORNE_MIN_AGL_M &&
+  const airborneByAltitude = Number.isFinite(currentAgl) && currentAgl > AGL_AIRBORNE_MIN_AGL_M &&
     ((climbMps != null && Math.abs(climbMps) >= AGL_AIRBORNE_MIN_CLIMB_MPS) ||
       (altSpreadM != null && altSpreadM >= AGL_AIRBORNE_MIN_ALT_SPREAD_M));
   return airborneBySpeed || airborneByAltitude ? 'Airborne' : '';
 }
 
 function rawAglFor(a) {
-  if (!a || !Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  if (!a) return null;
+  const reported = Number(a.agl);
+  if (a.agl != null && Number.isFinite(reported)) return Math.max(0, reported);
+  if (!Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
   const ground = aglGroundElevation(a.lon, a.lat);
   return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
 }
@@ -1813,6 +1820,9 @@ function aircraftIsStationary(a) {
 function approximateAglFor(a) {
   if (!a || getResolvedType(a) === 15) return null;
   if (!Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
+  // Device AGL (OGN "<n>mAGL" / Flymaster) wins; DEM is only the fallback.
+  const reported = Number(a.agl);
+  if (a.agl != null && Number.isFinite(reported)) return Math.max(0, reported);
   if (aircraftIsStationary(a)) return 0;
   return rawAglFor(a);
 }
@@ -13071,13 +13081,18 @@ function parseAprsLine(line, timestampMs) {
 
   const fpmMatch = line.match(/\s([-+]\d+)fpm\b/);
   if (fpmMatch) climb = parseInt(fpmMatch[1], 10) * 0.00508;
+  // OGN trackers and the Flymaster feeder both report AGL as "<n>mAGL".
+  // Keep it on the packet so HUD/popups use the device value instead of the
+  // terrain estimate whenever it is present.
+  const aglMatch = line.match(/\b([-+]?\d+)mAGL\b/);
+  const agl = aglMatch ? Math.max(0, parseInt(aglMatch[1], 10)) : null;
   const snrMatch = line.match(/\b(\d+(?:\.\d+)?)dB\b/i);
   const snr = snrMatch ? parseFloat(snrMatch[1]) : null;
   const weather = parseAprsWeather(line);
 
   return {
     lat, lon, id: liveLabel, liveLabel, registration: '', callsign: '', model: '', ddbAircraftType: '',
-    altitude, speed, course, climb: climb != null ? Number(climb.toFixed(1)) : null,
+    altitude, agl, speed, course, climb: climb != null ? Number(climb.toFixed(1)) : null,
     snr, weather, type, receiver, address: liveLabel.toLowerCase(), ognId, ddbId, receivedAtMs: timestampMs
   };
 }
@@ -13122,7 +13137,8 @@ const ICONS = {
   drone: "M5.5 3.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM18.5 3.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM5.5 16.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM18.5 16.2a2.3 2.3 0 1 0 0 4.6a2.3 2.3 0 1 0 0-4.6zM12 9.3L14.7 12 12 14.7 9.3 12zM10.4 10.4L7.2 7.2M13.6 10.4L16.8 7.2M10.4 13.6L7.2 16.8M13.6 13.6L16.8 16.8",
   balloon: "M12 2C6 2 4 8 4 12C4 16 9 19 10 20L9 22h6L14 20C15 19 20 16 20 12C20 8 18 2 12 2Z",
   tower: "M12 2L12 22M12 2L8 8h8zM6 22h12M8 16h8M9 10h6",
-  bircom: "M12 2.2 20.49 7.1v9.8L12 21.8 3.51 16.9V7.1zM12 7.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zm0 2.2a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z"
+  bircom: "M12 2.2 20.49 7.1v9.8L12 21.8 3.51 16.9V7.1zM12 7.2a4.8 4.8 0 1 0 0 9.6 4.8 4.8 0 0 0 0-9.6zm0 2.2a2.6 2.6 0 1 1 0 5.2 2.6 2.6 0 0 1 0-5.2z",
+  vehicle: "M5 11l1.5-4.5h7L16 11h2a1 1 0 011 1v4h-1.5a1.5 1.5 0 01-3 0h-5a1.5 1.5 0 01-3 0H5v-4a1 1 0 011-1h-.5l.5-1zm2.2-3L6.2 11h7.6l-1-3H7.2zM7.5 16.5A1.5 1.5 0 107.5 13.5a1.5 1.5 0 000 3zm9 0a1.5 1.5 0 100-3 1.5 1.5 0 000 3z"
 };
 
 function getResolvedType(a) {
@@ -13739,6 +13755,7 @@ function rebuildAircraftArray() {
       aglSamples.push({
         lat: a.lat, lon: a.lon,
         alt: Number.isFinite(a.altitude) ? a.altitude : null,
+        agl: Number.isFinite(Number(a.agl)) ? Math.max(0, Number(a.agl)) : null,
         speed: Number.isFinite(a.speed) ? a.speed : null,
         climb: Number.isFinite(a.climb) ? a.climb : null,
         atMs: now,
@@ -14202,7 +14219,7 @@ function liveSeenDotHtml(a) {
 function liveMarkerIconSig(a, focused = false) {
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || '';
   const selected = selectedTracks.has(a.address) || buddies.has(a.address) ? 1 : 0;
-  const base = `${getResolvedType(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${displayName(a)}_${liveSeenDotClass(a)}`;
+  const base = `${getResolvedType(a)}_${getDisplayStatus(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${displayName(a)}_${liveSeenDotClass(a)}`;
   if (!focused) return base;
   const hudText = shouldShowLiveHud(a) ? liveFocusHudText(a) : 'none';
   return `${base}_focus_${hudText}`;
@@ -14211,7 +14228,8 @@ function liveMarkerIconSig(a, focused = false) {
 function markerIcon(a) {
   const type = getResolvedType(a);
   const isRetrieve = !!(a?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address));
-  const angle = (a.course == null || type === 15 || isRetrieve) ? 0 : a.course;
+  const isVehicle = getDisplayStatus(a) === 'Vehicle';
+  const angle = (a.course == null || type === 15 || isRetrieve || isVehicle) ? 0 : a.course;
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
@@ -14222,9 +14240,9 @@ function markerIcon(a) {
   const name = esc(displayName(a));
   const nameHtml = `<div class="glider-label has-seen-dot" title="${name}"><span class="label-name">${isRetrieve ? '🚐 ' : ''}${name}</span>${liveSeenDotHtml(a)}</div>`;
   let svgPath = ICONS.default;
-  if (isRetrieve) {
-    // simple van/car SVG
-    svgPath = 'M5 11l1.5-4.5h7L16 11h2a1 1 0 011 1v4h-1.5a1.5 1.5 0 01-3 0h-5a1.5 1.5 0 01-3 0H5v-4a1 1 0 011-1h-.5l.5-1zm2.2-3L6.2 11h7.6l-1-3H7.2zM7.5 16.5A1.5 1.5 0 107.5 13.5a1.5 1.5 0 000 3zm9 0a1.5 1.5 0 100-3 1.5 1.5 0 000 3z';
+  if (isRetrieve || isVehicle) {
+    // Retrieve vans and Flymaster vehicles share the same van/car SVG.
+    svgPath = ICONS.vehicle;
   } else switch(type) {
     case 2: case 5: case 8: case 9: case 16: svgPath = ICONS.airplane; break;
     case 3: svgPath = ICONS.heli; break;

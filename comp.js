@@ -580,21 +580,26 @@ $('taskFlymasterEnabled')?.addEventListener('change', syncFlymasterHint);
 
 async function syncFlymasterStatus() {
   const el = $('taskFlymasterStatus');
+  const dot = $('flymasterDot');
   const task = activeTask();
-  if (!el || !task?.flymaster?.enabled) { if (el) el.hidden = true; return; }
+  const showDetail = !!el && !!task?.flymaster?.enabled;
   try {
     const j = await fetch('ogn-proxy.php?flymaster_status=1', { cache: 'no-store' }).then(r => r.json());
     const h = j.health;
+    const state = String(h?.state || 'unknown');
+    const lastMs = Number(h?.last_write_ms) || 0;
+    const ageSec = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
+    const stalled = state === 'error' || state === 'disabled' || (state === 'connected' && ageSec != null && ageSec > 120);
+    // Blue dot in the aircraft-list status bar whenever the feeder is live —
+    // independent of whether a competition task is loaded.
+    if (dot) dot.hidden = !h || stalled;
+    if (!showDetail) { if (el) el.hidden = true; return; }
     el.hidden = false;
     if (!h) { el.textContent = 'Flymaster: no feeder status yet.'; return; }
-    const lastMs = Number(h.last_write_ms) || 0;
-    const ageSec = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
-    const state = String(h.state || 'unknown');
-    const stalled = state === 'error' || state === 'disabled' || (state === 'connected' && ageSec != null && ageSec > 120);
     const ago = ageSec == null ? '' : ` · last tick ${ctx.fmtAge(ageSec)}`;
     el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}`;
     el.classList.toggle('comp-warn', !!stalled);
-  } catch (_) { el.hidden = true; }
+  } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
 }
 
 async function syncFlymasterConfig() {
@@ -2936,6 +2941,7 @@ export function initCompetitions(context) {
 
   // Expire a Flymaster group while the page stays open past its 24 h window.
   setInterval(checkFlymasterExpiry, 60000);
+  syncFlymasterStatus();
   setInterval(syncFlymasterStatus, 30000);
   // Overrides are now pushed with the standings snapshot; poll them so other
   // viewers see flag/vehicle changes without reloading the task.

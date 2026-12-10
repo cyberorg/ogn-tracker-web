@@ -701,6 +701,28 @@ function flymasterConfig(PDO $pdo): array {
     } catch (Throwable $e) { return ['enabled' => false, 'group' => 0]; }
 }
 
+/** Serial -> marker icon from the daemon's cached pilot_list (fourbyfour.svg = vehicle). */
+function flymaster_pilot_icons(PDO $pdo): array {
+    $out = [];
+    try {
+        if (!fm_has_table_pdo($pdo, 'flymaster_names')) return $out;
+        $cols = $pdo->query('PRAGMA table_info(flymaster_names)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        if (!in_array('icon', $cols, true)) return $out;
+        foreach ($pdo->query("SELECT sn, icon FROM flymaster_names WHERE icon IS NOT NULL AND icon <> ''") as $row) {
+            $out[(string)$row['sn']] = (string)$row['icon'];
+        }
+    } catch (Throwable $e) {}
+    return $out;
+}
+
+/** Attach the pilot_list marker icon to a flymaster_positions row. */
+function flymaster_row_icon(array $row, array $icons): array {
+    if (preg_match('/_(\d+)X$/i', (string)($row['address'] ?? ''), $m) && isset($icons[$m[1]])) {
+        $row['icon'] = $icons[$m[1]];
+    }
+    return $row;
+}
+
 /** Build the APRS-shaped line used for Flymaster targets (live feed + info). */
 function flymasterAprsLine(array $r): string {
     $ts = (int)($r['ts_ms'] ?? 0);
@@ -716,6 +738,11 @@ function flymasterAprsLine(array $r): string {
     $agl = max(0, (int)round((float)($r['agl'] ?? 0)));
     $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
     $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
+    // Flymaster's own marker classification lives in pilot_list.i; vehicles
+    // (fourbyfour.svg) are emitted as FANET "Vehicle" so the client can pick
+    // its van marker instead of the paraglider one.
+    $icon = strtolower((string)($r['icon'] ?? ''));
+    if (strpos($icon, 'fourbyfour') !== false) $statusToken = ' FNT72';
     // The pilot name comes from the feeder's pilot_list; the client resolves
     // stream names from the APRS Name="..." token, so include it here instead
     // of leaving the synthetic address as the displayed name.
@@ -732,6 +759,7 @@ function flymasterLatest(PDO $pdo, string $id): ?array {
         $st->execute([':id' => strtolower($id)]);
         $r = $st->fetch(PDO::FETCH_ASSOC);
         if (!$r) return null;
+        $r = flymaster_row_icon($r, flymaster_pilot_icons($pdo));
         return ['id' => strtolower((string)$r['address']), 'raw' => flymasterAprsLine($r),
             'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
             'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
@@ -3304,7 +3332,9 @@ try {
             $fmSt->bindValue(':gid', $fmCfg['group'], PDO::PARAM_INT);
             $fmSt->execute();
             $fmRows = $fmSt->fetchAll(PDO::FETCH_ASSOC);
+            $fmIcons = flymaster_pilot_icons($fmPdo);
             foreach ($fmRows as $r) {
+                $r = flymaster_row_icon($r, $fmIcons);
                 $ts = (int)$r['ts_ms'];
                 if ($ts > ($now + 60) * 1000) continue;
                 $raw = flymasterAprsLine($r);
