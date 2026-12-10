@@ -12803,8 +12803,17 @@ function renderProfile(force = false) {
     plotted.push({ a, f: pr.f, alt: a.altitude, agl: Number.isFinite(ground) ? a.altitude - ground : null });
   }
 
-  // Signature: rebuild only when the view or the plotted set changes.
-  const sig = [west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
+  // Draw in real pixel units: a fixed 600-unit viewBox stretched to 100%
+  // width on wide screens turned dots into ellipses and flattened the line.
+  const cs = getComputedStyle(body);
+  const innerW = body.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
+  const W = Math.max(320, Math.round(Number.isFinite(innerW) ? innerW : 600));
+  const H = Math.max(60, Math.round(body.querySelector?.('svg.profile-svg')?.getBoundingClientRect?.().height ||
+    (window.matchMedia?.('(max-width:800px)').matches ? 84 : 110)));
+  const top = 10, bottom = 14;
+
+  // Signature: rebuild only when the view, size or plotted set changes.
+  const sig = [W, H, west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
     plotted.map(p => {
       const track = selectedTracks.get(p.a.address);
       return `${p.a.address}:${p.alt.toFixed(0)}:${track?.color || ''}`;
@@ -12812,7 +12821,6 @@ function renderProfile(force = false) {
   if (!force && sig === profileSig) return;
   profileSig = sig;
 
-  const W = 600, H = 120, top = 10, bottom = 14;
   const altitudes = plotted.map(p => p.alt);
   const { min, max, span } = profileExtents(terrain, altitudes);
   const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
@@ -18889,7 +18897,12 @@ $('profileToggle')?.addEventListener('click', (e) => {
   panel.addEventListener('pointerup', stop);
   panel.addEventListener('pointercancel', stop);
   panel.addEventListener('lostpointercapture', stop);
-  window.addEventListener('resize', () => { if (profilePos && profileOn) applyProfilePosition(); });
+  window.addEventListener('resize', () => {
+    if (profilePos && profileOn) applyProfilePosition();
+    // The SVG viewBox is sized in real pixels; a width change must redraw it
+    // or the terrain/dots get stretched until the next live tick.
+    if (profileOn) renderProfile(true);
+  });
 })();
 $('profileBody')?.addEventListener('click', (e) => {
   const g = e.target.closest('.profile-dot');

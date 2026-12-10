@@ -2564,9 +2564,26 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // Keep every alias fix at the same timestamp — different relays
                 // can carry different positions, and dropping one can hide a TP.
                 usort($pts, fn($x, $y) => ((int)$x['ts']) <=> ((int)$y['ts']));
+                // A client snapshot can carry a stale "landed" status (older
+                // builds marked circling pilots landed). If any fix after the
+                // claimed landing shows real movement, ignore that snapshot
+                // and trust this scan instead.
+                $snapMoving = false;
+                if (isset($snapLanded[$aid])) {
+                    $snapTs = (int)round((float)$snapLanded[$aid]['landedAtMs'] / 1000.0);
+                    $prevP = null;
+                    foreach ($pts as $pp) {
+                        if ($prevP && (int)$pp['ts'] > $snapTs) {
+                            $dtP = (int)$pp['ts'] - (int)$prevP['ts'];
+                            $stepP = $distKm((float)$prevP['lat'], (float)$prevP['lon'], (float)$pp['lat'], (float)$pp['lon']) * 1000.0;
+                            if ($dtP > 0 && $stepP / $dtP > 1.5) { $snapMoving = true; break; }
+                        }
+                        $prevP = $pp;
+                    }
+                }
                 if (count($pts) < 5) continue;
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $tpHits=[]; $lastPt=null;
-                $landedTs=null; $landedReached=null; $stillSince=null; $minAlt=null;
+                $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
                 $outsideSince=null; $pendingStart=null;
                 $gateAfterMs = max(0.5,$afterH)*3600;
                 $gateIndexFor = static function(int $ms) use ($gatesMs,$gateAfterMs): int {
@@ -2656,10 +2673,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
                         $outsideSince = null; $pendingStart = null;
                     }
-                    // Landing proxy: stationary (<=30 m per sample) for >=60 s
-                    // at the aircraft's lowest observed altitude (+/-10 m).
-                    // AGL is not stored in tracks, so absolute altitude near
-                    // the airfield's elevation is the closest available proxy.
+                    // Landing proxy: genuinely stationary for >=60 s at the
+                    // aircraft's lowest observed altitude (+/-10 m). AGL is not
+                    // stored in tracks, so absolute altitude near the airfield
+                    // elevation is the closest available proxy. Compare speed
+                    // over the sample interval, not just a 30 m step: a slowly
+                    // circling or paused fix at 1 Hz used to satisfy the old
+                    // step test and mark still-flying pilots landed.
                     // Detect it BEFORE the TP loop: once landed, later fixes
                     // (often stationary on a goal field that shares the ESS
                     // centre) must not tag gates or raise the high-water.
@@ -2667,11 +2687,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if (!is_finite($altVal)) $altVal = 0.0;
                     if ($minAlt === null || $altVal < $minAlt) $minAlt = $altVal;
                     $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 999.0;
+                    $stepSec = $lastPt ? $ts - (int)$lastPt['ts'] : 0;
+                    $stepSpeed = ($stepSec > 0 && $stepSec <= 120) ? $stepM / $stepSec : 999.0;
                     if ($startedAt !== null && $reached < $goalIndex) {
-                        if ($stepM > 30.0) $stillSince = null;
-                        elseif ($stillSince === null && $lastPt !== null) $stillSince = (int)$lastPt['ts'];
+                        if ($stepSpeed > 1.5 || $stepM > 30.0) {
+                            $stillSince = null; $stillSamples = 0;
+                        } elseif ($stillSince === null && $lastPt !== null && $stepSec > 0) {
+                            $stillSince = (int)$lastPt['ts']; $stillSamples = 1;
+                        } else {
+                            $stillSamples++;
+                        }
                         if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
-                            abs($altVal - $minAlt) <= 10.0) {
+                            $stillSamples >= 4 && abs($altVal - $minAlt) <= 10.0) {
                             $landedTs = $stillSince; $landedReached = $reached;
                         }
                     }
@@ -2746,7 +2773,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $avg = ($elapsedHrVal && $made>0) ? $plausibleKmh($made / $elapsedHrVal) : null;
                 // A landed client snapshot refines the time/distance, but the
                 // server's own detection stands when no snapshot is available.
-                if ($status !== 'goal' && isset($snapLanded[$aid])) {
+                if ($status !== 'goal' && isset($snapLanded[$aid]) && !$snapMoving) {
                     $snapRow = $snapLanded[$aid];
                     $status = 'landed';
                     $snapLandedTs = (int)round((float)$snapRow['landedAtMs'] / 1000.0);

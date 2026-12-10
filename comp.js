@@ -829,6 +829,17 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       const prevSample = Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)
         ? { lat: cur.lastLat, lon: cur.lastLon, receivedAtMs: Number(cur.lastSampleMs) }
         : null;
+      // A low speed + low AGL alone is not proof of landing: a device can
+      // briefly report 0 km/h / 0 m AGL while still airborne. Require the
+      // position to have barely moved between fixes too (≤30 m and ≤1.5 m/s
+      // over ≤15 s), matching the server's stationary rule.
+      let stoppedForLanding = Number.isFinite(a.speed) && a.speed <= 0.5;
+      if (stoppedForLanding) {
+        const movedM = prevSample ? ctx.haversineKm(prevSample.lat, prevSample.lon, a.lat, a.lon) * 1000 : NaN;
+        const dtSec = prevSample ? (seenMs - prevSample.receivedAtMs) / 1000 : NaN;
+        stoppedForLanding = Number.isFinite(movedM) && Number.isFinite(dtSec) &&
+          dtSec > 0 && dtSec <= 120 && movedM <= 30 && movedM / dtSec <= 1.5;
+      }
       cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
       // Frozen pilots keep their last known position and score; live packets
       // only refresh the age indicator, never the card/marker position.
@@ -854,7 +865,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         // A grounded pilot's stationary fixes would otherwise tag ESS/goal
         // (often co-located with the landing field) and inflate the distance
         // high-water long after the flight ended. Freeze before re-scoring.
-        const stoppedNow = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+        const stoppedNow = stoppedForLanding;
         const onGroundNow = Number.isFinite(a.agl) && a.agl <= 10;
         if (!stoppedNow) cur.lastMoveAtMs = now;
         const stillForNow = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
@@ -914,7 +925,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           // sustained for a short confirmation window. The clock is frozen at
           // the last moving fix, not at the confirmation time.
           if (!prog.finished && cur.status !== 'goal') {
-            const stopped = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+            const stopped = stoppedForLanding;
             const onGround = Number.isFinite(a.agl) && a.agl <= 10;
             if (!stopped) cur.lastMoveAtMs = now;
             const stillFor = now - (cur.lastMoveAtMs || cur.startedAtMs || now);
@@ -2858,7 +2869,8 @@ function applyCompetitionSeed(seed) {
 }
 // Pull latest overrides/results/participants snapshot for a shared task
 // (used on task load and after browser refresh / autoload).
-async function refreshSharedTaskState(entry) {
+async function refreshSharedTaskState(entry, opts = {}) {
+  const forceResults = opts.forceResults !== false;
   const serverId = entry?.serverId;
   if (!serverId) return;
   try {
@@ -2895,8 +2907,10 @@ async function refreshSharedTaskState(entry) {
       }
       // A snapshot pushed before any start holds only 'armed' rows; backfill
       // terminal statuses from the (newer) server-built results.
-      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
-      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
+      // The seed is a frozen summary; only the explicit load/Generate-Results
+      // paths may overwrite live terminal states with it.
+      if (forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
     } else if (comp.results?.rows?.length) {
       // No live snapshot yet (e.g. task published mid-race): backfill the
       // leaderboard from server-built results.
@@ -2917,7 +2931,7 @@ export function refreshCompetitionOnReconnect() {
   if (now - _lastReconnectRefreshMs < 20000) return;
   _lastReconnectRefreshMs = now;
   const entry = savedTasks.find(t => t.id === activeTaskId);
-  if (entry?.serverId) refreshSharedTaskState(entry);
+  if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: false });
 }
 
 let _loadedTaskFromUrl = null;

@@ -31,6 +31,15 @@ const DIR = path.dirname(fileURLToPath(import.meta.url));
 const REPO = process.argv[2] || path.resolve(DIR, '..', '..');
 const fx = JSON.parse(readFileSync(path.join(DIR, 'fixtures', 'scoring-fixtures.json'), 'utf8'));
 
+// Small haversine used only for the landing movement guard (no task object).
+function sampleDistM(a, b) {
+  const R = 6371008.8;
+  const p1 = a.lat * Math.PI / 180, p2 = b.lat * Math.PI / 180;
+  const dp = p2 - p1, dl = (b.lon - a.lon) * Math.PI / 180;
+  const h = Math.sin(dp / 2) ** 2 + Math.cos(p1) * Math.cos(p2) * Math.sin(dl / 2) ** 2;
+  return 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+}
+
 let failures = 0;
 function check(name, cond, detail = '') {
   if (cond) { console.log(`ok    ${name}`); return; }
@@ -124,10 +133,20 @@ function scoreClientTrack(task, samples) {
       st.pendingStartMs = 0; st.outsideSinceMs = 0;
     }
 
+    const prevLandingSample = st.lastSampleMs > 0 && Number.isFinite(st.lastLat) && Number.isFinite(st.lastLon)
+      ? { lat: st.lastLat, lon: st.lastLon, receivedAtMs: st.lastSampleMs } : null;
+    let stoppedForLanding = Number.isFinite(a.speed) && a.speed <= 0.5;
+    if (stoppedForLanding) {
+      const movedM = prevLandingSample ? sampleDistM(prevLandingSample, a) : NaN;
+      const dtSec = prevLandingSample ? (now - prevLandingSample.receivedAtMs) / 1000 : NaN;
+      stoppedForLanding = Number.isFinite(movedM) && Number.isFinite(dtSec) &&
+        dtSec > 0 && dtSec <= 120 && movedM <= 30 && movedM / dtSec <= 1.5;
+    }
+
     if (st.status === 'started' || st.status === 'goal') {
       // Freeze before the TP progress pass: stationary fixes on the landing
       // field must not tag ESS/goal and inflate the distance high-water.
-      const stoppedNow = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+      const stoppedNow = stoppedForLanding;
       const onGroundNow = Number.isFinite(a.agl) && a.agl <= 10;
       if (!stoppedNow) st.lastMoveAtMs = now;
       const stillForNow = now - (st.lastMoveAtMs || st.startedAtMs || now);
@@ -148,7 +167,7 @@ function scoreClientTrack(task, samples) {
           // Scoring clock stops at ESS, not at the later goal crossing.
           if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = st.essAtMs || now; }
           if (!prog.finished && st.status !== 'goal') {
-            const stopped = Number.isFinite(a.speed) ? a.speed <= 0.5 : false;
+            const stopped = stoppedForLanding;
             const onGround = Number.isFinite(a.agl) && a.agl <= 10;
             if (!stopped) st.lastMoveAtMs = now;
             const stillFor = now - (st.lastMoveAtMs || st.startedAtMs || now);
