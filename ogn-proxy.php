@@ -1258,6 +1258,59 @@ if (isset($_GET['thermals']) && $_GET['thermals'] === '1') {
             ];
         }
 
+        // Flymaster fixes are not in the collector's `thermals` table (no DDB
+        // entry for synthetic addresses), so derive the same climb samples
+        // here. Only paraglider-icon pilots count; retrieve cars must not
+        // generate thermal heat.
+        try {
+            $fmThermal = open_fm_db($dbFile);
+            if ($fmThermal && fm_has_table_pdo($fmThermal, 'flymaster_tracks')) {
+                $vehicles = [];
+                $cols = $fmThermal->query('PRAGMA table_info(flymaster_names)')->fetchAll(PDO::FETCH_COLUMN, 1);
+                if (in_array('icon', $cols, true)) {
+                    foreach ($fmThermal->query("SELECT sn FROM flymaster_names WHERE lower(COALESCE(icon,'')) LIKE '%fourbyfour%'") as $vr) {
+                        $vehicles[strtolower((string)$vr['sn'])] = true;
+                    }
+                }
+                $fmParams = [':f' => $cutoff * 1000, ':t' => time() * 1000];
+                if (!$fullWorld) { $fmParams[':west'] = $w; $fmParams[':east'] = $e; }
+                $fmStmt = $fmThermal->prepare("SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks
+                    WHERE ts_ms >= :f AND ts_ms <= :t AND lat BETWEEN :south AND :north
+                      AND {$lonClause} AND alt IS NOT NULL
+                    ORDER BY address, ts_ms ASC LIMIT 40000");
+                $fmStmt->bindValue(':south', $south, PDO::PARAM_STR);
+                $fmStmt->bindValue(':north', $north, PDO::PARAM_STR);
+                foreach ($fmParams as $k => $v) $fmStmt->bindValue($k, $v, is_int($v) ? PDO::PARAM_INT : PDO::PARAM_STR);
+                $fmStmt->execute();
+                $prevThermal = [];
+                while ($fr = $fmStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $addr = strtolower((string)$fr['address']);
+                    if (!preg_match('/_(\d+)X$/i', $addr, $sm) || isset($vehicles[$sm[1]])) continue;
+                    $ts = (int)intdiv((int)$fr['ts_ms'], 1000);
+                    $alt = (float)$fr['alt'];
+                    $pv = $prevThermal[$addr] ?? null;
+                    if ($pv === null) { $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon']]; continue; }
+                    $dt = $ts - $pv[0];
+                    // Compare 3 s spans: Flymaster tracks are 1 Hz, so each
+                    // consecutive fix is ~1 s apart and never meets the
+                    // collector's 3 s minimum on its own.
+                    if ($dt >= 3) {
+                        if ($dt <= 15) {
+                            $climb = ($alt - $pv[1]) / $dt;
+                            if ($climb >= 1.5 && $climb <= 15.0) {
+                                $speedKmh = sounding_haversine_km($pv[2], $pv[3], (float)$fr['lat'], (float)$fr['lon']) * 3600.0 / $dt;
+                                if ($speedKmh <= 55.0) {
+                                    $heat[] = [round((float)$fr['lat'], 4), round((float)$fr['lon'], 4), round($climb, 2)];
+                                }
+                            }
+                        }
+                        $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon']];
+                    }
+                }
+                $fmThermal = null;
+            }
+        } catch (Throwable $e) {}
+
         $json = json_encode(['points' => $heat]);
         if ($json !== false) {
             cache_set($cacheDir, $cacheKey, $json);

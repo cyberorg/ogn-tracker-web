@@ -18882,7 +18882,9 @@ $('profileToggle')?.addEventListener('click', (e) => {
   if (!panel) return;
   panel.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
-    if (panel.hidden || e.target.closest('.profile-dot')) return;
+    // Never capture the pointer for the caret: setPointerCapture retargets the
+    // following click to the panel, so a tap on the chevron never collapsed it.
+    if (panel.hidden || e.target.closest('.profile-dot, #profileToggle, .profile-caret')) return;
     profileDrag = { id: e.pointerId, y: e.clientY, top: panel.getBoundingClientRect().top - $('mapWrap').getBoundingClientRect().top };
     profileDragMoved = false;
     try { panel.setPointerCapture(e.pointerId); } catch (_) {}

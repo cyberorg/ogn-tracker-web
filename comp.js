@@ -2095,7 +2095,30 @@ export function competitionTopAddresses(n = 3) {
   }
   return out;
 }
+// Auto-selection hysteresis: the leaderboard stays exact, but the three
+// auto-selected tracks do not flicker when pilots are circling in a gaggle.
+const AUTO_TOP_MARGIN_KM = 0.15;
+const AUTO_TOP_HOLD_MS = 20000;
 let autoTopScheduled = false;
+let autoTopStable = [];
+let autoTopPendingKey = '';
+let autoTopPendingSinceMs = 0;
+let autoTopTaskKey = '';
+
+function stabilizedAutoTopAddresses(n = 3) {
+  const members = competitionListMembers();
+  const result = members.slice(0, n).map(m => m.address);
+  const last = result[n - 1];
+  const outsider = members[n];
+  // A currently selected pilot that slipped one place stays selected while it
+  // is within MARGIN of the last selected pilot — the usual gaggle case.
+  if (last && outsider && autoTopStable.includes(outsider.address)) {
+    const a = Number(outsider.participant?.bestMadeKm) || 0;
+    const b = Number(members[n - 1].participant?.bestMadeKm) || 0;
+    if (b - a <= AUTO_TOP_MARGIN_KM) result[n - 1] = outsider.address;
+  }
+  return result;
+}
 // Once a task has ended its standings are final: stop driving the live top-3
 // selection. Manual selections are untouched — syncAutoTracks([]) removes only
 // addresses it previously auto-selected.
@@ -2116,8 +2139,39 @@ function scheduleAutoTopSync() {
     autoTopScheduled = false;
     try {
       const task = activeTask();
-      if (autoTopTaskEnded(task)) { ctx.syncAutoTracks([]); return; }
-      ctx.syncAutoTracks(competitionTopAddresses(3));
+      const taskKey = task ? [task.name, task.sssEpochMs, task.scoringKm].join('|') : '';
+      if (taskKey !== autoTopTaskKey) {
+        autoTopTaskKey = taskKey;
+        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0;
+      }
+      if (autoTopTaskEnded(task)) {
+        autoTopStable = []; autoTopPendingKey = '';
+        ctx.syncAutoTracks([]);
+        return;
+      }
+      const desired = stabilizedAutoTopAddresses(3);
+      const key = [...desired].sort().join('|');
+      // syncAutoTracks stays idempotent and runs every tick: it re-adds a
+      // top-3 pilot the user manually unselected (existing behaviour).
+      if (key === [...autoTopStable].sort().join('|')) {
+        autoTopPendingKey = '';
+        ctx.syncAutoTracks(autoTopStable);
+        return;
+      }
+      if (autoTopStable.length) {
+        if (key !== autoTopPendingKey) {
+          autoTopPendingKey = key; autoTopPendingSinceMs = Date.now();
+          ctx.syncAutoTracks(autoTopStable);
+          return;
+        }
+        if (Date.now() - autoTopPendingSinceMs < AUTO_TOP_HOLD_MS) {
+          ctx.syncAutoTracks(autoTopStable);
+          return;
+        }
+      }
+      autoTopStable = desired.slice();
+      autoTopPendingKey = ''; autoTopPendingSinceMs = 0;
+      ctx.syncAutoTracks(autoTopStable);
     } catch (_) {}
   }, 0);
 }

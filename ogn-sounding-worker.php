@@ -264,6 +264,51 @@ try {
         }
     }
 
+    // Flymaster-only pilots have no DDB row, so the OGN eligibility filter
+    // above never sees them. Merge their 1 Hz fixes as type-7 groups from the
+    // feeder's own DB (read-only). Vehicles are excluded via pilot_list icons.
+    $fmPath = dirname($dbFile) . '/ogn-flymaster.sqlite';
+    if (is_file($fmPath) && $collectedRows < SOUNDING_GRID_MAX_TRACK_ROWS && microtime(true) < $deadline) {
+        try {
+            $fm = new PDO('sqlite:' . $fmPath, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+            $fm->exec('PRAGMA query_only=ON;');
+            $fm->exec('PRAGMA busy_timeout=5000;');
+            $vehicles = [];
+            if ($fm->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_names'")->fetchColumn()) {
+                $fmCols = $fm->query('PRAGMA table_info(flymaster_names)')->fetchAll(PDO::FETCH_COLUMN, 1);
+                if (in_array('icon', $fmCols, true)) {
+                    foreach ($fm->query("SELECT sn FROM flymaster_names WHERE lower(COALESCE(icon,'')) LIKE '%fourbyfour%'") as $vr) {
+                        $vehicles[strtolower((string)$vr['sn'])] = true;
+                    }
+                }
+            }
+            if ($fm->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_tracks'")->fetchColumn()) {
+                $fq = $fm->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks
+                    WHERE ts_ms >= :cut AND alt IS NOT NULL
+                    ORDER BY address, ts_ms ASC LIMIT 40000');
+                $fq->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                $fq->execute();
+                while ($fr = $fq->fetch(PDO::FETCH_ASSOC)) {
+                    if ($collectedRows >= SOUNDING_GRID_MAX_TRACK_ROWS || microtime(true) > $deadline) break;
+                    $addr = strtolower((string)$fr['address']);
+                    if (!preg_match('/_(\d+)X$/i', $addr, $sm) || isset($vehicles[$sm[1]])) continue;
+                    $gk = 'flymaster:' . $addr;
+                    $count = $perGroupCounts[$gk] ?? 0;
+                    if ($count >= SOUNDING_DETAIL_MAX_POINTS_PER_GROUP) continue;
+                    $point = [
+                        'ts'  => (int)intdiv((int)$fr['ts_ms'], 1000),
+                        'lat' => (float)$fr['lat'], 'lon' => (float)$fr['lon'], 'alt' => (float)$fr['alt'],
+                    ];
+                    $byGroup[$gk][] = $point;
+                    if ($count < SOUNDING_GRID_MAX_POINTS_PER_GROUP) $gridByGroup[$gk][] = $point;
+                    $perGroupCounts[$gk] = $count + 1;
+                    $collectedRows++;
+                }
+            }
+            $fm = null;
+        } catch (Throwable $e) {}
+    }
+
     $cells = []; // key => band => samples
     foreach ($byGroup as $gk => $pts) {
         if (microtime(true) > $deadline) break;
