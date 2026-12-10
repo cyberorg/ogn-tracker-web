@@ -17,7 +17,8 @@ const THERMAL_CACHE_TTL = 600;
 const STALE_CACHE_MAX_AGE = 300;
 // Mirrored from comp.js: TP tag tolerance, gap-based allowance and heading gate.
 const TP_TAG_TOLERANCE_M = 75.0;
-const TP_DENSE_SAMPLE_MAX_S = 5;
+// Duplicated fixes (<1 s) only; 1 Hz feeder samples use the base tolerance.
+const TP_DENSE_SAMPLE_MAX_S = 1;
 const TP_DENSE_TOLERANCE_M = 10.0;
 const TP_TAG_MAX_ALLOWANCE_M = 200.0;
 const TP_GAP_ALLOWANCE_MIN_S = 20;
