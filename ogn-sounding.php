@@ -324,14 +324,19 @@ function device_group_key(string $ddbId, string $raw, string $fallbackId): strin
 }
 
 /** Resolved type: packet-derived type first, DDB only when the packet has none. */
-function sounding_aircraft_type(string $raw, $ddbType): int {
+function packet_aircraft_type(string $raw, $ddbType): int {
     if (preg_match('/\bid([0-9a-fA-F]{2})[0-9a-fA-F]{6,8}\b/', $raw, $m)) {
         $parsed = (hexdec($m[1]) >> 2) & 0x0F;
-        if ($parsed > 0) return $parsed === 15 ? 7 : $parsed;
+        if ($parsed > 0) return $parsed;
     }
     if (preg_match('/[NS][\\\\\/][0-9]{5}\.[0-9]{2}[EW]([_&#r])/', $raw)) return 15;
     $ddb = (int)$ddbType;
     return ($ddb >= 1 && $ddb <= 16) ? $ddb : 0;
+}
+function sounding_aircraft_type(string $raw, $ddbType): int {
+    $type = packet_aircraft_type($raw, $ddbType);
+    // Ground stations carry sounding data like paragliders for this purpose.
+    return $type === 15 ? 7 : $type;
 }
 
 /** Aircraft types admitted to sounding and thermal analysis. */

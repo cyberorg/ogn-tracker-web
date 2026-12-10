@@ -6165,6 +6165,19 @@ function sync3DWindAloft() {
   s3dSetData(S3D_WIND, data && Array.isArray(data.features) ? data : S3D_EMPTY_FC);
 }
 
+// Aircraft type for a replay marker: IGC track type, then the type resolved by
+// the replay payload server-side, then the live record, then cached DDB info.
+function replayMarkerType(address, baseAc, replayType, igcTrack) {
+  if (igcTrack) return igcTrack.aircraftType || 0;
+  const fromReplay = Number(replayType);
+  if (Number.isFinite(fromReplay) && fromReplay > 0) return fromReplay;
+  const live = getResolvedType(baseAc || {});
+  if (live) return live;
+  const hex = aircraftHexId(address) || String(address || '').toLowerCase();
+  const cachedType = Number(ddbCache.get(hex)?.ddbAircraftType);
+  return Number.isFinite(cachedType) && cachedType > 0 ? cachedType : 0;
+}
+
 function sync3DReplayPoints() {
   if (map3dPaused || !map3d || !map3dActive || !replayActive) return;
   const seen = new Set();
@@ -6187,7 +6200,7 @@ function sync3DReplayPoints() {
     const replaySig = [
       p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? '',
       selectedColor, selected ? '1' : '0', course ?? '',
-      baseAc?.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '',
+      baseAc?.type ?? '', p.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '',
       igcTrack ? `igc${igcTrack.aircraftType}` : ''
     ].join('|');
     const existing = map3dDomMarkers.get(key);
@@ -6209,7 +6222,7 @@ function sync3DReplayPoints() {
       climb: p.climb ?? null,
       snr: baseAc?.snr ?? null,
       weather: baseAc?.weather ?? null,
-      type: igcTrack ? (igcTrack.aircraftType || 0) : getResolvedType(baseAc || {}),
+      type: replayMarkerType(addr, baseAc, p.type, igcTrack),
       receiver: baseAc?.receiver ?? '',
       aprsPacket: baseAc?.aprsPacket || '',
       aprsReceivedAt: p.ts || '',
@@ -6286,6 +6299,7 @@ function sync3DReplayFocus(pos) {
   const label = esc(replayFocusLabel());
   const baseAc = findAircraftByAddress(replayFollowAddress);
   const igcTrack = (replaySource === 'igc') ? igcTracks.get(replayFollowAddress) : null;
+  const replayEntry = (replayPoints || []).find(p => p.id === replayFollowAddress);
   const addr = replayFollowAddress.toLowerCase();
   const selected = selectedTracks.has(addr);
   const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
@@ -6306,7 +6320,7 @@ function sync3DReplayFocus(pos) {
     course,
     snr: baseAc?.snr ?? null,
     receiver: baseAc?.receiver ?? '',
-    type: igcTrack ? (igcTrack.aircraftType || 0) : getResolvedType(baseAc || {}),
+    type: replayMarkerType(addr, baseAc, replayEntry?.type, igcTrack),
     selected,
     receivedAtMs: (Number(pos.ts) || Math.floor(replayTsMs / 1000)) * 1000
   };

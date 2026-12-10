@@ -1994,8 +1994,16 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
         if (preg_match('/^[a-z0-9_-]{1,64}$/', $candidate)) $followId = $candidate;
     }
 
+    // Flymaster history lives in its own DB; its newest fix joins the cache key
+    // so live replay slices do not stay stale for the cache TTL.
+    $fmPdo = open_fm_db($dbFile);
+    $fmStamp = 0;
+    if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
+        try { $fmStamp = (int)$fmPdo->query('SELECT MAX(ts_ms) FROM flymaster_tracks')->fetchColumn(); } catch (Throwable $e) {}
+    }
+
     header('Cache-Control: public, max-age=30');
-    $cacheKey = 'rpl2_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId));
+    $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp));
     if (($cached = cache_get($cacheDir, $cacheKey, 30)) !== null) {
         echo $cached;
         exit;
@@ -2038,7 +2046,7 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
         $stmt = $pdo->prepare("
             SELECT latest.id, latest.lat, latest.lon, latest.alt, latest.ts,
                    COALESCE(n.name, pn.name) AS name, d.callsign, d.registration,
-                   a.ddb_id, a.raw
+                   a.ddb_id, a.raw, d.aircraft_type
             FROM (
                 SELECT id, lat, lon, alt, MAX(ts) AS ts
                 FROM tracks
@@ -2074,6 +2082,9 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
                 'lon'   => (float)$r['lon'],
                 'alt'   => $r['alt'] !== null ? round((float)$r['alt']) : null,
                 'ts'    => (int)$r['ts'],
+                // Aircraft type for the 3D marker model (packet id byte first,
+                // DDB only when the packet has none).
+                'type'  => packet_aircraft_type((string)($r['raw'] ?? ''), $r['aircraft_type'] ?? ''),
             ];
             if (!isset($groups[$key])) {
                 $groups[$key] = ['entry' => null, 'ids' => []];
@@ -2090,6 +2101,62 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
             if ($entry === null) continue;
             $entry['merged_ids'] = array_keys($group['ids']);
             $out[] = $entry;
+        }
+
+        // Flymaster history lives in its own DB (the daemon is its only writer).
+        // Merge the latest fix per pilot in the same slice so competition
+        // participants appear in replay the way they do in ?track=1.
+        if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
+            try {
+                $fmParams = [
+                    ':fsouth' => $south, ':fnorth' => $north,
+                    ':ft1' => ($tsBucket - 60) * 1000, ':ft2' => ($tsBucket + 60) * 1000,
+                ];
+                if ($fullWorld) {
+                    $fmLonClause = '1=1';
+                } else {
+                    $fmLonClause = ($w <= $e) ? 'lon BETWEEN :fwest AND :feast' : '(lon >= :fwest OR lon <= :feast)';
+                    $fmParams[':fwest'] = $w;
+                    $fmParams[':feast'] = $e;
+                }
+                $fmIdClause = '';
+                if ($followId !== '') { $fmIdClause = ' AND lower(address) = :ffid'; $fmParams[':ffid'] = $followId; }
+                $fmStmt = $fmPdo->prepare("
+                    SELECT address, lat, lon, alt, MAX(ts_ms) AS ts_ms
+                    FROM flymaster_tracks
+                    WHERE ts_ms BETWEEN :ft1 AND :ft2
+                      AND lat BETWEEN :fsouth AND :fnorth
+                      AND {$fmLonClause}{$fmIdClause}
+                    GROUP BY address
+                    LIMIT 2000
+                ");
+                $fmStmt->execute($fmParams);
+                $fmNames = [];
+                if (fm_has_table_pdo($fmPdo, 'flymaster_names')) {
+                    try {
+                        foreach ($fmPdo->query('SELECT sn, name FROM flymaster_names') as $fn) {
+                            $fmNames[(string)$fn['sn']] = clean_ogn_name((string)($fn['name'] ?? ''));
+                        }
+                    } catch (Throwable $e) {}
+                }
+                while ($fr = $fmStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $faddr = strtolower((string)$fr['address']);
+                    $serial = preg_match('/_(\d+)x$/', $faddr, $sm) ? $sm[1] : '';
+                    $flabel = ($serial !== '' && !empty($fmNames[$serial])) ? $fmNames[$serial] : strtoupper($faddr);
+                    $out[] = [
+                        'id' => $faddr,
+                        'label' => $flabel,
+                        'lat' => (float)$fr['lat'],
+                        'lon' => (float)$fr['lon'],
+                        'alt' => $fr['alt'] !== null ? round((float)$fr['alt']) : null,
+                        'ts' => intdiv((int)$fr['ts_ms'], 1000),
+                        // Flymaster rows carry no aircraft type; paraglider is
+                        // the common case for this feed.
+                        'type' => 7,
+                        'merged_ids' => [$faddr],
+                    ];
+                }
+            } catch (Throwable $e) {}
         }
 
         $json = json_encode(['ts' => $tsBucket, 'aircraft' => $out], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);

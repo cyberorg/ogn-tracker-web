@@ -626,7 +626,6 @@ async function syncFlymasterStatus() {
 }
 
 async function syncFlymasterConfig() {
-  syncFlymasterToggleButton();
   const task = activeTask();
   const cfg = taskFlymasterConfig(task);
   cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
@@ -651,38 +650,27 @@ async function syncFlymasterConfig() {
 }
 
 // --- Flymaster feed controls -------------------------------------------------
-function syncFlymasterToggleButton() {
-  const btn = $('btnFlymasterToggle');
-  if (!btn) return;
-  const task = activeTask();
-  const cfg = taskFlymasterConfig(task);
-  btn.hidden = !task;
-  btn.disabled = !task;
-  btn.textContent = cfg.enabled ? 'Disable feed' : 'Enable feed';
-  btn.classList.toggle('active', cfg.enabled);
-}
-$('btnFlymasterToggle')?.addEventListener('click', () => {
+// The live-feed switch applies immediately (no separate Save needed); the
+// group field next to it is the single group source for feed, import and the
+// admin override default.
+$('taskFlymasterEnabled')?.addEventListener('change', () => {
   const task = activeTask();
   if (!task) return;
-  const cfg = taskFlymasterConfig(task);
-  if (cfg.enabled) {
-    task.flymaster = { ...(task.flymaster || {}), enabled: false, savedAtMs: null };
+  const on = !!$('taskFlymasterEnabled')?.checked;
+  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? taskFlymasterConfig(task).group;
+  if (on && group == null) {
+    ctx.showToast('Enter a Flymaster group first.', 2800);
+    $('taskFlymasterGroup')?.focus();
     if ($('taskFlymasterEnabled')) $('taskFlymasterEnabled').checked = false;
-  } else {
-    const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? cfg.group;
-    if (group == null) {
-      ctx.showToast('Enter a Flymaster group first.', 2800);
-      $('taskFlymasterGroup')?.focus();
-      return;
-    }
-    task.flymaster = { enabled: true, group, savedAtMs: Number(task.flymaster?.savedAtMs) || Date.now() };
-    if ($('taskFlymasterEnabled')) $('taskFlymasterEnabled').checked = true;
-    if ($('taskFlymasterGroup')) $('taskFlymasterGroup').value = String(group);
+    return;
   }
+  task.flymaster = {
+    enabled: on, group: on ? group : taskFlymasterConfig(task).group,
+    savedAtMs: on ? (Number(task.flymaster?.savedAtMs) || Date.now()) : null
+  };
   saveSavedTasks();
   syncFlymasterHint();
   syncFlymasterConfig();
-  ctx.showToast(task.flymaster?.enabled ? 'Flymaster feed enabled for this task.' : 'Flymaster feed disabled for this task.', 2400);
 });
 
 // Admin override controls. The token is typed by an admin and remembered in
@@ -694,6 +682,11 @@ try {
 } catch (_) {}
 $('compAdminToken')?.addEventListener('input', () => {
   try { localStorage.setItem(COMP_ADMIN_TOKEN_KEY, String($('compAdminToken')?.value || '')); } catch (_) {}
+});
+$('btnCompAdminForget')?.addEventListener('click', () => {
+  try { localStorage.removeItem(COMP_ADMIN_TOKEN_KEY); } catch (_) {}
+  if ($('compAdminToken')) $('compAdminToken').value = '';
+  flymasterAdminStatusText('Admin token forgotten on this device.');
 });
 function flymasterAdminStatusText(text, warn = false) {
   const el = $('flymasterAdminStatus');
@@ -721,6 +714,7 @@ $('btnFlymasterAdminEnable')?.addEventListener('click', async () => {
   if (j) { flymasterAdminStatusText(`Override: feed ON for group ${j.group}${j.ends_at ? ` until ${new Date(j.ends_at * 1000).toLocaleString()}` : ''}.`); syncFlymasterStatus(); }
 });
 $('btnFlymasterAdminStop')?.addEventListener('click', async () => {
+  if (!confirm('Stop the Flymaster feeder? This overrides the task config until cleared.')) return;
   const group = flymasterGroupFromInput($('flymasterAdminGroup')?.value)
     ?? taskFlymasterConfig(activeTask()).group ?? 8104;
   const j = await postFlymasterAdmin({ group, enabled: false });
@@ -1810,8 +1804,9 @@ function syncActiveTaskDetails(task) {
   const fmGroupEl = $('taskFlymasterGroup'), fmEnabledEl = $('taskFlymasterEnabled');
   if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
   if (fmEnabledEl) fmEnabledEl.checked = fmCfg.enabled;
+  const adminGroupEl = $('flymasterAdminGroup');
+  if (adminGroupEl && !adminGroupEl.value && fmCfg.group != null) adminGroupEl.value = String(fmCfg.group);
   syncFlymasterHint();
-  syncFlymasterToggleButton();
   const hint = $('taskImportHint');
   if (hint) hint.textContent = 'Edit and save to update the active competition.';
 }
@@ -1956,7 +1951,7 @@ async function loadFlymasterTaskList() {
   const hint = $('flymasterImportHint');
   const list = $('flymasterTaskList');
   if (!list) return;
-  const group = flymasterGroupFromInput($('flymasterImportGroup')?.value);
+  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value);
   if (group == null) { ctx.showToast('Enter a valid Flymaster group.', 2800); return; }
   if (hint) hint.textContent = 'Loading tasks…';
   try {
@@ -1978,17 +1973,17 @@ async function loadFlymasterTaskList() {
 }
 
 $('btnFlymasterImport')?.addEventListener('click', () => {
-  const el = $('flymasterImportMeta');
-  if (!el) return;
-  el.hidden = !el.hidden;
-  if (!el.hidden) loadFlymasterTaskList();
+  const sec = $('flymasterSection');
+  if (sec) sec.open = true;
+  $('taskFlymasterGroup')?.focus();
+  loadFlymasterTaskList();
 });
 $('btnFlymasterList')?.addEventListener('click', loadFlymasterTaskList);
 $('flymasterTaskList')?.addEventListener('click', async e => {
   const btn = e.target.closest('.fm-task-btn');
   if (!btn) return;
   const id = Number(btn.dataset.taskId);
-  const group = flymasterGroupFromInput($('flymasterImportGroup')?.value);
+  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value);
   if (!Number.isFinite(id) || group == null) return;
   const hint = $('flymasterImportHint');
   if (hint) hint.textContent = `Importing task ${id}…`;
@@ -2045,6 +2040,7 @@ $('btnTaskZoom')?.addEventListener('click', () => {
   ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
 });
 $('btnTaskClear')?.addEventListener('click', () => {
+  if (!confirm('Clear the active task from the map? Saved tasks are kept.')) return;
   activeTaskId = null;
   saveActiveTaskId();
   competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
