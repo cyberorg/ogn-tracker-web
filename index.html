@@ -511,7 +511,9 @@
 <script>
 window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
-  e.preventDefault();
+  // Do NOT cancel the event: Chrome logs an informational console message for
+  // preventDefault() without an immediate prompt(). prompt() can still be
+  // called later from the install button without canceling the event.
   window.__pwaInstallPrompt = e;
   window.dispatchEvent(new Event('pwa-install-available'));
 });

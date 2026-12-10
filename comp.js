@@ -35,7 +35,9 @@ let savedTasks = (() => {
     if (!Array.isArray(raw)) return [];
     return raw.map((t, i) => {
       if (!t || typeof t !== 'object' || !t.task) return null;
-      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task: renormalizeTaskDistances(t.task), enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
+      const task = renormalizeTaskDistances(t.task);
+      repairTaskStartFromGate(task);
+      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
     }).filter(Boolean);
   } catch (_) { return []; }
 })();
@@ -541,6 +543,21 @@ function localTimeForEpoch(ms) {
   if (!Number.isFinite(Number(ms))) return '';
   const d = new Date(Number(ms)), pad = n => String(n).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+}
+// The file's UTC time gate is authoritative for auto start detection. Older
+// saves could drift when a delayed local time was converted back to an epoch
+// (e.g. 06:00Z became 06:04Z). Repair only when the user has not explicitly
+// edited the start rules, and only for a plausible small divergence.
+function repairTaskStartFromGate(task) {
+  if (!task || task.startModeSource === 'edited') return false;
+  const gate = Number((Array.isArray(task.timeGatesMs) ? task.timeGatesMs : [])[0]);
+  if (!Number.isFinite(gate)) return false;
+  const sss = Number(task.sssEpochMs);
+  if (Number.isFinite(sss) && Math.abs(sss - gate) < 60 * 1000) return false;
+  if (Number.isFinite(sss) && Math.abs(sss - gate) > 6 * 3600 * 1000) return false;
+  task.sssEpochMs = gate;
+  task.sssTime = localTimeForEpoch(gate);
+  return true;
 }
 function readTaskEndInput(task) {
   const value = String($('taskEndTimeInput')?.value || '').trim();
@@ -1775,6 +1792,9 @@ function finalizeTaskImport() {
   }
   const gatesUtc = task.timeGatesUtc || task.timeGates;
   task.timeGatesMs = (gatesUtc || []).map(g => parseTaskDateTime(task.date, g).epochMs).filter(Number.isFinite);
+  // If the SSS field is still the auto-detected local time, let the file's
+  // UTC gate win so the stored epoch and the displayed time stay in sync.
+  if (task.sssTime === importedTime) repairTaskStartFromGate(task);
   const needs = taskRequiresMeta(task);
   if (needs.nameMissing) { ctx.showToast('Competition name is required.', 2600); $('taskNameInput')?.focus(); return; }
   if (needs.timeMissing) { ctx.showToast('Date and SSS time are required.', 2600); ($('taskDateInput')?.value ? $('taskTimeInput') : $('taskDateInput'))?.focus(); return; }
