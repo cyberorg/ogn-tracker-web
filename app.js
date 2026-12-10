@@ -12661,7 +12661,7 @@ function renderProfile(force = false) {
 
   // Signature: rebuild only when the view or the plotted set changes.
   const sig = [west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
-    plotted.map(p => `${p.a.address}:${p.alt.toFixed(0)}`).join('|')].join('~');
+    plotted.map(p => `${p.a.address}:${p.alt.toFixed(0)}:${selectedTracks.has(p.a.address) ? 1 : 0}`).join('|')].join('~');
   if (!force && sig === profileSig) return;
   profileSig = sig;
 
@@ -12686,8 +12686,10 @@ function renderProfile(force = false) {
     const color = typeStripeColor(p.a);
     const xx = xOf(p.f).toFixed(1), yy = yOf(p.alt).toFixed(1);
     const agl = p.agl != null ? ` AGL ${fmtAltCompact(p.agl)}` : '';
-    dots += `<g class="profile-dot" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +
+    const selected = selectedTracks.has(p.a.address);
+    dots += `<g class="profile-dot${selected ? ' selected' : ''}" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +
       `title="${esc(displayName(p.a) || p.a.address)} · ${esc(fmtAlt(p.alt))}${esc(agl)}">` +
+      (selected ? `<circle class="profile-halo" cx="${xx}" cy="${yy}" r="9" fill="none" stroke="${color}" stroke-width="2" opacity="0.85"/>` : '') +
       `<circle cx="${xx}" cy="${yy}" r="5" fill="${color}" stroke="${THEME.bg}" stroke-width="1.5"/>` +
       `<circle cx="${xx}" cy="${yy}" r="11" fill="transparent"/></g>`;
   }
