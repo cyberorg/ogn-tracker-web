@@ -7645,7 +7645,10 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     const rad = s.courseDeg * Math.PI / 180;
     s.lat += (dist / 111320) * Math.cos(rad);
     s.lon = s3dWrapLon(s.lon + (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad));
-    if (s.alt != null) s.alt += s.climbMps * dt * confidence;
+    // Do not integrate climb into the display pose: packet altitude already
+    // arrives delayed by the feed, so adding climb every frame lifted the
+    // marker above it and the next packet yanked it back down. Altitude eases
+    // only toward the newest packet via corrAltM.
   } else {
     // Not moving, or the extrapolation budget expired: FREEZE the last pose.
     // Easing back to the raw fix looked like the aircraft flying backwards.
@@ -9978,7 +9981,10 @@ function stepLiveFollowSmooth(nowMs) {
     const dLng = (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad);
     s.lat += dLat;
     s.lon = s3dWrapLon(s.lon + dLng);
-    if (s.alt != null) s.alt += s.climbMps * dt * confidence;
+    // Do not integrate climb into the display pose: packet altitude already
+    // arrives delayed by the feed, so adding climb every frame lifted the
+    // marker above it and the next packet yanked it back down. Altitude eases
+    // only toward the newest packet via corrAltM.
   } else {
     // Stale/slow: hold the last pose instead of easing back to the packet.
     s.turnRateDps *= Math.exp(-dt / 1.5);
