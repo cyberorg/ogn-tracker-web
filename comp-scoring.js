@@ -187,7 +187,7 @@ export function taskTpIsLine(tp) {
 // fixed allowance covers GPS/sample noise; a suspiciously long sample gap can
 // earn up to 200 m extra, but only when the track is heading away from the
 // previous TP and toward the next one. NEVER applied to line gates.
-export const TP_TAG_TOLERANCE_M = 50;
+export const TP_TAG_TOLERANCE_M = 75;
 export const TP_DENSE_SAMPLE_MAX_S = 5;
 export const TP_DENSE_TOLERANCE_M = 10;
 export const TP_TAG_MAX_ALLOWANCE_M = 200;

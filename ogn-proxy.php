@@ -16,7 +16,7 @@ require_once __DIR__ . '/track-resample.php';
 const THERMAL_CACHE_TTL = 600;
 const STALE_CACHE_MAX_AGE = 300;
 // Mirrored from comp.js: TP tag tolerance, gap-based allowance and heading gate.
-const TP_TAG_TOLERANCE_M = 50.0;
+const TP_TAG_TOLERANCE_M = 75.0;
 const TP_DENSE_SAMPLE_MAX_S = 5;
 const TP_DENSE_TOLERANCE_M = 10.0;
 const TP_TAG_MAX_ALLOWANCE_M = 200.0;
