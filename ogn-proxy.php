@@ -373,6 +373,28 @@ function open_db(string $dbFile): PDO {
     return $pdo;
 }
 
+/** Admin token from env or conf.php (never shipped to the client). */
+function ogn_admin_token(): string {
+    $t = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
+    if ($t !== '') return $t;
+    $confPath = __DIR__ . '/../conf.php';
+    if (is_readable($confPath)) {
+        $conf = @include $confPath;
+        if (is_array($conf) && !empty($conf['OGN_COMP_ADMIN_TOKEN'])) return trim((string)$conf['OGN_COMP_ADMIN_TOKEN']);
+        if (defined('OGN_COMP_ADMIN_TOKEN')) return trim((string)OGN_COMP_ADMIN_TOKEN);
+    }
+    return '';
+}
+
+/** Shared admin/uploader token check for a competitions row. */
+function comp_token_ok(array $row, ?string $token, string $adminToken = ''): bool {
+    $token = trim((string)$token);
+    if ($token === '') return false;
+    if ($adminToken !== '' && hash_equals($adminToken, $token)) return true;
+    $hash = (string)($row['delete_token_hash'] ?? '');
+    return $hash !== '' && hash_equals($hash, hash('sha256', $token));
+}
+
 // Flymaster has its own DB (same directory as the live DB). The daemon is its
 // only writer; these helpers are read-only, so proxy reads never contend with
 // the collector's writes to the main DB.
@@ -645,6 +667,21 @@ if (isset($_GET['flymaster_config'])) {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
     header('Cache-Control: no-store');
     $body = json_decode((string)file_get_contents('php://input'), true);
+    // Uploader/admin gating when the caller identifies the task: the panel
+    // sends id + token so only the task owner (or an admin) can change the feed.
+    $id = trim((string)($body['id'] ?? ''));
+    $token = trim((string)($body['token'] ?? ''));
+    if ($id !== '') {
+        $ok = false;
+        try {
+            $rdb = open_db($dbFile);
+            $stA = $rdb->prepare('SELECT * FROM competitions WHERE id = :id LIMIT 1');
+            $stA->execute([':id' => $id]);
+            $crow = $stA->fetch(PDO::FETCH_ASSOC);
+            if ($crow) $ok = comp_token_ok($crow, $token, ogn_admin_token());
+        } catch (Throwable $e) { $ok = false; }
+        if (!$ok) { http_response_code(403); echo json_encode(['error' => 'forbidden']); exit; }
+    }
     $group = isset($body['group']) ? (int)$body['group'] : 0;
     if ($group < 1 || $group > 99999999) $group = 0;
     $endsAt = isset($body['ends_at']) ? (int)$body['ends_at'] : 0;
@@ -690,7 +727,7 @@ if (isset($_GET['flymaster_config'])) {
 /** Per-task Flymaster config written by the competitions panel. */
 function flymasterConfig(PDO $pdo): array {
     $admin = flymasterAdminConfig($pdo);
-    if ($admin) return $admin;
+    if ($admin !== null) return $admin;
     try {
         $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_config'")->fetch(PDO::FETCH_ASSOC);
         if (!$row) return ['enabled' => false, 'group' => 0];
@@ -2187,15 +2224,7 @@ if (isset($_GET['search']) && $_GET['search'] === '1') {
 if (isset($_GET['flymaster_admin'])) {
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
     header('Cache-Control: no-store');
-    $adminToken = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
-    if ($adminToken === '') {
-        $confPath = __DIR__ . '/../conf.php';
-        if (is_readable($confPath)) {
-            $conf = @include $confPath;
-            if (is_array($conf) && !empty($conf['OGN_COMP_ADMIN_TOKEN'])) $adminToken = trim((string)$conf['OGN_COMP_ADMIN_TOKEN']);
-            elseif (defined('OGN_COMP_ADMIN_TOKEN')) $adminToken = trim((string)OGN_COMP_ADMIN_TOKEN);
-        }
-    }
+    $adminToken = ogn_admin_token();
     $body = json_decode((string)file_get_contents('php://input'), true);
     if (!is_array($body)) $body = [];
     $given = trim((string)($body['token'] ?? ''));
@@ -2206,17 +2235,25 @@ if (isset($_GET['flymaster_admin'])) {
     $rawGroup = trim((string)($body['group'] ?? ''));
     if ($rawGroup !== '' && preg_match('/[?&]grp=(\d+)/', $rawGroup, $gm)) $rawGroup = $gm[1];
     $group = ctype_digit($rawGroup) ? (int)$rawGroup : 0;
-    if ($group < 1 || $group > 99999999) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
+    $clear = !empty($body['clear']);
+    if (!$clear && ($group < 1 || $group > 99999999)) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
     $hours = isset($body['hours']) ? (float)$body['hours'] : 24.0;
     if ($hours <= 0 || $hours > 168) $hours = 24.0;
     $enabled = !empty($body['enabled']);
     try {
         $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $wdb->exec('PRAGMA busy_timeout=10000');
+        if ($clear) {
+            // Drop the override and hand control back to the task config/env.
+            $wdb->exec("DELETE FROM meta WHERE key='flymaster_admin_config'");
+            echo json_encode(['ok' => true, 'cleared' => true]);
+            exit;
+        }
         $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
         $st->execute([':k' => 'flymaster_admin_config', ':v' => json_encode([
             'enabled' => $enabled, 'group' => $group,
-            'saved_at' => $enabled ? time() : 0,
+            // saved_at always records the intent: a stop is authoritative too.
+            'saved_at' => time(),
             'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0,
         ])]);
         echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group,
@@ -2225,16 +2262,19 @@ if (isset($_GET['flymaster_admin'])) {
     exit;
 }
 
-/** Admin override: fresh, enabled, still-open admin config, else null. */
+/** Admin override: a stored admin config governs, including a deliberate stop. */
 function flymasterAdminConfig(PDO $pdo): ?array {
     try {
         $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_admin_config'")->fetch(PDO::FETCH_ASSOC);
         if (!$row) return null;
         $j = json_decode((string)$row['value'], true);
         if (!is_array($j)) return null;
+        // A stop is authoritative: it never falls back to the task config or
+        // env (clear the row to hand control back).
+        if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0];
         $savedAt = (int)($j['saved_at'] ?? 0);
         $endsAt = (int)($j['ends_at'] ?? 0);
-        if (empty($j['enabled']) || $savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
+        if ($savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
         $group = (int)($j['group'] ?? 0);
         return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
     } catch (Throwable $e) { return null; }
@@ -2243,15 +2283,7 @@ function flymasterAdminConfig(PDO $pdo): ?array {
 // --- Competitions (thin shared task store, 24h) ---
 if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GET['competition_publish']) || isset($_GET['competition_update']) || isset($_GET['competition_delete']) || isset($_GET['competition_build_results'])) {
     header('Cache-Control: no-store');
-    $compAdminToken = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
-    if ($compAdminToken === '') {
-        $confPath = __DIR__ . '/../conf.php';
-        if (is_readable($confPath)) {
-            $conf = @include $confPath;
-            if (is_array($conf) && !empty($conf['OGN_COMP_ADMIN_TOKEN'])) $compAdminToken = trim((string)$conf['OGN_COMP_ADMIN_TOKEN']);
-            elseif (defined('OGN_COMP_ADMIN_TOKEN')) $compAdminToken = trim((string)OGN_COMP_ADMIN_TOKEN);
-        }
-    }
+    $compAdminToken = ogn_admin_token();
     $compNow = time();
     try {
         $db = new SQLite3($dbFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
@@ -2329,11 +2361,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             return null;
         };
         $compTokenOk = function(array $row, ?string $token) use ($compAdminToken): bool {
-            $token = trim((string)$token);
-            if ($token === '') return false;
-            if ($compAdminToken !== '' && hash_equals($compAdminToken, $token)) return true;
-            $hash = (string)($row['delete_token_hash'] ?? '');
-            return $hash !== '' && hash_equals($hash, hash('sha256', $token));
+            return comp_token_ok($row, $token, $compAdminToken);
         };
 
         // Server-side standings scan, shared by the manual rebuild endpoint and
@@ -3322,6 +3350,7 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     header('Cache-Control: no-store');
     $health = null;
     $minutes = [];
+    $adminCfg = null;
     $fm = open_fm_db3($dbFile);
     if ($fm) {
         $row = $fm->querySingle('SELECT group_id,state,config_seen_at,connected_at,last_tick_fm,
@@ -3331,7 +3360,21 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
         while ($r = $res->fetchArray(SQLITE3_ASSOC)) $minutes[] = $r;
         $fm->close();
     }
-    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes]);
+    // Admin override state so the panel can show what is really in control.
+    try {
+        $pdo = open_db($dbFile);
+        $rowA = $pdo->query("SELECT value FROM meta WHERE key='flymaster_admin_config'")->fetch(PDO::FETCH_ASSOC);
+        if ($rowA) {
+            $jA = json_decode((string)$rowA['value'], true);
+            if (is_array($jA)) $adminCfg = [
+                'enabled' => !empty($jA['enabled']),
+                'group' => (int)($jA['group'] ?? 0),
+                'saved_at' => (int)($jA['saved_at'] ?? 0),
+                'ends_at' => (int)($jA['ends_at'] ?? 0),
+            ];
+        }
+    } catch (Throwable $e) {}
+    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'admin' => $adminCfg]);
     exit;
 }
 

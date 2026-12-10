@@ -256,6 +256,9 @@
                   <div id="taskFlymasterHint" class="comp-muted" hidden>Flymaster needs a group. Saving will publish this task so the live feed can start.</div>
                   <div id="taskFlymasterStatus" class="comp-muted" hidden></div>
                   <div class="comp-row comp-row-actions">
+                    <button type="button" class="menu-compact-btn" id="btnFlymasterToggle" title="Enable or disable the Flymaster live feed for this task">Disable feed</button>
+                  </div>
+                  <div class="comp-row comp-row-actions">
                     <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskSave" title="Save imported task">Save task</button>
                     <button type="button" class="menu-compact-btn" id="btnTaskCancelImport" title="Cancel import">Cancel</button>
                   </div>
@@ -335,6 +338,15 @@
                 <button type="button" class="menu-compact-btn" id="btnCompSaveOverrides" title="Save pilot overrides to server">Save overrides</button>
               </div>
               <div id="compOverridesStatus" class="comp-muted">Admin actions only. Uploader token is automatic on this browser.</div>
+              <div class="comp-row comp-row-split comp-row-split-2">
+                <label class="comp-field"><span>Flymaster override group</span><input id="flymasterAdminGroup" type="text" inputmode="numeric" placeholder="8104"></label>
+              </div>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="menu-compact-btn" id="btnFlymasterAdminEnable" title="Start the Flymaster feeder for this group">Enable group</button>
+                <button type="button" class="menu-compact-btn" id="btnFlymasterAdminStop" title="Stop the Flymaster feeder regardless of task config">Stop feed</button>
+                <button type="button" class="menu-compact-btn" id="btnFlymasterAdminClear" title="Remove the admin override">Clear override</button>
+              </div>
+              <div id="flymasterAdminStatus" class="comp-muted"></div>
             </details>
           </div>
         </div>

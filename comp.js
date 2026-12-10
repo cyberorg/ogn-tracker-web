@@ -599,10 +599,10 @@ async function syncFlymasterStatus() {
   const el = $('taskFlymasterStatus');
   const dot = $('flymasterDot');
   const task = activeTask();
-  const showDetail = !!el && !!task?.flymaster?.enabled;
   try {
     const j = await fetch('ogn-proxy.php?flymaster_status=1', { cache: 'no-store' }).then(r => r.json());
     const h = j.health;
+    const admin = j.admin;
     const state = String(h?.state || 'unknown');
     const lastMs = Number(h?.last_write_ms) || 0;
     const ageSec = lastMs ? Math.max(0, Math.round((Date.now() - lastMs) / 1000)) : null;
@@ -610,16 +610,23 @@ async function syncFlymasterStatus() {
     // Blue dot in the aircraft-list status bar whenever the feeder is live —
     // independent of whether a competition task is loaded.
     if (dot) dot.hidden = !h || stalled;
+    if (admin) {
+      flymasterAdminStatusText(`Override: ${admin.enabled ? `feed ON (group ${admin.group})` : 'feed STOPPED'}${admin.ends_at ? ` · ends ${new Date(admin.ends_at * 1000).toLocaleString()}` : ''}`);
+    }
+    // The override can be active with no task config, so show the line then too.
+    const showDetail = !!el && !!task && (!!task?.flymaster?.enabled || !!admin);
     if (!showDetail) { if (el) el.hidden = true; return; }
     el.hidden = false;
     if (!h) { el.textContent = 'Flymaster: no feeder status yet.'; return; }
     const ago = ageSec == null ? '' : ` · last tick ${ctx.fmtAge(ageSec)}`;
-    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}`;
+    const adminTxt = admin ? ` · admin override ${admin.enabled ? 'ON' : 'STOPPED'}` : '';
+    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}${adminTxt}`;
     el.classList.toggle('comp-warn', !!stalled);
   } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
 }
 
 async function syncFlymasterConfig() {
+  syncFlymasterToggleButton();
   const task = activeTask();
   const cfg = taskFlymasterConfig(task);
   cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
@@ -627,6 +634,14 @@ async function syncFlymasterConfig() {
   // takeoff can still replay the earlier fixes.
   const win = taskStartWindowMs(task);
   cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+  // Identify the task so the server can require the uploader/admin token for
+  // this write: viewers without one can no longer change the global config.
+  const entry = getActiveTaskEntry();
+  if (entry?.serverId) {
+    cfg.id = entry.serverId;
+    const token = compCurrentAuthToken(entry.serverId);
+    if (token) cfg.token = token;
+  }
   try {
     await fetch('ogn-proxy.php?flymaster_config=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
@@ -634,6 +649,87 @@ async function syncFlymasterConfig() {
   } catch (_) {}
   syncFlymasterStatus();
 }
+
+// --- Flymaster feed controls -------------------------------------------------
+function syncFlymasterToggleButton() {
+  const btn = $('btnFlymasterToggle');
+  if (!btn) return;
+  const task = activeTask();
+  const cfg = taskFlymasterConfig(task);
+  btn.hidden = !task;
+  btn.disabled = !task;
+  btn.textContent = cfg.enabled ? 'Disable feed' : 'Enable feed';
+  btn.classList.toggle('active', cfg.enabled);
+}
+$('btnFlymasterToggle')?.addEventListener('click', () => {
+  const task = activeTask();
+  if (!task) return;
+  const cfg = taskFlymasterConfig(task);
+  if (cfg.enabled) {
+    task.flymaster = { ...(task.flymaster || {}), enabled: false, savedAtMs: null };
+    if ($('taskFlymasterEnabled')) $('taskFlymasterEnabled').checked = false;
+  } else {
+    const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? cfg.group;
+    if (group == null) {
+      ctx.showToast('Enter a Flymaster group first.', 2800);
+      $('taskFlymasterGroup')?.focus();
+      return;
+    }
+    task.flymaster = { enabled: true, group, savedAtMs: Number(task.flymaster?.savedAtMs) || Date.now() };
+    if ($('taskFlymasterEnabled')) $('taskFlymasterEnabled').checked = true;
+    if ($('taskFlymasterGroup')) $('taskFlymasterGroup').value = String(group);
+  }
+  saveSavedTasks();
+  syncFlymasterHint();
+  syncFlymasterConfig();
+  ctx.showToast(task.flymaster?.enabled ? 'Flymaster feed enabled for this task.' : 'Flymaster feed disabled for this task.', 2400);
+});
+
+// Admin override controls. The token is typed by an admin and remembered in
+// this browser (it is never shipped in the page).
+const COMP_ADMIN_TOKEN_KEY = 'ogn_comp_admin_token';
+try {
+  const savedAdminToken = localStorage.getItem(COMP_ADMIN_TOKEN_KEY);
+  if (savedAdminToken && $('compAdminToken')) $('compAdminToken').value = savedAdminToken;
+} catch (_) {}
+$('compAdminToken')?.addEventListener('input', () => {
+  try { localStorage.setItem(COMP_ADMIN_TOKEN_KEY, String($('compAdminToken')?.value || '')); } catch (_) {}
+});
+function flymasterAdminStatusText(text, warn = false) {
+  const el = $('flymasterAdminStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('comp-warn', !!warn);
+}
+async function postFlymasterAdmin(body) {
+  const token = String($('compAdminToken')?.value || '').trim();
+  if (!token) { flymasterAdminStatusText('Admin token required.', true); $('compAdminToken')?.focus(); return null; }
+  try {
+    const res = await fetch('ogn-proxy.php?flymaster_admin=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, ...body })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok || !j?.ok) { flymasterAdminStatusText(j?.error || `Request failed (${res.status}).`, true); return null; }
+    return j;
+  } catch (_) { flymasterAdminStatusText('Admin request failed.', true); return null; }
+}
+$('btnFlymasterAdminEnable')?.addEventListener('click', async () => {
+  const group = flymasterGroupFromInput($('flymasterAdminGroup')?.value);
+  if (group == null) { flymasterAdminStatusText('Enter a valid Flymaster group.', true); return; }
+  const j = await postFlymasterAdmin({ group, enabled: true, hours: 24 });
+  if (j) { flymasterAdminStatusText(`Override: feed ON for group ${j.group}${j.ends_at ? ` until ${new Date(j.ends_at * 1000).toLocaleString()}` : ''}.`); syncFlymasterStatus(); }
+});
+$('btnFlymasterAdminStop')?.addEventListener('click', async () => {
+  const group = flymasterGroupFromInput($('flymasterAdminGroup')?.value)
+    ?? taskFlymasterConfig(activeTask()).group ?? 8104;
+  const j = await postFlymasterAdmin({ group, enabled: false });
+  if (j) { flymasterAdminStatusText('Override: feed STOPPED (all groups).'); syncFlymasterStatus(); }
+});
+$('btnFlymasterAdminClear')?.addEventListener('click', async () => {
+  const j = await postFlymasterAdmin({ clear: true });
+  if (j) { flymasterAdminStatusText('Override cleared — task config is back in control.'); syncFlymasterStatus(); }
+});
 // HTML time inputs accept HH:MM or HH:MM:SS only — not XCTrack's HH:MM:SSZ.
 function taskTimeInputValue(value) {
   const m = String(value || '').trim().match(/^(\d{1,2}):(\d{2})/);
@@ -1715,6 +1811,7 @@ function syncActiveTaskDetails(task) {
   if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
   if (fmEnabledEl) fmEnabledEl.checked = fmCfg.enabled;
   syncFlymasterHint();
+  syncFlymasterToggleButton();
   const hint = $('taskImportHint');
   if (hint) hint.textContent = 'Edit and save to update the active competition.';
 }

@@ -474,9 +474,12 @@ function fmAdminConfig(?SQLite3 $db): ?array {
     if (!is_string($raw)) return null;
     $j = json_decode($raw, true);
     if (!is_array($j)) return null;
+    // A deliberate stop is authoritative: it never falls back to the task
+    // config or env (clear the row to hand control back).
+    if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0];
     $savedAt = (int)($j['saved_at'] ?? 0);
     $endsAt = (int)($j['ends_at'] ?? 0);
-    if (empty($j['enabled']) || $savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
+    if ($savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
     $group = (int)($j['group'] ?? 0);
     return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
 }
