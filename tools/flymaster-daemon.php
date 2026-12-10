@@ -450,9 +450,27 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
 }
 
 // --- Main loop ---------------------------------------------------------------
+// Admin override (meta.flymaster_admin_config) takes precedence over the
+// task-driven config so collection can start before a task is uploaded.
+function fmAdminConfig(?SQLite3 $db): ?array {
+    if ($db === null) return null;
+    if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) return null;
+    $raw = @$db->querySingle("SELECT value FROM meta WHERE key='flymaster_admin_config'");
+    if (!is_string($raw)) return null;
+    $j = json_decode($raw, true);
+    if (!is_array($j)) return null;
+    $savedAt = (int)($j['saved_at'] ?? 0);
+    $endsAt = (int)($j['ends_at'] ?? 0);
+    if (empty($j['enabled']) || $savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
+    $group = (int)($j['group'] ?? 0);
+    return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
+}
+
 // Per-task config written by the competitions panel (meta.flymaster_config).
 // Null means no config has been written yet: fall back to the CLI group.
 function fmConfig(?SQLite3 $db): ?array {
+    $admin = fmAdminConfig($db);
+    if ($admin !== null) return $admin;
     if ($db === null) return null;
     if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) return null;
     $raw = @$db->querySingle("SELECT value FROM meta WHERE key='flymaster_config'");

@@ -686,6 +686,8 @@ if (isset($_GET['flymaster_config'])) {
 
 /** Per-task Flymaster config written by the competitions panel. */
 function flymasterConfig(PDO $pdo): array {
+    $admin = flymasterAdminConfig($pdo);
+    if ($admin) return $admin;
     try {
         $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_config'")->fetch(PDO::FETCH_ASSOC);
         if (!$row) return ['enabled' => false, 'group' => 0];
@@ -2091,6 +2093,65 @@ if (isset($_GET['search']) && $_GET['search'] === '1') {
         echo json_encode(['results' => []]);
     }
     exit;
+}
+
+// Admin-only Flymaster trigger: start collecting from a group without a task.
+// Uses its own meta key so the competitions panel's task-driven config never
+// clobbers it. A fresh admin config takes precedence over the task config.
+if (isset($_GET['flymaster_admin'])) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
+    header('Cache-Control: no-store');
+    $adminToken = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
+    if ($adminToken === '') {
+        $confPath = __DIR__ . '/../conf.php';
+        if (is_readable($confPath)) {
+            $conf = @include $confPath;
+            if (is_array($conf) && !empty($conf['OGN_COMP_ADMIN_TOKEN'])) $adminToken = trim((string)$conf['OGN_COMP_ADMIN_TOKEN']);
+            elseif (defined('OGN_COMP_ADMIN_TOKEN')) $adminToken = trim((string)OGN_COMP_ADMIN_TOKEN);
+        }
+    }
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($body)) $body = [];
+    $given = trim((string)($body['token'] ?? ''));
+    if ($adminToken === '' || $given === '' || !hash_equals($adminToken, $given)) {
+        http_response_code(403); echo json_encode(['error' => 'forbidden']); exit;
+    }
+    // Accept a bare group id or the full bs.php?grp=NN URL.
+    $rawGroup = trim((string)($body['group'] ?? ''));
+    if ($rawGroup !== '' && preg_match('/[?&]grp=(\d+)/', $rawGroup, $gm)) $rawGroup = $gm[1];
+    $group = ctype_digit($rawGroup) ? (int)$rawGroup : 0;
+    if ($group < 1 || $group > 99999999) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
+    $hours = isset($body['hours']) ? (float)$body['hours'] : 24.0;
+    if ($hours <= 0 || $hours > 168) $hours = 24.0;
+    $enabled = !empty($body['enabled']);
+    try {
+        $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $wdb->exec('PRAGMA busy_timeout=10000');
+        $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+        $st->execute([':k' => 'flymaster_admin_config', ':v' => json_encode([
+            'enabled' => $enabled, 'group' => $group,
+            'saved_at' => $enabled ? time() : 0,
+            'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0,
+        ])]);
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group,
+            'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0]);
+    } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'admin_config_write_failed']); }
+    exit;
+}
+
+/** Admin override: fresh, enabled, still-open admin config, else null. */
+function flymasterAdminConfig(PDO $pdo): ?array {
+    try {
+        $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_admin_config'")->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        $j = json_decode((string)$row['value'], true);
+        if (!is_array($j)) return null;
+        $savedAt = (int)($j['saved_at'] ?? 0);
+        $endsAt = (int)($j['ends_at'] ?? 0);
+        if (empty($j['enabled']) || $savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
+        $group = (int)($j['group'] ?? 0);
+        return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
+    } catch (Throwable $e) { return null; }
 }
 
 // --- Competitions (thin shared task store, 24h) ---
