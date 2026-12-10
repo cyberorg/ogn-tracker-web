@@ -193,7 +193,9 @@ function s3dRefreshThemeColors() {
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const cleanName = s => {
-  const raw = String(s ?? '');
+  // Flymaster names sometimes carry literal tabs ("Ivan\tAnissimov"); fold
+  // them into spaces before rejecting control characters.
+  const raw = String(s ?? '').replace(/[\t\n\r]+/g, ' ');
   if (!raw || /[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(raw) || /[\u2400-\u243F]/.test(raw)) return '';
   return raw.replace(/\s+/g, ' ').trim();
 };

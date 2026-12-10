@@ -88,7 +88,9 @@ function cache_set(string $cacheDir, string $key, string $payload): void {
 }
 
 function clean_ogn_name($value): string {
-    $raw = (string)$value;
+    // Flymaster pilot_list names can contain literal tabs between given/family
+    // names; fold those into spaces before the control-byte rejection below.
+    $raw = preg_replace('/[\t\n\r]+/u', ' ', (string)$value) ?? (string)$value;
     // APRS name fields can carry bytes from legacy or corrupted encodings. Reject
     // anything that is not valid UTF-8 instead of converting it: the previous
     // Windows-1252 fallback produced visible mojibake such as "Aˆ".
@@ -2442,13 +2444,14 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 foreach (array_keys($fmPoints) as $fa) if (!in_array($fa, $ids, true)) $ids[] = $fa;
                 if (fm_has_table_3($fmDb3, 'flymaster_positions')) {
                     $fnRes = $fmDb3->query('SELECT address,name FROM flymaster_positions');
-                    while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = (string)($fn['name'] ?? '');
+                    while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = clean_ogn_name((string)($fn['name'] ?? ''));
                 }
                 if (fm_has_table_3($fmDb3, 'flymaster_names')) {
                     $fnRes = $fmDb3->query('SELECT sn,name,group_id FROM flymaster_names');
                     while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) {
                         $addr = 'fly' . (int)($fn['group_id'] ?? 0) . '_' . (string)$fn['sn'] . 'X';
-                        if ((string)($fn['name'] ?? '') !== '') $fmNames[$addr] = (string)$fn['name'];
+                        $fmName = clean_ogn_name((string)($fn['name'] ?? ''));
+                        if ($fmName !== '') $fmNames[$addr] = $fmName;
                     }
                 }
             }

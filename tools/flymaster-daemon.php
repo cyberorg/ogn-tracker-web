@@ -264,7 +264,7 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         foreach ($msg['pilots'] as $p) {
             if (!is_array($p) || !isset($p['sn'])) continue;
             $sn = (string)$p['sn'];
-            $pilots[$sn] = (string)($p['nm'] ?? ('Flymaster ' . $sn));
+            $pilots[$sn] = preg_replace('/\s+/u', ' ', trim((string)($p['nm'] ?? ('Flymaster ' . $sn)))) ?? ('Flymaster ' . $sn);
             $nm->bindValue(':sn', $sn, SQLITE3_TEXT);
             $nm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
             $nm->bindValue(':g', $groupId, SQLITE3_INTEGER);
