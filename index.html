@@ -200,7 +200,7 @@
 
         <div id="competitionsModal" class="shortcuts-modal competitions-modal" role="dialog" aria-label="Competitions" aria-modal="false" hidden>
           <div class="shortcuts-head comp-sticky-header">
-            <div class="comp-header-copy"><strong>Competitions</strong> <span id="compStatusChip" class="comp-chip">No task</span><div id="compHeaderSub" class="comp-muted comp-header-sub">Task mission sheet · live estimate</div></div>
+            <div class="comp-header-copy"><strong>Competitions</strong> <span id="compStatusChip" class="comp-chip">No task</span></div>
             <button type="button" id="competitionsClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close competitions">×</button>
           </div>
           <div class="competitions-body">
@@ -217,7 +217,7 @@
                 <button type="button" class="comp-btn" id="btnTaskQr" title="Share task link" disabled>Share</button>
               </div>
               <div id="taskTpList" class="comp-tp-list" aria-label="Task turnpoints"></div>
-              <div class="comp-muted comp-help">Tip: tap 🏁 on aircraft inside the task area to add them to this competition.</div>
+              <div class="comp-muted comp-help">Tip: Participants are auto detected at start time, tap 🏁 on aircraft to add/remove them.</div>
               <div id="taskActionStatus" class="comp-muted" aria-live="polite"></div>
               <div id="taskQrBox" class="comp-muted comp-qr-box" hidden>
                 <div id="taskQrLink" class="comp-qr-link"></div>
@@ -227,16 +227,16 @@
                 </div>
                 <div class="comp-muted">Copy/open/share the link.</div>
               </div>
-              <details class="comp-more">
-                <summary class="comp-muted">More actions</summary>
-                <div class="comp-row comp-row-actions">
-                  <button type="button" class="comp-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
-                  <button type="button" class="comp-btn" id="btnTaskCopyLink" title="Copy task share link" disabled>Copy link</button>
-                  <button type="button" class="comp-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
-                  <button type="button" class="comp-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear task</button>
-                </div>
-              </details>
             </div>
+            <details class="comp-section">
+              <summary class="comp-section-title">More actions</summary>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="comp-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
+                <button type="button" class="comp-btn" id="btnTaskCopyLink" title="Copy task share link" disabled>Copy link</button>
+                <button type="button" class="comp-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
+                <button type="button" class="comp-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear task</button>
+              </div>
+            </details>
             <details id="taskImportMeta" class="comp-section" hidden>
               <summary class="comp-section-title">Competition details</summary>
               <div class="comp-meta">
@@ -245,7 +245,8 @@
                   <label class="comp-field"><span>Date *</span><input id="taskDateInput" type="date"></label>
                   <label class="comp-field"><span>SSS time (task local) *</span><input id="taskTimeInput" type="time" step="60"></label>
                 </div>
-                <label class="comp-field"><span>Timezone (browser local)</span><input id="taskTzInput" class="comp-input-readonly" type="text" readonly placeholder="Browser local timezone"></label>
+                <div id="taskSssLocalHint" class="comp-muted comp-help"></div>
+                <label class="comp-field"><span>Timezone (task local)</span><input id="taskTzInput" class="comp-input-readonly" type="text" readonly placeholder="Task location timezone"></label>
                 <div id="taskImportHint" class="comp-muted"></div>
                 <div class="comp-row comp-row-actions">
                   <button type="button" class="comp-btn comp-btn-primary" id="btnTaskSave" title="Save imported task">Save task</button>

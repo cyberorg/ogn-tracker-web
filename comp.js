@@ -494,12 +494,14 @@ function applyCompetitionOverrides() {
     if (compOverrideHas(competitionPilotOverrides.add, addr) && p.source !== 'auto') p.source = 'manual';
   }
 }
+// The task's own zone (derived from its SSS coordinates) is authoritative for
+// SSS/end-time display and entry; the browser zone is only a fallback.
 async function detectTaskTimezone(task) {
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  return compTaskLocationTz(task) || Intl.DateTimeFormat().resolvedOptions().timeZone || null;
 }
 async function ensureTaskTimezone(task) {
   if (!task) return null;
-  task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  task.tz = await detectTaskTimezone(task);
   const el = $('taskTzInput'); if (el) el.value = task.tz || '';
   return task.tz;
 }
@@ -539,8 +541,10 @@ function taskEndMs(task) {
   const sss = Number(task?.sssEpochMs) || Number(taskSssEpochMs(task)) || Date.now();
   return sss + 6 * 3600000;
 }
-function localTimeForEpoch(ms) {
+function localTimeForEpoch(ms, tz) {
   if (!Number.isFinite(Number(ms))) return '';
+  const hm = tz ? compTimeHm(Number(ms), tz) : '';
+  if (hm) return hm;
   const d = new Date(Number(ms)), pad = n => String(n).padStart(2, '0');
   return `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
@@ -556,7 +560,7 @@ function repairTaskStartFromGate(task) {
   if (Number.isFinite(sss) && Math.abs(sss - gate) < 60 * 1000) return false;
   if (Number.isFinite(sss) && Math.abs(sss - gate) > 6 * 3600 * 1000) return false;
   task.sssEpochMs = gate;
-  task.sssTime = localTimeForEpoch(gate);
+  task.sssTime = localTimeForEpoch(gate, task.tz);
   return true;
 }
 function readTaskEndInput(task) {
@@ -1352,7 +1356,7 @@ function syncTaskRulesUI() {
     mode.value = (sm === 'fixed' || sm === 'elapsed') ? sm : 'regatta';
   }
   const endEl = $('taskEndTimeInput');
-  if (endEl) endEl.value = Number(task?.endEpochMs) > 0 ? localTimeForEpoch(task.endEpochMs) : '';
+  if (endEl) endEl.value = Number(task?.endEpochMs) > 0 ? localTimeForEpoch(task.endEpochMs, task.tz) : '';
   if (wh) wh.value = String(Number.isFinite(Number(task?.windowHoursAfter)) ? Number(task.windowHoursAfter) : 6);
   if (bm) bm.value = String(Number.isFinite(Number(task?.windowBeforeMin)) ? Number(task.windowBeforeMin) : 90);
   const tps = task?.turnpoints || [];
@@ -1385,7 +1389,7 @@ function applyTaskRulesFromUI() {
   if (!endInput) task.endEpochMs = null;
   else {
     const entered = readTaskEndInput(task);
-    const shown = localTimeForEpoch(task.endEpochMs);
+    const shown = localTimeForEpoch(task.endEpochMs, task.tz);
     task.endEpochMs = (endInput === shown && Number(task.endEpochMs) > 0) ? Number(task.endEpochMs) : entered;
   }
   task.sss.directionSource = 'edited';
@@ -1448,7 +1452,7 @@ function renderTaskSummary() {
     const d = new Date(epoch);
     when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
   }
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || task.tz || '';
+  const tz = task.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   const mode = String(task.startMode||'regatta') === 'fixed' ? 'Fixed gate'
     : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
@@ -1463,7 +1467,6 @@ function renderTaskSummary() {
     else if (win && now >= win.start && now <= win.end) { st = 'Live'; cls += ' is-live'; }
     else if (win && now > win.end) { st = 'Ended'; cls += ' is-ended'; }
     else if (!win && String(task.startMode) === 'elapsed') { st = 'Elapsed'; cls += ' is-live'; }
-    if (getActiveTaskEntry()?.cachedResults) { st = 'Cached results'; cls = 'comp-chip is-cached'; }
     chip.textContent = st;
     chip.className = cls;
   }
@@ -1788,18 +1791,18 @@ function syncActiveTaskDetails(task) {
   const tzEl = $('taskTzInput');
   if (nameEl) nameEl.value = String(task.name || '');
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  task.tz = compTaskLocationTz(task) || task.tz || browserTz;
   let dateVal = String(task.date || '');
   let timeVal = taskTimeInputValue(task.sssTime);
   const epoch = Number(task.sssEpochMs);
   if (Number.isFinite(epoch)) {
-    const d = new Date(epoch);
-    const pad = n => String(n).padStart(2,'0');
-    dateVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-    timeVal = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    dateVal = compDateInZone(epoch, task.tz) || dateVal;
+    timeVal = compTimeHm(epoch, task.tz) || timeVal;
   }
   if (dateEl) dateEl.value = dateVal;
   if (timeEl) timeEl.value = timeVal;
-  if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  if (tzEl) { tzEl.value = task.tz || browserTz; tzEl.readOnly = true; }
+  syncSssLocalHint();
   const fmCfg = taskFlymasterConfig(task);
   const fmGroupEl = $('taskFlymasterGroup'), fmEnabledEl = $('taskFlymasterEnabled');
   if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
@@ -1821,19 +1824,18 @@ function showTaskImportMeta(task, opts = {}) {
   const tzEl = $('taskTzInput');
   if (nameEl) nameEl.value = String(task.name || '');
   const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  task.tz = compTaskLocationTz(task) || browserTz;
   let dateVal = String(task.date || '');
   let timeVal = taskTimeInputValue(task.sssTime);
   const epoch = Number(task.sssEpochMs);
   if (Number.isFinite(epoch)) {
-    const d = new Date(epoch);
-    const pad = n => String(n).padStart(2,'0');
-    dateVal = `${d.getFullYear()}-${pad(d.getMonth()+1)}-${pad(d.getDate())}`;
-    timeVal = `${pad(d.getHours())}:${pad(d.getMinutes())}`;
+    dateVal = compDateInZone(epoch, task.tz) || dateVal;
+    timeVal = compTimeHm(epoch, task.tz) || timeVal;
   }
   if (dateEl) dateEl.value = dateVal;
   if (timeEl) timeEl.value = timeVal;
-  task.tz = browserTz;
-  if (tzEl) { tzEl.value = browserTz; tzEl.readOnly = true; }
+  if (tzEl) { tzEl.value = task.tz || browserTz; tzEl.readOnly = true; }
+  syncSssLocalHint();
   const fmCfg = taskFlymasterConfig(task);
   const fmGroupEl = $('taskFlymasterGroup'), fmEnabledEl = $('taskFlymasterEnabled');
   if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
@@ -1855,7 +1857,17 @@ function finalizeTaskImport() {
   task.name = String($('taskNameInput')?.value || task.name || '').trim().slice(0, 80);
   task.date = String($('taskDateInput')?.value || '').trim();
   task.sssTime = String($('taskTimeInput')?.value || '').trim();
-  task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  task.tz = compTaskLocationTz(task) || Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+  // UTC-only time-of-day (Flymaster tasks): resolve the gate instant from the
+  // date and keep the field in task-local time while it is unedited.
+  if (task.sssTime === importedTime) {
+    const gateUtc = Array.isArray(task.timeGatesUtc) ? task.timeGatesUtc[0] : null;
+    const gateMs = gateUtc ? parseTaskDateTime(task.date, gateUtc).epochMs : null;
+    if (Number.isFinite(gateMs)) {
+      task.sssEpochMs = gateMs;
+      task.sssTime = compTimeHm(gateMs, task.tz) || task.sssTime;
+    }
+  }
   const endInput = String($('taskEndTimeInput')?.value || '').trim();
   if (endInput) {
     const enteredEnd = readTaskEndInput(task);
@@ -1994,6 +2006,13 @@ $('flymasterTaskList')?.addEventListener('click', async e => {
     // Carry the group and competition name into the import form.
     const g = $('taskFlymasterGroup');
     if (g) g.value = String(group);
+    // The Flymaster task text has UTC gates but no date: prefill the date the
+    // task list already knows so the SSS field can show task-local time.
+    const dateEl = $('taskDateInput');
+    if (dateEl && !dateEl.value && btn.dataset.date) {
+      dateEl.value = btn.dataset.date;
+      dateEl.dispatchEvent(new Event('input', { bubbles: true }));
+    }
     const compName = $('flymasterTaskList')?.dataset.compName || '';
     const taskName = $('taskNameInput');
     if (compName && taskName) taskName.value = `${compName} — ${btn.dataset.name || ('Task ' + id)}`.slice(0, 80);
@@ -2466,6 +2485,57 @@ function compTaskLocalTime(ms, tz) {
     return '';
   }
 }
+function compDateInZone(ms, tz) {
+  if (!Number.isFinite(Number(ms))) return '';
+  try {
+    const parts = new Intl.DateTimeFormat('en-CA', {
+      year: 'numeric', month: '2-digit', day: '2-digit', timeZone: tz || undefined,
+    }).formatToParts(new Date(Number(ms)));
+    const g = k => parts.find(p => p.type === k)?.value || '';
+    return g('year') && g('month') && g('day') ? `${g('year')}-${g('month')}-${g('day')}` : '';
+  } catch (_) { return ''; }
+}
+// SSS is entered in the task location's zone; show the browser-local clock in
+// brackets when the two differ so the user can relate it to their own time.
+function syncSssLocalHint() {
+  const el = $('taskSssLocalHint');
+  if (!el) return;
+  const task = pendingTaskImport?.task || activeTask();
+  const date = String($('taskDateInput')?.value || task?.date || '');
+  const time = taskTimeInputValue($('taskTimeInput')?.value || task?.sssTime || '');
+  const zone = compTaskLocationTz(task) || task?.tz || '';
+  const ms = taskLocalToEpochMs(date, time, zone);
+  if (!Number.isFinite(ms)) { el.textContent = ''; return; }
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const browserClock = compTimeHm(ms, browserTz);
+  if (!browserClock) { el.textContent = ''; return; }
+  const taskClock = zone ? compTimeHm(ms, zone) : '';
+  if (zone && taskClock === browserClock) { el.textContent = ''; return; }
+  el.textContent = `= ${browserClock} your time${browserTz ? ` (${browserTz})` : ''}`;
+}
+// A task file may carry only UTC time-of-day (Flymaster tasks do): once a date
+// is known, resolve the gate instant and show it in the task zone instead of
+// presenting the UTC clock as task-local time (06:00Z is 13:00 in Thailand).
+function syncSssFromUtcGate() {
+  const task = pendingTaskImport?.task || activeTask();
+  if (!task) return;
+  const gateUtc = Array.isArray(task.timeGatesUtc) ? task.timeGatesUtc[0] : null;
+  const date = String($('taskDateInput')?.value || '');
+  if (!gateUtc || !date) return;
+  const gateMs = parseTaskDateTime(date, gateUtc).epochMs;
+  if (!Number.isFinite(gateMs)) return;
+  const timeEl = $('taskTimeInput');
+  const current = taskTimeInputValue(timeEl?.value || '');
+  // Respect a manually edited time: only rewrite the untouched imported value.
+  if (current && current !== taskTimeInputValue(task.sssTime)) return;
+  const zone = compTaskLocationTz(task) || task.tz || '';
+  const shown = zone ? compTimeHm(gateMs, zone) : '';
+  if (shown && timeEl) timeEl.value = shown;
+  if (shown) task.sssTime = shown;
+  task.sssEpochMs = gateMs;
+}
+$('taskDateInput')?.addEventListener('input', () => { syncSssFromUtcGate(); syncSssLocalHint(); });
+$('taskTimeInput')?.addEventListener('input', syncSssLocalHint);
 function compFinishMetaHtml(p) {
   if (!p) return '';
   const tz = compTaskLocationTz(activeTask());
@@ -2901,9 +2971,16 @@ async function loadSharedCompetitionById(id) {
     if (!res.ok || !comp || !comp.task) { ctx.showToast('Competition not found (may have expired).', 3200); return; }
     const task = comp.task;
     task.name = comp.name || task.name || 'Competition task';
-    if (comp.starts_at) { const d = new Date(comp.starts_at*1000); task.date = task.date || d.toISOString().slice(0,10); task.sssTime = task.sssTime || d.toTimeString().slice(0,5); }
+    if (comp.starts_at) {
+      // Upload/SSS instant as the date fallback, shown in the task zone (the
+      // old code mixed a UTC date with a browser-local time).
+      const upMs = Number(comp.starts_at) * 1000;
+      const zone = compTaskLocationTz(task) || task.tz || null;
+      task.date = task.date || compDateInZone(upMs, zone);
+      task.sssTime = task.sssTime || compTimeHm(upMs, zone);
+    }
     computeTaskMeta(task);
-    task.tz = Intl.DateTimeFormat().resolvedOptions().timeZone || task.tz || null;
+    task.tz = compTaskLocationTz(task) || task.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || null;
     const entry = { id: 'srv_' + comp.id, serverId: comp.id, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides) };
     // replace existing same serverId
     savedTasks = savedTasks.filter(t => t.serverId !== comp.id);

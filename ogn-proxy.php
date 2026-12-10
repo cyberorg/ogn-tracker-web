@@ -395,6 +395,21 @@ function comp_token_ok(array $row, ?string $token, string $adminToken = ''): boo
     return $hash !== '' && hash_equals($hash, hash('sha256', $token));
 }
 
+/** Parse a task-local date + time into an epoch, in the task's IANA zone when known. */
+function task_local_epoch(string $date, string $time, string $tz): ?int {
+    $date = trim($date); $time = trim($time);
+    if ($date === '' || $time === '') return null;
+    $tz = trim($tz);
+    if ($tz !== '') {
+        try {
+            $dt = new DateTime($date . ' ' . $time, new DateTimeZone($tz));
+            return $dt->getTimestamp();
+        } catch (Throwable $e) {}
+    }
+    $ts = strtotime($date . ' ' . $time);
+    return $ts !== false ? (int)$ts : null;
+}
+
 // Flymaster has its own DB (same directory as the live DB). The daemon is its
 // only writer; these helpers are read-only, so proxy reads never contend with
 // the collector's writes to the main DB.
@@ -3156,8 +3171,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $date = trim((string)($compParam('date') ?? ($task['date'] ?? '')));
             $sssTime = trim((string)($compParam('sss_time') ?? ($task['sssTime'] ?? '')));
             if ($startsAt <= 0 && $date !== '' && $sssTime !== '') {
-                $ts = strtotime($date . ' ' . $sssTime);
-                if ($ts !== false) $startsAt = (int)$ts;
+                $parsed = task_local_epoch($date, $sssTime, (string)($task['tz'] ?? ''));
+                if ($parsed !== null) $startsAt = $parsed;
             }
             if ($name === '' || $startsAt <= 0) { http_response_code(400); echo json_encode(['error'=>'name_and_start_required']); exit; }
             if (strlen($name) > 120) { http_response_code(400); echo json_encode(['error'=>'name_too_long']); exit; }
@@ -3244,7 +3259,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $startsAt = (int)($compParam('starts_at') ?? $row['starts_at']);
             $date = trim((string)($compParam('date') ?? ''));
             $sssTime = trim((string)($compParam('sss_time') ?? ''));
-            if ($startsAt <= 0 && $date !== '' && $sssTime !== '') { $ts=strtotime($date.' '.$sssTime); if ($ts!==false) $startsAt=(int)$ts; }
+            if ($startsAt <= 0 && $date !== '' && $sssTime !== '') {
+                $taskParam = $compJsonParam('task');
+                $parsed = task_local_epoch($date, $sssTime, (string)(is_array($taskParam) ? ($taskParam['tz'] ?? '') : ''));
+                if ($parsed !== null) $startsAt = $parsed;
+            }
             $overrides = $compJsonParam('pilot_overrides');
             $overridesJson = $row['pilot_overrides_json'];
             if (is_array($overrides)) {

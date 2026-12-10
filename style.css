@@ -56,7 +56,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-light);margin-top:2px}
 /* Panel controls: one hierarchy (primary / secondary / danger) instead of the
    shared menu button everywhere. */
-.comp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:12px;line-height:1.2;white-space:nowrap;cursor:pointer}
+.comp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:26px;padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:12px;line-height:1.2;white-space:nowrap;cursor:pointer}
 .comp-btn:hover:not(:disabled){border-color:var(--focus)}
 .comp-btn:disabled{opacity:.45;cursor:default}
 .comp-btn.active,.comp-btn[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff;font-weight:600}
@@ -65,7 +65,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-btn-danger:hover:not(:disabled){border-color:var(--red)}
 .comp-btn:focus-visible,.comp-seg:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
 @media (max-width:700px){
-  .comp-btn{min-height:44px;padding:8px 12px;font-size:13px}
+  .comp-btn{min-height:36px;padding:6px 10px;font-size:13px}
   .comp-field input[type="text"],.comp-field input[type="date"],.comp-field input[type="time"],.comp-field input[type="number"],.comp-field select,.comp-input{min-height:44px}
   #competitionsModal .bookmark-pill{display:inline-flex;align-items:center;min-height:36px;padding:6px 10px;font-size:11px}
 }
@@ -78,7 +78,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-input-readonly{opacity:.65}
 /* Segmented mode switch (Flat / Volumes) */
 .comp-segmented{display:inline-flex;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
-.comp-seg{min-height:28px;padding:4px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:12px;cursor:pointer}
+.comp-seg{min-height:24px;padding:3px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:12px;cursor:pointer}
 .comp-seg+.comp-seg{border-left:1px solid var(--line)}
 .comp-seg.active{background:#23465c;color:#fff;font-weight:600}
 /* Checkbox follows the app's native checkbox convention (accent-coloured). */

@@ -351,8 +351,44 @@ export function taskStartDirection(task) {
   if (d === 'ENTER' || d === 'EXIT') return d;
   return 'EXIT'; // XCTrack common default
 }
+const _zoneFmtCache = new Map();
+function _zoneFormatter(tz) {
+  const key = String(tz || '');
+  if (_zoneFmtCache.has(key)) return _zoneFmtCache.get(key);
+  let fmt = null;
+  try {
+    fmt = new Intl.DateTimeFormat('en-US', {
+      timeZone: key, hour12: false,
+      year: 'numeric', month: '2-digit', day: '2-digit',
+      hour: '2-digit', minute: '2-digit', second: '2-digit'
+    });
+  } catch (_) { fmt = null; }
+  _zoneFmtCache.set(key, fmt);
+  return fmt;
+}
+// Offset (ms) of a zone at an instant: local wall clock minus UTC.
+function _zoneOffsetMs(epochMs, tz) {
+  const fmt = _zoneFormatter(tz);
+  if (!fmt) return null;
+  const parts = fmt.formatToParts(new Date(epochMs));
+  const get = k => Number(parts.find(p => p.type === k)?.value);
+  const asUTC = Date.UTC(get('year'), get('month') - 1, get('day'), get('hour') % 24, get('minute'), get('second'));
+  return Number.isFinite(asUTC) ? asUTC - epochMs : null;
+}
+// Wall-clock time in an IANA zone -> epoch ms. Two offset passes settle DST;
+// an invalid zone returns NaN so the caller can fall back to browser local.
+function _zoneWallToEpochMs(y, mo, d, h, mi, s, tz) {
+  const target = Date.UTC(y, mo - 1, d, h, mi, s);
+  const first = _zoneOffsetMs(target, tz);
+  if (first == null) return NaN;
+  let epoch = target - first;
+  const second = _zoneOffsetMs(epoch, tz);
+  if (second != null && second !== first) epoch = target - second;
+  return epoch;
+}
 export function taskLocalToEpochMs(dateStr, timeStr, tz) {
-  // Always interpret date/time as browser local time (no timezone conversion).
+  // Date/time are wall-clock values in `tz` (the task location zone); with no
+  // zone they keep the historical browser-local interpretation.
   const ds = String(dateStr||'').trim();
   const ts = String(timeStr||'').trim();
   if (!ds || !ts) return NaN;
@@ -360,6 +396,11 @@ export function taskLocalToEpochMs(dateStr, timeStr, tz) {
   const tm = ts.match(/^(\d{2}):(\d{2})(?::(\d{2}))?$/);
   if (!m || !tm) return Date.parse(`${ds}T${ts}:00`);
   const y=+m[1], mo=+m[2], d=+m[3], h=+tm[1], mi=+tm[2], s=+(tm[3]||0);
+  const zone = String(tz || '').trim();
+  if (zone) {
+    const zoned = _zoneWallToEpochMs(y, mo, d, h, mi, s, zone);
+    if (Number.isFinite(zoned)) return zoned;
+  }
   return new Date(y, mo-1, d, h, mi, s).getTime();
 }
 export function taskSssEpochMs(task) {
