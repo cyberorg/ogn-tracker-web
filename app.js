@@ -14,7 +14,7 @@ const __compModuleUrl = new URL('./comp.js', __appModuleUrl);
 if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
 const __compModule = await import(__compModuleUrl.href);
 const {
-  initCompetitions, getTaskLayer, activeTask, aircraftInActiveTaskArea,
+  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, aircraftInActiveTaskArea,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay
@@ -16786,6 +16786,8 @@ async function fetchLive(force = false) {
       applySavedMenuPrefs();
       syncUnitButtons();
       needMeta = true;
+      // Shared standings may have advanced server-side while we were offline.
+      refreshCompetitionOnReconnect();
     }
 
     if (payload.server_time) serverClockOffsetMs = (Number(payload.server_time) * 1000) - Date.now();

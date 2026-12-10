@@ -2906,6 +2906,18 @@ async function refreshSharedTaskState(entry) {
     renderCompetitionParticipants();
   } catch (_) {}
 }
+let _lastReconnectRefreshMs = 0;
+/** Re-pull the shared leaderboard when the live feed reconnects. The merge in
+ *  refreshSharedTaskState only takes terminal statuses over local live rows,
+ *  so this cannot roll back standings the client scored while offline. */
+export function refreshCompetitionOnReconnect() {
+  const now = Date.now();
+  if (now - _lastReconnectRefreshMs < 20000) return;
+  _lastReconnectRefreshMs = now;
+  const entry = savedTasks.find(t => t.id === activeTaskId);
+  if (entry?.serverId) refreshSharedTaskState(entry);
+}
+
 let _loadedTaskFromUrl = null;
 function maybeLoadTaskFromHash() {
   const m = (location.hash || '').match(/(?:^#|&)task=([^&]+)/);

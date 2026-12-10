@@ -457,6 +457,13 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
     }
 }
 
+/** Checkpoint WAL so a restart (or a killed process) never leaves rows only in
+ *  the -wal file. A busy reader is harmless: the WAL itself is also durable. */
+function fmCheckpoint(SQLite3 $db): void {
+    try { $db->exec('PRAGMA wal_checkpoint(TRUNCATE)'); }
+    catch (Throwable $e) { fwrite(STDERR, 'WAL checkpoint failed: ' . $e->getMessage() . "\n"); }
+}
+
 // --- Main loop ---------------------------------------------------------------
 // Admin override (meta.flymaster_admin_config) takes precedence over the
 // task-driven config so collection can start before a task is uploaded.
@@ -523,6 +530,30 @@ $lockPath = sys_get_temp_dir() . '/ogn_flymaster_daemon.lock';
 $lock = fopen($lockPath, 'c');
 if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) { fwrite(STDERR, "another daemon is running\n"); exit(0); }
 fmHealthSet($db, ['state' => 'starting']);
+// Deploying new daemon code must not need a manual kill/relaunch. Watch our own
+// file, checkpoint, and re-exec in place (same PID/lock) when it changes.
+$codeMtime = (int)@filemtime(__FILE__);
+$nextCodeCheck = microtime(true) + 10;
+$checkCode = function () use (&$codeMtime, &$nextCodeCheck, &$db, &$cfgDb, &$lock, &$lockPath, $argv): void {
+    if (microtime(true) < $nextCodeCheck) return;
+    $nextCodeCheck = microtime(true) + 10;
+    clearstatcache(true, __FILE__);
+    $mtime = (int)@filemtime(__FILE__);
+    if (!$mtime || $mtime === $codeMtime) return;
+    fwrite(STDERR, 'daemon code changed (mtime ' . $codeMtime . ' -> ' . $mtime . '); re-exec' . "\n");
+    fmCheckpoint($db);
+    $db->close();
+    $db = null;
+    if ($cfgDb) { $cfgDb->close(); $cfgDb = null; }
+    if ($lock) { flock($lock, LOCK_UN); fclose($lock); $lock = null; }
+    @unlink($lockPath);
+    if (function_exists('pcntl_exec')) {
+        pcntl_exec(PHP_BINARY, $argv);
+    }
+    // No pcntl_exec in this build: exit cleanly so cron relaunches us shortly.
+    fwrite(STDERR, "pcntl_exec unavailable; exiting for cron relaunch\n");
+    exit(0);
+};
 $stop = false;
 if (function_exists('pcntl_async_signals')) {
     pcntl_async_signals(true);
@@ -533,6 +564,7 @@ $pilots = [];
 $attempt = 0;
 $activeGroup = 0; $playDelay = 240; $cleared = false;
 while (!$stop) {
+    $checkCode();
     $cfg = fmEffectiveConfig($cfgDb, $cliGroup);
     if (!$cfg['enabled']) {
         if (!$cleared) {
@@ -601,6 +633,7 @@ while (!$stop) {
             if (count($pilots) !== $pilotsBefore) fwrite(STDERR, 'pilots: ' . count($pilots) . "\n");
             if (microtime(true) >= $nextCfgCheck) {
                 $nextCfgCheck = microtime(true) + 10;
+                $checkCode();
                 fmHealthSet($db, ['config_seen_at' => time()]);
                 $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
                 if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
@@ -616,6 +649,7 @@ while (!$stop) {
         if ($ws) $ws->close();
     }
 }
+fmCheckpoint($db);
 $db->close();
 if ($cfgDb) $cfgDb->close();
 fclose($lock);
