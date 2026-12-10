@@ -1248,7 +1248,7 @@ function renderCompetitionParticipants() {
           ? `${ctx.fmtAge(Math.max(0, Math.round(((G.replayActive&&G.replayTsMs)?G.replayTsMs:ctx.serverNow()) - p.startedAtMs)/1000))}${avg?` · ${avg}`:''}`
           : (p.armedAtMs ? 'in SSS' : '');
       const tip = [p.name||p.address, startedTxt?`Start ${startedTxt}`:'', finishedTxt?`Goal ${finishedTxt}`:'', Number.isFinite(p.madeKm)?`Made ${p.madeKm.toFixed(1)}km`:'', avg].filter(Boolean).join(' · ');
-      return `<tr class="comp-lb-row" data-comp-focus="${ctx.esc(p.address)}" title="${ctx.esc(tip)}" style="cursor:pointer"><td>${i+1}</td><td>${ctx.esc(p.name||p.address)}${p.retrieve?' <span title="Marked for retrieve">🚐</span>':''} <button type="button" class="menu-compact-btn${p.retrieve?' active':''}" data-comp-retrieve="${ctx.esc(p.address)}" aria-pressed="${p.retrieve?'true':'false'}" title="${p.retrieve?'Remove retrieve flag':'Mark for retrieve'}" style="padding:1px 6px;margin-left:4px">🚐</button></td><td><span class="tp-kind ${cls}">${label}</span></td><td>${ctx.esc(made)}</td><td>${ctx.esc(startedTxt)}</td><td>${ctx.esc(meta)}</td></tr>`;
+      return `<tr class="comp-lb-row" data-comp-focus="${ctx.esc(p.address)}" title="${ctx.esc(tip)}" style="cursor:pointer"><td>${i+1}</td><td>${ctx.esc(p.name||p.address)}${p.retrieve?' <span title="Marked for retrieve">🚐</span>':''} <button type="button" class="comp-btn${p.retrieve?' active':''}" data-comp-retrieve="${ctx.esc(p.address)}" aria-pressed="${p.retrieve?'true':'false'}" title="${p.retrieve?'Remove retrieve flag':'Mark for retrieve'}" style="padding:1px 6px;margin-left:4px">🚐</button></td><td><span class="tp-kind ${cls}">${label}</span></td><td>${ctx.esc(made)}</td><td>${ctx.esc(startedTxt)}</td><td>${ctx.esc(meta)}</td></tr>`;
     }).join('')
   }</tbody></table></div>`;
 
@@ -1960,7 +1960,7 @@ async function loadFlymasterTaskList() {
     if (!j.tasks.length) { if (hint) hint.textContent = 'No tasks published for this group yet.'; list.innerHTML = ''; return; }
     list.innerHTML = j.tasks.map(t => {
       const label = `${ctx.esc(t.date || '')} — ${ctx.esc(t.name || ('Task ' + t.id))} · ${t.distance_km != null ? t.distance_km.toFixed(2) + ' km' : '—'}`;
-      return `<button type="button" class="menu-compact-btn fm-task-btn" data-task-id="${t.id}" data-date="${ctx.esc(t.date || '')}" data-name="${ctx.esc(t.name || '')}" title="${label}">${label}</button>`;
+      return `<button type="button" class="comp-btn fm-task-btn" data-task-id="${t.id}" data-date="${ctx.esc(t.date || '')}" data-name="${ctx.esc(t.name || '')}" title="${label}">${label}</button>`;
     }).join('');
     const listEl = $('flymasterTaskList');
     if (listEl) listEl.dataset.compName = String(j.name || '');

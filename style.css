@@ -33,60 +33,63 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 #btnShortcuts{padding:7px 0;text-align:center;font-weight:800}
 .shortcuts-modal{position:absolute;top:calc(100% + 6px);left:0;right:auto;z-index:1100;width:258px;padding:9px 24px 9px 10px;background:#17232ff7;border:1px solid var(--focus);border-radius:9px;box-shadow:0 6px 20px #000b;font-size:11px}
 .shortcuts-modal[hidden]{display:none}
-.competitions-modal{width:min(420px,calc(100vw - 24px));max-height:min(78vh,760px);overflow:auto;padding:12px 14px;overscroll-behavior:contain;background:#17232f;}
+.competitions-modal{width:min(420px,calc(100vw - 24px));max-height:min(78vh,760px);overflow:auto;padding:12px 14px;overscroll-behavior:contain;background:var(--panel);font-size:12px;}
 .competitions-body{display:flex;flex-direction:column;gap:0}
 .comp-section{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 /* Author display rules (e.g. .comp-section{display:flex}) override the UA
    [hidden] style, so every hidden toggle inside the panel would be a no-op. */
 #competitionsModal [hidden]{display:none!important}
 .comp-section:first-child{padding-top:0;border-top:0}
-.comp-section-title{margin:0;font-size:10px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;line-height:1.3}
+.comp-section-title{margin:0;font-size:11px;text-transform:uppercase;letter-spacing:.7px;color:var(--muted);font-weight:700;line-height:1.3}
 .comp-row{display:flex;align-items:center;gap:8px;flex-wrap:wrap}
 .comp-row-actions{gap:8px}
 .comp-row-split{display:grid !important;grid-template-columns:minmax(0,1fr);gap:10px;align-items:end;width:100%;max-width:100%;}
 .comp-row-split-2{grid-template-columns:minmax(0,1fr) minmax(0,1fr) !important;gap:8px;}
 @media (max-width: 700px){.comp-row-split-2{grid-template-columns:minmax(0,1fr) !important;}}
-.comp-field{display:flex;flex-direction:column;gap:4px;font-size:11px;color:var(--muted-light);min-width:0;max-width:100%}
+.comp-field{display:flex;flex-direction:column;gap:4px;font-size:12px;color:var(--muted-light);min-width:0;max-width:100%}
 .comp-field input[type="text"],.comp-field input[type="date"],.comp-field input[type="time"],.comp-field input[type="number"],.comp-field select,.comp-input{display:block;width:0 !important;min-width:100% !important;max-width:100% !important;min-height:34px;padding:7px 10px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:12px;box-sizing:border-box}
 .comp-field input[type="date"],.comp-field input[type="time"]{color-scheme:dark;}
 .comp-row-split>*{min-width:0;max-width:100%;}
 .comp-muted{font-size:11px;color:var(--muted-light);line-height:1.45}
 .fm-task-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
-.fm-task-btn{text-align:left;white-space:normal;overflow-wrap:anywhere}
-.comp-muted.comp-warn{color:var(--warn,#f59e0b)}
-.comp-check{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted-light);margin-top:2px}
+.comp-muted.comp-warn{color:var(--yellow)}
+.comp-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-light);margin-top:2px}
 /* Panel controls: one hierarchy (primary / secondary / danger) instead of the
    shared menu button everywhere. */
-.comp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:11px;line-height:1.2;white-space:nowrap;cursor:pointer}
+.comp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:30px;padding:6px 10px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:12px;line-height:1.2;white-space:nowrap;cursor:pointer}
 .comp-btn:hover:not(:disabled){border-color:var(--focus)}
 .comp-btn:disabled{opacity:.45;cursor:default}
 .comp-btn.active,.comp-btn[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff;font-weight:600}
-.comp-btn-primary{border-color:rgba(56,189,248,.45);background:rgba(56,189,248,.14);color:var(--accent);font-weight:600}
-.comp-btn-danger{border-color:rgba(248,113,113,.35);color:#fca5a5}
-.comp-btn-danger:hover:not(:disabled){border-color:#f87171}
+.comp-btn-primary{border-color:color-mix(in srgb,var(--accent) 45%,transparent);background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-weight:600}
+.comp-btn-danger{border-color:color-mix(in srgb,var(--red) 40%,transparent);color:var(--red)}
+.comp-btn-danger:hover:not(:disabled){border-color:var(--red)}
 .comp-btn:focus-visible,.comp-seg:focus-visible{outline:2px solid var(--focus);outline-offset:2px}
-@media (max-width:700px){.comp-btn{min-height:44px;padding:8px 12px;font-size:12px}}
-.comp-subtitle{font-size:10px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin-top:2px}
-.comp-help{font-size:10px;opacity:.85}
+@media (max-width:700px){
+  .comp-btn{min-height:44px;padding:8px 12px;font-size:13px}
+  .comp-field input[type="text"],.comp-field input[type="date"],.comp-field input[type="time"],.comp-field input[type="number"],.comp-field select,.comp-input{min-height:44px}
+  #competitionsModal .bookmark-pill{display:inline-flex;align-items:center;min-height:36px;padding:6px 10px;font-size:11px}
+}
+/* Range inputs follow the replay slider treatment, not the text-input box. */
+.comp-field input[type="range"],#taskOpacity{flex:1 1 auto;min-width:0;padding:0;border:0;background:transparent;accent-color:var(--accent)}
+/* Flymaster task buttons share the button system but keep multi-line text. */
+.comp-btn.fm-task-btn{text-align:left;white-space:normal;overflow-wrap:anywhere}
+.comp-subtitle{font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin-top:2px}
+.comp-help{font-size:11px;margin-top:2px;opacity:.9}
 .comp-input-readonly{opacity:.65}
-.comp-meta{display:flex;flex-direction:column;gap:8px}
 /* Segmented mode switch (Flat / Volumes) */
 .comp-segmented{display:inline-flex;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
-.comp-seg{min-height:28px;padding:4px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:11px;cursor:pointer}
+.comp-seg{min-height:28px;padding:4px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:12px;cursor:pointer}
 .comp-seg+.comp-seg{border-left:1px solid var(--line)}
 .comp-seg.active{background:#23465c;color:#fff;font-weight:600}
-/* Checkbox as a switch (the Flymaster live feed) */
+/* Checkbox follows the app's native checkbox convention (accent-coloured). */
 .comp-switch{flex-direction:row;align-items:center;justify-content:space-between;gap:8px;padding:6px 0}
-.comp-switch input[type="checkbox"]{-webkit-appearance:none;appearance:none;position:relative;flex:0 0 auto;width:34px;height:20px;margin:0;border:1px solid var(--line);border-radius:999px;background:#24323f;cursor:pointer;transition:background .15s ease}
-.comp-switch input[type="checkbox"]::after{content:'';position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#94a3b8;transition:transform .15s ease,background .15s ease}
-.comp-switch input[type="checkbox"]:checked{background:rgba(56,189,248,.35);border-color:var(--focus)}
-.comp-switch input[type="checkbox"]:checked::after{transform:translateX(14px);background:#fff}
+.comp-switch input[type="checkbox"]{flex:0 0 auto;width:16px;height:16px;margin:0;padding:0;accent-color:var(--accent);cursor:pointer}
 /* Admin controls sit apart from normal task editing. */
-.comp-danger-zone{border-top-color:rgba(248,113,113,.25)}
-.comp-danger-zone>.comp-section-title{color:#fca5a5}
+.comp-danger-zone{border-top-color:color-mix(in srgb,var(--red) 30%,transparent)}
+.comp-danger-zone>.comp-section-title{color:var(--red)}
 .comp-tp-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
-.comp-tp{display:grid;grid-template-columns:minmax(56px,auto) minmax(0,1fr) auto;gap:8px;align-items:center;font-size:11px;padding:7px 8px;border-radius:8px;background:#121b24;border:1px solid #22303c}
-.comp-tp .tp-kind{font-size:9px;font-weight:800;color:var(--yellow);text-transform:uppercase}
+.comp-tp{display:grid;grid-template-columns:minmax(56px,auto) minmax(0,1fr) auto;gap:8px;align-items:center;font-size:11px;padding:7px 8px;border-radius:8px;background:var(--control-bg);border:1px solid var(--table-line)}
+.comp-tp .tp-kind{font-size:10px;font-weight:800;color:var(--yellow);text-transform:uppercase}
 .comp-tp .tp-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comp-tp .tp-meta{color:var(--muted);font-variant-numeric:tabular-nums;white-space:nowrap}
 .comp-tp.is-sss .tp-kind{color:#4ade80}
@@ -111,7 +114,8 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 details.comp-section>summary, details.comp-more>summary, details.comp-meta>summary{cursor:pointer;list-style:none}
 details.comp-section>summary::-webkit-details-marker, details.comp-more>summary::-webkit-details-marker, details.comp-meta>summary::-webkit-details-marker{display:none}
 details.comp-section>summary.comp-section-title, details.comp-more>summary, details.comp-meta>summary.comp-section-title{display:flex;align-items:center;justify-content:space-between;gap:8px}
-details.comp-section>summary.comp-section-title::after, details.comp-more>summary::after, details.comp-meta>summary.comp-section-title::after{content:'▾';font-size:10px;line-height:1;color:var(--muted-dim);transition:transform .15s ease;flex:0 0 auto}
+/* SVG chevron matching the app's section carets (mask keeps it themable). */
+details.comp-section>summary.comp-section-title::after, details.comp-more>summary::after, details.comp-meta>summary.comp-section-title::after{content:'';width:10px;height:10px;flex:0 0 auto;background:var(--muted-dim);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform .15s ease}
 details.comp-section[open]>summary.comp-section-title::after, details.comp-more[open]>summary::after, details.comp-meta[open]>summary.comp-section-title::after{transform:rotate(180deg)}
 details.comp-section[open]>summary.comp-section-title{margin-bottom:2px}
 .shortcuts-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
@@ -979,11 +983,11 @@ html.list-mode .list-back-to-map{display:grid}
 .sar-copy-notice{position:fixed;left:50%;top:50%;z-index:2300;transform:translate(-50%,-100%);background:#17232ff2;border:1px solid var(--focus);color:var(--text);padding:7px 12px;border-radius:8px;font:600 12px/1.2 system-ui,sans-serif;box-shadow:0 4px 14px #0009;white-space:nowrap;pointer-events:none;opacity:0;transition:opacity .14s ease}
 .sar-copy-notice.show{opacity:1}
 /* Competition panel (single source of truth) */
-.comp-chip{display:inline-block;padding:2px 8px;border-radius:999px;background:rgba(56,189,248,.14);color:var(--accent);font-size:10px;font-weight:700;vertical-align:middle;}
-.comp-chip.is-live{background:rgba(74,222,128,.16);color:#4ade80;}
-.comp-chip.is-upcoming{background:rgba(245,196,81,.16);color:#f5c451;}
-.comp-chip.is-ended{background:rgba(148,163,184,.16);color:#94a3b8;}
-.comp-chip.is-cached{background:rgba(96,165,250,.16);color:#60a5fa;}
+.comp-chip{display:inline-block;padding:2px 8px;border-radius:999px;background:color-mix(in srgb,var(--accent) 14%,transparent);color:var(--accent);font-size:11px;font-weight:700;vertical-align:middle;}
+.comp-chip.is-live{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);}
+.comp-chip.is-upcoming{background:color-mix(in srgb,var(--yellow) 16%,transparent);color:var(--yellow);}
+.comp-chip.is-ended{background:color-mix(in srgb,var(--muted) 16%,transparent);color:var(--muted);}
+.comp-chip.is-cached{background:color-mix(in srgb,var(--focus) 16%,transparent);color:var(--focus);}
 .comp-summary-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;}
 #taskActionStatus{min-height:1.2em;}
 #taskActionStatus:not(:empty){padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.05);}
@@ -997,7 +1001,6 @@ html.list-mode .list-back-to-map{display:grid}
 .comp-meta > * + *{margin-top:10px;}
 details.comp-meta > summary{margin-bottom:0;}
 details.comp-meta[open] > summary{margin-bottom:10px;}
-.comp-help{margin-top:2px;opacity:.9;}
 .comp-more summary{cursor:pointer;user-select:none;}
 .comp-more[open] summary{margin-bottom:8px;}
 .comp-more{margin-top:-2px;}
@@ -1010,8 +1013,8 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 #compLiveSummary .comp-live-row:hover{background:rgba(255,255,255,.03);}
 .comp-card-stats{display:flex;align-items:center;flex-wrap:wrap;row-gap:3px;gap:6px;margin-top:3px;min-width:0;color:var(--muted);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
 .comp-offline{display:inline-block;flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 1px #000a;vertical-align:middle}
-.comp-finish{display:block;flex:1 1 100%;margin-top:2px;color:#9ce6c0;font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
-.comp-card-stats .comp-progress{position:relative;display:block;flex:1 1 auto;min-width:26px;height:5px;margin-bottom:8px;border-radius:999px;background:#2a3a48}
+.comp-finish{display:block;flex:1 1 100%;margin-top:2px;color:var(--accent);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
+.comp-card-stats .comp-progress{position:relative;display:block;flex:1 1 auto;min-width:26px;height:5px;margin-bottom:8px;border-radius:999px;background:var(--line)}
 .comp-card-stats .comp-progress-fill{display:block;height:100%;max-width:100%;border-radius:999px;background:var(--accent);overflow:hidden;transition:width .35s ease}
 .comp-card-stats .comp-tp-mark{position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:1px;background:#8aa2b5;transform:translateX(-1px)}
 .comp-card-stats .comp-tp-mark::after{content:attr(data-num);position:absolute;top:100%;left:50%;transform:translateX(-50%);font-size:8px;line-height:1.1;color:var(--muted);white-space:nowrap}
@@ -1022,11 +1025,9 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats .comp-tp-mark.next::after{color:var(--accent);font-weight:700}
 .comp-card-stats .comp-km{flex:0 0 auto;white-space:nowrap}
 .comp-card-stats .comp-avg{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
-.comp-btn-primary{border-color:rgba(56,189,248,.35) !important;}
-.comp-btn-danger{color:#fca5a5 !important;}
 .comp-section-primary .comp-row-actions{margin-top:0;}
 #taskTpList .comp-tp{cursor:pointer;}
-#taskTpList .comp-tp:hover{border-color:var(--focus);background:#17232f;}
+#taskTpList .comp-tp:hover{border-color:var(--focus);background:var(--panel);}
 
 /* Keep the header in normal flow: sticky made the first action row scroll
    underneath it and become unclickable in the short panel. Give the first
