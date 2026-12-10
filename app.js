@@ -213,7 +213,7 @@ const cleanAlertStatus = s => {
 // fails promptly instead of wedging live polling or replay until the browser
 // TCP timeout. Composes with the replay supersede signals (the composed signal
 // aborts when either the timeout fires or the caller supersedes the request).
-const PROXY_TIMEOUT_MS = { default: 12000, live: 15000, fullTrack: 25000 };
+const PROXY_TIMEOUT_MS = { default: 12000, live: 15000, fullTrack: 25000, bircom: 20000 };
 async function proxyFetch(url, { timeoutMs = PROXY_TIMEOUT_MS.default, signal, ...opts } = {}) {
   const ctrl = new AbortController();
   let timedOut = false;
@@ -285,6 +285,7 @@ let profileOn = false;
 let profileCollapsed = false;
 let profileSig = '';
 let profilePos = null; // { top } relative to .map-wrap; null = CSS default
+let profileLayerSyncing = false; // guards the pseudo-layer's onAdd/onRemove callbacks
 let profileDrag = null;
 let profileDragMoved = false;
 const PROFILE_SAMPLES = 64;
@@ -12864,10 +12865,19 @@ function renderProfile(force = false) {
 
 function setProfile(on) {
   profileOn = !!on;
-  // Keep the layers-control checkbox in sync (guarded: onAdd/onRemove call us).
-  const has = map?.hasLayer?.(profileLayer);
-  if (map && profileOn && !has) map.addLayer(profileLayer);
-  else if (map && !profileOn && has) map.removeLayer(profileLayer);
+  // Leaflet calls onRemove before dropping the layer from _layers, so
+  // hasLayer() is still true inside that callback. A plain hasLayer guard
+  // therefore recurses forever; this explicit flag breaks the cycle.
+  if (map && !profileLayerSyncing) {
+    const has = map.hasLayer(profileLayer);
+    profileLayerSyncing = true;
+    try {
+      if (profileOn && !has) map.addLayer(profileLayer);
+      else if (!profileOn && has) map.removeLayer(profileLayer);
+    } finally {
+      profileLayerSyncing = false;
+    }
+  }
   try { localStorage.setItem('ogn_profile_on', profileOn ? '1' : '0'); } catch (_) {}
   const panel = $('profilePanel');
   if (panel) panel.hidden = !profileOn;
@@ -13710,7 +13720,7 @@ async function fetchBircomNodes(force = false) {
   if (!force && now - bircomLastFetchAt < 60000) return;
   bircomLastFetchAt = now;
   try {
-    const res = await proxyFetch('ogn-proxy.php?bircom=1', { cache: 'no-store' });
+    const res = await proxyFetch('ogn-proxy.php?bircom=1', { cache: 'no-store', timeoutMs: PROXY_TIMEOUT_MS.bircom });
     if (!res.ok) return;
     const data = await res.json();
     const nodes = Array.isArray(data.nodes) ? data.nodes : [];

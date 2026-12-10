@@ -1771,7 +1771,9 @@ if (isset($_GET['bircom']) && $_GET['bircom'] === '1') {
 
     $payload = null;
     $url = 'https://tracker.bircom.in/api/nodes';
-    $ctx = stream_context_create(['http' => ['timeout' => 8, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
+    // Fail fast here: the server keeps a 1-hour stale copy for outages, and the
+    // client no longer times out while we try a slow upstream twice.
+    $ctx = stream_context_create(['http' => ['timeout' => 4, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
     $raw = @file_get_contents($url, false, $ctx);
     if ($raw !== false) {
         $decoded = json_decode($raw, true);
@@ -1781,8 +1783,8 @@ if (isset($_GET['bircom']) && $_GET['bircom'] === '1') {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 8,
-            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 4,
+            CURLOPT_CONNECTTIMEOUT => 3,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_HTTPHEADER => ['Accept: application/json'],
         ]);
@@ -1850,7 +1852,7 @@ if (isset($_GET['bircom_track']) && $_GET['bircom_track'] === '1') {
     $url = 'https://tracker.bircom.in/api/node/' . rawurlencode($nodeId) . '/positions';
     if ($since !== '') $url .= '?since=' . rawurlencode($since);
     $payload = null;
-    $ctx = stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
+    $ctx = stream_context_create(['http' => ['timeout' => 5, 'ignore_errors' => true, 'header' => "Accept: application/json\r\n"]]);
     $raw = @file_get_contents($url, false, $ctx);
     if ($raw !== false) {
         $decoded = json_decode($raw, true);
@@ -1860,8 +1862,8 @@ if (isset($_GET['bircom_track']) && $_GET['bircom_track'] === '1') {
         $ch = curl_init($url);
         curl_setopt_array($ch, [
             CURLOPT_RETURNTRANSFER => true,
-            CURLOPT_TIMEOUT => 10,
-            CURLOPT_CONNECTTIMEOUT => 5,
+            CURLOPT_TIMEOUT => 5,
+            CURLOPT_CONNECTTIMEOUT => 3,
             CURLOPT_FOLLOWLOCATION => true,
             CURLOPT_HTTPHEADER => ['Accept: application/json'],
         ]);
