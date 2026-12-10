@@ -7452,7 +7452,10 @@ function livePredictedNow(a) {
 // Real aircraft don't slide sideways: they bank into a turn to intercept their
 // track. Convert cross-track error into a bounded heading change (proportional
 // navigation toward a look-ahead point) instead of translating laterally.
-function s3dSteerCrossTrack(s, dtSec, baseCourse) {
+// Pure pursuit: cross-track error feeds a bounded turn-rate command. The
+// display heading is integrated from this single rate — no direct course snap
+// toward the noisy raw packet bearing (which caused quick heading swings).
+function s3dSteerCrossTrack(s, baseCourse) {
   if (!s || !Number.isFinite(baseCourse) || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) return;
   const latM = 111320;
   const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
@@ -7460,37 +7463,24 @@ function s3dSteerCrossTrack(s, dtSec, baseCourse) {
   const east = s3dWrapLon(s.targetLon - s.lon) * lonM;
   if (!Number.isFinite(north) || !Number.isFinite(east)) return;
   const rad = baseCourse * Math.PI / 180;
-  const along = north * Math.cos(rad) + east * Math.sin(rad);
-  // Only steer when the target is ahead or abeam; never pivot backwards.
-  if (along < -50) return;
   const lateral = -north * Math.sin(rad) + east * Math.cos(rad);
   const lookahead = Math.max(300, (Number(s.speedMps) || 0) * 3);
   const offset = Math.max(-25, Math.min(25, Math.atan2(lateral, lookahead) * 180 / Math.PI));
-  const desired = s3dWrapLon(baseCourse + offset);
-  const maxStep = 35 * Math.max(0, Math.min(0.2, dtSec)); // deg/s cap, same as turn cap
-  const diff = s3dWrapLon(desired - s.courseDeg);
-  s.courseDeg = s3dWrapLon(s.courseDeg + Math.max(-maxStep, Math.min(maxStep, diff)));
+  // Bounded correction on top of the feed-forward rate from packet course
+  // deltas; both are integrated as one rate in the step loop.
+  const pursuit = Math.max(-12, Math.min(12, offset * 0.5));
+  const feed = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
+  s.tTurnRateDps = Math.max(-35, Math.min(35, feed + pursuit));
 }
 
-function s3dApplyLiveCorrection(s, dtMs, courseDeg) {
+// Positional corrections are gone: along-track error becomes a small speed
+// adjustment, cross-track error becomes a bounded turn. This only decays the
+// stored seeds so a stale residual can't keep biasing either one.
+function s3dApplyLiveCorrection(s, dtMs) {
   if (!s) return;
-  const along = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
-  const lateral = Number.isFinite(s.corrLateralM) ? s.corrLateralM : 0;
-  if (Math.abs(along) < 1e-6 && Math.abs(lateral) < 1e-6) { s.corrAlongM = s.corrLateralM = 0; return; }
-  const alpha = 1 - Math.exp(-Math.max(0, Math.min(200, dtMs)) / LIVE_CORRECTION_TAU_MS);
-  const rad = (Number.isFinite(courseDeg) ? courseDeg : (s.courseDeg ?? 0)) * Math.PI / 180;
-  const cosR = Math.cos(rad), sinR = Math.sin(rad);
-  const latM = 111320;
-  const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
-  // Forward-only translation closes along-track error. Cross-track error is
-  // handled by s3dSteerCrossTrack() so the marker turns instead of sliding.
-  const alongUse = along > 0 ? along * alpha : 0;
-  s.lat += (alongUse * cosR) / latM;
-  s.lon = s3dWrapLon(s.lon + (alongUse * sinR) / lonM);
-  s.corrAlongM = along * (1 - alpha);
-  // Consume the stored cross-track residual; steering already uses the live
-  // geometry to the target, so no sideways translation is applied.
-  s.corrLateralM = lateral * (1 - alpha);
+  const k = 1 - Math.exp(-Math.max(0, Math.min(200, dtMs)) / LIVE_CORRECTION_TAU_MS);
+  s.corrAlongM = (Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0) * (1 - k);
+  s.corrLateralM = (Number.isFinite(s.corrLateralM) ? s.corrLateralM : 0) * (1 - k);
 }
 
 function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
@@ -7511,22 +7501,25 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
       turnRateDps = Math.max(-cap, Math.min(cap, dCourse / dtPkt));
     }
   }
-  // Correct toward where this packet's fix would be now, so a fresh packet
-  // never yanks a glide backwards to the raw position.
-  const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
-  let targetLat = lat, targetLon = lon, targetAlt = alt;
-  if (ageSec < 15 && speedMps > 0.5 && course != null) {
-    const dist = speedMps * ageSec;
-    const rad = course * Math.PI / 180;
-    targetLat = lat + (dist / 111320) * Math.cos(rad);
-    targetLon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
-    if (alt != null) targetAlt = alt + climbMps * ageSec;
-  }
   // After a data gap the old pose is no longer trustworthy: re-anchor to this
   // packet's predicted-now in one honest jump rather than gliding back to it.
   const gapSec = prev ? Math.max(0, (pktMs - (prev.lastPacketMs || pktMs)) / 1000) : Infinity;
   const reAnchor = gapSec > S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000;
-  const useCourse = Number.isFinite(course) ? course : prev?.courseDeg;
+  // Predict where this packet's fix would be now using the *smoothed display*
+  // velocity/heading, not the raw packet fields (which jump each update and
+  // made the target — and therefore the marker — jump forward/back).
+  const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
+  const useSpeed = (prev && !reAnchor && Number.isFinite(prev.speedMps)) ? prev.speedMps : speedMps;
+  const useCourse = (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course;
+  const useClimb = (prev && !reAnchor && Number.isFinite(prev.climbMps)) ? prev.climbMps : climbMps;
+  let targetLat = lat, targetLon = lon, targetAlt = alt;
+  if (ageSec < 15 && useSpeed > 0.5 && Number.isFinite(useCourse)) {
+    const dist = useSpeed * ageSec;
+    const rad = useCourse * Math.PI / 180;
+    targetLat = lat + (dist / 111320) * Math.cos(rad);
+    targetLon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
+    if (alt != null) targetAlt = alt + useClimb * ageSec;
+  }
   let poseLat = targetLat, poseLon = targetLon, poseAlt = targetAlt;
   let corrAlongM = 0, corrLateralM = 0, corrAltM = 0;
   if (prev && !reAnchor) {
@@ -7558,10 +7551,10 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     // visible heading step. Straight flight eases toward the packet bearing.
     courseDeg: (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course,
     tSpeedMps: speedMps, tClimbMps: climbMps, tCourseDeg: course,
-    // Ease turn rate too: a raw per-packet rate steps the curvature even while
-    // the integrated heading is continuous.
+    // Feed-forward turn rate from packet course deltas; cross-track pursuit
+    // adds to it each frame in s3dSteerCrossTrack().
     turnRateDps: (prev && !reAnchor) ? prev.turnRateDps : turnRateDps,
-    tTurnRateDps: turnRateDps,
+    tFeedTurnDps: turnRateDps, tTurnRateDps: turnRateDps,
     corrAlongM, corrLateralM, corrAltM,
     targetLat, targetLon,
     confidence: reAnchor ? 1 : (prev?.confidence ?? 1),
@@ -7577,8 +7570,8 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   if (!s || replayActive) return null;
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
-  // Ease the per-packet correction across frames instead of a one-frame jump.
-  s3dApplyLiveCorrection(s, dt * 1000, s.courseDeg);
+  // Decay the stored seeds; along error becomes speed, cross-track becomes turn.
+  s3dApplyLiveCorrection(s, dt * 1000);
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
     const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
     if (s.alt == null) s.alt = s.lastPacketAlt;
@@ -7603,20 +7596,17 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   const confidence = s.confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
   if (moving && confidence > 0 && dt > 0) {
-    if (Math.abs(s.turnRateDps) > 0.5) {
-      s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
-    } else {
-      s.turnRateDps *= Math.exp(-dt / 2);
-      // Straight flight: ease the heading toward the packet bearing instead
-      // of snapping to it (which produced a bearing step each update).
-      if (Number.isFinite(s.tCourseDeg)) {
-        let d = s3dWrapLon(s.tCourseDeg - s.courseDeg);
-        s.courseDeg = s3dWrapLon(s.courseDeg + d * vAlpha);
-      }
-    }
-    // Bank toward the track instead of sliding sideways on cross-track error.
-    s3dSteerCrossTrack(s, dt, Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
-    const dist = s.speedMps * dt * confidence;
+    // One course mechanism: a single eased turn rate (packet feed-forward +
+    // cross-track pursuit), integrated. No direct snap to the raw bearing.
+    s3dSteerCrossTrack(s, s.courseDeg);
+    if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+    s.courseDeg = s3dWrapLon(s.courseDeg + s.turnRateDps * dt * confidence);
+    // Along-track error becomes a small forward speed change — never a
+    // positional jump, and never backwards.
+    const alongErr = Math.max(0, Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0);
+    const lookahead = Math.max(300, s.speedMps * 3);
+    const speedFactor = 1 + Math.max(-0.15, Math.min(0.15, alongErr / lookahead));
+    const dist = s.speedMps * speedFactor * dt * confidence;
     const rad = s.courseDeg * Math.PI / 180;
     s.lat += (dist / 111320) * Math.cos(rad);
     s.lon = s3dWrapLon(s.lon + (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad));
@@ -7626,18 +7616,6 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     // Easing back to the raw fix looked like the aircraft flying backwards.
     // The next packet re-anchors (gap check in s3dSeedLiveExtrapolation).
     s.turnRateDps *= Math.exp(-dt / 1.5);
-  }
-  const frozen = !moving || confidence <= 0;
-  const driftM = distMeters(s.lat, s.lon, s.lastPacketLat, s.lastPacketLon);
-  const maxDriftM = Math.max(250, s.speedMps * (S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000) * 1.2);
-  if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
-    const ratio = maxDriftM / driftM;
-    const clampedLat = s.lastPacketLat + (s.lat - s.lastPacketLat) * ratio;
-    const clampedLon = s3dWrapLon(s.lastPacketLon + s3dWrapLon(s.lon - s.lastPacketLon) * ratio);
-    // Never pull the pose backward along course; keep lateral correction.
-    const corr = s3dCorrectOneSided(s.lat, s.lon, clampedLat, clampedLon, s.courseDeg, 1);
-    s.lat = corr.lat;
-    s.lon = corr.lon;
   }
   return { lat: s.lat, lon: s.lon, alt: s.alt, interpolated: moving && confidence > 0 && dt > 0 };
 }
@@ -7671,12 +7649,19 @@ function ensureMarkerSmoothRaf() {
       const dt = Math.max(16, now - (m._smoothStart || now));
       m._smoothStart = now;
       const alpha = 1 - Math.exp(-dt / 350);
-      // Aircraft-style correction: derive a bounded intercept bearing from the
-      // cross-track error and ease the position toward a point along it, so
-      // the icon banks into the correction instead of sliding sideways.
-      const course = Number.isFinite(m._data?.course) ? ((m._data.course % 360) + 360) % 360 : null;
+      // Ease a display bearing toward the raw packet bearing so a noisy
+      // one-packet course change doesn't swing the icon's direction instantly.
+      const rawCourse = Number.isFinite(m._data?.course) ? ((m._data.course % 360) + 360) % 360 : null;
+      if (rawCourse != null) {
+        m._displayCourse = Number.isFinite(m._displayCourse)
+          ? s3dWrapLon(m._displayCourse + s3dWrapLon(rawCourse - m._displayCourse) * alpha)
+          : rawCourse;
+      }
+      // Cross-track error only nudges that eased bearing (bounded intercept).
+      const course = m._displayCourse;
       if (!Number.isFinite(course)) {
-        m.setLatLng([cur.lat + dLat * alpha, cur.lng + dLon * alpha]);
+        // No bearing to fly with: hold the last position rather than sliding
+        // toward a stale target (which can look like a backwards drift).
       } else {
         const latM = 111320;
         const lonM = 111320 * Math.max(0.2, Math.cos(cur.lat * Math.PI / 180));
@@ -9818,6 +9803,7 @@ function resetLiveFollowSmooth(addr) {
     targetLat: a.lat, targetLon: a.lon,
     tSpeedMps: speedMps, tClimbMps: Number.isFinite(a.climb) ? a.climb : 0,
     tCourseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    tFeedTurnDps: 0, tTurnRateDps: 0,
     lastStepMs: nowMs,
     packetCount: 1
   };
@@ -9856,32 +9842,33 @@ function stepLiveFollowSmooth(nowMs) {
         let dCourse = ((pktCourse - s.lastPacketCourse + 540) % 360) - 180;
         const rawTurn = dCourse / dtPkt;
         const cap = liveFollowTurnRateCap(a);
-        s.tTurnRateDps = Math.max(-cap, Math.min(cap, rawTurn));
+        s.tFeedTurnDps = Math.max(-cap, Math.min(cap, rawTurn));
       } else {
-        s.tTurnRateDps = (s.tTurnRateDps || 0) * 0.5;
+        s.tFeedTurnDps = (s.tFeedTurnDps || 0) * 0.5;
       }
     } else {
-      s.tTurnRateDps = 0;
+      s.tFeedTurnDps = 0;
     }
     s.lastPacketMs = pktMs;
     s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
     s.lastPacketCourse = pktCourse;
     s.packetCount = (s.packetCount || 0) + 1;
 
-    // Correct toward packet-predicted current position, not raw packet position,
-    // to avoid pulling the extrapolated aircraft backward on each update.
+    // Predict with the smoothed display velocity/heading, not raw packet fields.
     const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
+    const useSpeed = Number.isFinite(s.speedMps) ? s.speedMps : pktSpeedMps;
+    const useCourse = Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse;
+    const useClimb = Number.isFinite(s.climbMps) ? s.climbMps : pktClimbMps;
     let targetLat = pktLat, targetLon = pktLon, targetAlt = pktAlt;
-    if (ageSec < 15 && pktSpeedMps > 0.5 && Number.isFinite(pktCourse)) {
-      const dist = pktSpeedMps * ageSec;
-      const rad = pktCourse * Math.PI / 180;
+    if (ageSec < 15 && useSpeed > 0.5 && Number.isFinite(useCourse)) {
+      const dist = useSpeed * ageSec;
+      const rad = useCourse * Math.PI / 180;
       targetLat = pktLat + (dist / 111320) * Math.cos(rad);
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
-      if (pktAlt != null) targetAlt = pktAlt + pktClimbMps * ageSec;
+      if (pktAlt != null) targetAlt = pktAlt + useClimb * ageSec;
     }
-    // Store a one-sided correction and ease it across frames: a lagging packet
-    // must never drag the pose backwards, and a one-frame correction reads as a
-    // sudden start. After a real data gap, re-anchor in one honest jump.
+    // A real gap still re-anchors honestly; otherwise the cross-track error is
+    // steered away over frames (no positional snap).
     const reAnchor = dtPkt > liveFollowExtrapMaxAgeMs(a) / 1000;
     s.targetLat = targetLat; s.targetLon = targetLon;
     if (reAnchor) {
@@ -9910,8 +9897,8 @@ function stepLiveFollowSmooth(nowMs) {
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
   if (dt <= 0) return s;
-  // Ease the stored packet correction over frames (no one-frame sudden start).
-  s3dApplyLiveCorrection(s, dt * 1000, s.courseDeg);
+  // Decay the stored seeds; along error becomes speed, cross-track becomes turn.
+  s3dApplyLiveCorrection(s, dt * 1000);
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
     const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
     s.alt += s.corrAltM * k; s.corrAltM *= (1 - k);
@@ -9934,20 +9921,15 @@ function stepLiveFollowSmooth(nowMs) {
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
 
   if (moving && confidence > 0) {
-    // Dead reckoning: advance by velocity; turn rate gives smoother circling.
-    if (Math.abs(s.turnRateDps) > 0.5) {
-      s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
-    } else {
-      s.turnRateDps *= Math.exp(-dt / 2);
-      if (Number.isFinite(s.tCourseDeg)) {
-        let d = s3dWrapLon(s.tCourseDeg - s.courseDeg);
-        s.courseDeg = s3dWrapLon(s.courseDeg + d * vAlpha);
-      }
-    }
-    // Cross-track error becomes a bounded bank, with position only advancing
-    // along the steered course — no sideways translation.
-    s3dSteerCrossTrack(s, dt, Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
-    const dist = s.speedMps * dt * confidence;
+    // One integrated turn-rate path: packet feed-forward + cross-track pursuit.
+    s3dSteerCrossTrack(s, s.courseDeg);
+    if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+    s.courseDeg = s3dWrapLon(s.courseDeg + s.turnRateDps * dt * confidence);
+    // Along-track error adjusts forward speed, never position or direction.
+    const alongErr = Math.max(0, Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0);
+    const lookahead = Math.max(300, s.speedMps * 3);
+    const speedFactor = 1 + Math.max(-0.15, Math.min(0.15, alongErr / lookahead));
+    const dist = s.speedMps * speedFactor * dt * confidence;
     const rad = s.courseDeg * Math.PI / 180;
     const dLat = (dist / 111320) * Math.cos(rad);
     const dLng = (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad);
@@ -9957,23 +9939,6 @@ function stepLiveFollowSmooth(nowMs) {
   } else {
     // Stale/slow: hold the last pose instead of easing back to the packet.
     s.turnRateDps *= Math.exp(-dt / 1.5);
-  }
-
-  // Safety: don't drift too far from last packet (bad extrapolation). Frozen
-  // poses are intentionally off the packet, so they skip this clamp.
-  const frozen = !moving || confidence <= 0;
-  const driftM = distMeters(s.lat, s.lon, pktLat, pktLon);
-  const maxDriftM = Math.max(250, s.speedMps * (maxAge / 1000) * 1.2);
-  if (!frozen && Number.isFinite(driftM) && driftM > maxDriftM) {
-    const ratio = maxDriftM / driftM;
-    const clampedLat = pktLat + (s.lat - pktLat) * ratio;
-    const clampedLon = s3dWrapLon(pktLon + s3dWrapLon(s.lon - pktLon) * ratio);
-    // Never pull the pose backward along course (lagging/stale packet clamp),
-    // which reads as an FPV back-step/stutter. Keep lateral correction.
-    const courseDeg = Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse;
-    const corr = s3dCorrectOneSided(s.lat, s.lon, clampedLat, clampedLon, courseDeg, 1);
-    s.lat = corr.lat;
-    s.lon = corr.lon;
   }
 
   return s;
@@ -18733,11 +18698,12 @@ $('emergencyBannerClose').addEventListener('click', () => {
 $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
 (() => {
   const bar = $('replayBar');
-  const handle = $('replayDragHandle');
-  if (!bar || !handle) return;
+  if (!bar) return;
   let drag = null;
-  handle.addEventListener('pointerdown', (e) => {
+  bar.addEventListener('pointerdown', (e) => {
     if (e.pointerType === 'mouse' && e.button !== 0) return;
+    // Controls keep their own gestures; drag from anywhere else on the bar.
+    if (e.target.closest?.('button,input,a,label,.replay-igc-panel')) return;
     const wrap = $('mapWrap');
     if (!wrap || bar.hidden || !bar.classList.contains('show')) return;
     const rect = bar.getBoundingClientRect();
@@ -18746,9 +18712,9 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       left: rect.left - wrapRect.left, top: rect.top - wrapRect.top };
     e.preventDefault();
     e.stopPropagation();
-    try { handle.setPointerCapture(e.pointerId); } catch (_) {}
+    try { bar.setPointerCapture(e.pointerId); } catch (_) {}
   });
-  handle.addEventListener('pointermove', (e) => {
+  bar.addEventListener('pointermove', (e) => {
     if (!drag || e.pointerId !== drag.id) return;
     e.preventDefault();
     e.stopPropagation();
@@ -18758,14 +18724,14 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
   });
   const stop = (e) => {
     if (!drag || e.pointerId !== drag.id) return;
-    try { handle.releasePointerCapture(e.pointerId); } catch (_) {}
+    try { bar.releasePointerCapture(e.pointerId); } catch (_) {}
     drag = null;
     bar.classList.remove('dragging');
     if (replayBarPos) { applyReplayBarPosition(); persistReplayBarPosition(); }
   };
-  handle.addEventListener('pointerup', stop);
-  handle.addEventListener('pointercancel', stop);
-  handle.addEventListener('lostpointercapture', stop);
+  bar.addEventListener('pointerup', stop);
+  bar.addEventListener('pointercancel', stop);
+  bar.addEventListener('lostpointercapture', stop);
   window.addEventListener('resize', () => { if (replayBarPos && replayActive) applyReplayBarPosition(); });
 })();
 $('replayExit').addEventListener('click', () => setReplayMode(false));
