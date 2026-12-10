@@ -1803,6 +1803,78 @@ function finalizeTaskImport() {
   }
 }
 
+function importTaskText(text, sourceName) {
+  const task = parseTaskText(text, sourceName);
+  if (task.taskType === 'WAYPOINTS') ctx.showToast('Waypoint task imported — navigation only, no competition start.', 3400);
+  const needs = taskRequiresMeta(task);
+  if (needs.nameMissing || needs.timeMissing) {
+    showTaskImportMeta(task);
+    ctx.showToast('Please confirm task name, date and SSS time.', 2800);
+  } else {
+    pendingTaskImport = { task };
+    showTaskImportMeta(task);
+    finalizeTaskImport();
+  }
+}
+
+async function loadFlymasterTaskList() {
+  const hint = $('flymasterImportHint');
+  const list = $('flymasterTaskList');
+  if (!list) return;
+  const group = flymasterGroupFromInput($('flymasterImportGroup')?.value);
+  if (group == null) { ctx.showToast('Enter a valid Flymaster group.', 2800); return; }
+  if (hint) hint.textContent = 'Loading tasks…';
+  try {
+    const j = await fetch(`ogn-proxy.php?flymaster_tasks=1&group=${group}`, { cache: 'no-store' }).then(r => r.json());
+    if (!j.ok || !Array.isArray(j.tasks)) throw new Error('bad response');
+    if (!j.tasks.length) { if (hint) hint.textContent = 'No tasks published for this group yet.'; list.innerHTML = ''; return; }
+    list.innerHTML = j.tasks.map(t => {
+      const label = `${ctx.esc(t.date || '')} — ${ctx.esc(t.name || ('Task ' + t.id))} · ${t.distance_km != null ? t.distance_km.toFixed(2) + ' km' : '—'}`;
+      return `<button type="button" class="menu-compact-btn fm-task-btn" data-task-id="${t.id}" data-date="${ctx.esc(t.date || '')}" data-name="${ctx.esc(t.name || '')}" title="${label}">${label}</button>`;
+    }).join('');
+    const listEl = $('flymasterTaskList');
+    if (listEl) listEl.dataset.compName = String(j.name || '');
+    if (hint) hint.textContent = `${j.name ? j.name + ' — ' : ''}${j.tasks.length} task(s) in group ${group}. Select one to import.`;
+  } catch (err) {
+    console.warn('Flymaster task list failed', err);
+    if (hint) hint.textContent = 'Could not load Flymaster tasks. Check the group and try again.';
+    list.innerHTML = '';
+  }
+}
+
+$('btnFlymasterImport')?.addEventListener('click', () => {
+  const el = $('flymasterImportMeta');
+  if (!el) return;
+  el.hidden = !el.hidden;
+  if (!el.hidden) loadFlymasterTaskList();
+});
+$('btnFlymasterList')?.addEventListener('click', loadFlymasterTaskList);
+$('flymasterTaskList')?.addEventListener('click', async e => {
+  const btn = e.target.closest('.fm-task-btn');
+  if (!btn) return;
+  const id = Number(btn.dataset.taskId);
+  const group = flymasterGroupFromInput($('flymasterImportGroup')?.value);
+  if (!Number.isFinite(id) || group == null) return;
+  const hint = $('flymasterImportHint');
+  if (hint) hint.textContent = `Importing task ${id}…`;
+  try {
+    const j = await fetch(`ogn-proxy.php?flymaster_task=1&group=${group}&task_id=${id}`, { cache: 'no-store' }).then(r => r.json());
+    if (!j.ok || typeof j.text !== 'string') throw new Error('bad response');
+    importTaskText(j.text, `flymaster-${id}.xctsk`);
+    // Carry the group and competition name into the import form.
+    const g = $('taskFlymasterGroup');
+    if (g) g.value = String(group);
+    const compName = $('flymasterTaskList')?.dataset.compName || '';
+    const taskName = $('taskNameInput');
+    if (compName && taskName) taskName.value = `${compName} — ${btn.dataset.name || ('Task ' + id)}`.slice(0, 80);
+    ctx.showToast(`Flymaster task ${id} imported.`, 2800);
+  } catch (err) {
+    console.warn('Flymaster task import failed', err);
+    ctx.showToast('Could not import that Flymaster task.', 3200);
+    if (hint) hint.textContent = 'Import failed. Try another task.';
+  }
+});
+
 $('btnTaskImport')?.addEventListener('click', () => $('taskFile')?.click());
 $('taskFile')?.addEventListener('change', async e => {
   const file = e.target.files?.[0];
@@ -1810,19 +1882,7 @@ $('taskFile')?.addEventListener('change', async e => {
   if (file.size > 2 * 1024 * 1024) { ctx.showToast(`"${file.name}" is too large.`, 3200); e.target.value = ''; return; }
   try {
     const text = await file.text();
-    const task = await parseTaskText(text, file.name);
-    if (task.taskType === 'WAYPOINTS') ctx.showToast('Waypoint task imported — navigation only, no competition start.', 3400);
-    // If required fields are missing, prompt. Otherwise save immediately.
-    const needs = taskRequiresMeta(task);
-    if (needs.nameMissing || needs.timeMissing) {
-      showTaskImportMeta(task);
-      ctx.showToast('Please confirm task name, date and SSS time.', 2800);
-    } else {
-      pendingTaskImport = { task };
-      // Fill fields then finalize directly
-      showTaskImportMeta(task);
-      finalizeTaskImport();
-    }
+    importTaskText(text, file.name);
   } catch (err) {
     console.warn('Task import failed', err);
     ctx.showToast('Could not parse task file. Use a valid XCTrack .xctsk/.json task.', 3600);

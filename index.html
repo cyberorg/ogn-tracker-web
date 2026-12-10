@@ -206,6 +206,7 @@
             <div class="comp-section comp-section-primary">
               <div class="comp-row comp-row-actions">
                 <button type="button" class="menu-compact-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
+                <button type="button" class="menu-compact-btn" id="btnFlymasterImport" title="Fetch a task from a Flymaster group">+ From Flymaster</button>
                 <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
                 <button type="button" class="menu-compact-btn" id="btnTaskZoom" title="Zoom to active task" disabled>Zoom</button>
                 <button type="button" class="menu-compact-btn" id="btnTaskPublish" title="Publish active task to server (24h)" disabled>Publish</button>
@@ -218,6 +219,15 @@
                   <button type="button" class="menu-compact-btn" id="btnTaskCopyLink" title="Copy task share link" disabled>Copy link</button>
                   <button type="button" class="menu-compact-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
                   <button type="button" class="menu-compact-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear</button>
+                </div>
+              </details>
+              <details id="flymasterImportMeta" class="comp-section" hidden>
+                <summary class="comp-section-title">Flymaster tasks</summary>
+                <div class="comp-meta">
+                  <label class="comp-field"><span>Group</span><input id="flymasterImportGroup" type="text" inputmode="numeric" placeholder="8104 or bs.php?grp=8104" value="8104"></label>
+                  <div class="comp-row comp-row-actions"><button type="button" class="menu-compact-btn" id="btnFlymasterList">Load tasks</button></div>
+                  <div id="flymasterTaskList" class="fm-task-list"></div>
+                  <div id="flymasterImportHint" class="comp-muted"></div>
                 </div>
               </details>
               <div id="taskActionStatus" class="comp-muted" aria-live="polite"></div>

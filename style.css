@@ -48,6 +48,8 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-field input[type="date"],.comp-field input[type="time"]{color-scheme:dark;}
 .comp-row-split>*{min-width:0;max-width:100%;}
 .comp-muted{font-size:11px;color:var(--muted-light);line-height:1.45}
+.fm-task-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
+.fm-task-btn{text-align:left;white-space:normal;overflow-wrap:anywhere}
 .comp-muted.comp-warn{color:var(--warn,#f59e0b)}
 .comp-check{display:flex;align-items:center;gap:8px;font-size:11px;color:var(--muted-light);margin-top:2px}
 .comp-tp-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}

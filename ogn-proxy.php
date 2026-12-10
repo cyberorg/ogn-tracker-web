@@ -3097,6 +3097,66 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
     }
 }
 
+// --- 5a. Flymaster task browser (read-only proxy for the competitions panel) ---
+if (isset($_GET['flymaster_tasks']) || isset($_GET['flymaster_task'])) {
+    header('Cache-Control: no-store');
+    $group = isset($_GET['group']) ? (int)$_GET['group'] : 0;
+    $taskId = isset($_GET['task_id']) ? (int)$_GET['task_id'] : 0;
+    $isOne = isset($_GET['flymaster_task']);
+    if (!$isOne && ($group < 1 || $group > 99999999)) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
+    if ($isOne && ($taskId < 1 || $taskId > 99999999)) { http_response_code(400); echo json_encode(['error' => 'invalid_task']); exit; }
+    $url = $isOne
+        ? 'https://lt.flymaster.net/task.php?task_id=' . $taskId . '&format=xctsk'
+        : 'https://lt.flymaster.net/bsCompetitionFrontPage.php?idgroup=' . $group;
+    $ck = 'flymaster_' . ($isOne ? 'task_' . $taskId : 'list_' . $group);
+    $cached = cache_get($cacheDir, $ck, $isOne ? 3600 : 120);
+    if ($cached === null) {
+        $ctx = stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true,
+            'header' => "Accept: text/html,application/json\r\nUser-Agent: Paratracker/1.0\r\n"]]);
+        $html = @file_get_contents($url, false, $ctx);
+        if (!is_string($html) || $html === '') { http_response_code(502); echo json_encode(['error' => 'fetch_failed']); exit; }
+        cache_set($cacheDir, $ck, $html);
+        $cached = $html;
+    }
+    if ($isOne) {
+        echo json_encode(['ok' => true, 'task_id' => $taskId, 'text' => $cached]);
+        exit;
+    }
+    // Parse the task cards: id from the results link, date/name/badges from the card body.
+    $tasks = [];
+    // Each card has 4 occurrences of taskId (results, female, data-base-url,
+    // playback). Anchor on the first results link and slice to the next card.
+    if (preg_match_all('/href="bsTaskResultsFiltered\.php\?idgroup=\d+&amp;taskId=(\d+)/', $cached, $ids, PREG_OFFSET_CAPTURE)) {
+        $n = count($ids[0]);
+        foreach ($ids[0] as $idx => $hit) {
+            $from = (int)$hit[1];
+            $to = ($idx + 1 < $n) ? (int)$ids[0][$idx + 1][1] : strlen($cached);
+            $card = substr($cached, $from, $to - $from);
+            $id = (int)$ids[1][$idx][0];
+            $date = preg_match('~<div class="task-date">\s*([^<]+)\s*</div>~s', $card, $dm) ? trim($dm[1]) : '';
+            $name = preg_match('~<div class="task-name">\s*([^<]+)~s', $card, $nm) ? trim(html_entity_decode($nm[1], ENT_QUOTES | ENT_HTML5)) : '';
+            $dist = preg_match('/Task\s+([\d.]+)\s*km/', $card, $km) ? (float)$km[1] : null;
+            $ss = preg_match('/SS.?.?ESS\s+([\d.]+)\s*km/u', $card, $sm) ? (float)$sm[1] : null;
+            if ($date !== '') $tasks[] = ['id' => $id, 'date' => $date, 'name' => $name, 'distance_km' => $dist, 'ss_km' => $ss];
+        }
+    }
+    // Competition/group name from the results page heading (or groupi.php).
+    $compName = '';
+    if (preg_match('~<h1[^>]*>\s*([^<]+)\s*</h1>~s', $cached, $hm)) {
+        $compName = trim(html_entity_decode($hm[1], ENT_QUOTES | ENT_HTML5));
+    }
+    if ($compName === '') {
+        $gi = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $group, false,
+            stream_context_create(['http' => ['timeout' => 6, 'ignore_errors' => true]]));
+        if (is_string($gi)) {
+            $gj = json_decode($gi, true);
+            if (is_array($gj) && is_string($gj['name'] ?? null)) $compName = trim($gj['name']);
+        }
+    }
+    echo json_encode(['ok' => true, 'group' => $group, 'name' => $compName, 'tasks' => $tasks]);
+    exit;
+}
+
 // --- 5b. Flymaster feeder health (read-only) ---
 if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     header('Content-Type: application/json');
