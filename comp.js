@@ -2004,12 +2004,65 @@ function compEssReached(p) {
 function compAddressLike(value) {
   return /^(fly\d+_[a-z0-9]+x|[0-9a-f]{6})$/i.test(String(value || ''));
 }
+// Persistent best-known pilot names (address -> name). A real name is stored
+// once seen and only replaced by another real name; an address-like fallback
+// never overwrites it, so an offline pilot keeps the name from an earlier
+// session instead of dropping back to the ID.
+const COMP_NAMES_STORAGE_KEY = 'ogn_comp_names_v1';
+let compKnownNames = null;
+function compLoadKnownNames() {
+  if (compKnownNames) return compKnownNames;
+  try { compKnownNames = JSON.parse(localStorage.getItem(COMP_NAMES_STORAGE_KEY) || '{}') || {}; }
+  catch (_) { compKnownNames = {}; }
+  return compKnownNames;
+}
+function compKnownName(address) {
+  const addr = compAddr(address);
+  if (!addr) return '';
+  const name = compLoadKnownNames()[addr];
+  return (name && !compAddressLike(name)) ? String(name) : '';
+}
+function compRememberName(address, name) {
+  const addr = compAddr(address);
+  const clean = String(name || '').trim();
+  if (!addr || !clean || compAddressLike(clean)) return '';
+  const names = compLoadKnownNames();
+  if (names[addr] !== clean) {
+    names[addr] = clean;
+    try { localStorage.setItem(COMP_NAMES_STORAGE_KEY, JSON.stringify(names)); } catch (_) {}
+  }
+  return clean;
+}
+// Name from the task's cached server results (the authoritative standings).
+function compResultNameFor(address) {
+  const addr = compAddr(address);
+  if (!addr) return '';
+  const rows = getActiveTaskEntry()?.cachedResults?.rows;
+  if (!Array.isArray(rows)) return '';
+  for (const r of rows) {
+    if (compAddr(r?.address) !== addr) continue;
+    const name = String(r?.name || '').trim();
+    if (name && !compAddressLike(name)) return name;
+  }
+  return '';
+}
+// First real name wins and is remembered; stored names are the fallback of
+// last resort so a known pilot never shows as an address.
+function compBestName(address, ...candidates) {
+  const addr = compAddr(address);
+  for (const c of candidates) {
+    const clean = String(c || '').trim();
+    if (clean && !compAddressLike(clean)) return compRememberName(addr, clean);
+  }
+  return compKnownName(addr) || (addr ? addr.toUpperCase() : '');
+}
 function compDisplayName(m) {
   const p = m?.participant;
-  if (p?.name && !compAddressLike(p.name)) return p.name;
   const live = ctx.findAircraftByAddress(m.address);
-  if (live) return ctx.displayName(live);
-  return m.address.toUpperCase();
+  return compBestName(m.address,
+    p?.name,
+    compResultNameFor(m.address),
+    live ? ctx.displayName(live) : '');
 }
 
 function competitionListMembers() {
@@ -2797,7 +2850,7 @@ function seedCompetitionFromResults(rows, force = false) {
     if (prev && prev.status !== 'armed' && prev.status !== 'outside' && !force) continue; // live terminal state wins
     competitionParticipants.set(addr, {
       ...r,
-      name: prev?.name || r.name || addr,
+      name: compBestName(addr, r.name, prev?.name),
       lastInside: prev ? (prev.lastInside ?? null) : null,
       lastSeenMs: prev ? Math.max(prev.lastSeenMs || 0, r.startedAtMs || 0) : (r.finishedAtMs || r.essAtMs || r.startedAtMs || Date.now()),
       retrieve: prev ? (prev.retrieve || compIsRetrieve(addr)) : compIsRetrieve(addr),
@@ -2849,8 +2902,15 @@ function seedCompetitionParticipants(list) {
   let n = 0;
   for (const p of list) {
     const addr = compAddr(p?.address);
-    if (!addr || competitionParticipants.has(addr) || compIsRemoved(addr)) continue;
-    const row = recomputeSeededProgress(activeTask(), { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+    if (!addr || compIsRemoved(addr)) continue;
+    const existing = competitionParticipants.get(addr);
+    if (existing) {
+      // Upgrade an address-like name with a real one (never the reverse).
+      const name = compBestName(addr, existing.name, p.name);
+      if (name !== existing.name) { existing.name = name; n++; }
+      continue;
+    }
+    const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
     competitionParticipants.set(addr, row);
     n++;
   }
@@ -2880,7 +2940,8 @@ async function pushCompetitionSnapshot() {
   if (!serverId) { compOverridesDirty = false; return; }
   const token = compCurrentAuthToken(serverId);
   if (!token) { compOverridesDirty = false; return; } // viewer: server stays authoritative
-  const participants = [...competitionParticipants.values()];
+  const participants = [...competitionParticipants.values()]
+    .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
   if (!participants.length) { compOverridesDirty = false; return; }
   compSnapshotLastPushAtMs = Date.now();
   try {

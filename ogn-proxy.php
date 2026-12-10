@@ -2951,6 +2951,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             return $payload;
         };
 
+        // A pilot "name" that is really a device address ("fly8104_854114x",
+        // "101155" as hex) is a fallback, never a real name.
+        $compAddrLikeName = static function (?string $v): bool {
+            $v = trim((string)$v);
+            return $v !== '' && (bool)(preg_match('/^fly\d+_[a-z0-9]+x$/i', $v) || preg_match('/^[0-9a-f]{6}$/i', $v));
+        };
+
         if (isset($_GET['competition_id'])) {
             $id = trim((string)$_GET['competition_id']);
             $st = $db->prepare('SELECT * FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
@@ -2976,6 +2983,27 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $row['results_built_at'] = $built['built_at'];
                 } catch (Throwable $e) {}
             }
+            $participantsOut = json_decode((string)($row['participants_json'] ?: 'null'), true);
+            $resultsOut = json_decode((string)($row['results_json'] ?: 'null'), true);
+            // Never show an address as a pilot name when the standings know the
+            // real one; a real name is never replaced by an address-like value.
+            if (is_array($participantsOut) && is_array($resultsOut) && is_array($resultsOut['rows'] ?? null)) {
+                $nameByAddr = [];
+                foreach ($resultsOut['rows'] as $rr) {
+                    if (!is_array($rr)) continue;
+                    $ra = strtolower(trim((string)($rr['address'] ?? '')));
+                    $rn = trim((string)($rr['name'] ?? ''));
+                    if ($ra !== '' && $rn !== '' && !$compAddrLikeName($rn)) $nameByAddr[$ra] = $rn;
+                }
+                foreach ($participantsOut as &$pp) {
+                    if (!is_array($pp)) continue;
+                    $pa = strtolower(trim((string)($pp['address'] ?? '')));
+                    if ($pa === '' || empty($nameByAddr[$pa])) continue;
+                    $pn = trim((string)($pp['name'] ?? ''));
+                    if ($pn === '' || $compAddrLikeName($pn)) $pp['name'] = $nameByAddr[$pa];
+                }
+                unset($pp);
+            }
             echo json_encode(['competition' => [
                 'id' => $row['id'], 'name' => $row['name'], 'task' => $task,
                 'center_lat' => $row['center_lat'], 'center_lon' => $row['center_lon'],
@@ -2983,8 +3011,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 'turnpoint_count' => $row['turnpoint_count'] !== null ? (int)$row['turnpoint_count'] : null,
                 'distance_km' => $row['distance_km'] !== null ? (float)$row['distance_km'] : null,
                 'pilot_overrides' => json_decode((string)($row['pilot_overrides_json'] ?: '{}'), true),
-                'participants' => json_decode((string)($row['participants_json'] ?: 'null'), true),
-                'results' => json_decode((string)($row['results_json'] ?: 'null'), true),
+                'participants' => $participantsOut,
+                'results' => $resultsOut,
                 'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
                 'created_at' => (int)$row['created_at'], 'expires_at' => (int)$row['expires_at'],
             ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
@@ -3139,6 +3167,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $participants = $compJsonParam('participants');
             $participantsJson = $row['participants_json'] ?? null;
             if (is_array($participants)) {
+                // Merge names with the stored snapshot: a real stored name is
+                // never downgraded to an address by a client that lacks it.
+                $prevNames = [];
+                $prevRows = json_decode((string)($row['participants_json'] ?? ''), true);
+                if (is_array($prevRows)) {
+                    foreach ($prevRows as $pp) {
+                        if (!is_array($pp)) continue;
+                        $pa = strtolower(trim((string)($pp['address'] ?? '')));
+                        $pn = trim((string)($pp['name'] ?? ''));
+                        if ($pa !== '' && $pn !== '' && !$compAddrLikeName($pn)) $prevNames[$pa] = $pn;
+                    }
+                }
                 $clean = [];
                 $seen = [];
                 foreach ($participants as $p) {
@@ -3146,6 +3186,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $addr = trim((string)($p['address'] ?? ''));
                     if ($addr === '' || isset($seen[$addr])) continue;
                     $seen[$addr] = true;
+                    $key = strtolower($addr);
+                    $newName = trim((string)($p['name'] ?? ''));
+                    if (!empty($prevNames[$key]) && ($newName === '' || $compAddrLikeName($newName))) {
+                        $p['name'] = $prevNames[$key];
+                    }
                     $clean[] = $p;
                     if (count($clean) >= 400) break;
                 }
