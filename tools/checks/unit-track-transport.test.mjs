@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodeTrackTransport } from '../../track-transport.js';
+import { decodeTrackTransport, decodeReplayTransport } from '../../track-transport.js';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
 let failures = 0;
@@ -79,6 +79,40 @@ ok('empty pilot decodes to empty array', empty.get('empty')?.length === 0);
 let threw = false;
 try { decodeTrackTransport(new Uint8Array([1, 2, 3])); } catch (_) { threw = true; }
 ok('short buffer rejected', threw);
+
+// Replay slice transport (?replay_bin=1): JSON header + absolute Int32 planes.
+const NO_ALT32 = -2147483648;
+function encodeReplay(ts, aircraft) {
+  const header = { v: 1, ts, aircraft: aircraft.map(a => ({ id: a.id, label: a.label, type: a.type })) };
+  const h = Buffer.from(JSON.stringify(header), 'utf8');
+  const len = Buffer.alloc(4); len.writeUInt32LE(h.length, 0);
+  const planes = [[], [], [], []];
+  for (const a of aircraft) {
+    planes[0].push(Math.round(a.lat * 1e6));
+    planes[1].push(Math.round(a.lon * 1e6));
+    planes[2].push(a.alt == null ? NO_ALT32 : Math.round(a.alt));
+    planes[3].push(Math.round(a.ts));
+  }
+  return Buffer.concat([len, h, ...planes.map(pl => {
+    const b = Buffer.alloc(pl.length * 4);
+    pl.forEach((v, i) => b.writeInt32LE(v, i * 4));
+    return b;
+  })]);
+}
+const rIn = [
+  { id: 'aabbcc', label: 'Pilot One', type: 7, lat: 52.101333, lon: 20.9665, alt: 202, ts: 1796895287 },
+  { id: 'ddeeff', label: 'Pilot Two', type: 1, lat: -16.7349, lon: 28.1574, alt: null, ts: 1796800000 }
+];
+const rOut = decodeReplayTransport(encodeReplay(1796895240, rIn));
+ok('replay header ts', rOut.ts === 1796895240);
+ok('replay aircraft count', rOut.aircraft.length === 2);
+const r1 = rOut.aircraft[0], r2 = rOut.aircraft[1];
+ok('replay fields round-trip', r1.id === 'aabbcc' && r1.label === 'Pilot One' && r1.type === 7 &&
+  near(r1.lat, 52.101333) && near(r1.lon, 20.9665) && r1.alt === 202 && r1.ts === 1796895287, JSON.stringify(r1));
+ok('replay null altitude + negative coords', r2.alt === null && near(r2.lat, -16.7349) && near(r2.lon, 28.1574), JSON.stringify(r2));
+let rThrew = false;
+try { decodeReplayTransport(new Uint8Array([1, 2, 3])); } catch (_) { rThrew = true; }
+ok('replay short buffer rejected', rThrew);
 
 if (failures) { console.error(`unit-track-transport: ${failures} failure(s)`); process.exit(1); }
 console.log('unit-track-transport: OK');

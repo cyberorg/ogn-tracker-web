@@ -636,6 +636,7 @@ async function syncFlymasterConfig() {
   // The proxy passes this to the one-shot backfill so a task published after
   // takeoff can still replay the earlier fixes.
   const win = taskStartWindowMs(task);
+  repairTaskStartFromGate(task);
   cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
   // Identify the task so the server can require the uploader/admin token for
   // this write: viewers without one can no longer change the global config.
@@ -1014,7 +1015,8 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           cur.madeKm = prog.madeKm;
           // High-water mark: the furthest distance covered toward goal on any
           // fix, kept even if the pilot later turns away from the course.
-          cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, prog.madeKm);
+          // Goal-makers include the ESS→goal slice in km (time stops at ESS).
+          cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, prog.finished ? prog.goalMadeKm : prog.madeKm);
           cur.remainingKm = prog.remainingKm;
           cur.totalKm = prog.totalKm;
           cur.nextIdx = prog.nextIdx;
@@ -2012,6 +2014,7 @@ $('flymasterTaskList')?.addEventListener('click', async e => {
     if (dateEl && !dateEl.value && btn.dataset.date) {
       dateEl.value = btn.dataset.date;
       dateEl.dispatchEvent(new Event('input', { bubbles: true }));
+      refreshTaskImportHint();
     }
     const compName = $('flymasterTaskList')?.dataset.compName || '';
     const taskName = $('taskNameInput');
@@ -2385,16 +2388,19 @@ function compCardStatsHtml(rank, p) {
   // Show the same high-water mark the sidebar sorts by: current madeKm can
   // drop when a pilot turns away from the course, while the rank does not.
   const made = Math.max(0, Number(p?.bestMadeKm) || 0);
-  const pct = total > 0 ? Math.max(0, Math.min(100, Math.round(made / total * 100))) : 0;
-  const label = total > 0 ? `${made.toFixed(1)} / ${total.toFixed(1)} km` : `${made.toFixed(1)} km`;
+  // A goal-maker's bestMadeKm includes the ESS→goal slice on top of totalKm.
+  const effTotal = Math.max(total, made);
+  const pct = effTotal > 0 ? Math.max(0, Math.min(100, Math.round(made / effTotal * 100))) : 0;
+  const label = total > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} km` : `${made.toFixed(1)} km`;
   const avg = Number(p?.avgKmh);
   const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
   const tpInfo = compTpInfo(p, activeTask());
   const marks = tpInfo.map(t => `<span class="comp-tp-mark${t.state}" style="left:${t.pct}%" data-num="${t.label}" title="${t.tip}"></span>`).join('');
-  return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · best ${made.toFixed(1)}/${total.toFixed(1)} km · avg ${avgTxt}">`
+  return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · best ${made.toFixed(1)}/${effTotal.toFixed(1)} km · avg ${avgTxt}">`
     + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
     + `<span class="comp-progress-fill" style="width:${pct}%"></span>${marks}</span>`
     + `<span class="comp-km">${ctx.esc(label)}</span>`
+
     + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
 }
 
@@ -2534,8 +2540,19 @@ function syncSssFromUtcGate() {
   if (shown) task.sssTime = shown;
   task.sssEpochMs = gateMs;
 }
-$('taskDateInput')?.addEventListener('input', () => { syncSssFromUtcGate(); syncSssLocalHint(); });
-$('taskTimeInput')?.addEventListener('input', syncSssLocalHint);
+function refreshTaskImportHint() {
+  const hint = $('taskImportHint');
+  if (!hint) return;
+  if (!(pendingTaskImport?.task || activeTask())) { hint.textContent = ''; return; }
+  const msgs = [];
+  if (!String($('taskNameInput')?.value || '').trim()) msgs.push('Name is required.');
+  if (!String($('taskDateInput')?.value || '').trim() || !String($('taskTimeInput')?.value || '').trim()) {
+    msgs.push('Date and SSS time are required if missing from the task file.');
+  }
+  hint.textContent = msgs.join(' ') || 'Review and save the task.';
+}
+$('taskDateInput')?.addEventListener('input', () => { syncSssFromUtcGate(); syncSssLocalHint(); refreshTaskImportHint(); });
+$('taskTimeInput')?.addEventListener('input', () => { syncSssLocalHint(); refreshTaskImportHint(); });
 function compFinishMetaHtml(p) {
   if (!p) return '';
   const tz = compTaskLocationTz(activeTask());
@@ -2877,7 +2894,15 @@ async function publishActiveTask(retryAfterDelete = false) {
   const needs = taskRequiresMeta(task);
   if (needs.nameMissing || needs.timeMissing) { ctx.showToast('Name, date and SSS time are required before publish.', 3200); return; }
   try {
-    const startsAtMs = (task.date && task.sssTime) ? taskLocalToEpochMs(task.date, task.sssTime, task.tz || null) : NaN;
+    // The file gate is the single source of truth for starts_at (unless the
+    // user edited the start rules): recomputing from the displayed sssTime
+    // can bake in a drifted clock (e.g. gate+240 s) — repair first, then
+    // prefer timeGatesMs[0]. The server applies the same rule on publish.
+    repairTaskStartFromGate(task);
+    const gateMs0 = Number((Array.isArray(task.timeGatesMs) ? task.timeGatesMs : [])[0]);
+    const startsAtMs = (task.startModeSource !== 'edited' && Number.isFinite(gateMs0) && gateMs0 > 0)
+      ? gateMs0
+      : ((task.date && task.sssTime) ? taskLocalToEpochMs(task.date, task.sssTime, task.tz || null) : NaN);
     const startsAt = Number.isFinite(startsAtMs) ? Math.floor(startsAtMs / 1000) : 0;
     const res = await fetch('ogn-proxy.php?competition_publish=1', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -3053,7 +3078,7 @@ function recomputeSeededProgress(task, p) {
     if (prog) {
       p.tpIndexReached = prog.tpIndexReached;
       p.madeKm = prog.madeKm;
-      p.bestMadeKm = Math.max(Number(p.bestMadeKm) || 0, prog.madeKm);
+      p.bestMadeKm = Math.max(Number(p.bestMadeKm) || 0, prog.finished ? prog.goalMadeKm : prog.madeKm);
       p.remainingKm = prog.remainingKm;
       p.totalKm = prog.totalKm;
       p.nextIdx = prog.nextIdx; p.goalIdx = prog.goalIdx; p.essIdx = prog.essIdx;

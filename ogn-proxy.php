@@ -75,6 +75,40 @@ function encode_live_transport(array $out): string {
     return $blob;
 }
 
+/** Binary replay slice: JSON header (ids, labels, types) + four little-endian
+ *  Int32 planes (latE6, lonE6, altM, tsSec). One fix per aircraft, so the
+ *  planes are absolute. altM INT32_MIN means "no altitude". */
+function encode_replay_transport(int $ts, array $aircraft): string {
+    $header = ['v' => 1, 'ts' => $ts, 'aircraft' => []];
+    foreach ($aircraft as $a) {
+        $entry = [
+            'id' => (string)($a['id'] ?? ''),
+            'label' => (string)($a['label'] ?? ''),
+            'type' => (int)($a['type'] ?? 0),
+        ];
+        if (!empty($a['merged_ids']) && is_array($a['merged_ids'])) {
+            $entry['m'] = array_values(array_map('strval', $a['merged_ids']));
+        }
+        $header['aircraft'][] = $entry;
+    }
+    $json = json_encode($header, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    if ($json === false) $json = '{"v":1,"ts":' . $ts . ',"aircraft":[]}';
+    $blob = pack('V', strlen($json)) . $json;
+    $n = count($aircraft);
+    if ($n === 0) return $blob;
+    $planes = [[], [], [], []];
+    foreach ($aircraft as $a) {
+        $planes[0][] = (int)round(((float)($a['lat'] ?? 0)) * 1e6);
+        $planes[1][] = (int)round(((float)($a['lon'] ?? 0)) * 1e6);
+        $planes[2][] = (isset($a['alt']) && $a['alt'] !== null) ? (int)round((float)$a['alt']) : -2147483648;
+        $planes[3][] = (int)($a['ts'] ?? 0);
+    }
+    foreach ($planes as $plane) {
+        foreach ($plane as $v) $blob .= pack('V', $v & 0xFFFFFFFF);
+    }
+    return $blob;
+}
+
 function cache_set(string $cacheDir, string $key, string $payload): void {
     if (!is_dir($cacheDir)) {
         @mkdir($cacheDir, 0755, true);
@@ -408,6 +442,35 @@ function task_local_epoch(string $date, string $time, string $tz): ?int {
     }
     $ts = strtotime($date . ' ' . $time);
     return $ts !== false ? (int)$ts : null;
+}
+
+/** File gate epoch (seconds) — the single source of truth for starts_at.
+ *  Returns 0 when the user explicitly edited the start rules (their sssTime
+ *  wins) or the task carries no usable gate. timeGatesMs may be ms (XCTrack)
+ *  or seconds; normalize like the results builder. */
+function comp_task_gate_epoch(array $task): int {
+    if ((string)($task['startModeSource'] ?? '') === 'edited') return 0;
+    $gates = $task['timeGatesMs'] ?? null;
+    if (!is_array($gates) || !$gates) return 0;
+    $g0 = (float)($gates[0] ?? 0);
+    if (!($g0 > 0)) return 0;
+    return $g0 > 100000000000 ? (int)round($g0 / 1000) : (int)round($g0);
+}
+
+/** Normalize a task's sssEpochMs/sssTime onto its file gate (when not edited),
+ *  so a drifted displayed time (e.g. gate+240 s) cannot bake into starts_at. */
+function comp_task_normalize_gate(array $task): array {
+    $gate = comp_task_gate_epoch($task);
+    if ($gate <= 0) return $task;
+    $task['sssEpochMs'] = $gate * 1000;
+    $tz = trim((string)($task['tz'] ?? ''));
+    if ($tz !== '') {
+        try {
+            $task['sssTime'] = (new DateTimeImmutable('@' . $gate))
+                ->setTimezone(new DateTimeZone($tz))->format('H:i');
+        } catch (Throwable $e) {}
+    }
+    return $task;
 }
 
 // Flymaster has its own DB (same directory as the live DB). The daemon is its
@@ -1120,8 +1183,12 @@ if ($binaryTracksMulti || $binaryTrackOne) {
         $window = max(60, min(86400, $window));
         $cutoff = $now - $window;
     }
+    // Optional upper bound so the replay field can fetch aligned time chunks
+    // instead of the whole window in one payload.
+    $until = filter_input(INPUT_GET, 'until', FILTER_VALIDATE_INT);
+    $until = ($until !== false && $until !== null && (int)$until > $cutoff) ? min($now + 86400, (int)$until) : 0;
     $full = isset($_GET['full']) && $_GET['full'] === '1';
-    $cacheKey = 'trkbin2_' . md5(implode(',', $ids) . '_' . $cutoff . ($full ? '_full' : '') . ($binaryTrackOne ? '_one' : ''));
+    $cacheKey = 'trkbin2_' . md5(implode(',', $ids) . '_' . $cutoff . ($until ? '_u' . $until : '') . ($full ? '_full' : '') . ($binaryTrackOne ? '_one' : ''));
     if (count($ids) < 1 || count($ids) > 120) {
         http_response_code(400);
         echo '{}';
@@ -1144,11 +1211,12 @@ if ($binaryTracksMulti || $binaryTrackOne) {
                 $placeholders = implode(',', array_fill(0, count($trackIds), '?'));
                 $stmt = $pdo->prepare('
                     SELECT lat, lon, alt, ts FROM tracks
-                    WHERE id IN (' . $placeholders . ') AND ts >= ?
+                    WHERE id IN (' . $placeholders . ') AND ts >= ?' . ($until ? ' AND ts <= ?' : '') . '
                     ORDER BY ts ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');
                 $params = $trackIds;
                 $params[] = $cutoff;
+                if ($until) $params[] = $until;
                 $stmt->execute($params);
                 while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
                     $rows[] = [
@@ -1164,11 +1232,12 @@ if ($binaryTracksMulti || $binaryTrackOne) {
                 try {
                     $fmTracks = $fmPdo->prepare('
                         SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                        WHERE lower(address) = :id AND ts_ms >= :cut
+                        WHERE lower(address) = :id AND ts_ms >= :cut' . ($until ? ' AND ts_ms <= :cut2' : '') . '
                         ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                     ');
                     $fmTracks->bindValue(':id', $id, PDO::PARAM_STR);
                     $fmTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                    if ($until) $fmTracks->bindValue(':cut2', $until * 1000, PDO::PARAM_INT);
                     $fmTracks->execute();
                     while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
                         $ts = intdiv((int)$fmRow['ts_ms'], 1000);
@@ -1993,7 +2062,8 @@ if (isset($_GET['bircom_track']) && $_GET['bircom_track'] === '1') {
 }
 
 // --- 4. 24-Hour Time-Lapse Replay Endpoint ---
-if (isset($_GET['replay']) && $_GET['replay'] === '1') {
+$binaryReplay = isset($_GET['replay_bin']) && $_GET['replay_bin'] === '1';
+if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
     $bounds = parse_bounds();
     $ts = filter_input(INPUT_GET, 'ts', FILTER_VALIDATE_INT);
     if (!$bounds || $ts === false || $ts === null) {
@@ -2018,7 +2088,7 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
     }
 
     header('Cache-Control: public, max-age=30');
-    $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp));
+    $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp) . ($binaryReplay ? '_bin' : ''));
     if (($cached = cache_get($cacheDir, $cacheKey, 30)) !== null) {
         echo $cached;
         exit;
@@ -2174,10 +2244,18 @@ if (isset($_GET['replay']) && $_GET['replay'] === '1') {
             } catch (Throwable $e) {}
         }
 
-        $json = json_encode(['ts' => $tsBucket, 'aircraft' => $out], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-        if ($json !== false) {
-            cache_set($cacheDir, $cacheKey, $json);
-            echo $json;
+        if ($binaryReplay) {
+            // Same slice, compact binary: JSON header + Int32 planes.
+            $payload = encode_replay_transport($tsBucket, $out);
+            header('Content-Type: application/octet-stream');
+            cache_set($cacheDir, $cacheKey, $payload);
+            echo $payload;
+        } else {
+            $json = json_encode(['ts' => $tsBucket, 'aircraft' => $out], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            if ($json !== false) {
+                cache_set($cacheDir, $cacheKey, $json);
+                echo $json;
+            }
         }
     } catch (Throwable $e) {
         http_response_code(500);
@@ -2540,11 +2618,14 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $eIdx = (isset($task['essIndex']) && (int)$task['essIndex'] > $sssIndex && (int)$task['essIndex'] < $goalIndex)
                 ? (int)$task['essIndex'] : $goalIndex;
             // ESS and goal sharing a centre: the radius difference between
-            // them is not part of the speed section.
+            // them is not part of the speed section. Goal-makers still get
+            // it in bestMadeKm (their scored time stops at ESS).
+            $essGoalSliceKm = 0.0;
             if ($eIdx < $goalIndex && isset($tps[$eIdx], $tps[$goalIndex])
                 && $optHav($tps[$eIdx], $tps[$goalIndex]) < 0.1) {
-                $preStart += max(0.0, ((float)($tps[$eIdx]['radiusM'] ?? 0)
+                $essGoalSliceKm = max(0.0, ((float)($tps[$eIdx]['radiusM'] ?? 0)
                     - (float)($tps[$goalIndex]['radiusM'] ?? 0)) / 1000.0);
+                $preStart += $essGoalSliceKm;
             }
             $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal - $preStart : $routeTotal;
             $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
@@ -2902,7 +2983,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         // computeTaskProgress(): total - (distance to the next
                         // TP edge + remaining edge-to-edge legs), max per fix.
                         if ($reached >= $goalIndex) {
-                            $bestMade = $total;
+                            $bestMade = $total + $essGoalSliceKm;
                         } else {
                             $nextIdx = min($goalIndex, max($sssIndex, $reached) + 1);
                             $nextTp = $tps[$nextIdx] ?? null;
@@ -2928,7 +3009,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // distance-to-goal maximum is accumulated in $bestMade above.
                 $bestLeg=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $bestReached) $bestLeg += (float)($leg['distKm'] ?? 0) * $legScale; }
                 if ($reached >= $goalIndex) $made = $total;
-                if ($bestReached >= $goalIndex) $bestLeg = $total;
+                if ($bestReached >= $goalIndex) $bestLeg = $total + $essGoalSliceKm;
                 $bestMade = max($bestMade, $bestLeg, $made);
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $essAt = $tpHits[$essIndex] ?? null;
@@ -3174,6 +3255,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $parsed = task_local_epoch($date, $sssTime, (string)($task['tz'] ?? ''));
                 if ($parsed !== null) $startsAt = $parsed;
             }
+            $gateSec = comp_task_gate_epoch($task);
+            if ($gateSec > 0) $startsAt = $gateSec;
             if ($name === '' || $startsAt <= 0) { http_response_code(400); echo json_encode(['error'=>'name_and_start_required']); exit; }
             if (strlen($name) > 120) { http_response_code(400); echo json_encode(['error'=>'name_too_long']); exit; }
             $tpsCheck = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
@@ -3182,6 +3265,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $task['name'] = $name;
             $task['date'] = $date ?: date('Y-m-d', $startsAt);
             $task['sssTime'] = $sssTime ?: date('H:i', $startsAt);
+            $task = comp_task_normalize_gate($task);
             $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             if ($taskJson === false || strlen($taskJson) > 500000) { http_response_code(400); echo json_encode(['error'=>'task_too_large']); exit; }
             $taskHash = hash('sha256', $taskJson);
@@ -3276,7 +3360,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             }
             $task = $compJsonParam('task');
             $taskJson = $row['task_json'];
-            if (is_array($task)) { $task['name']=$name; $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE); }
+            if (is_array($task)) {
+                $gateSec = comp_task_gate_epoch($task);
+                if ($gateSec > 0) { $startsAt = $gateSec; $task = comp_task_normalize_gate($task); }
+                $task['name']=$name; $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            }
             // live standings snapshot pushed by the active client (last-writer-wins)
             $participants = $compJsonParam('participants');
             $participantsJson = $row['participants_json'] ?? null;

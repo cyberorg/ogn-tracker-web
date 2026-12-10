@@ -245,7 +245,7 @@ function fmHealthSet(SQLite3 $db, array $fields): void {
 
 /** Record one received tick and its marker count. */
 function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): void {
-    $writeMs = (int)(($tickFm + 946684800 + $playDelay) * 1000);
+    $writeMs = (int)(($tickFm + 946684800) * 1000);
     $minute = intdiv($tickFm, 60);
     $markers = max(0, $markers);
     $db->exec('UPDATE flymaster_health SET state="connected", last_tick_fm=' . $tickFm
@@ -277,11 +277,13 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         return;
     }
     if ($type !== 'tick' || !is_array($msg['markers'] ?? null)) return;
-    // Live markers lag wall clock by the group's play-out delay (groupi.php
-    // play_delay, default 240 s), so add it back. Replayed markers already
-    // carry the true event time — their tstamp equals the requested `d` — so
-    // adding it there shifted every backfilled fix 4 minutes late.
-    $ts = ((int)($msg['tstamp'] ?? 0) + 946684800 + ($historyOnly ? 0 : $playDelay)) * 1000;
+    // Live and replayed tstamps both carry the true event time. The group's
+    // play_delay (groupi.php, default 240 s) must NOT be added back: proven
+    // 2026-12-10 on prod, where identical positions were stored at ts and
+    // ts+240000 ms (live+240 dup of the backfill row) and every live-written
+    // ESS time ran 3m54s late vs the IGC originals. $playDelay is retained
+    // in the signature for caller compatibility but no longer applied.
+    $ts = ((int)($msg['tstamp'] ?? 0) + 946684800) * 1000;
     if (!$historyOnly) {
         $st = $db->prepare('INSERT INTO flymaster_positions
             (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id)

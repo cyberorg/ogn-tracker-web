@@ -153,12 +153,15 @@ export function renormalizeTaskDistances(task) {
   // The speed section ends at the ESS edge. When ESS and goal share a centre
   // (XCTrack's common "same landing field, two radii" layout) the short
   // ESS→goal slice is not scored — subtract the radius difference as well.
+  let essGoalSliceKm = 0;
   if (eIdx < gIdx) {
     const ess = tps[eIdx], goal = tps[gIdx];
     if (ess && goal && taskHaversineKm(ess, goal, task) < 0.1) {
-      preStart += Math.max(0, (Number(ess.radiusM) || 0) - (Number(goal.radiusM) || 0)) / 1000;
+      essGoalSliceKm = Math.max(0, (Number(ess.radiusM) || 0) - (Number(goal.radiusM) || 0)) / 1000;
+      preStart += essGoalSliceKm;
     }
   }
+  task.essGoalSliceKm = essGoalSliceKm;
   task.scoringKm = sIdx > 0 ? Math.max(0, total - preStart) : total;
   // Progress computations use distanceKm as the scored total; keep the full
   // route separately for display/publish metadata.
@@ -270,6 +273,22 @@ export function taskSegmentDistanceM(a, b, tp, task) {
   return Math.hypot(ax + t*dx, ay + t*dy);
 }
 export function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
+// ESS→goal distance credited to goal-makers only, on top of the SSS→ESS speed
+// section: when ESS and goal share a centre it is the radius difference.
+// Their scored time still stops at ESS (see finishedAtMs), so avgKmh keeps
+// using the plain madeKm; only the bestMadeKm high-water includes the slice.
+export function taskEssGoalSliceKm(task) {
+  const tps = task?.turnpoints || [];
+  const sIdx = Math.max(0, (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0);
+  const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
+  const eIdx = (Number.isInteger(task.essIndex) && task.essIndex > sIdx && task.essIndex < gIdx)
+    ? task.essIndex : gIdx;
+  if (eIdx >= gIdx) return 0;
+  const ess = tps[eIdx], goal = tps[gIdx];
+  if (!ess || !goal) return 0;
+  if (!(taskHaversineKm(ess, goal, task) < 0.1)) return 0;
+  return Math.max(0, (Number(ess.radiusM) || 0) - (Number(goal.radiusM) || 0)) / 1000;
+}
 export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
   const tps = task?.turnpoints || [];
   const legs = task?.legs || [];
@@ -338,7 +357,8 @@ export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
   }
   const finished = reached >= goalIdx;
   const essReached = reached >= essIdx;
-  return { tpIndexReached: reached, nextIdx, goalIdx, essIdx, startIdx, madeKm, remainingKm, totalKm, finished, essReached };
+  const goalMadeKm = finished ? totalKm + taskEssGoalSliceKm(task) : madeKm;
+  return { tpIndexReached: reached, nextIdx, goalIdx, essIdx, startIdx, madeKm, remainingKm, totalKm, finished, essReached, goalMadeKm };
 }
 export function taskSssTurnpoint(task) {
   const tps = task?.turnpoints || [];

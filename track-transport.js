@@ -54,3 +54,39 @@ export function decodeTrackTransport(buffer) {
   }
   return out;
 }
+
+// One-moment replay field (?replay_bin=1), one fix per aircraft:
+//   uint32 headerLen, JSON {v:1, ts, aircraft:[{id,label,type}]}
+//   then four little-endian Int32 planes of length n: latE6, lonE6, altM, tsSec.
+// altM INT32_MIN means "no altitude". Absolute planes (no deltas): with one
+// sample per aircraft there is nothing to delta against.
+const NO_ALT = -2147483648;
+
+export function decodeReplayTransport(buffer) {
+  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  if (bytes.byteLength < 4) throw new Error('replay transport: short header');
+  const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+  const headerLen = view.getUint32(0, true);
+  if (headerLen < 2 || 4 + headerLen > bytes.byteLength) throw new Error('replay transport: bad header');
+  const header = JSON.parse(new TextDecoder().decode(bytes.subarray(4, 4 + headerLen)));
+  if (header.v !== 1 || !Array.isArray(header.aircraft)) throw new Error('replay transport: unsupported version');
+  const n = header.aircraft.length;
+  const start = 4 + headerLen;
+  if (start + n * 16 > bytes.byteLength) throw new Error('replay transport: short planes');
+  const at = (plane, i) => start + plane * n * 4 + i * 4;
+  const aircraft = [];
+  for (let i = 0; i < n; i++) {
+    const meta = header.aircraft[i] || {};
+    const alt = view.getInt32(at(2, i), true);
+    aircraft.push({
+      id: String(meta.id || ''),
+      label: String(meta.label || ''),
+      type: meta.type | 0,
+      lat: view.getInt32(at(0, i), true) / 1e6,
+      lon: view.getInt32(at(1, i), true) / 1e6,
+      alt: alt === NO_ALT ? null : alt,
+      ts: view.getInt32(at(3, i), true)
+    });
+  }
+  return { ts: header.ts, aircraft };
+}

@@ -162,7 +162,7 @@ function scoreClientTrack(task, samples) {
         if (prog) {
           st.tpIndexReached = prog.tpIndexReached;
           st.madeKm = prog.madeKm;
-          st.bestMadeKm = Math.max(st.bestMadeKm, prog.madeKm);
+          st.bestMadeKm = Math.max(st.bestMadeKm, prog.finished ? prog.goalMadeKm : prog.madeKm);
           if (prog.essReached && !st.essAtMs) st.essAtMs = now;
           // Scoring clock stops at ESS, not at the later goal crossing.
           if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = st.essAtMs || now; }
@@ -237,6 +237,9 @@ const INVARIANTS = {
   elapsed: {
     clean:        { status: 'goal', tp: 4 },
   },
+  sharedess: {
+    clean:        { status: 'goal', tp: 4 },
+  },
 };
 
 for (const taskKey of Object.keys(fx.tasks)) {
@@ -296,9 +299,10 @@ for (const taskKey of Object.keys(fx.tasks)) {
         `made=${p.madeKm} total=${p.totalKm}`);
       check(`${taskKey}/${addr}: client madeKm == total`, Math.abs(j.madeKm - js.task.scoringKm) <= 0.05,
         `jsMade=${j.madeKm?.toFixed(3)} scoringKm=${js.task.scoringKm?.toFixed(3)}`);
-      check(`${taskKey}/${addr}: goal bestMadeKm == total`,
-        Math.abs(j.bestMadeKm - js.task.scoringKm) <= 0.05 && Math.abs(Number(p.bestMadeKm) - Number(p.totalKm)) <= 0.05,
-        `jsBest=${j.bestMadeKm?.toFixed(3)} phpBest=${p.bestMadeKm}`);
+      const sliceKm = Number(js.task.essGoalSliceKm) || 0;
+      check(`${taskKey}/${addr}: goal bestMadeKm == total + ESS-goal slice`,
+        Math.abs(j.bestMadeKm - (js.task.scoringKm + sliceKm)) <= 0.05 && Math.abs(Number(p.bestMadeKm) - (Number(p.totalKm) + sliceKm)) <= 0.05,
+        `jsBest=${j.bestMadeKm?.toFixed(3)} phpBest=${p.bestMadeKm} slice=${sliceKm}`);
     }
   }
 }

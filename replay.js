@@ -1,13 +1,18 @@
 import { G } from './globals.js';
-import { decodeTrackTransport } from './track-transport.js';
+import { decodeTrackTransport, decodeReplayTransport } from './track-transport.js';
 
 // Non-focused replay aircraft keep a per-pilot fix array so the whole field can
 // be interpolated between samples every frame (the focus track already does
-// this). Server tracks are fetched once per replay window; IGC tracks already
-// live in G.igcTracks.
+// this). Server tracks are fetched in aligned chunks around the playhead; IGC
+// tracks already live in G.igcTracks.
 const REPLAY_FIELD_MAX_TRACKS = 80;
 const REPLAY_FIELD_CONCURRENCY = 6;
+// One chunk of the fleet is far smaller than the whole replay window, so
+// loading starts sooner and memory stays bounded while scrubbing.
+const REPLAY_FIELD_CHUNK_SEC = 1800;
+const REPLAY_FIELD_MAX_CHUNKS = 8; // per pilot, ~4 hours of history
 const replayFieldTracks = new Map();
+const replayFieldChunks = new Map(); // id -> kept chunk indexes (oldest first)
 let replayFieldLoading = false;
 let replayFieldWindowSec = -1;
 let replayFieldAbort = null;
@@ -658,6 +663,9 @@ export function setReplayBarCollapsed(collapsed) {
   if (!G.replayActive) return false;
   G.replayBarCollapsed = !!collapsed;
   syncReplayCollapseButton();
+  // Each state has its own placement: the pill returns to its remembered
+  // spot, the expanded bar docks back at the bottom.
+  G.applyReplayBarPosition?.();
   G.bringToFront(G.$('replayBar'));
   // Recompute desktop map space; the collapsed strip no longer reserves room.
   G.syncBottomBarOffset();
@@ -1280,7 +1288,7 @@ export function updateReplayFocusMarker() {
   const statsText = igcStats ? ` · ${(igcStats.distanceM/1000).toFixed(1)}km` : '';
   const tooltip = `${G.esc(label)}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
   const hudSig = metricsText;
-  const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress));
+  const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress));
   const isNew = !G.replayFocusMarker;
   if (isNew) {
     G.replayFocusMarker = L.marker([pos.lat, pos.lon], {
@@ -1330,31 +1338,60 @@ function resetReplayFieldTracks() {
   if (replayFieldAbort) replayFieldAbort.abort();
   replayFieldAbort = null;
   replayFieldTracks.clear();
+  replayFieldChunks.clear();
   replayFieldLoading = false;
   replayFieldWindowSec = -1;
 }
 
 // Fallback for a host without the binary endpoint: one JSON request per pilot,
-// bounded concurrency, same cache shape.
-async function fetchFieldTrackJson(id, signal, seq, startSec) {
+// bounded concurrency, merged into the same chunked cache shape.
+async function fetchFieldTrackJson(id, signal, seq, startSec, endSec) {
+  const chunk = Math.floor(startSec / REPLAY_FIELD_CHUNK_SEC);
   try {
     const res = await G.proxyFetch(
       `ogn-proxy.php?track=1&id=${encodeURIComponent(id)}&since=${startSec}`,
       { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
     );
-    if (!res.ok) { replayFieldTracks.set(id, []); return; }
+    if (!res.ok) { mergeReplayFieldChunk(id, chunk, []); return; }
     const data = await res.json();
     if (seq !== replayFieldSeq || !G.replayActive) return;
     const pts = (Array.isArray(data.points) ? data.points : [])
-      .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]))
+      .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
+        p[3] >= startSec && p[3] <= endSec)
       .sort((a, b) => a[3] - b[3]);
-    replayFieldTracks.set(id, pts);
+    mergeReplayFieldChunk(id, chunk, pts);
   } catch (e) {
-    if (e?.name !== 'AbortError') replayFieldTracks.set(id, []);
+    if (e?.name !== 'AbortError') mergeReplayFieldChunk(id, chunk, []);
   }
 }
 
 /** Fetch fix arrays for the field in one compact binary request. */
+// Merge one fetched chunk into a pilot's fix array, dropping the oldest chunk
+// once the per-pilot budget is full.
+function mergeReplayFieldChunk(id, chunk, pts) {
+  const lo = chunk * REPLAY_FIELD_CHUNK_SEC;
+  const hi = lo + REPLAY_FIELD_CHUNK_SEC;
+  const chunks = replayFieldChunks.get(id) || [];
+  if (!chunks.includes(chunk)) chunks.push(chunk);
+  let kept = replayFieldTracks.get(id) || [];
+  while (chunks.length > REPLAY_FIELD_MAX_CHUNKS) {
+    const drop = chunks.shift();
+    const dlo = drop * REPLAY_FIELD_CHUNK_SEC;
+    const dhi = dlo + REPLAY_FIELD_CHUNK_SEC;
+    kept = kept.filter(p => !(p[3] >= dlo && p[3] < dhi));
+  }
+  replayFieldChunks.set(id, chunks);
+  if (Array.isArray(pts) && pts.length) {
+    kept = kept.concat(pts.filter(p => p[3] >= lo && p[3] < hi));
+    kept.sort((a, b) => a[3] - b[3]);
+    const dedup = [];
+    for (const p of kept) if (!dedup.length || p[3] !== dedup[dedup.length - 1][3]) dedup.push(p);
+    kept = dedup;
+  }
+  replayFieldTracks.set(id, kept);
+}
+
+/** Fetch fix arrays for the field, one aligned time chunk at a time. */
 function ensureReplayFieldTracks() {
   if (!G.replayActive || G.replaySource === 'igc' || G.replayOnlyFocus || replayFieldLoading) return;
   const startSec = Math.floor(replayWindow().start / 1000);
@@ -1362,6 +1399,10 @@ function ensureReplayFieldTracks() {
     resetReplayFieldTracks();
     replayFieldWindowSec = startSec;
   }
+  if (!Number.isFinite(G.replayTsMs)) return;
+  const chunk = Math.floor((G.replayTsMs / 1000) / REPLAY_FIELD_CHUNK_SEC);
+  const chunkStart = chunk * REPLAY_FIELD_CHUNK_SEC;
+  const chunkEnd = chunkStart + REPLAY_FIELD_CHUNK_SEC - 1;
   if (!replayFieldAbort) replayFieldAbort = new AbortController();
   const signal = replayFieldAbort.signal;
   const seq = replayFieldSeq;
@@ -1373,7 +1414,7 @@ function ensureReplayFieldTracks() {
     const id = String(p.id).toLowerCase();
     if (!id || id === focusId || seen.has(id)) continue;
     seen.add(id);
-    if (!replayFieldTracks.has(id)) ids.push(id);
+    if (!replayFieldChunks.get(id)?.includes(chunk)) ids.push(id);
     if (ids.length >= REPLAY_FIELD_MAX_TRACKS) break;
   }
   if (!ids.length) return;
@@ -1381,13 +1422,13 @@ function ensureReplayFieldTracks() {
   (async () => {
     try {
       const res = await G.proxyFetch(
-        `ogn-proxy.php?tracks_bin=1&ids=${encodeURIComponent(ids.join(','))}&since=${startSec}`,
+        `ogn-proxy.php?tracks_bin=1&ids=${encodeURIComponent(ids.join(','))}&since=${chunkStart}&until=${chunkEnd}`,
         { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
       );
       if (!res.ok) throw new Error(`binary track endpoint: ${res.status}`);
       const decoded = decodeTrackTransport(await res.arrayBuffer());
       if (seq !== replayFieldSeq || !G.replayActive) return;
-      for (const id of ids) replayFieldTracks.set(id, decoded.get(id) || []);
+      for (const id of ids) mergeReplayFieldChunk(id, chunk, decoded.get(id) || []);
       updateReplayFieldMarkers(G.replayTsMs);
     } catch (e) {
       if (e?.name === 'AbortError') return;
@@ -1398,7 +1439,7 @@ function ensureReplayFieldTracks() {
         while (running < REPLAY_FIELD_CONCURRENCY && next < ids.length) {
           const id = ids[next++];
           running++;
-          fetchFieldTrackJson(id, signal, seq, startSec).finally(() => {
+          fetchFieldTrackJson(id, signal, seq, chunkStart, chunkEnd).finally(() => {
             running--;
             pump();
             if (!running) updateReplayFieldMarkers(G.replayTsMs);
@@ -1454,6 +1495,13 @@ export function updateReplayFieldMarkers(tsMs) {
     }
   }
   if (updates.length) G.sync3DReplayFieldPositions?.(updates);
+  // Keep the terrain profile in step with the replayed field (throttled: it
+  // redraws an SVG, so once per second is plenty).
+  const profileNow = performance.now();
+  if (profileNow - (updateReplayFieldMarkers._profileAt || 0) >= 900) {
+    updateReplayFieldMarkers._profileAt = profileNow;
+    G.renderProfile?.();
+  }
 }
 
 export function stopReplayPlayback() {
@@ -1529,7 +1577,7 @@ export function replayTrackLayers(points, weight, opacity, dashed = false, color
   const smooth = G.roundedTrackPoints(points);
   const pane = G.trackPaneName();
   if (!G.varioTrackMode) {
-    const color = colorOverride || G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
+    const color = colorOverride || G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
     return [L.polyline(smooth.map(p => [p[0], p[1]]), { pane, color, weight, opacity, dashArray: dashed ? '3 6' : null })];
   }
   return G.varioPolylineRuns(smooth, {
@@ -1564,7 +1612,7 @@ export function syncReplayRenderWindow() {
 
 export function replayTrackLineSignature() {
   syncReplayRenderWindow();
-  const color = G.selectedTracks.get(G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
+  const color = G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
   const pts = replayWindowTrackPoints();
   const first = pts.length ? pts[0][3] : '';
   const last = pts.length ? pts[pts.length - 1][3] : '';
@@ -1930,6 +1978,8 @@ export async function loadReplaySlice() {
         marker.on('click', () => focusReplayAircraft(pt.id));
         marker.addTo(G.replayGroup);
       }
+      // The labels toggle keeps labels only for selected aircraft.
+      marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.canonicalAddress?.(pt.id) || pt.id));
     }
     G.replayGroup.eachLayer(l => { if (l._replayId && !seen.has(l._replayId)) G.replayGroup.removeLayer(l); });
     G.scheduleMarkerLabelUpdate();
@@ -1957,35 +2007,66 @@ export async function loadReplaySlice() {
   const signal = G.replaySliceAbort.signal;
   G.lastReplaySliceFetchAtMs = performance.now();
   try {
-    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
-    if (!res.ok || seq !== G.replaySliceSeq || !G.replayActive) return;
-    const data = await res.json();
+    // Binary slice first (same payload, far smaller); fall back to JSON when
+    // the host predates ?replay_bin=1 or the payload is unreadable.
+    let data = null;
+    const binParams = new URLSearchParams(params);
+    binParams.delete('replay');
+    binParams.set('replay_bin', '1');
+    const res = await G.proxyFetch(`ogn-proxy.php?${binParams}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
-    G.replayGroup.clearLayers();
+    if (res.ok) {
+      try { data = decodeReplayTransport(await res.arrayBuffer()); } catch (_) { data = null; }
+    }
+    if (seq !== G.replaySliceSeq || !G.replayActive) return;
+    if (!data) {
+      const jsonRes = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
+      if (!jsonRes.ok || seq !== G.replaySliceSeq || !G.replayActive) return;
+      data = await jsonRes.json();
+    }
+    if (seq !== G.replaySliceSeq || !G.replayActive) return;
+    // Reconcile instead of clearing: a slice reload (focus change, scrub)
+    // must not make every aircraft blink out until the response lands.
+    const existingById = new Map();
+    G.replayGroup.eachLayer(l => { if (l._replayId) existingById.set(l._replayId, l); });
     const points = data.aircraft || [];
     G.replayPoints = points;
+    const seenIds = new Set();
     points.forEach(p => {
       // The slice can contain a future fix (query window is ts ±60 s). The
       // focused G.aircraft is drawn only by the interpolated focus marker.
       if (hasFocus && p.id === G.replayFollowAddress) return;
+      seenIds.add(p.id);
       const name = G.esc(p.label);
-      const dotColor = G.selectedTracks.get(p.id)?.color || G.replayColorFor(p.id);
-      const marker = L.marker([p.lat, p.lon], {
-        icon: L.divIcon({
-          className: 'glider-icon replay-icon',
-          html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" title="${name}">${name}</div>`,
-          iconSize: [16, 16], iconAnchor: [8, 8]
-        })
-      }).bindTooltip(`${G.esc(p.label)}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
-      marker._replayId = p.id;
-      // In replay a tap toggles manual selection (halo + track). Focus is
-      // controlled separately by the replay bar's Only/All scope button.
-      marker.on('click', () => {
-        G.toggleSelection(p.id, false);
-        G.sync3DReplayPoints();
-      });
-      marker.addTo(G.replayGroup);
+      const dotColor = G.selectedTracks.get(G.canonicalAddress?.(p.id) || p.id)?.color || G.replayColorFor(p.id);
+      const tooltip = `${G.esc(p.label)}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
+      let marker = existingById.get(p.id);
+      if (marker) {
+        marker.setLatLng([p.lat, p.lon]);
+        if (marker._tooltipHtml !== tooltip) { marker.setTooltipContent(tooltip); marker._tooltipHtml = tooltip; }
+      } else {
+        marker = L.marker([p.lat, p.lon], {
+          icon: L.divIcon({
+            className: 'glider-icon replay-icon',
+            html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" title="${name}">${name}</div>`,
+            iconSize: [16, 16], iconAnchor: [8, 8]
+          })
+        }).bindTooltip(tooltip);
+        marker._tooltipHtml = tooltip;
+        marker._replayId = p.id;
+        // In replay a tap toggles manual selection (halo + track). Focus is
+        // controlled separately by the replay bar's Only/All scope button.
+        marker.on('click', () => {
+          G.toggleSelection(p.id, false);
+          marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.canonicalAddress?.(p.id) || p.id));
+          G.sync3DReplayPoints();
+        });
+        marker.addTo(G.replayGroup);
+      }
+      // The labels toggle keeps labels only for selected aircraft.
+      marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.canonicalAddress?.(p.id) || p.id));
     });
+    G.replayGroup.eachLayer(l => { if (l._replayId && !seenIds.has(l._replayId)) G.replayGroup.removeLayer(l); });
     G.scheduleMarkerLabelUpdate(true);
     updateReplayFocusMarker();
     G.sync3DReplayPoints();
@@ -2232,7 +2313,10 @@ export function focusReplayAircraft(address, opts = {}) {
   G.syncTrackLayersOnMap();
   G.sync3DTracks();
   closeReplayPopups();
-  G.clear3DReplayFollowMarkers();
+  // Drop only the markers tied to the new focus target: clearing the whole
+  // replay marker set made every aircraft vanish until the slice reloaded.
+  G.s3dRemoveDomMarker?.(`rfocus:active`);
+  G.s3dRemoveDomMarker?.(`rpts:${addr}`);
   G.replayLeadCenter = null;
   G.clearReplayFollowOffset();
   G.replayDirection = 1;

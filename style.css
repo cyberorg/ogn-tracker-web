@@ -111,12 +111,12 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-center-actions{justify-content:center}
 .comp-pilot-details{margin-top:4px;white-space:pre-wrap}
 #taskActionStatus{min-height:1.2em}
-details.comp-section>summary, details.comp-more>summary, details.comp-meta>summary{cursor:pointer;list-style:none}
-details.comp-section>summary::-webkit-details-marker, details.comp-more>summary::-webkit-details-marker, details.comp-meta>summary::-webkit-details-marker{display:none}
-details.comp-section>summary.comp-section-title, details.comp-more>summary, details.comp-meta>summary.comp-section-title{display:flex;align-items:center;justify-content:space-between;gap:8px}
+details.comp-section>summary, details.comp-meta>summary{cursor:pointer;list-style:none}
+details.comp-section>summary::-webkit-details-marker, details.comp-meta>summary::-webkit-details-marker{display:none}
+details.comp-section>summary.comp-section-title, details.comp-meta>summary.comp-section-title{display:flex;align-items:center;justify-content:space-between;gap:8px}
 /* SVG chevron matching the app's section carets (mask keeps it themable). */
-details.comp-section>summary.comp-section-title::after, details.comp-more>summary::after, details.comp-meta>summary.comp-section-title::after{content:'';width:10px;height:10px;flex:0 0 auto;background:var(--muted-dim);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform .15s ease}
-details.comp-section[open]>summary.comp-section-title::after, details.comp-more[open]>summary::after, details.comp-meta[open]>summary.comp-section-title::after{transform:rotate(180deg)}
+details.comp-section>summary.comp-section-title::after, details.comp-meta>summary.comp-section-title::after{content:'';width:10px;height:10px;flex:0 0 auto;background:var(--muted-dim);-webkit-mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;mask:url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath d='M3 6l5 5 5-5' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E") center/contain no-repeat;transition:transform .15s ease}
+details.comp-section[open]>summary.comp-section-title::after, details.comp-meta[open]>summary.comp-section-title::after{transform:rotate(180deg)}
 details.comp-section[open]>summary.comp-section-title{margin-bottom:2px}
 .shortcuts-head{display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px}
 .shortcuts-head strong{font-size:12px}
@@ -191,6 +191,13 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 #replayReverse.active{background:#5c3a23;border-color:#f59e0b;color:#fff}
 #replayChase{width:30px;height:30px;min-width:30px;padding:0;line-height:1;text-align:center;white-space:nowrap}
 #replayChase[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
+#replayLabels{width:30px;height:30px;min-width:30px;padding:0;display:inline-flex;align-items:center;justify-content:center}
+#replayLabels svg{display:block;width:14px;height:14px}
+#replayLabels[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
+/* Labels toggle: only selected aircraft keep their label and HUD line. */
+body.replay-labels-hidden .ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .glider-label,
+body.replay-labels-hidden .ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .focus-hud,
+body.replay-labels-hidden .glider-icon.replay-icon:not(.selected):not(.focused) .glider-label{display:none!important}
 .replay-bar .replay-collapse{position:absolute;right:0;top:24px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;font-size:13px;font-weight:700;line-height:1}
 .replay-bar .replay-collapse:hover,.replay-bar .replay-collapse:focus-visible{background:transparent;color:#fff}
 .replay-bar .replay-collapse svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -925,7 +932,7 @@ html.list-mode .list-back-to-map{display:grid}
 /* Collapsed replay is a bottom-centre pill just above the down-arrow button.
    It keeps only play/pause, time and the up arrow that expands the bar. Place
    after the compact media rule so this overrides the floating mobile bar. */
-.replay-bar.collapsed{left:50%!important;right:auto!important;bottom:44px!important;transform:translateX(-50%)!important;width:auto!important;max-width:calc(100% - 16px)!important;min-width:132px;height:auto;min-height:0;padding:4px 6px!important;border-radius:999px;gap:4px;flex-wrap:nowrap!important;justify-content:center!important;overflow:visible;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border-color:color-mix(in srgb,var(--focus) 65%,transparent);box-shadow:0 3px 12px #0009}
+.replay-bar.collapsed{left:50%;right:auto;bottom:44px;transform:translateX(-50%);width:auto!important;max-width:calc(100% - 16px)!important;min-width:132px;height:auto;min-height:0;padding:4px 6px!important;border-radius:999px;gap:4px;flex-wrap:nowrap!important;justify-content:center!important;overflow:visible;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border-color:color-mix(in srgb,var(--focus) 65%,transparent);box-shadow:0 3px 12px #0009}
 .replay-bar.collapsed > :not(#replayPlay):not(#replayTime):not(#replayCollapse){display:none!important}
 .replay-bar.collapsed #replayPlay,
 .replay-bar.collapsed #replayTime,
@@ -935,6 +942,11 @@ html.list-mode .list-back-to-map{display:grid}
 .replay-bar.collapsed #replayPlay:hover,
 .replay-bar.collapsed #replayTime:hover{background:var(--hover);color:#fff}
 .replay-bar.collapsed #replayCollapse:hover,.replay-bar.collapsed #replayCollapse:focus-visible{background:transparent;color:#fff}
+/* Mobile: the expanded bar docks to the bottom edge, full width. The pill
+   keeps its own centred placement (higher specificity via :not). */
+@media (max-width:800px){
+  .replay-bar.show:not(.collapsed){left:0;right:0;bottom:0;transform:none;width:100%;max-width:100%;border-radius:12px 12px 0 0;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}
+}
 /* Short landscape phones keep the stacked map/list layout but drop chrome
    that eats vertical space. The header is hidden in both map and list modes. */
 @media (orientation: landscape) and (max-height: 480px){
@@ -987,7 +999,6 @@ html.list-mode .list-back-to-map{display:grid}
 .comp-chip.is-live{background:color-mix(in srgb,var(--accent) 18%,transparent);color:var(--accent);}
 .comp-chip.is-upcoming{background:color-mix(in srgb,var(--yellow) 16%,transparent);color:var(--yellow);}
 .comp-chip.is-ended{background:color-mix(in srgb,var(--muted) 16%,transparent);color:var(--muted);}
-.comp-chip.is-cached{background:color-mix(in srgb,var(--focus) 16%,transparent);color:var(--focus);}
 .comp-summary-top{display:flex;justify-content:space-between;gap:10px;align-items:flex-start;}
 #taskActionStatus{min-height:1.2em;}
 #taskActionStatus:not(:empty){padding:6px 8px;border-radius:8px;background:rgba(255,255,255,.03);border:1px solid rgba(255,255,255,.05);}
@@ -1001,9 +1012,6 @@ html.list-mode .list-back-to-map{display:grid}
 .comp-meta > * + *{margin-top:10px;}
 details.comp-meta > summary{margin-bottom:0;}
 details.comp-meta[open] > summary{margin-bottom:10px;}
-.comp-more summary{cursor:pointer;user-select:none;}
-.comp-more[open] summary{margin-bottom:8px;}
-.comp-more{margin-top:-2px;}
 #compParticipantsList .comp-lb-row:hover{background:rgba(255,255,255,.03);}
 #compParticipantsList table{border-collapse:separate;border-spacing:0;}
 #competitionsModal .ins-table{border-collapse:collapse;width:100%;font-size:11px}
