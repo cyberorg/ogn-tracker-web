@@ -2018,6 +2018,17 @@ export function competitionTopAddresses(n = 3) {
   return out;
 }
 let autoTopScheduled = false;
+// Once a task has ended its standings are final: stop driving the live top-3
+// selection. Manual selections are untouched — syncAutoTracks([]) removes only
+// addresses it previously auto-selected.
+function autoTopTaskEnded(task) {
+  if (!task) return true;
+  const win = taskStartWindowMs(task);
+  const deadline = Number(taskEndMs(task));
+  const end = Math.max(Number.isFinite(deadline) ? deadline : 0, win?.end || 0);
+  return end > 0 && Date.now() > end;
+}
+
 function scheduleAutoTopSync() {
   if (typeof ctx.syncAutoTracks !== 'function' || autoTopScheduled) return;
   autoTopScheduled = true;
@@ -2025,7 +2036,11 @@ function scheduleAutoTopSync() {
   // recurse back into the sync within the same tick.
   setTimeout(() => {
     autoTopScheduled = false;
-    try { ctx.syncAutoTracks(competitionTopAddresses(3)); } catch (_) {}
+    try {
+      const task = activeTask();
+      if (autoTopTaskEnded(task)) { ctx.syncAutoTracks([]); return; }
+      ctx.syncAutoTracks(competitionTopAddresses(3));
+    } catch (_) {}
   }, 0);
 }
 function compRankHtml(rank, participant = null, task = null) {

@@ -13,6 +13,8 @@ const SHELL = [
   './replay.js',
   './track-transport.js',
   './live-transport.js',
+  './profile.js',
+  './build-id.js',
   './s3d-models.js',
   './tz-lookup.js',
   // F7: guide.html precached (27 KB) so the guide opens offline. Its

@@ -159,6 +159,7 @@
       <div id="toolbarMenuPanel" class="toolbar-menu-panel" role="group" aria-label="Toolbar tools" hidden>
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
+        <button id="btnShareView" type="button" title="Copy a link to the current view"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.7 10.8 10.3 5.2M6 4h6v6"/></svg> Share view</button>
         <button id="btnCompetitions" type="button" title="Competition tasks" aria-expanded="false" aria-controls="competitionsModal">🏆 Competitions</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <a class="tool-link" href="guide.html" title="Read the guide — flying, tracking and replay">📖 Guide</a>
@@ -380,6 +381,7 @@
       <button id="emergencyBannerClose" type="button" class="icon-close icon-close--corner" aria-label="Dismiss emergency banner" title="Dismiss">×</button>
     </div>
     <div id="replayBar" class="replay-bar" role="region" aria-label="Replay controls">
+      <span id="replayDragHandle" class="replay-drag-handle" title="Drag to move replay bar" aria-hidden="true">⠿</span>
       <button id="replayPlay" type="button" aria-label="Play replay">▶</button>
       <button id="replayReverse" type="button" aria-label="Rewind replay" aria-pressed="false" title="Rewind replay">⏪</button>
       <button id="replayRange" type="button" aria-label="Replay window: 15m" title="Replay window: 15 minutes from slider (click to cycle)">15m</button>

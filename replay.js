@@ -2288,6 +2288,7 @@ export function setReplayMode(on, opts = {}) {
   G.$('btnReplay').classList.toggle('active', on);
   G.$('btnReplay').setAttribute('aria-pressed', String(on));
   G.$('replayBar').classList.toggle('show', on);
+  if (on) G.applyReplayBarPosition?.();
   if (!on) G.replayBarCollapsed = false;
   syncReplayCollapseButton();
   G.$('mapWrap').classList.toggle('replay-open', on);
