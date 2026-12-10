@@ -2043,15 +2043,31 @@ function competitionListMembers() {
 // Per-pilot turnpoint info from the sequential progress model. The bar marks
 // are placed at each TP's edge-to-edge distance fraction along the scored
 // route; the pillboxes below repeat the same states in a compact legend.
+// Progress-bar notch names are functional, not the XCTrack waypoint names:
+// SSS, TP1, TP2 …, ESS, Goal. Map diamond numbering is left untouched.
+function compTpNotchLabels(task, startIdx, goalIdx) {
+  const tps = task?.turnpoints || [];
+  const essIdx = Number.isInteger(task?.essIndex) ? task.essIndex : -1;
+  const out = new Map();
+  let tpNum = 0;
+  for (let i = startIdx; i <= goalIdx && i < tps.length; i++) {
+    if (i === startIdx) out.set(i, 'SSS');
+    else if (i === goalIdx) out.set(i, 'Goal');
+    else if (i === essIdx && i !== goalIdx) out.set(i, 'ESS');
+    else out.set(i, `TP${++tpNum}`);
+  }
+  return out;
+}
+
 function compTpInfo(p, task) {
   const tps = task?.turnpoints || [];
   if (tps.length < 2) return [];
-  const labels = taskTpNumberLabels(task);
   const sss = taskSssTurnpoint(task);
   const startIdx = Number.isInteger(p?.startIdx) ? p.startIdx : (sss?.index ?? 0);
   const goalIdx = Number.isInteger(p?.goalIdx) ? p.goalIdx
     : (Number.isInteger(task?.goalIndex) ? task.goalIndex
       : (Number.isInteger(task?.essIndex) ? task.essIndex : tps.length - 1));
+  const notchLabels = compTpNotchLabels(task, startIdx, goalIdx);
   const reachedIdx = Number.isFinite(Number(p?.tpIndexReached)) ? Number(p.tpIndexReached) : startIdx;
   const nextIdx = Number.isInteger(p?.nextIdx) ? p.nextIdx : Math.min(goalIdx, reachedIdx + 1);
   const hits = p?.tpReachedAtMs || {};
@@ -2070,12 +2086,12 @@ function compTpInfo(p, task) {
     const hit = hits[i];
     const state = (hit || i <= reachedIdx) ? ' reached' : (i === nextIdx ? ' next' : '');
     const when = hit ? new Date(hit).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }) : '';
-    const name = tps[i]?.name || tps[i]?.kind || `TP${i}`;
-    const tip = `${ctx.esc(name)}${when ? ` · ${when}` : (state === ' next' ? ' · next' : '')}`;
+    const label = notchLabels.get(i) || `TP${i}`;
+    const tip = `${ctx.esc(label)}${when ? ` · ${when}` : (state === ' next' ? ' · next' : '')}`;
     const frac = cumulative.has(i) ? (cumulative.get(i) / totalKm)
       : (i === goalIdx ? 1 : (i - startIdx) / span);
     const pct = Math.max(0, Math.min(100, Math.round(frac * 100)));
-    out.push({ label: ctx.esc(labels[i] ?? '?'), pct, state, tip });
+    out.push({ label: ctx.esc(label), pct, state, tip });
   }
   return out;
 }
