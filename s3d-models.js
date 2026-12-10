@@ -555,6 +555,9 @@ function s3dParagliderModel(colorHex, quality = 1) {
   // +Z is up (altitude), and X is left/right.
   const faces = [];
   const lineSegs = [];
+  // Suspension lines live in their own list: they are detail, not structure,
+  // so the marker can hide them when small or when the model is huge.
+  const suspendSegs = [];
 
   const spanHalf = 9.0;
   const chordHalf = 1.75;
@@ -663,15 +666,22 @@ function s3dParagliderModel(colorHex, quality = 1) {
     { points: [hBack, hRight, hTop], color: helmetColor }
   );
 
-  // 4. 3 sets of suspension lines per side (6 spanwise stations total)
+  // 4. Suspension lines: 2 spanwise stations per side. Anchors stop just
+  // under the zero-thickness canopy shell so a 1 px line never pokes through
+  // the surface (the canopy occludes the end via depth testing).
   const riserL = [-0.45, 0.35, 1.45];
   const riserR = [0.45, 0.35, 1.45];
-  const lineTargets = [-0.82, -0.50, -0.18, 0.18, 0.50, 0.82];
+  const attach = (u, v, drop = 0.25) => {
+    const p = wingPoint(u, v);
+    p[2] -= drop;
+    return p;
+  };
+  const lineTargets = [-0.70, -0.28, 0.28, 0.70];
   for (const u of lineTargets) {
     const anchor = u < 0 ? riserL : riserR;
-    lineSegs.push(
-      [anchor, wingPoint(u, 0.55)],
-      [anchor, wingPoint(u, -0.55)]
+    suspendSegs.push(
+      [anchor, attach(u, 0.55)],
+      [anchor, attach(u, -0.55)]
     );
   }
   lineSegs.push([riserL, podCockpit], [riserR, podCockpit]);
@@ -717,10 +727,9 @@ function s3dParagliderModel(colorHex, quality = 1) {
       ],
       color: toggleColor
     });
-    lineSegs.push(
-      [toggleTop, toggleBot],
-      [toggleTop, wingPoint(sideSign * 0.65, -0.95)]
-    );
+    lineSegs.push([toggleTop, toggleBot]);
+    // Brake line ends just inside the wing tip (u=±0.9), mid-chord (v=0).
+    suspendSegs.push([toggleTop, attach(sideSign * 0.9, 0)]);
   };
 
   addArmAndHand(shL, elbowL, handL, -1);
@@ -732,393 +741,13 @@ function s3dParagliderModel(colorHex, quality = 1) {
     group.add(s3dMeshFromFaces(faces));
   }
   group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.42 : 0.62));
-  return group;
-}
-
-function s3dSailplaneModel(colorHex, highDetail = false) {
-  const THREE = _THREE();
-  if (!THREE) return null;
-  // Whole sailplane in the aircraft's original type colour, no lightened or
-  // darkened tints.
-  const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
-  const wingUpper = new THREE.Color('#ffffff');
-  const wingMid = new THREE.Color('#f1f5f9');
-  const wingUnder = new THREE.Color('#dbe4ec');
-  const fuseTop = accent.clone();
-  const fuseBelly = accent.clone();
-  // Dark canopy glass (not pure black) while the rest of the model stays in
-  // the uniform type colour.
-  const canopyGlass = new THREE.Color('#14212e');
-  const canopyTint = new THREE.Color('#1e3346');
-  const canopyHighlight = new THREE.Color('#5f7d96');
-  const tireColor = accent.clone();
-
-  const group = new THREE.Group();
-  group.rotation.order = 'ZYX';
-
-  const faces = [];
-  const canopyFaces = [];
-  const lineSegs = [];
-
-  const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
-    // Split into 4 triangles through centroid to avoid warped diagonals.
-    const pc = [(p0[0]+p1[0]+p2[0]+p3[0])/4, (p0[1]+p1[1]+p2[1]+p3[1])/4, (p0[2]+p1[2]+p2[2]+p3[2])/4];
-    const cc = c0.clone().add(c1).add(c2).add(c3).multiplyScalar(0.25);
-    faces.push(
-      { points: [p0, p1, pc], color: [c0, c1, cc] },
-      { points: [p1, p2, pc], color: [c1, c2, cc] },
-      { points: [p2, p3, pc], color: [c2, c3, cc] },
-      { points: [p3, p0, pc], color: [c3, c0, cc] }
-    );
-  };
-
-  // 1. High-aspect-ratio tapered composite wings with dihedral (+Z) & winglets
-  const spanHalf = 11.2;
-  const dihedralDeg = 3.8;
-  const dihedralSlope = Math.tan((dihedralDeg * Math.PI) / 180);
-
-  const wingStationsBase = [
-    { yOff: 0.02, le: 1.15, te: -0.35, zThickness: 0.14 },
-    { yOff: 2.60, le: 1.10, te: -0.30, zThickness: 0.125 },
-    { yOff: 4.80, le: 1.02, te: -0.22, zThickness: 0.11 },
-    { yOff: 7.20, le: 0.88, te: -0.13, zThickness: 0.09 },
-    { yOff: 9.60, le: 0.72, te: -0.05, zThickness: 0.07 },
-    { yOff: 10.50, le: 0.58, te: -0.01, zThickness: 0.055 },
-    { yOff: spanHalf, le: 0.42, te: 0.02, zThickness: 0.04 }
-  ];
-  const densify = (list, lerpFn) => {
-    if (!highDetail) return list;
-    const out = [];
-    for (let i = 0; i < list.length - 1; i++) {
-      out.push(list[i], lerpFn(list[i], list[i + 1], 0.5));
-    }
-    out.push(list[list.length - 1]);
-    return out;
-  };
-  const smoothWingStations = (list, count = 44) => {
-    const out = [];
-    const n = list.length;
-    const cr = (a, b, c, d, f) => {
-      const f2 = f * f, f3 = f2 * f;
-      return 0.5 * ((2 * b) + (-a + c) * f +
-        (2 * a - 5 * b + 4 * c - d) * f2 + (-a + 3 * b - 3 * c + d) * f3);
-    };
-    for (let i = 0; i < count; i++) {
-      const u = (i / (count - 1)) * (n - 1);
-      const k = Math.min(n - 2, Math.floor(u));
-      const f = u - k;
-      const p0 = list[Math.max(0, k - 1)];
-      const p1 = list[k];
-      const p2 = list[k + 1];
-      const p3 = list[Math.min(n - 1, k + 2)];
-      out.push({
-        yOff: Math.max(0, Math.min(spanHalf, cr(p0.yOff, p1.yOff, p2.yOff, p3.yOff, f))),
-        le: cr(p0.le, p1.le, p2.le, p3.le, f),
-        te: cr(p0.te, p1.te, p2.te, p3.te, f),
-        zThickness: Math.max(0.02, cr(p0.zThickness, p1.zThickness, p2.zThickness, p3.zThickness, f))
-      });
-    }
-    return out;
-  };
-  const wingStations = highDetail ? smoothWingStations(wingStationsBase) : wingStationsBase;
-
-  for (const side of [-1, 1]) {
-    for (let i = 0; i < wingStations.length - 1; i++) {
-      const st0 = wingStations[i];
-      const st1 = wingStations[i + 1];
-
-      const x0 = side * st0.yOff;
-      const x1 = side * st1.yOff;
-      const zBase0 = 0.28 + st0.yOff * dihedralSlope;
-      const zBase1 = 0.28 + st1.yOff * dihedralSlope;
-
-      const mid0 = st0.te + (st0.le - st0.te) * 0.62;
-      const mid1 = st1.te + (st1.le - st1.te) * 0.62;
-
-      const le0 = [x0, st0.le, zBase0];
-      const le1 = [x1, st1.le, zBase1];
-      const top0 = [x0, mid0, zBase0 + st0.zThickness];
-      const top1 = [x1, mid1, zBase1 + st1.zThickness];
-      const bot0 = [x0, mid0, zBase0 - st0.zThickness * 0.45];
-      const bot1 = [x1, mid1, zBase1 - st1.zThickness * 0.45];
-      const te0 = [x0, st0.te, zBase0 + 0.01];
-      const te1 = [x1, st1.te, zBase1 + 0.01];
-
-      if (side === 1) {
-        addQuad(le0, le1, top1, top0, wingUpper, wingUpper, wingMid, wingMid);
-        addQuad(top0, top1, te1, te0, wingMid, wingMid, wingUpper, wingUpper);
-        addQuad(le1, le0, bot0, bot1, wingUnder);
-        addQuad(bot1, bot0, te0, te1, wingUnder);
-      } else {
-        addQuad(le1, le0, top0, top1, wingUpper, wingUpper, wingMid, wingMid);
-        addQuad(top1, top0, te0, te1, wingMid, wingMid, wingUpper, wingUpper);
-        addQuad(le0, le1, bot1, bot0, wingUnder);
-        addQuad(bot0, bot1, te1, te0, wingUnder);
-      }
-
-      lineSegs.push([le0, le1], [te0, te1]);
-    }
-
-    const tipSt = wingStations[wingStations.length - 1];
-    const xTip = side * tipSt.yOff;
-    const zTip = 0.28 + tipSt.yOff * dihedralSlope;
-    const wlLeBase = [xTip, tipSt.le, zTip];
-    const wlTeBase = [xTip, tipSt.te, zTip + 0.01];
-    const wlLeTop = [xTip + side * 0.24, tipSt.le - 0.26, zTip + 0.92];
-    const wlTeTop = [xTip + side * 0.24, tipSt.te - 0.14, zTip + 0.92];
-
-    if (side === 1) {
-      addQuad(wlLeBase, wlLeTop, wlTeTop, wlTeBase, wingMid, wingUpper, wingUpper, wingMid);
-    } else {
-      addQuad(wlLeTop, wlLeBase, wlTeBase, wlTeTop, wingUpper, wingMid, wingMid, wingUpper);
-    }
+  // Pale, thin suspension lines at low alpha: real lines nearly disappear at
+  // marker scale, while dark ones read as heavy cables.
+  const suspension = s3dLinesFromSegments(suspendSegs, 0xdbe4ec, hi ? 0.25 : 0.38);
+  if (suspension) {
+    suspension.userData.s3dSuspensionLines = true;
+    group.add(suspension);
   }
-
-  // 2. Streamlined teardrop fuselage pod & slender tailboom
-  const fuseRingsBase = [
-    { y: 4.55, rx: 0.05, zTop: 0.02, zBot: -0.04, cTop: accent, cBot: accent },
-    { y: 3.95, rx: 0.28, zTop: 0.22, zBot: -0.24, cTop: fuseTop, cBot: fuseBelly },
-    { y: 2.65, rx: 0.44, zTop: 0.34, zBot: -0.38, cTop: fuseTop, cBot: fuseBelly },
-    { y: 1.90, rx: 0.47, zTop: 0.40, zBot: -0.40, cTop: fuseTop, cBot: fuseBelly },
-    { y: 1.15, rx: 0.48, zTop: 0.44, zBot: -0.40, cTop: fuseTop, cBot: fuseBelly },
-    { y: 0.40, rx: 0.43, zTop: 0.41, zBot: -0.34, cTop: fuseTop, cBot: fuseBelly },
-    { y: -0.35, rx: 0.36, zTop: 0.36, zBot: -0.26, cTop: fuseTop, cBot: fuseBelly },
-    { y: -1.40, rx: 0.28, zTop: 0.30, zBot: -0.18, cTop: fuseTop, cBot: fuseBelly },
-    { y: -2.40, rx: 0.20, zTop: 0.24, zBot: -0.10, cTop: fuseTop, cBot: fuseBelly },
-    { y: -3.90, rx: 0.14, zTop: 0.23, zBot: -0.03, cTop: fuseTop, cBot: fuseBelly },
-    { y: -5.35, rx: 0.11, zTop: 0.22, zBot: 0.02, cTop: fuseTop, cBot: fuseBelly }
-  ];
-  const fuseRings = densify(fuseRingsBase, (a, b, f) => ({
-    y: a.y + (b.y - a.y) * f,
-    rx: a.rx + (b.rx - a.rx) * f,
-    zTop: a.zTop + (b.zTop - a.zTop) * f,
-    zBot: a.zBot + (b.zBot - a.zBot) * f,
-    cTop: a.cTop.clone().lerp(b.cTop, f),
-    cBot: a.cBot.clone().lerp(b.cBot, f)
-  }));
-
-  for (let i = 0; i < fuseRings.length - 1; i++) {
-    const r0 = fuseRings[i];
-    const r1 = fuseRings[i + 1];
-
-    const t0 = [0, r0.y, r0.zTop];
-    const t1 = [0, r1.y, r1.zTop];
-    const b0 = [0, r0.y, r0.zBot];
-    const b1 = [0, r1.y, r1.zBot];
-
-    const zMid0 = (r0.zTop + r0.zBot) * 0.45;
-    const zMid1 = (r1.zTop + r1.zBot) * 0.45;
-
-    const rgt0 = [r0.rx, r0.y, zMid0];
-    const rgt1 = [r1.rx, r1.y, zMid1];
-    const lft0 = [-r0.rx, r0.y, zMid0];
-    const lft1 = [-r1.rx, r1.y, zMid1];
-
-    // Recess top quads under the canopy to prevent z-fighting/bleed-through
-    // while keeping the fuselage sides sealed (no yellow gaps).
-    const underCanopy = Math.min(r0.y, r1.y) < 3.6 && Math.max(r0.y, r1.y) > 0.3;
-    if (underCanopy) {
-      const d = 0.24;
-      const ct0 = [t0[0], t0[1], t0[2] - d];
-      const ct1 = [t1[0], t1[1], t1[2] - d];
-      const cr0 = [rgt0[0], rgt0[1], rgt0[2] - d];
-      const cr1 = [rgt1[0], rgt1[1], rgt1[2] - d];
-      const cl0 = [lft0[0], lft0[1], lft0[2] - d];
-      const cl1 = [lft1[0], lft1[1], lft1[2] - d];
-      addQuad(ct0, cr0, cr1, ct1, fuseTop, fuseTop, fuseTop, fuseTop);
-      addQuad(cl0, ct0, ct1, cl1, fuseTop, fuseTop, fuseTop, fuseTop);
-    } else {
-      addQuad(t0, rgt0, rgt1, t1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
-      addQuad(lft0, t0, t1, lft1, r0.cTop, r0.cTop, r1.cTop, r1.cTop);
-    }
-    addQuad(rgt0, b0, b1, rgt1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
-    addQuad(b0, lft0, lft1, b1, r0.cBot, r0.cBot, r1.cBot, r1.cBot);
-
-    lineSegs.push([rgt0, rgt1], [lft0, lft1]);
-  }
-
-  const noseApex = [0, 4.72, -0.01];
-  const f0 = fuseRings[0];
-  faces.push(
-    { points: [noseApex, [0, f0.y, f0.zTop], [f0.rx, f0.y, -0.01]], color: accent },
-    { points: [noseApex, [-f0.rx, f0.y, -0.01], [0, f0.y, f0.zTop]], color: accent },
-    { points: [noseApex, [f0.rx, f0.y, -0.01], [0, f0.y, f0.zBot]], color: accent },
-    { points: [noseApex, [0, f0.y, f0.zBot], [-f0.rx, f0.y, -0.01]], color: accent }
-  );
-
-  // 3. Bubble canopy & pilot helmet silhouette
-  // Slight lift avoids coplanar z-fighting with the fuselage top in chase/CC view.
-  const canopyLift = 0.16;
-  const cFwd = [0, 3.55, 0.30 + canopyLift];
-  const cPeak = [0, 1.95, 0.90 + canopyLift];
-  const cAft = [0, 0.65, 0.56 + canopyLift];
-  const cL1 = [-0.41, 2.75, 0.40 + canopyLift];
-  const cR1 = [0.41, 2.75, 0.40 + canopyLift];
-  const cL2 = [-0.49, 1.65, 0.50 + canopyLift];
-  const cR2 = [0.49, 1.65, 0.50 + canopyLift];
-
-  // Opaque dark sill under the canopy footprint: any seam/z-fight between the
-  // glass and the yellow fuselage top shows black instead of bleeding through.
-  {
-    // Keep the tub strictly inside the canopy footprint so its black edge
-    // cannot show on the fuselage around the glass.
-    const sillZ = 0.27;
-    const sillCenter = [0, 2.10, sillZ];
-    const inset = 0.78;
-    const sillRing = [cFwd, cR1, cR2, cAft, cL2, cL1].map(p => [
-      p[0] * inset,
-      2.10 + (p[1] - 2.10) * inset,
-      sillZ
-    ]);
-    for (let i = 0; i < sillRing.length; i++) {
-      const p0 = sillRing[i];
-      const p1 = sillRing[(i + 1) % sillRing.length];
-      faces.push({
-        points: [sillCenter, p0, p1],
-        color: fuseTop
-      });
-    }
-  }
-
-  canopyFaces.push(
-    { points: [cFwd, cR1, cPeak], color: [canopyGlass, canopyTint, canopyHighlight] },
-    { points: [cFwd, cPeak, cL1], color: [canopyGlass, canopyHighlight, canopyTint] },
-    { points: [cR1, cR2, cPeak], color: [canopyTint, canopyTint, canopyHighlight] },
-    { points: [cL2, cL1, cPeak], color: [canopyTint, canopyTint, canopyHighlight] },
-    { points: [cPeak, cR2, cAft], color: [canopyHighlight, canopyTint, canopyGlass] },
-    { points: [cL2, cPeak, cAft], color: [canopyTint, canopyHighlight, canopyGlass] }
-  );
-  // Extend the canopy shell below its base ring so it overlaps the fuselage
-  // opening/seam. With the canopy drawn last, this hides any yellow edge that
-  // could otherwise show through.
-  {
-    const skirtZ = 0.16;
-    const baseRing = [cFwd, cR1, cR2, cAft, cL2, cL1];
-    const lowerRing = baseRing.map(p => [
-      p[0] * 1.04,
-      2.10 + (p[1] - 2.10) * 1.04,
-      skirtZ
-    ]);
-    for (let i = 0; i < baseRing.length; i++) {
-      const b0 = baseRing[i];
-      const b1 = baseRing[(i + 1) % baseRing.length];
-      const l0 = lowerRing[i];
-      const l1 = lowerRing[(i + 1) % lowerRing.length];
-      canopyFaces.push(
-        { points: [b0, b1, l1], color: canopyGlass },
-        { points: [b0, l1, l0], color: canopyGlass }
-      );
-    }
-  }
-
-  lineSegs.push(
-    [cFwd, cR1], [cR1, cR2], [cR2, cAft],
-    [cFwd, cL1], [cL1, cL2], [cL2, cAft],
-    [cFwd, cPeak], [cPeak, cAft]
-  );
-
-  // 4. Semi-recessed main wheel belly fairing
-  const wFwd = [0, 1.65, -0.39];
-  const wAft = [0, 0.75, -0.37];
-  const wBotFwd = [0, 1.42, -0.52];
-  const wBotAft = [0, 0.98, -0.51];
-  const wL = [-0.13, 1.20, -0.43];
-  const wR = [0.13, 1.20, -0.43];
-  faces.push(
-    { points: [wFwd, wBotFwd, wR], color: tireColor },
-    { points: [wFwd, wL, wBotFwd], color: tireColor },
-    { points: [wBotFwd, wBotAft, wR], color: tireColor },
-    { points: [wL, wBotFwd, wBotAft], color: tireColor },
-    { points: [wBotAft, wAft, wR], color: tireColor },
-    { points: [wL, wBotAft, wAft], color: tireColor }
-  );
-
-  // 5. T-Tail vertical fin & high horizontal stabilizer
-  const finRootLe = [0, -4.45, 0.22];
-  const finRootTe = [0, -5.55, 0.14];
-  const finTipLe = [0, -5.15, 1.72];
-  const finTipTe = [0, -5.92, 1.72];
-  const finThickness = 0.055;
-
-  const finMidLe = [0, -4.80, 0.97];
-  const finMidTe = [0, -5.735, 0.93];
-  for (const side of [-1, 1]) {
-    const dx = side * finThickness;
-    const rLe = [dx, finRootLe[1], finRootLe[2]];
-    const rTe = [dx, finRootTe[1], finRootTe[2]];
-    const mLe = [dx, finMidLe[1], finMidLe[2]];
-    const mTe = [dx, finMidTe[1], finMidTe[2]];
-    const tLe = [dx, finTipLe[1], finTipLe[2]];
-    const tTe = [dx, finTipTe[1], finTipTe[2]];
-
-    if (side === 1) {
-      addQuad(rLe, mLe, mTe, rTe, fuseTop, fuseTop, accent, accent);
-      addQuad(mLe, tLe, tTe, mTe, fuseTop, accent, accent, accent);
-    } else {
-      addQuad(mLe, rLe, rTe, mTe, fuseTop, fuseTop, accent, accent);
-      addQuad(tLe, mLe, mTe, tTe, fuseTop, accent, accent, accent);
-    }
-  }
-  addQuad(
-    [-finThickness, finRootLe[1], finRootLe[2]],
-    [finThickness, finRootLe[1], finRootLe[2]],
-    [finThickness, finTipLe[1], finTipLe[2]],
-    [-finThickness, finTipLe[1], finTipLe[2]],
-    fuseTop
-  );
-  addQuad(
-    [finThickness, finRootTe[1], finRootTe[2]],
-    [-finThickness, finRootTe[1], finRootTe[2]],
-    [-finThickness, finTipTe[1], finTipTe[2]],
-    [finThickness, finTipTe[1], finTipTe[2]],
-    accent
-  );
-  lineSegs.push(
-    [finRootLe, finTipLe],
-    [finTipLe, finTipTe],
-    [finTipTe, finRootTe],
-    [[0, -5.32, 0.18], [0, -5.72, 1.72]]
-  );
-
-  const hSpanHalf = 2.65;
-  const hZ = 1.72;
-  const hRootLe = -5.12;
-  const hRootTe = -5.92;
-  const hTipLe = -5.34;
-  const hTipTe = -5.88;
-
-  for (const side of [-1, 1]) {
-    const x0 = 0;
-    const x1 = side * hSpanHalf;
-    const pLe0 = [x0, hRootLe, hZ + 0.03];
-    const pLe1 = [x1, hTipLe, hZ + 0.02];
-    const pTe1 = [x1, hTipTe, hZ + 0.02];
-    const pTe0 = [x0, hRootTe, hZ + 0.03];
-    const pBotLe0 = [x0, hRootLe, hZ - 0.03];
-    const pBotLe1 = [x1, hTipLe, hZ - 0.02];
-    const pBotTe1 = [x1, hTipTe, hZ - 0.02];
-    const pBotTe0 = [x0, hRootTe, hZ - 0.03];
-
-    if (side === 1) {
-      addQuad(pLe0, pLe1, pTe1, pTe0, wingUpper, wingUpper, wingMid, wingMid);
-      addQuad(pBotLe1, pBotLe0, pBotTe0, pBotTe1, wingUnder);
-    } else {
-      addQuad(pLe1, pLe0, pTe0, pTe1, wingUpper, wingUpper, wingMid, wingMid);
-      addQuad(pBotLe0, pBotLe1, pBotTe1, pBotTe0, wingUnder);
-    }
-    lineSegs.push(
-      [pLe0, pLe1],
-      [pLe1, pTe1],
-      [pTe1, pTe0],
-      [[x0, -5.68, hZ + 0.035], [x1, -5.72, hZ + 0.025]]
-    );
-  }
-
-  // Merge the canopy into the fuselage mesh. A separate canopy mesh suffered
-  // depth/draw-order flicker at marker scale; one mesh with normal depth testing
-  // and a raised shell/recessed fuselage top is stable at every zoom.
-  for (const face of canopyFaces) faces.push(face);
-  group.add(s3dMeshFromFaces(faces, 1.0, { shadeFloor: 0.80, shadeRange: 0.20 }));
   return group;
 }
 
@@ -3076,26 +2705,14 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
   } else if (isParaglider) {
     built = s3dParagliderModel(colorPart('paraglider|'), quality);
   } else if (isGlider) {
-    const gliderColor = colorPart('glider|');
-    if (lod === 'selectedHi') {
-      try {
-        built = s3dSailplaneModelClassic(gliderColor, 2);
-      } catch (err) {
-        console.warn('classic sailplane template failed', err);
-        // N9: mirror the unselected path's fallback so the FOCUSED glider
-        // degrades to the old model instead of having no model at all.
-        try { built = s3dSailplaneModel(gliderColor, true); } catch (err2) { console.warn('sailplane fallback failed', err2); built = null; }
-      }
-    } else {
-      // One sailplane family for every glider marker: unselected markers use
-      // the same rounded design at mid quality (flattened below into a single
-      // unlit mesh with baked shading), a coarser version of the focused model.
-      try {
-        built = s3dSailplaneModelClassic(gliderColor, 1.5);
-      } catch (err) {
-        console.warn('classic sailplane template failed', err);
-        built = s3dSailplaneModel(gliderColor, lod === 'high');
-      }
+    // One sailplane builder for every glider marker: the selected marker uses
+    // full quality, unselected markers a mid-quality version (flattened below
+    // into a single unlit mesh with baked shading).
+    try {
+      built = s3dSailplaneModelClassic(colorPart('glider|'), lod === 'selectedHi' ? 2 : 1.5);
+    } catch (err) {
+      console.warn('sailplane template failed', err);
+      built = null;
     }
   } else if (isHangGlider) {
     built = s3dHangGliderModel(colorPart('hangglider|'), quality);
@@ -3184,6 +2801,7 @@ function s3dCreateMarkerInstance(type, colorHex, lod = 'low') {
     // Geometry/material belong to the shared template; do not dispose them
     // when an individual marker leaves the scene.
     copy.userData.shared = true;
+    if (child.userData?.s3dSuspensionLines) copy.userData.s3dSuspensionLines = true;
     group.add(copy);
   }
   group.userData.templateKey = template.userData.key;

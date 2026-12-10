@@ -1160,6 +1160,9 @@ const S3D_MARKER_CLEARANCE_M = 12;
 // markers reach ~170 px at z16; the threshold sits well above that so the
 // focused aircraft keeps its outline/panel detail when zoomed in close.
 const S3D_PANEL_LINE_MAX_PX = 260;
+// Suspension lines are detail: below this marker size they collapse into noise
+// dots, so hide them (the canopy/harness still read fine without them).
+const S3D_PG_LINES_MIN_PX = 60;
 // Render the 3D WebGL canvas at (up to) native device resolution. MapLibre's
 // default maxCanvasSize of 4096 px silently lowers the pixel ratio on large or
 // HiDPI displays, which makes the focused aircraft's model look soft when
@@ -2669,16 +2672,14 @@ function s3dCreateArrowLayer() {
         // and stationary (landed) aircraft get none at any zoom — the DOM
         // vector icon replaces the model in both cases, so a wide view or a
         // full ground lineup never builds or draws 3D meshes. Ground stations
-        // are landmarks and stay modeled; sailplanes are exempt from the zoom
-        // gate (they use their cheap flattened model whenever flying) but not
-        // from the stationary gate; emphasized aircraft are never gated.
+        // are landmarks and stay modeled; emphasized aircraft are never gated.
         const gSpeed = Number(item.popupData?.speed);
         const gAgeM = serverNow() - Number(item.popupData?.receivedAtMs);
         const gStale = Number.isFinite(gAgeM) && gAgeM > liveSeenDotFreshMs(item.popupData || {});
         const gLanded = !gStale && Number.isFinite(gSpeed) && gSpeed < 5;
         const isRetrieveMarker = !!(item?.popupData?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(item.popupData.address));
         const gated = isRetrieveMarker || (!emphasized && type !== S3D_STATION_TYPE &&
-          ((type !== 1 && zoomNow < S3D_MODEL_ZOOM_GATE) || gLanded));
+          (zoomNow < S3D_MODEL_ZOOM_GATE || gLanded));
         if (gated) {
           const hiddenModel = this.models.get(key);
           if (hiddenModel) hiddenModel.visible = false;
@@ -2783,10 +2784,14 @@ function s3dCreateArrowLayer() {
         // with the model. Once the marker is large they only alias and shimmer,
         // so drop them above this size instead of pretending they scale.
         const hidePanelLines = markerPx >= S3D_PANEL_LINE_MAX_PX;
-        if (item._s3dLinesHidden !== hidePanelLines) {
+        const hideSuspensionLines = markerPx < S3D_PG_LINES_MIN_PX;
+        if (item._s3dLinesHidden !== hidePanelLines || item._s3dSuspHidden !== hideSuspensionLines) {
           item._s3dLinesHidden = hidePanelLines;
+          item._s3dSuspHidden = hideSuspensionLines;
           for (const child of model.children) {
-            if (child.isLineSegments) child.visible = !hidePanelLines;
+            if (!child.isLineSegments) continue;
+            child.visible = !hidePanelLines &&
+              !(hideSuspensionLines && child.userData?.s3dSuspensionLines);
           }
         }
         let smoothCourse = (smooth && Number.isFinite(smooth.courseDeg)) ? smooth.courseDeg : null;
@@ -2850,7 +2855,13 @@ function s3dCreateArrowLayer() {
           if (Number.isFinite(item._bankCourse)) {
             const dtB = Math.max(0.05, Math.min(0.8, (nowA - (item._bankAt || nowA)) / 1000));
             const dB = ((course - item._bankCourse + 540) % 360) - 180;
-            bankTarget = Math.max(-0.5, Math.min(0.5, (dB / dtB) * 0.35 * Math.PI / 180));
+            // Coordinated turn: tan φ = v·ω / g. Tighter turns and higher
+            // speeds bank steeper, exactly like a real aircraft; atan
+            // saturates instead of snapping and slow aircraft stay flat.
+            const turnRateRad = (dB / dtB) * Math.PI / 180;
+            const v = Number.isFinite(speedMs) ? speedMs : 0;
+            const cap = s3dBankCapRad(type);
+            bankTarget = Math.max(-cap, Math.min(cap, Math.atan2(v * turnRateRad, 9.81)));
           }
           item._bankCourse = course;
           item._bankAt = nowA;
@@ -4401,6 +4412,19 @@ function s3dMarkerPxForType(type) {
   if (type === 2 || type === 5 || type === 8) return S3D_POWERED_PX;
   if (type === 13) return S3D_DRONE_PX;
   return S3D_ARROW_PX;
+}
+
+// Maximum bank per type for the coordinated-turn attitude. The caps are
+// visual as much as physical: at marker scale a fully edge-on wing is
+// unreadable, so fast types stop short of the 90° the formula allows.
+function s3dBankCapRad(type) {
+  const deg = (d) => d * Math.PI / 180;
+  if (type === 6 || type === 7 || type === 20) return deg(50); // paraglider/hang glider/Bircom
+  if (type === 1) return deg(40);                               // sailplane
+  if (type === 9) return deg(45);                               // jet
+  if (type === 2 || type === 5 || type === 8) return deg(45);   // powered/tow/drop
+  if (type === 3 || type === 13) return deg(35);                // helicopter/drone
+  return deg(35);                                              // dart/default
 }
 
 function s3dRefreshMarkerStyle(item) {
