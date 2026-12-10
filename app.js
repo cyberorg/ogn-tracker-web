@@ -7374,6 +7374,10 @@ let markerSmoothRaf = null;
 // between packets. stepLiveFollowSmooth already does this for the followed
 // aircraft — this is the same idea applied to every other live marker.
 const S3D_LIVE_EXTRAP_MAX_AGE_MS = 8000;
+// A new packet's position error is eased over this time constant instead of
+// being applied in one frame — the one-frame correction looked like a sudden
+// start after every position update.
+const LIVE_CORRECTION_TAU_MS = 380;
 // Correct a pose toward a new packet without ever walking backwards along the
 // aircraft's course: lateral/turn correction still applies, but a lagging
 // packet (receipt-time age, a slow-down, a turn) can no longer drag the marker
@@ -7399,6 +7403,45 @@ function s3dCorrectOneSided(lat, lon, targetLat, targetLon, courseDeg, alpha) {
     lat: lat + (alongUse * cosR - lateralUse * sinR) / latM,
     lon: s3dWrapLon(lon + (alongUse * sinR + lateralUse * cosR) / lonM)
   };
+}
+
+// Spread a stored one-sided correction over several frames. The correction is
+// captured at packet arrival (in the course frame); applying it here with an
+// exponential ease removes the one-frame jump that read as a sudden start.
+// Where a fresh packet's aircraft would be now, used as the easing target so
+// the marker never chases a stale fix (same prediction the 3D paths use).
+function livePredictedNow(a) {
+  let lat = a?.lat, lon = a?.lon;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return { lat, lon };
+  const pktMs = Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : serverNow();
+  const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
+  const course = Number.isFinite(a.course) ? ((a.course % 360) + 360) % 360 : null;
+  const speedMps = Number.isFinite(a.speed) ? Math.max(0, a.speed / 3.6) : 0;
+  if (ageSec < 15 && speedMps > 0.5 && course != null) {
+    const dist = speedMps * ageSec;
+    const rad = course * Math.PI / 180;
+    lat += (dist / 111320) * Math.cos(rad);
+    lon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
+  }
+  return { lat, lon };
+}
+
+function s3dApplyLiveCorrection(s, dtMs, courseDeg) {
+  if (!s) return;
+  const along = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
+  const lateral = Number.isFinite(s.corrLateralM) ? s.corrLateralM : 0;
+  if (Math.abs(along) < 1e-6 && Math.abs(lateral) < 1e-6) { s.corrAlongM = s.corrLateralM = 0; return; }
+  const alpha = 1 - Math.exp(-Math.max(0, Math.min(200, dtMs)) / LIVE_CORRECTION_TAU_MS);
+  const rad = (Number.isFinite(courseDeg) ? courseDeg : (s.courseDeg ?? 0)) * Math.PI / 180;
+  const cosR = Math.cos(rad), sinR = Math.sin(rad);
+  const latM = 111320;
+  const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+  const dLat = (along * alpha * cosR - lateral * alpha * sinR) / latM;
+  const dLon = (along * alpha * sinR + lateral * alpha * cosR) / lonM;
+  s.lat += dLat;
+  s.lon = s3dWrapLon(s.lon + dLon);
+  s.corrAlongM = along * (1 - alpha);
+  s.corrLateralM = lateral * (1 - alpha);
 }
 
 function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
@@ -7434,22 +7477,37 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   // packet's predicted-now in one honest jump rather than gliding back to it.
   const gapSec = prev ? Math.max(0, (pktMs - (prev.lastPacketMs || pktMs)) / 1000) : Infinity;
   const reAnchor = gapSec > S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000;
-  let poseLat = targetLat, poseLon = targetLon;
+  const useCourse = Number.isFinite(course) ? course : prev?.courseDeg;
+  let poseLat = targetLat, poseLon = targetLon, poseAlt = targetAlt;
+  let corrAlongM = 0, corrLateralM = 0, corrAltM = 0;
   if (prev && !reAnchor) {
-    const corr = s3dCorrectOneSided(prev.lat, prev.lon, targetLat, targetLon,
-      Number.isFinite(course) ? course : prev.courseDeg, 0.25);
-    poseLat = corr.lat; poseLon = corr.lon;
+    // Keep the old pose; store the one-sided error to spread over frames.
+    poseLat = prev.lat; poseLon = prev.lon;
+    const latM = 111320;
+    const lonM = 111320 * Math.max(0.2, Math.cos(prev.lat * Math.PI / 180));
+    const rad = (Number.isFinite(useCourse) ? useCourse : 0) * Math.PI / 180;
+    const north = (targetLat - prev.lat) * latM;
+    const east = s3dWrapLon(targetLon - prev.lon) * lonM;
+    corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
+    corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
+    poseAlt = prev.alt;
+    if (prev.alt != null && targetAlt != null) corrAltM = targetAlt - prev.alt;
   }
-  const baseAlt = (prev && !reAnchor) ? prev.alt : targetAlt;
-  const altAlpha = (prev && !reAnchor) ? 0.25 : 1;
   item._liveExtrap = {
     lat: poseLat,
     lon: poseLon,
-    alt: (baseAlt != null && targetAlt != null) ? baseAlt + (targetAlt - baseAlt) * altAlpha : (targetAlt ?? baseAlt ?? null),
+    alt: poseAlt,
     lastPacketMs: pktMs,
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
-    speedMps, courseDeg: course, climbMps, turnRateDps,
+    speedMps,
+    // Keep the dead-reckoned course continuous while turning (the follow path
+    // already does this): snapping to the packet bearing every 3 s was a
+    // visible heading step.
+    courseDeg: (prev && !reAnchor && Math.abs(turnRateDps) > 0.5 && Number.isFinite(prev.courseDeg))
+      ? prev.courseDeg : course,
+    climbMps, turnRateDps,
+    corrAlongM, corrLateralM, corrAltM,
     lastStepMs: performance.now(),
     packetCount: (prev?.packetCount || 0) + 1
   };
@@ -7462,6 +7520,13 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   if (!s || replayActive) return null;
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
+  // Ease the per-packet correction across frames instead of a one-frame jump.
+  s3dApplyLiveCorrection(s, dt * 1000, s.courseDeg);
+  if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
+    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+    if (s.alt == null) s.alt = s.lastPacketAlt;
+    if (s.alt != null) { s.alt += s.corrAltM * k; s.corrAltM *= (1 - k); }
+  }
   const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
   const confidence = ageMs <= 2000 ? 1 : Math.max(0, 1 - (ageMs - 2000) / (S3D_LIVE_EXTRAP_MAX_AGE_MS - 2000));
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
@@ -7526,9 +7591,11 @@ function ensureMarkerSmoothRaf() {
       const dt = Math.max(16, now - (m._smoothStart || now));
       m._smoothStart = now;
       const alpha = 1 - Math.exp(-dt / 350);
-      const nLat = cur.lat + dLat * alpha;
-      const nLon = cur.lng + dLon * alpha;
-      m.setLatLng([nLat, nLon]);
+      // One-sided ease toward the packet-predicted target: a lagging packet
+      // must not drag the marker back along its course (same as the 3D path).
+      const course = Number.isFinite(m._data?.course) ? ((m._data.course % 360) + 360) % 360 : null;
+      const corr = s3dCorrectOneSided(cur.lat, cur.lng, m._targetLat, m._targetLon, course, alpha);
+      m.setLatLng([corr.lat, corr.lon]);
       any = true;
     };
     const smooth3dOne = (item) => {
@@ -9647,6 +9714,7 @@ function resetLiveFollowSmooth(addr) {
     lastPacketLat: a.lat, lastPacketLon: a.lon,
     lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
     lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    corrAlongM: 0, corrLateralM: 0, corrAltM: 0,
     lastStepMs: nowMs,
     packetCount: 1
   };
@@ -9708,18 +9776,24 @@ function stepLiveFollowSmooth(nowMs) {
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
       if (pktAlt != null) targetAlt = pktAlt + pktClimbMps * ageSec;
     }
-    // Gentle, one-sided correction: a lagging packet must not drag the pose
-    // backwards along its course. After a real data gap, re-anchor in one jump.
-    const corrAlpha = (followChaseActive || followFpvActive) ? 0.18 : 0.25;
+    // Store a one-sided correction and ease it across frames: a lagging packet
+    // must never drag the pose backwards, and a one-frame correction reads as a
+    // sudden start. After a real data gap, re-anchor in one honest jump.
     const reAnchor = dtPkt > liveFollowExtrapMaxAgeMs(a) / 1000;
     if (reAnchor) {
       s.lat = targetLat; s.lon = targetLon;
+      s.corrAlongM = s.corrLateralM = s.corrAltM = 0;
+      if (targetAlt != null) s.alt = targetAlt;
     } else {
-      const corr = s3dCorrectOneSided(s.lat, s.lon, targetLat, targetLon,
-        Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse, corrAlpha);
-      s.lat = corr.lat; s.lon = corr.lon;
+      const latM = 111320;
+      const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+      const rad = (Number.isFinite(s.courseDeg) ? s.courseDeg : (Number.isFinite(pktCourse) ? pktCourse : 0)) * Math.PI / 180;
+      const north = (targetLat - s.lat) * latM;
+      const east = s3dWrapLon(targetLon - s.lon) * lonM;
+      s.corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
+      s.corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
+      s.corrAltM = (s.alt != null && targetAlt != null) ? targetAlt - s.alt : 0;
     }
-    if (targetAlt != null) s.alt = (s.alt == null) ? targetAlt : s.alt + (targetAlt - s.alt) * corrAlpha;
   }
 
   // Update target motion from latest packet fields. While turning, keep the
@@ -9733,6 +9807,12 @@ function stepLiveFollowSmooth(nowMs) {
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
   if (dt <= 0) return s;
+  // Ease the stored packet correction over frames (no one-frame sudden start).
+  s3dApplyLiveCorrection(s, dt * 1000, s.courseDeg);
+  if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
+    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+    s.alt += s.corrAltM * k; s.corrAltM *= (1 - k);
+  }
 
   const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
   const maxAge = liveFollowExtrapMaxAgeMs(a);
@@ -14634,7 +14714,8 @@ function ensureSearchResultMarker(a) {
   } else {
     m._data = a;
     if (m.getLatLng().lat !== a.lat || m.getLatLng().lng !== a.lon) {
-      m._targetLat = a.lat; m._targetLon = a.lon;
+      const pred = livePredictedNow(a);
+      m._targetLat = pred.lat; m._targetLon = pred.lon;
       m._smoothFromLat = m.getLatLng().lat; m._smoothFromLon = m.getLatLng().lng;
       m._smoothStart = performance.now();
       ensureMarkerSmoothRaf();
@@ -14920,7 +15001,8 @@ function syncLiveMarkers(visible, keep, now) {
       m._data = a;
       const moved = m._trueLat !== a.lat || m._trueLon !== a.lon;
       if ((!isSpiderfied || m._isEmergency) && moved) {
-        m._targetLat = a.lat; m._targetLon = a.lon;
+        const pred = livePredictedNow(a);
+        m._targetLat = pred.lat; m._targetLon = pred.lon;
         m._smoothFromLat = m.getLatLng().lat; m._smoothFromLon = m.getLatLng().lng;
         m._smoothStart = performance.now();
         ensureMarkerSmoothRaf();
