@@ -1978,8 +1978,12 @@ export async function loadReplaySlice() {
         })
       }).bindTooltip(`${G.esc(p.label)}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`);
       marker._replayId = p.id;
-      // In replay a tap switches the followed G.aircraft; popups stay disabled.
-      marker.on('click', () => focusReplayAircraft(p.id));
+      // In replay a tap toggles manual selection (halo + track). Focus is
+      // controlled separately by the replay bar's Only/All scope button.
+      marker.on('click', () => {
+        G.toggleSelection(p.id, false);
+        G.sync3DReplayPoints();
+      });
       marker.addTo(G.replayGroup);
     });
     G.scheduleMarkerLabelUpdate(true);

@@ -6093,11 +6093,10 @@ function sync3DReplayPoints() {
     const baseAc = findAircraftByAddress(addr);
     const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
     const selectedColor = igcTrack ? igcTrack.color : (aircraftColorOverride(addr) || selectedTracks.get(addr)?.color || replayColorFor(addr));
-    // Every replayed aircraft gets the full selected treatment: halo ring in
-    // its colour, always-on label, full PBR 3D model with zoom growth. A
-    // replay session holds only a handful of aircraft, so the fleet-scale
-    // marker gating (zoom/stationary) does not apply to them.
-    const selected = true;
+    // Selection is manual in replay: only aircraft the user actually selected
+    // get the halo, always-on label and full model. Others use the normal
+    // unselected treatment.
+    const selected = selectedTracks.has(addr);
     const course = Number.isFinite(p.course) ? p.course : (baseAc?.course ?? null);
     const iconSig = `${p.id}|${p.label ?? ''}|${selectedColor}`;
     const replaySig = [
@@ -6137,12 +6136,9 @@ function sync3DReplayPoints() {
       replaySig,
       selected,
       onClick: () => {
-        if (igcTrack) {
-          focusReplayAircraft(igcTrack.id || addr, { pan: true });
-        } else {
-          if (!selectedTracks.has(addr)) toggleSelection(addr, false);
-          sync3DReplayPoints();
-        }
+        // Tap toggles manual selection (halo + track), even in IGC replay.
+        toggleSelection(igcTrack ? (igcTrack.id || addr) : addr, false);
+        sync3DReplayPoints();
       }
     });
     // Replay markers carry their own class so the always-on label rule can
@@ -7500,14 +7496,20 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lastPacketMs: pktMs,
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
-    speedMps,
+    // Ease the dead-reckoning velocity toward raw packet values: assigning the
+    // packet speed directly made the aircraft jump-start every update.
+    speedMps: (prev && !reAnchor) ? prev.speedMps : speedMps,
+    climbMps: (prev && !reAnchor) ? prev.climbMps : climbMps,
     // Keep the dead-reckoned course continuous while turning (the follow path
     // already does this): snapping to the packet bearing every 3 s was a
-    // visible heading step.
-    courseDeg: (prev && !reAnchor && Math.abs(turnRateDps) > 0.5 && Number.isFinite(prev.courseDeg))
-      ? prev.courseDeg : course,
-    climbMps, turnRateDps,
-    corrAlongM, corrLateralM, corrAltM,
+    // visible heading step. Straight flight eases toward the packet bearing.
+    courseDeg: (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course,
+    tSpeedMps: speedMps, tClimbMps: climbMps, tCourseDeg: course,
+    // Ease turn rate too: a raw per-packet rate steps the curvature even while
+    // the integrated heading is continuous.
+    turnRateDps: (prev && !reAnchor) ? prev.turnRateDps : turnRateDps,
+    tTurnRateDps: turnRateDps,
+    corrAlongM, corrLateralM, corrAltM, confidence: reAnchor ? 1 : (prev?.confidence ?? 1),
     lastStepMs: performance.now(),
     packetCount: (prev?.packetCount || 0) + 1
   };
@@ -7527,14 +7529,35 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     if (s.alt == null) s.alt = s.lastPacketAlt;
     if (s.alt != null) { s.alt += s.corrAltM * k; s.corrAltM *= (1 - k); }
   }
+  // Ease velocity toward the raw packet values instead of stepping to them.
+  const vAlpha = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+  if (Number.isFinite(s.tSpeedMps)) s.speedMps += (s.tSpeedMps - s.speedMps) * vAlpha;
+  if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
+  if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+
   const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
-  const confidence = ageMs <= 2000 ? 1 : Math.max(0, 1 - (ageMs - 2000) / (S3D_LIVE_EXTRAP_MAX_AGE_MS - 2000));
+  // Stay at full confidence until close to the stale limit, then fade — a
+  // fresh packet used to restore confidence from ~0.3 to 1 in one frame.
+  const fadeMs = Math.min(1500, S3D_LIVE_EXTRAP_MAX_AGE_MS / 2);
+  const targetConfidence = ageMs <= S3D_LIVE_EXTRAP_MAX_AGE_MS - fadeMs
+    ? 1 : Math.max(0, (S3D_LIVE_EXTRAP_MAX_AGE_MS - ageMs) / fadeMs);
+  // Ease confidence as well: a fresh packet whose timestamp is already old
+  // must not restore full speed in one frame.
+  s.confidence = Number.isFinite(s.confidence)
+    ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
+  const confidence = s.confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
   if (moving && confidence > 0 && dt > 0) {
     if (Math.abs(s.turnRateDps) > 0.5) {
       s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
     } else {
       s.turnRateDps *= Math.exp(-dt / 2);
+      // Straight flight: ease the heading toward the packet bearing instead
+      // of snapping to it (which produced a bearing step each update).
+      if (Number.isFinite(s.tCourseDeg)) {
+        let d = s3dWrapLon(s.tCourseDeg - s.courseDeg);
+        s.courseDeg = s3dWrapLon(s.courseDeg + d * vAlpha);
+      }
     }
     const dist = s.speedMps * dt * confidence;
     const rad = s.courseDeg * Math.PI / 180;
@@ -9709,12 +9732,14 @@ function resetLiveFollowSmooth(addr) {
     speedMps,
     courseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
     climbMps: Number.isFinite(a.climb) ? a.climb : 0,
-    turnRateDps: 0,
+    turnRateDps: 0, tTurnRateDps: 0,
     lastPacketMs: pktMs,
     lastPacketLat: a.lat, lastPacketLon: a.lon,
     lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
     lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
-    corrAlongM: 0, corrLateralM: 0, corrAltM: 0,
+    corrAlongM: 0, corrLateralM: 0, corrAltM: 0, confidence: 1,
+    tSpeedMps: speedMps, tClimbMps: Number.isFinite(a.climb) ? a.climb : 0,
+    tCourseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
     lastStepMs: nowMs,
     packetCount: 1
   };
@@ -9753,12 +9778,12 @@ function stepLiveFollowSmooth(nowMs) {
         let dCourse = ((pktCourse - s.lastPacketCourse + 540) % 360) - 180;
         const rawTurn = dCourse / dtPkt;
         const cap = liveFollowTurnRateCap(a);
-        s.turnRateDps = Math.max(-cap, Math.min(cap, rawTurn));
+        s.tTurnRateDps = Math.max(-cap, Math.min(cap, rawTurn));
       } else {
-        s.turnRateDps *= 0.5;
+        s.tTurnRateDps = (s.tTurnRateDps || 0) * 0.5;
       }
     } else {
-      s.turnRateDps = 0;
+      s.tTurnRateDps = 0;
     }
     s.lastPacketMs = pktMs;
     s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
@@ -9783,6 +9808,7 @@ function stepLiveFollowSmooth(nowMs) {
     if (reAnchor) {
       s.lat = targetLat; s.lon = targetLon;
       s.corrAlongM = s.corrLateralM = s.corrAltM = 0;
+      s.confidence = 1;
       if (targetAlt != null) s.alt = targetAlt;
     } else {
       const latM = 111320;
@@ -9796,13 +9822,11 @@ function stepLiveFollowSmooth(nowMs) {
     }
   }
 
-  // Update target motion from latest packet fields. While turning, keep the
-  // dead-reckoned course continuous instead of snapping it back to the stale
-  // packet bearing every tick (that produced a visible 1 Hz camera step when
-  // aircraft circle between packets).
-  s.speedMps = pktSpeedMps;
-  s.climbMps = pktClimbMps;
-  if (Number.isFinite(pktCourse) && Math.abs(s.turnRateDps) <= 0.5) s.courseDeg = pktCourse;
+  // Store raw packet values as targets; the step loop eases toward them so the
+  // dead-reckoning rate never jumps on a new packet.
+  s.tSpeedMps = pktSpeedMps;
+  s.tClimbMps = pktClimbMps;
+  s.tCourseDeg = pktCourse;
 
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
@@ -9814,9 +9838,20 @@ function stepLiveFollowSmooth(nowMs) {
     s.alt += s.corrAltM * k; s.corrAltM *= (1 - k);
   }
 
+  // Ease the dead-reckoning rate toward raw packet values.
+  const vAlpha = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+  if (Number.isFinite(s.tSpeedMps)) s.speedMps += (s.tSpeedMps - s.speedMps) * vAlpha;
+  if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
+  if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+
   const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
   const maxAge = liveFollowExtrapMaxAgeMs(a);
-  const confidence = ageMs <= 2000 ? 1 : Math.max(0, 1 - (ageMs - 2000) / Math.max(1000, maxAge - 2000));
+  const fadeMs = Math.min(1500, maxAge / 2);
+  const targetConfidence = ageMs <= maxAge - fadeMs
+    ? 1 : Math.max(0, (maxAge - ageMs) / fadeMs);
+  s.confidence = Number.isFinite(s.confidence)
+    ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
+  const confidence = s.confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
 
   if (moving && confidence > 0) {
@@ -9825,6 +9860,10 @@ function stepLiveFollowSmooth(nowMs) {
       s.courseDeg = ((s.courseDeg + s.turnRateDps * dt * confidence) % 360 + 360) % 360;
     } else {
       s.turnRateDps *= Math.exp(-dt / 2);
+      if (Number.isFinite(s.tCourseDeg)) {
+        let d = s3dWrapLon(s.tCourseDeg - s.courseDeg);
+        s.courseDeg = s3dWrapLon(s.courseDeg + d * vAlpha);
+      }
     }
     const dist = s.speedMps * dt * confidence;
     const rad = s.courseDeg * Math.PI / 180;
@@ -11401,6 +11440,7 @@ function removeTrack(address) {
   syncClearTracksButton();
   syncStationRangeLayer();
   sync3DTracks();
+  if (replayActive) sync3DReplayPoints();
   syncVarioLegend();
 }
 
@@ -11422,6 +11462,7 @@ function clearAllTracks() {
   syncClearTracksButton();
   syncStationRangeLayer();
   sync3DTracks();
+  if (replayActive) sync3DReplayPoints();
   syncVarioLegend();
 }
 
@@ -11519,6 +11560,12 @@ async function fetchBircomTrackPoints(address, { sinceSec = null, windowSec = nu
 function buildTrackQuery(address) {
   const sinceSec = compTrackSinceSec(address);
   if (sinceSec) return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&since=${sinceSec}`;
+  // A manual selection in replay should show the full recorded track, not the
+  // short live Track window (the replay range can be anywhere in the 24 h).
+  if (replayActive) {
+    const dayAgoSec = Math.floor(serverNow() / 1000) - 86400;
+    return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&since=${dayAgoSec}&full=1`;
+  }
   const val = $('trackWindow').value;
   return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=${encodeURIComponent(val)}`;
 }
@@ -12281,6 +12328,7 @@ function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
     }
   }
   updateListHint();
+  if (replayActive) sync3DReplayPoints();
   render();
   requestAnimationFrame(() => focusListRow(address));
 }
@@ -12661,7 +12709,10 @@ function renderProfile(force = false) {
 
   // Signature: rebuild only when the view or the plotted set changes.
   const sig = [west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
-    plotted.map(p => `${p.a.address}:${p.alt.toFixed(0)}:${selectedTracks.has(p.a.address) ? 1 : 0}`).join('|')].join('~');
+    plotted.map(p => {
+      const track = selectedTracks.get(p.a.address);
+      return `${p.a.address}:${p.alt.toFixed(0)}:${track?.color || ''}`;
+    }).join('|')].join('~');
   if (!force && sig === profileSig) return;
   profileSig = sig;
 
@@ -12686,10 +12737,12 @@ function renderProfile(force = false) {
     const color = typeStripeColor(p.a);
     const xx = xOf(p.f).toFixed(1), yy = yOf(p.alt).toFixed(1);
     const agl = p.agl != null ? ` AGL ${fmtAltCompact(p.agl)}` : '';
-    const selected = selectedTracks.has(p.a.address);
+    const track = selectedTracks.get(p.a.address);
+    const selected = !!track;
+    const haloColor = selected ? s3dResolveColor(track.color || color, color) : color;
     dots += `<g class="profile-dot${selected ? ' selected' : ''}" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +
       `title="${esc(displayName(p.a) || p.a.address)} · ${esc(fmtAlt(p.alt))}${esc(agl)}">` +
-      (selected ? `<circle class="profile-halo" cx="${xx}" cy="${yy}" r="9" fill="none" stroke="${color}" stroke-width="2" opacity="0.85"/>` : '') +
+      (selected ? `<circle class="profile-halo" cx="${xx}" cy="${yy}" r="9" fill="none" stroke="${esc(haloColor)}" stroke-width="2" opacity="0.85"/>` : '') +
       `<circle cx="${xx}" cy="${yy}" r="5" fill="${color}" stroke="${THEME.bg}" stroke-width="1.5"/>` +
       `<circle cx="${xx}" cy="${yy}" r="11" fill="transparent"/></g>`;
   }
