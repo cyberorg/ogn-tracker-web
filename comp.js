@@ -1808,8 +1808,10 @@ function finalizeTaskImport() {
   }
 }
 
-function importTaskText(text, sourceName) {
-  const task = parseTaskText(text, sourceName);
+async function importTaskText(text, sourceName) {
+  // parseTaskText is async (compressed XCTSKZ needs DecompressionStream);
+  // awaiting it here is what both the file and Flymaster paths depend on.
+  const task = await parseTaskText(text, sourceName);
   if (task.taskType === 'WAYPOINTS') ctx.showToast('Waypoint task imported — navigation only, no competition start.', 3400);
   const needs = taskRequiresMeta(task);
   if (needs.nameMissing || needs.timeMissing) {
@@ -1865,7 +1867,7 @@ $('flymasterTaskList')?.addEventListener('click', async e => {
   try {
     const j = await fetch(`ogn-proxy.php?flymaster_task=1&group=${group}&task_id=${id}`, { cache: 'no-store' }).then(r => r.json());
     if (!j.ok || typeof j.text !== 'string') throw new Error('bad response');
-    importTaskText(j.text, `flymaster-${id}.xctsk`);
+    await importTaskText(j.text, `flymaster-${id}.xctsk`);
     // Carry the group and competition name into the import form.
     const g = $('taskFlymasterGroup');
     if (g) g.value = String(group);
@@ -1887,7 +1889,7 @@ $('taskFile')?.addEventListener('change', async e => {
   if (file.size > 2 * 1024 * 1024) { ctx.showToast(`"${file.name}" is too large.`, 3200); e.target.value = ''; return; }
   try {
     const text = await file.text();
-    importTaskText(text, file.name);
+    await importTaskText(text, file.name);
   } catch (err) {
     console.warn('Task import failed', err);
     ctx.showToast('Could not parse task file. Use a valid XCTrack .xctsk/.json task.', 3600);

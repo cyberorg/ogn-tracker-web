@@ -2787,6 +2787,13 @@ function s3dCreateArrowLayer() {
           }
         }
         let smoothCourse = (smooth && Number.isFinite(smooth.courseDeg)) ? smooth.courseDeg : null;
+        // Non-followed live markers already have a turn-rate-limited course in
+        // their extrapolation state; using it avoids re-easing the raw packet
+        // bearing (which read as a sharp tug on each poll).
+        if (smoothCourse == null && !replayActive && typeof item.key === 'string' && item.key.startsWith('live:')) {
+          const ex = item._liveExtrap;
+          if (ex && Number.isFinite(ex.courseDeg)) smoothCourse = ex.courseDeg;
+        }
         if (smoothCourse == null && replaySmooth) {
           const target = Number(item.popupData?.course);
           if (Number.isFinite(target)) {
@@ -2817,7 +2824,7 @@ function s3dCreateArrowLayer() {
             item._courseAt = nowC;
             const dC = ((targetCourse - item._courseSmooth + 540) % 360) - 180;
             if (Math.abs(dC) > 0.25) {
-              item._courseSmooth = ((item._courseSmooth + dC * (1 - Math.exp(-dtC / 0.28))) % 360 + 360) % 360;
+              item._courseSmooth = ((item._courseSmooth + dC * (1 - Math.exp(-dtC / 0.55))) % 360 + 360) % 360;
             }
           }
           course = item._courseSmooth;
@@ -3885,8 +3892,22 @@ function s3dMarkerClearanceForItem(item) {
   const stationary =
     (Number.isFinite(speed) && speed < 5) ||
     !!item?.el?.classList?.contains('landed');
-  if (stationary) return S3D_MARKER_CLEARANCE_M;
-  return zoom >= 15 ? Math.min(180, 30 + (zoom - 15) * 30) : S3D_MARKER_CLEARANCE_M;
+  const target = stationary ? S3D_MARKER_CLEARANCE_M
+    : (zoom >= 15 ? Math.min(180, 30 + (zoom - 15) * 30) : S3D_MARKER_CLEARANCE_M);
+  if (!item) return target;
+  // Ease the terrain lift: a speed hovering around the landed threshold used
+  // to switch clearance by up to ~150 m in one frame. Both the WebGL render
+  // and the DOM projection call this each frame, so share one value per 16 ms
+  // bucket to keep their altitudes identical.
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  const bucket = Math.floor(now / 16);
+  if (item._clearanceBucket === bucket && Number.isFinite(item._clearanceValue)) return item._clearanceValue;
+  const dt = Number.isFinite(item._clearanceAt) ? Math.max(0, now - item._clearanceAt) : 0;
+  const prev = Number.isFinite(item._clearanceValue) ? item._clearanceValue : target;
+  item._clearanceValue = prev + (target - prev) * (1 - Math.exp(-dt / 500));
+  item._clearanceAt = now;
+  item._clearanceBucket = bucket;
+  return item._clearanceValue;
 }
 
 // The custom 3D layer already projects every marker for its WebGL transform.
@@ -7528,7 +7549,11 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     const rad = useCourse * Math.PI / 180;
     targetLat = lat + (dist / 111320) * Math.cos(rad);
     targetLon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
-    if (alt != null) targetAlt = alt + useClimb * ageSec;
+    // Altitude is NOT extrapolated over packet age: receivedAtMs is arrival
+    // time and undercounts the true fix age by the feed lag, so climb × age
+    // injected a fresh too-high target every poll (the vertical bobble).
+    // Climb is integrated per frame instead, and the packet altitude is the
+    // only correction target.
   }
   let poseLat = targetLat, poseLon = targetLon, poseAlt = targetAlt;
   let corrAlongM = 0, corrLateralM = 0, corrAltM = 0;
@@ -7543,7 +7568,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
     corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
     poseAlt = prev.alt;
-    if (prev.alt != null && targetAlt != null) corrAltM = targetAlt - prev.alt;
+    if (prev.alt != null && targetAlt != null) corrAltM = Math.max(-80, Math.min(80, targetAlt - prev.alt));
   }
   item._liveExtrap = {
     lat: poseLat,
@@ -7666,6 +7691,12 @@ function ensureMarkerSmoothRaf() {
         m._displayCourse = Number.isFinite(m._displayCourse)
           ? s3dWrapLon(m._displayCourse + s3dWrapLon(rawCourse - m._displayCourse) * alpha)
           : rawCourse;
+        // Feed the eased bearing back to the icon builder and rotate the live
+        // SVG in place; otherwise the icon snapped to the raw packet bearing
+        // on every poll while only the position used this eased course.
+        if (m._data) m._data.displayCourse = m._displayCourse;
+        const svg = m._icon?.querySelector?.('.glider-wrap svg');
+        if (svg) svg.style.transform = `rotate(${m._displayCourse}deg)`;
       }
       // Cross-track error only nudges that eased bearing (bounded intercept).
       const course = m._displayCourse;
@@ -9875,7 +9906,9 @@ function stepLiveFollowSmooth(nowMs) {
       const rad = useCourse * Math.PI / 180;
       targetLat = pktLat + (dist / 111320) * Math.cos(rad);
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
-      if (pktAlt != null) targetAlt = pktAlt + useClimb * ageSec;
+      // Keep the packet altitude as the target; climb is integrated per frame.
+      // Extrapolating it over the underestimated packet age made the followed
+      // marker rise and fall once per update.
     }
     // A real gap still re-anchors honestly; otherwise the cross-track error is
     // steered away over frames (no positional snap).
@@ -9894,7 +9927,7 @@ function stepLiveFollowSmooth(nowMs) {
       const east = s3dWrapLon(targetLon - s.lon) * lonM;
       s.corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
       s.corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
-      s.corrAltM = (s.alt != null && targetAlt != null) ? targetAlt - s.alt : 0;
+      s.corrAltM = (s.alt != null && targetAlt != null) ? Math.max(-80, Math.min(80, targetAlt - s.alt)) : 0;
     }
   }
 
@@ -14229,7 +14262,8 @@ function markerIcon(a) {
   const type = getResolvedType(a);
   const isRetrieve = !!(a?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address));
   const isVehicle = getDisplayStatus(a) === 'Vehicle';
-  const angle = (a.course == null || type === 15 || isRetrieve || isVehicle) ? 0 : a.course;
+  const rawAngle = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
+  const angle = (rawAngle == null || type === 15 || isRetrieve || isVehicle) ? 0 : rawAngle;
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
@@ -15118,6 +15152,10 @@ function syncLiveMarkers(visible, keep, now) {
       if (emerg) emergencyAdd.push(m);
       else clusterAdd.push(m);
     } else {
+      // Carry the eased bearing onto the fresh aircraft object before the icon
+      // signature/HTML is computed; otherwise every poll rebuilt the icon at
+      // the raw packet bearing and the rotation snapped back.
+      if (Number.isFinite(m._displayCourse)) a.displayCourse = m._displayCourse;
       m._data = a;
       const moved = m._trueLat !== a.lat || m._trueLon !== a.lon;
       if ((!isSpiderfied || m._isEmergency) && moved) {
@@ -15171,12 +15209,14 @@ function syncLiveMarkers(visible, keep, now) {
     if (followedAddress === key) centerOnFollowed();
   });
 
-  if (emergencyRemove.length) emergencyGroup.removeLayers(emergencyRemove);
+  // emergencyGroup is a plain L.layerGroup: it has addLayer/removeLayer,
+  // unlike the markercluster group which also has the plural forms.
+  for (const l of emergencyRemove) emergencyGroup.removeLayer(l);
   if (clusterRemove.length) clusterGroup.removeLayers(clusterRemove);
   if (clusterAdd.length) clusterGroup.addLayers(clusterAdd);
-  if (emergencyAdd.length) emergencyGroup.addLayers(emergencyAdd);
+  for (const l of emergencyAdd) emergencyGroup.addLayer(l);
   if (clusterMoveIn.length) clusterGroup.addLayers(clusterMoveIn);
-  if (emergencyMoveIn.length) emergencyGroup.addLayers(emergencyMoveIn);
+  for (const l of emergencyMoveIn) emergencyGroup.addLayer(l);
   return tracksChanged;
 }
 
