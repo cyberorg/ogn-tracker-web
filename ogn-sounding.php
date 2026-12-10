@@ -481,7 +481,7 @@ function sounding_point_in_bounds(float $lat, float $lon, float $south, float $n
  *
  * @return array{0:array<int,array>,1:array<int,float>,2:array<string,true>}
  */
-function sounding_detail_samples_for_bounds(array $detail, float $south, float $north, float $west, float $east, bool $fullWorld, int $cutoff): array {
+function sounding_detail_samples_for_bounds(array $detail, float $south, float $north, float $west, float $east, bool $fullWorld, int $cutoff, int $until = 0): array {
     $turnSamples = [];
     $climbAlts = [];
     $climbIds = [];
@@ -491,7 +491,7 @@ function sounding_detail_samples_for_bounds(array $detail, float $south, float $
         foreach ($group['turns'] ?? [] as $sample) {
             if (!is_array($sample)) continue;
             $ts = (int)($sample['ts'] ?? 0);
-            if ($ts < $cutoff) continue;
+            if ($ts < $cutoff || ($until > 0 && $ts > $until)) continue;
             $lat = (float)($sample['lat'] ?? NAN);
             $lon = (float)($sample['lon'] ?? NAN);
             if (!is_finite($lat) || !is_finite($lon)) continue;
@@ -508,7 +508,7 @@ function sounding_detail_samples_for_bounds(array $detail, float $south, float $
         foreach ($group['climbs'] ?? [] as $climb) {
             if (!is_array($climb)) continue;
             $ts = (int)($climb['ts'] ?? 0);
-            if ($ts < $cutoff) continue;
+            if ($ts < $cutoff || ($until > 0 && $ts > $until)) continue;
             $lat = (float)($climb['lat'] ?? NAN);
             $lon = (float)($climb['lon'] ?? NAN);
             if (!is_finite($lat) || !is_finite($lon)) continue;
@@ -529,7 +529,7 @@ function sounding_detail_samples_for_bounds(array $detail, float $south, float $
  *
  * @return array{0:array<int,array>,1:array<int,float>,2:array<string,true>}
  */
-function sounding_detail_samples_for_point(array $detail, float $lat, float $lon, float $radiusKm, int $cutoff): array {
+function sounding_detail_samples_for_point(array $detail, float $lat, float $lon, float $radiusKm, int $cutoff, int $until = 0): array {
     $turnSamples = [];
     $climbAlts = [];
     $climbIds = [];
@@ -539,7 +539,7 @@ function sounding_detail_samples_for_point(array $detail, float $lat, float $lon
         foreach ($group['turns'] ?? [] as $sample) {
             if (!is_array($sample)) continue;
             $ts = (int)($sample['ts'] ?? 0);
-            if ($ts < $cutoff) continue;
+            if ($ts < $cutoff || ($until > 0 && $ts > $until)) continue;
             $sampleLat = (float)($sample['lat'] ?? NAN);
             $sampleLon = (float)($sample['lon'] ?? NAN);
             if (!is_finite($sampleLat) || !is_finite($sampleLon)) continue;
@@ -556,7 +556,7 @@ function sounding_detail_samples_for_point(array $detail, float $lat, float $lon
         foreach ($group['climbs'] ?? [] as $climb) {
             if (!is_array($climb)) continue;
             $ts = (int)($climb['ts'] ?? 0);
-            if ($ts < $cutoff) continue;
+            if ($ts < $cutoff || ($until > 0 && $ts > $until)) continue;
             $climbLat = (float)($climb['lat'] ?? NAN);
             $climbLon = (float)($climb['lon'] ?? NAN);
             if (!is_finite($climbLat) || !is_finite($climbLon)) continue;

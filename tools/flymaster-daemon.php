@@ -207,7 +207,15 @@ function fmDb(string $path): SQLite3 {
     $db->exec('CREATE INDEX IF NOT EXISTS idx_flymaster_ts ON flymaster_positions(ts_ms)');
     // Separate append-only history for the server results scan (the live table
     // keeps only the newest fix). One point per 20 s, pruned to 24 h.
-    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER)');
+    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER, speed REAL, bearing REAL, vario REAL)');
+    // History rows written before this column existed keep NULL speed/bearing/
+    // vario; consumers must treat NULL as "unknown", never as 0.
+    $tcols = $db->query('PRAGMA table_info(flymaster_tracks)');
+    $have = [];
+    while ($col = $tcols->fetchArray(SQLITE3_ASSOC)) $have[$col['name']] = true;
+    foreach (['speed' => 'REAL', 'bearing' => 'REAL', 'vario' => 'REAL'] as $cn => $ct) {
+        if (empty($have[$cn])) { try { $db->exec("ALTER TABLE flymaster_tracks ADD COLUMN $cn $ct"); } catch (Throwable $e) {} }
+    }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_ts ON flymaster_tracks(ts_ms)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_addr_ts ON flymaster_tracks(address, ts_ms)');
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_health (
@@ -315,12 +323,14 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         static $lastTrackMs = [];
         if (!isset($lastTrackMs[$addr]) || $ts - $lastTrackMs[$addr] >= 1000) {
             $lastTrackMs[$addr] = $ts;
-            $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms)
-                SELECT :a,:lat,:lon,:alt,:ts WHERE NOT EXISTS
+            $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario)
+                SELECT :a,:lat,:lon,:alt,:ts,:spd,:brg,:var WHERE NOT EXISTS
                     (SELECT 1 FROM flymaster_tracks WHERE address=:a2 AND ts_ms=:ts2)');
             $ht->bindValue(':a', $addr); $ht->bindValue(':a2', $addr);
             $ht->bindValue(':lat', $lat); $ht->bindValue(':lon', $lon);
             $ht->bindValue(':alt', (float)($m[4] ?? 0)); $ht->bindValue(':ts', $ts, SQLITE3_INTEGER);
+            $ht->bindValue(':spd', (float)($m[6] ?? 0)); $ht->bindValue(':brg', (float)($m[7] ?? 0));
+            $ht->bindValue(':var', (float)($m[8] ?? 0));
             $ht->bindValue(':ts2', $ts, SQLITE3_INTEGER);
             $ht->execute();
         }
@@ -459,6 +469,164 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
     }
 }
 
+/** Haversine distance in metres (enrichment matching/interpolation only). */
+function fmHavM(float $lat1, float $lon1, float $lat2, float $lon2): float {
+    $r = 6371008.8;
+    $dLat = deg2rad($lat2 - $lat1); $dLon = deg2rad($lon2 - $lon1);
+    $a = sin($dLat / 2) ** 2 + cos(deg2rad($lat1)) * cos(deg2rad($lat2)) * sin($dLon / 2) ** 2;
+    return 2 * $r * asin(min(1.0, sqrt($a)));
+}
+
+/** Densify backfilled history from Flymaster's stored 1 Hz trace.
+ *  `trace.php?p=<sn>&d=<seconds-since-2000>&grp=<gid>` returns ordered
+ *  [lat,lon] pairs with NO timestamps/altitude, so it cannot feed scoring
+ *  alone. The backfill rows are the time/altitude anchors: each anchor is
+ *  matched monotonically to its nearest trace point, and trace points
+ *  between two anchors get time/altitude interpolated by distance along
+ *  the trace. This recovers shallow gate crossings (a pilot inside a
+ *  cylinder for ~10 s) that fall between decimated backfill fixes.
+ *  php tools/flymaster-daemon.php --enrich <group> [start] [end] */
+function fmEnrich(int $groupId, $startArg = null, $endArg = null): int {
+    $lock = fopen(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_flymaster_enrich.lock', 'c');
+    if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
+        fwrite(STDERR, "another enrich is running\n");
+        return 0;
+    }
+    try {
+        $db = fmDb(fmStorePath());
+        $now = time();
+        if ($startArg === null || $endArg === null) {
+            $start = $now - 21600; $end = $now;
+            $cfgDb = fmConfigDb(fmConfigPath());
+            if ($cfgDb) {
+                $rows = $cfgDb->query('SELECT starts_at, ends_at, task FROM competitions ORDER BY created_at DESC LIMIT 30');
+                while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
+                    $task = json_decode((string)($r['task'] ?? ''), true);
+                    if (!is_array($task) || (int)($task['flymaster']['group'] ?? 0) !== $groupId) continue;
+                    $start = max(0, (int)($r['starts_at'] ?? 0) - 1800);
+                    $end = min($now, (int)($r['ends_at'] ?? $now));
+                    break;
+                }
+                $cfgDb->close();
+            }
+        } else {
+            $start = is_numeric($startArg) ? (int)$startArg : (int)strtotime((string)$startArg);
+            $end = is_numeric($endArg) ? (int)$endArg : (int)strtotime((string)$endArg);
+        }
+        if ($end <= $start) { fwrite(STDERR, "enrich: empty window\n"); return 1; }
+        $prefix = 'fly' . $groupId . '_';
+        $addrs = [];
+        $q = $db->prepare('SELECT DISTINCT address FROM flymaster_tracks WHERE ts_ms >= :s AND ts_ms <= :e AND address LIKE :p');
+        $q->bindValue(':s', $start * 1000, SQLITE3_INTEGER);
+        $q->bindValue(':e', $end * 1000, SQLITE3_INTEGER);
+        $q->bindValue(':p', $prefix . '%', SQLITE3_TEXT);
+        $res = $q->execute();
+        while ($r = $res->fetchArray(SQLITE3_ASSOC)) $addrs[] = (string)$r['address'];
+
+        $ins = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario)
+            SELECT :a,:lat,:lon,:alt,:ts,:spd,:brg,:var WHERE NOT EXISTS
+                (SELECT 1 FROM flymaster_tracks WHERE address=:a2 AND ts_ms=:ts2)');
+        $totalIn = 0; $totalSkip = 0;
+        foreach ($addrs as $addr) {
+            if (!preg_match('/^fly\d+_([A-Za-z0-9]+)X$/i', $addr, $mm)) continue;
+            $sn = $mm[1];
+            $aq = $db->prepare('SELECT lat,lon,alt,ts_ms,speed,bearing,vario FROM flymaster_tracks
+                WHERE address=:a AND ts_ms >= :s AND ts_ms <= :e ORDER BY ts_ms');
+            $aq->bindValue(':a', $addr, SQLITE3_TEXT);
+            $aq->bindValue(':s', $start * 1000, SQLITE3_INTEGER);
+            $aq->bindValue(':e', $end * 1000, SQLITE3_INTEGER);
+            $anchors = [];
+            $ar = $aq->execute();
+            while ($r = $ar->fetchArray(SQLITE3_ASSOC)) $anchors[] = $r;
+            $nA = count($anchors);
+            if ($nA < 2) { fwrite(STDERR, "enrich $addr: only $nA anchors, skipped\n"); $totalSkip++; continue; }
+
+            // trace.php `d` is an END cutoff (seconds since 2000): it returns
+            // the stored track from the beginning up to that time. Verified
+            // empirically 2026-12-10 (d=0 → empty; larger d → more points).
+            $url = 'https://lb.flymaster.net/trace.php?p=' . urlencode($sn)
+                . '&d=' . ($end - 946684800) . '&grp=' . $groupId;
+            $raw = @file_get_contents($url, false, stream_context_create(['http' => ['timeout' => 25, 'user_agent' => 'ogn-tracker-enrich/1.0']]));
+            if (!is_string($raw) || $raw === '') { fwrite(STDERR, "enrich $addr: no trace\n"); $totalSkip++; continue; }
+            $tj = json_decode($raw, true);
+            $trace = is_array($tj['trace'] ?? null) ? $tj['trace'] : (is_array($tj) && isset($tj[0]) ? $tj : null);
+            if (!is_array($trace) || count($trace) <= $nA) {
+                fwrite(STDERR, "enrich $addr: trace points " . (is_array($trace) ? count($trace) : 0) . " <= anchors $nA, skipped\n");
+                $totalSkip++;
+                continue;
+            }
+            // Cumulative distance along the trace for distance-weighted time.
+            $cum = [0.0];
+            for ($i = 1; $i < count($trace); $i++) {
+                $cum[$i] = $cum[$i - 1] + fmHavM((float)$trace[$i - 1][0], (float)$trace[$i - 1][1], (float)$trace[$i][0], (float)$trace[$i][1]);
+            }
+            // Monotonic match: argmin over a bounded forward horizon. A pure
+            // greedy descent stalls when the anchor is far ahead of the
+            // pointer (distance along the trace is not monotonic); a full
+            // forward scan risks jumping to a later circling loop over the
+            // same spot, so cap the horizon (anchors are seconds apart, the
+            // trace is ~1 Hz — 4000 points is minutes of slack).
+            $match = [];
+            $j = 0; $nT = count($trace);
+            $cosLat = cos(deg2rad((float)$trace[$j][0]));
+            foreach ($anchors as $ai => $an) {
+                if ($j >= $nT) { $match[$ai] = -1; continue; }
+                $alat = (float)$an['lat']; $alon = (float)$an['lon'];
+                $best = INF; $bj = $j;
+                $lim = min($nT, $j + 4000);
+                for ($k = $j; $k < $lim; $k++) {
+                    $dx = ((float)$trace[$k][1] - $alon) * $cosLat;
+                    $dy = (float)$trace[$k][0] - $alat;
+                    $d2 = $dx * $dx + $dy * $dy;
+                    if ($d2 < $best) { $best = $d2; $bj = $k; }
+                }
+                $bestM = fmHavM((float)$trace[$bj][0], (float)$trace[$bj][1], $alat, $alon);
+                if ($bestM <= 300.0) { $match[$ai] = $bj; $j = $bj; } else $match[$ai] = -1;
+            }
+            $inserted = 0;
+            for ($ai = 0; $ai + 1 < $nA; $ai++) {
+                $a = $match[$ai]; $b = $match[$ai + 1];
+                if ($a < 0 || $b <= $a) continue;
+                $t0 = (int)$anchors[$ai]['ts_ms']; $t1 = (int)$anchors[$ai + 1]['ts_ms'];
+                if ($t1 <= $t0) continue;
+                $d0 = $cum[$a]; $dSpan = $cum[$b] - $d0;
+                if ($dSpan <= 0) continue;
+                for ($k = $a + 1; $k < $b; $k++) {
+                    $frac = ($cum[$k] - $d0) / $dSpan;
+                    $ts = (int)round($t0 + $frac * ($t1 - $t0));
+                    if ($ts <= $t0 || $ts >= $t1) continue;
+                    $alt = (float)$anchors[$ai]['alt'] + $frac * ((float)$anchors[$ai + 1]['alt'] - (float)$anchors[$ai]['alt']);
+                    $lerp = static function ($key) use ($anchors, $ai, $frac) {
+                        $v0 = $anchors[$ai][$key]; $v1 = $anchors[$ai + 1][$key];
+                        if ($v0 === null || $v1 === null) return null;
+                        return (float)$v0 + $frac * ((float)$v1 - (float)$v0);
+                    };
+                    $ins->bindValue(':a', $addr, SQLITE3_TEXT);
+                    $ins->bindValue(':a2', $addr, SQLITE3_TEXT);
+                    $ins->bindValue(':lat', (float)$trace[$k][0], SQLITE3_FLOAT);
+                    $ins->bindValue(':lon', (float)$trace[$k][1], SQLITE3_FLOAT);
+                    $ins->bindValue(':alt', $alt, SQLITE3_FLOAT);
+                    $ins->bindValue(':ts', $ts, SQLITE3_INTEGER);
+                    $ins->bindValue(':ts2', $ts, SQLITE3_INTEGER);
+                    $spd = $lerp('speed'); $brg = $lerp('bearing'); $var = $lerp('vario');
+                    $ins->bindValue(':spd', $spd, $spd === null ? SQLITE3_NULL : SQLITE3_FLOAT);
+                    $ins->bindValue(':brg', $brg, $brg === null ? SQLITE3_NULL : SQLITE3_FLOAT);
+                    $ins->bindValue(':var', $var, $var === null ? SQLITE3_NULL : SQLITE3_FLOAT);
+                    $ins->execute();
+                    if ($db->changes() > 0) $inserted++;
+                }
+            }
+            $totalIn += $inserted;
+            fwrite(STDERR, "enrich $addr: anchors=$nA trace=$nT inserted=$inserted\n");
+        }
+        fwrite(STDERR, "enrich done: inserted=$totalIn skippedPilots=$totalSkip\n");
+        return 0;
+    } finally {
+        if (isset($db)) $db->close();
+        if ($lock) { flock($lock, LOCK_UN); fclose($lock); }
+    }
+}
+
 /** Checkpoint WAL so a restart (or a killed process) never leaves rows only in
  *  the -wal file. A busy reader is harmless: the WAL itself is also durable. */
 function fmCheckpoint(SQLite3 $db): void {
@@ -513,6 +681,15 @@ function fmEffectiveConfig(?SQLite3 $db, int $cliGroup): array {
     $env = getenv('OGN_FLYMASTER_GROUP');
     if ($env && ctype_digit($env) && (int)$env > 0) return ['enabled' => true, 'group' => (int)$env];
     return ['enabled' => false, 'group' => 0];
+}
+
+if (isset($argv[1]) && $argv[1] === '--enrich') {
+    try {
+        exit(fmEnrich((int)($argv[2] ?? 8104), $argv[3] ?? null, $argv[4] ?? null));
+    } catch (Throwable $e) {
+        fwrite(STDERR, 'enrich error: ' . $e->getMessage() . "\n");
+        exit(1);
+    }
 }
 
 if (isset($argv[1]) && $argv[1] === '--backfill') {

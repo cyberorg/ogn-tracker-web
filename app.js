@@ -268,6 +268,9 @@ let alertsEnabled = false;
 let notifyPinnedEnabled = false;
 let notifyStarredEnabled = false;
 let lastSoundingData = null;
+// 0 = latest trailing-hour profile; >0 = epoch-second window end chosen with
+// the chip's ‹ › stepper (15-minute steps within the worker's 1 h window).
+let windAloftAtSec = 0;
 let soundingPopupFetchSeq = 0;
 let soundingPopupPendingKey = '';
 let windAloftChipCollapsed = false;
@@ -15964,12 +15967,14 @@ function soundingDataIsFresh(data, key = null, maxAgeMs = 15 * 60 * 1000) {
 }
 
 function soundingPointParams(lat, lon, radiusKm) {
-  return new URLSearchParams({
+  const params = new URLSearchParams({
     sounding: '1',
     lat: Number(lat).toFixed(4),
     lon: thermalNormLon(Number(lon)).toFixed(4),
     radius_km: String(Math.round(Number(radiusKm)))
   });
+  if (windAloftAtSec > 0) params.set('at', String(Math.round(windAloftAtSec)));
+  return params;
 }
 
 function soundingPointKey(lat, lon, radiusKm) {
@@ -16307,7 +16312,11 @@ function windAloftBuildReadingsHtml(data, reason) {
   const scope = hasSounding && Number.isFinite(radiusKm)
     ? `last hour · within ${Math.round(radiusKm)} km`
     : 'last hour';
-  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span>${windAloftChipActionsHtml()}</div>` +
+  const winEndSec = Number.isFinite(data?.window_end) ? data.window_end : (windAloftAtSec > 0 ? windAloftAtSec : 0);
+  const winLabel = winEndSec > 0
+    ? new Date(winEndSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
+    : 'latest';
+  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span><span class="wind-aloft-chip-time"><button type="button" data-chip-action="wind-time-back" title="Earlier window (15 min steps)" aria-label="Earlier wind window">‹</button><span>${esc(winLabel)}</span><button type="button" data-chip-action="wind-time-now" title="Latest window" aria-label="Latest wind window" ${windAloftAtSec > 0 ? '' : 'disabled'}>›</button></span>${windAloftChipActionsHtml()}</div>` +
     `${head}${windAloftBuildSurfaceHtml(surface)}`;
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
@@ -16479,6 +16488,18 @@ function ensureWindAloftChip() {
       }
       const btn = event.target.closest?.('[data-chip-action]');
       if (!btn || !el.contains(btn)) return;
+      if (btn.dataset.chipAction === 'wind-time-back' || btn.dataset.chipAction === 'wind-time-now') {
+        const nowSec = Math.floor((typeof serverNow === 'function' ? serverNow() : Date.now()) / 1000);
+        if (btn.dataset.chipAction === 'wind-time-now') {
+          windAloftAtSec = 0;
+        } else {
+          const cur = windAloftAtSec > 0 ? windAloftAtSec : nowSec;
+          windAloftAtSec = Math.max(nowSec - 3600, cur - 900);
+        }
+        lastSoundingData = null;
+        if (typeof updateWindAloftLayer === 'function') updateWindAloftLayer();
+        return;
+      }
       if (btn.dataset.chipAction === 'info') {
         windAloftChipInfoOpen = !windAloftChipInfoOpen;
         const info = el.querySelector('.wind-aloft-chip-info');

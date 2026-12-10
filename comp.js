@@ -2383,7 +2383,35 @@ function compRankHtml(rank, participant = null, task = null) {
   // Plain text, no pillbox: the callsign flex gap handles spacing to the name.
   return `#${rank}` + (compGoalReached(participant, task) ? ' GOAL' : '') + ' ';
 }
-function compCardStatsHtml(rank, p) {
+// Gap to the leaderboard leader, XCstats-style: finish-time gap when both
+// pilots have finished (or both reached ESS), otherwise distance behind the
+// leader's best distance. Returns '' for the leader / when unknown.
+function compGapToLeaderHtml(rank, p, leader) {
+  if (rank <= 1 || !p || !leader || leader === p) return '';
+  const task = activeTask();
+  const fmtGap = (ms) => {
+    const s = Math.max(0, Math.round(ms / 1000));
+    const pad = n => String(n).padStart(2, '0');
+    return `+${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+  };
+  let txt = '', tip = '';
+  if (compGoalReached(p, task) && compGoalReached(leader, task)
+      && Number.isFinite(Number(p.finishedAtMs)) && Number.isFinite(Number(leader.finishedAtMs))
+      && Number(p.finishedAtMs) > Number(leader.finishedAtMs)) {
+    txt = fmtGap(Number(p.finishedAtMs) - Number(leader.finishedAtMs));
+    tip = 'Behind leader at ESS';
+  } else if (compEssReached(p) && compEssReached(leader)
+      && Number.isFinite(Number(p.essAtMs)) && Number.isFinite(Number(leader.essAtMs))
+      && Number(p.essAtMs) > Number(leader.essAtMs)) {
+    txt = fmtGap(Number(p.essAtMs) - Number(leader.essAtMs));
+    tip = 'Behind leader at ESS';
+  } else {
+    const dKm = (Number(leader.bestMadeKm) || 0) - (Number(p.bestMadeKm) || 0);
+    if (dKm > 0.05) { txt = `-${dKm.toFixed(1)} km`; tip = 'Distance behind leader'; }
+  }
+  return txt ? `<span class="comp-gap" title="${ctx.esc(tip)}">${ctx.esc(txt)}</span>` : '';
+}
+function compCardStatsHtml(rank, p, leader = null) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
   // Show the same high-water mark the sidebar sorts by: current madeKm can
   // drop when a pilot turns away from the course, while the rank does not.
@@ -2400,6 +2428,7 @@ function compCardStatsHtml(rank, p) {
     + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
     + `<span class="comp-progress-fill" style="width:${pct}%"></span>${marks}</span>`
     + `<span class="comp-km">${ctx.esc(label)}</span>`
+    + compGapToLeaderHtml(rank, p, leader)
 
     + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
 }
@@ -2579,7 +2608,7 @@ function compFinishMetaHtml(p) {
 let lastCompOrderSig = '';
 let lastCompRowSigs = new Map();
 
-function compRowSig(a, member, offline, task) {
+function compRowSig(a, member, offline, task, leader = null) {
   const p = member?.participant || {};
   return [
     a.address,
@@ -2595,6 +2624,10 @@ function compRowSig(a, member, offline, task) {
     p.name || '',
     offline ? 1 : 0,
     task?.scoringKm || 0,
+    // The gap-to-leader text depends on the leader's own values.
+    leader?.finishedAtMs || 0,
+    leader?.essAtMs || 0,
+    Number(leader?.bestMadeKm) || 0,
   ].join('|');
 }
 
@@ -2638,10 +2671,11 @@ function renderCompLiveSummary() {
   const scrollTop = scroller ? scroller.scrollTop : 0;
   const now = ctx.serverNow();
   const orderSig = rows.map(r => r.a.address).join('|');
-  const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task)]));
+  const leader = rows[0]?.member?.participant || null;
+  const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
   const buildRow = ({ a, member, offline }, i) => {
     const html = ctx.buildRowHtml(a, now,
-      compCardStatsHtml(i + 1, member.participant) + compFinishMetaHtml(member.participant),
+      compCardStatsHtml(i + 1, member.participant, leader) + compFinishMetaHtml(member.participant),
       compRankHtml(i + 1, member.participant, task),
       { compactAge: true, afterAgeHtml: offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : '' });
     const tmp = document.createElement('div');

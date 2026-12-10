@@ -1565,6 +1565,13 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     $pointMode = $pointLat !== null && $pointLat !== false && $pointLon !== null && $pointLon !== false;
     $radiusKm = 0.0;
     $boundsSource = null;
+    // Optional time window for time-resolved profiles: ?at=<epoch>&window_min=<n>
+    // selects samples in [at-window, at]; defaults to the trailing hour.
+    $atInput = filter_input(INPUT_GET, 'at', FILTER_VALIDATE_INT);
+    $winMinInput = filter_input(INPUT_GET, 'window_min', FILTER_VALIDATE_INT);
+    $winSec = ($winMinInput === false || $winMinInput === null) ? 3600 : max(300, min(14400, (int)$winMinInput * 60));
+    $winEnd = ($atInput !== false && $atInput !== null && (int)$atInput > 0) ? min((int)$atInput, time()) : time();
+    $winStart = $winEnd - $winSec;
     if ($pointMode) {
         $radiusKm = ($radiusInput === null || $radiusInput === false) ? 25.0 : (float)$radiusInput;
         if (!is_finite((float)$pointLat) || !is_finite((float)$pointLon) || !is_finite($radiusKm) ||
@@ -1612,10 +1619,11 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
     $n02 = ceil($north * 5.0) / 5.0;
     $w02 = floor($w * 5.0) / 5.0;
     $e02 = ceil($e * 5.0) / 5.0;
+    $winKey = ($atInput !== false && $atInput !== null) ? '_w' . $winSec . '_a' . (int)floor($winEnd / 300) : '';
     if ($pointMode) {
-        $cacheKey = 'snd_v6_pt_' . md5(sprintf('%.3f_%.3f_%d', $pointLat, $pointLon, (int)round($radiusKm)));
+        $cacheKey = 'snd_v6_pt_' . md5(sprintf('%.3f_%.3f_%d', $pointLat, $pointLon, (int)round($radiusKm))) . $winKey;
     } else {
-        $cacheKey = 'snd_v6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02));
+        $cacheKey = 'snd_v6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f', $s02, $n02, $w02, $e02)) . $winKey;
     }
     $pointMeta = $pointMode
         ? ['center_lat' => $pointLat, 'center_lon' => $pointLon, 'radius_km' => $radiusKm]
@@ -1632,7 +1640,7 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
 
     try {
         $pdo = open_db($dbFile);
-        $cutoff = time() - 3600;
+        $cutoff = $winStart;
 
         // Fast path: reuse the per-aircraft turn/climb results produced by the
         // CLI worker. Only the small surface-weather lookup remains on request.
@@ -1640,18 +1648,20 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         if ($detail !== null) {
             if ($pointMode) {
                 [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_point(
-                    $detail, $pointLat, $pointLon, $radiusKm, $cutoff
+                    $detail, $pointLat, $pointLon, $radiusKm, $cutoff, $winEnd
                 );
             } else {
                 [$turnSamples, $climbAlts, $climbIds] = sounding_detail_samples_for_bounds(
-                    $detail, $south, $north, $w, $e, $fullWorld, $cutoff
+                    $detail, $south, $north, $w, $e, $fullWorld, $cutoff, $winEnd
                 );
             }
             header('X-OGN-Sounding-Source: derived');
             sounding_emit_payload(array_merge($pointMeta, [
                 'available' => true,
                 'generated_at' => time(),
-                'window_sec' => 3600,
+                'window_sec' => $winSec,
+                'window_start' => $winStart,
+                'window_end' => $winEnd,
                 'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
                 'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
                 'layers' => sounding_aggregate_turn_samples($turnSamples),
@@ -1659,7 +1669,7 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
             exit;
         }
 
-        $params = [':south' => $south, ':north' => $north, ':cutoff' => $cutoff];
+        $params = [':south' => $south, ':north' => $north, ':cutoff' => $cutoff, ':until' => $winEnd];
         if ($fullWorld) {
             $lonClause = '1=1';
         } else {
@@ -1674,7 +1684,7 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         $idStmt = $pdo->prepare("
             SELECT t.id
             FROM tracks t
-            WHERE t.ts >= :cutoff
+            WHERE t.ts >= :cutoff AND t.ts <= :until
               AND t.lat BETWEEN :south AND :north
               AND {$lonClause}
               AND t.alt IS NOT NULL
@@ -1753,7 +1763,7 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
                 SELECT t.id, t.ts, t.lat, t.lon, t.alt
                 FROM tracks t
                 WHERE t.id IN (" . implode(',', $names) . ")
-                  AND t.ts >= :cutoff
+                  AND t.ts >= :cutoff AND t.ts <= :until
                   AND t.lat BETWEEN :south AND :north
                   AND {$lonClause}
                   AND t.alt IS NOT NULL
@@ -1917,7 +1927,9 @@ if (isset($_GET['sounding']) && $_GET['sounding'] === '1') {
         sounding_emit_payload(array_merge($pointMeta, [
             'available' => true,
             'generated_at' => time(),
-            'window_sec' => 3600,
+            'window_sec' => $winSec,
+            'window_start' => $winStart,
+            'window_end' => $winEnd,
             'thermal_ceiling_m' => sounding_thermal_ceiling($climbAlts, $climbIds),
             'surface' => sounding_surface_reference($pdo, $south, $north, $w, $e, $fullWorld),
             'layers' => sounding_aggregate_turn_samples($turnSamples),

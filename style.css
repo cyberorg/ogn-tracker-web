@@ -784,6 +784,9 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip-footer{display:flex;justify-content:flex-end;flex:0 0 auto;padding-top:2px}
 .wind-aloft-chip-title{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;white-space:nowrap;touch-action:none;cursor:move;user-select:none}
 .wind-aloft-chip-title>span{min-width:0}
+.wind-aloft-chip-time{display:inline-flex!important;align-items:center;gap:2px;font-size:10px;color:var(--muted)}
+.wind-aloft-chip-time button{flex:0 0 auto;min-width:18px;height:18px;padding:0 3px;border-radius:4px;border:1px solid var(--border);background:var(--panel);color:var(--text);cursor:pointer;line-height:1}
+.wind-aloft-chip-time button:disabled{opacity:.35;cursor:default}
 .wind-aloft-chip-title>span>span{font-size:10px;color:var(--muted);font-weight:500}
 .wind-aloft-chip-title>span>.wind-aloft-chip-title-icon{display:inline-flex;align-items:center;justify-content:center;width:18px;height:18px;margin-right:4px;vertical-align:-4px;color:var(--focus)}
 .wind-aloft-chip-title>span>.wind-aloft-chip-title-icon svg{display:block;width:18px;height:18px;fill:currentColor;stroke:none}
@@ -1032,6 +1035,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats .comp-tp-mark.next{background:var(--accent);box-shadow:0 0 0 1px #0e1821}
 .comp-card-stats .comp-tp-mark.next::after{color:var(--accent);font-weight:700}
 .comp-card-stats .comp-km{flex:0 0 auto;white-space:nowrap}
+.comp-card-stats .comp-gap{flex:0 0 auto;white-space:nowrap;color:var(--muted)}
 .comp-card-stats .comp-avg{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
 .comp-section-primary .comp-row-actions{margin-top:0;}
 #taskTpList .comp-tp{cursor:pointer;}
