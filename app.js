@@ -1906,8 +1906,11 @@ function s3dTerrainSampleRadiusM(lat) {
 // Exact DEM height at the point. Markers/aircraft use this (no footprint max),
 // so they sit at the true ground instead of being lifted by a nearby peak.
 // Cache by coordinate, zoom bucket and terrain version; null stays retryable.
+// Key rounds to 4dp (~11 m cells): moving aircraft otherwise miss the cache
+// on every poll as their coordinates change by metres. The footprint-max
+// variant below (safety decisions) keeps full precision.
 function s3dTerrainMaxM(lng, lat) {
-  const key = `${lat.toFixed(5)},${lng.toFixed(5)}|1|${s3dTerrainZoomBucket()}|${s3dTerrainVersion}`;
+  const key = `${lat.toFixed(4)},${lng.toFixed(4)}|1|${s3dTerrainZoomBucket()}|${s3dTerrainVersion}`;
   const now = Date.now();
   const cached = s3dGroundElevationCache.get(key);
   if (cached && (cached.value != null || now - cached.at < S3D_TERRAIN_NULL_TTL_MS)) {
@@ -13884,7 +13887,8 @@ function rebuildAircraftArray() {
     if (a.altitude != null) lastAltCache.set(a.address, { lat: a.lat, lon: a.lon, alt: a.altitude });
     else {
       const lastAlt = lastAltCache.get(a.address);
-      if (lastAlt) {
+      // Degree prefilter: 20 m is ~0.0002° lat — skip the haversine unless close.
+      if (lastAlt && Math.abs(a.lat - lastAlt.lat) < 0.0003 && Math.abs(a.lon - lastAlt.lon) < 0.0005) {
         const d = distMeters(lastAlt.lat, lastAlt.lon, a.lat, a.lon);
         if (d <= 20) a.altitude = lastAlt.alt;
       }
@@ -13896,22 +13900,30 @@ function rebuildAircraftArray() {
     if (Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
       const aglSamples = lastAglPosCache.get(a.address) || [];
       const prevAglPos = aglSamples.length ? aglSamples[aglSamples.length - 1] : null;
-      const movedAglM = prevAglPos ? distMeters(prevAglPos.lat, prevAglPos.lon, a.lat, a.lon) : null;
+      // Degree prefilter for the jitter check (30 m ≈ 0.0003° lat).
+      const movedAglM = !prevAglPos ? null
+        : (Math.abs(a.lat - prevAglPos.lat) > 0.0005 || Math.abs(a.lon - prevAglPos.lon) > 0.0008)
+          ? Number.POSITIVE_INFINITY
+          : distMeters(prevAglPos.lat, prevAglPos.lon, a.lat, a.lon);
       a.__aglStationaryLive = Number.isFinite(a.speed) &&
         a.speed <= AGL_STATIONARY_MAX_SPEED_KMH &&
         movedAglM != null && movedAglM <= AGL_STATIONARY_JITTER_M;
-      aglSamples.push({
-        lat: a.lat, lon: a.lon,
-        alt: Number.isFinite(a.altitude) ? a.altitude : null,
-        agl: Number.isFinite(Number(a.agl)) ? Math.max(0, Number(a.agl)) : null,
-        speed: Number.isFinite(a.speed) ? a.speed : null,
-        climb: Number.isFinite(a.climb) ? a.climb : null,
-        atMs: now,
-        sourceTs: a.receivedAtMs
-      });
-      while (aglSamples.length > 2 && now - aglSamples[0].atMs > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
-      if (aglSamples.length > 24) aglSamples.shift();
-      lastAglPosCache.set(a.address, aglSamples);
+      // Incremental: rebuilds run every poll over unchanged packets too —
+      // only record a sample when this fix is new for this aircraft.
+      if (!prevAglPos || prevAglPos.sourceTs !== a.receivedAtMs) {
+        aglSamples.push({
+          lat: a.lat, lon: a.lon,
+          alt: Number.isFinite(a.altitude) ? a.altitude : null,
+          agl: Number.isFinite(Number(a.agl)) ? Math.max(0, Number(a.agl)) : null,
+          speed: Number.isFinite(a.speed) ? a.speed : null,
+          climb: Number.isFinite(a.climb) ? a.climb : null,
+          atMs: now,
+          sourceTs: a.receivedAtMs
+        });
+        while (aglSamples.length > 2 && now - aglSamples[0].atMs > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
+        if (aglSamples.length > 24) aglSamples.shift();
+        lastAglPosCache.set(a.address, aglSamples);
+      }
     }
 
     applyCachedAircraftMeta(a);
@@ -13997,7 +14009,10 @@ function rebuildAircraftArray() {
   for (let i = 0; i < stations.length; i++) {
     for (let j = i + 1; j < stations.length; j++) {
       const s1 = stations[i], s2 = stations[j];
-      if ((s1.weather || s2.weather) && haversineKm(s1.lat, s1.lon, s2.lat, s2.lon) < 0.2) {
+      // Degree prefilter: pairs beyond ~0.2 km cannot pass the haversine test.
+      if ((s1.weather || s2.weather)
+        && Math.abs(s1.lat - s2.lat) < 0.002 && Math.abs(s1.lon - s2.lon) < 0.004
+        && haversineKm(s1.lat, s1.lon, s2.lat, s2.lon) < 0.2) {
         const combined = mergeWeather(s1.weather, s2.weather);
         s1.weather = combined ? { ...combined } : null;
         s2.weather = combined ? { ...combined } : null;
@@ -14208,7 +14223,10 @@ function syncRaisedPopupPane() {
   const pane = map.getPane('popupPane');
   const mapPane = map.getPane('mapPane');
   if (!pane || !mapPane) return;
-  const transform = getComputedStyle(mapPane).transform;
+  // Leaflet keeps the pane transform inline; reading it directly avoids a
+  // getComputedStyle recalc on every call (this runs during pans/renders).
+  // Fall back to computed style only when no inline transform is present.
+  const transform = mapPane.style.transform || getComputedStyle(mapPane).transform;
   if (pane.style.transform !== transform) pane.style.transform = transform;
 }
 
@@ -16915,6 +16933,30 @@ async function readLivePayload(params, binary) {
   return binary ? decodeLiveTransport(await response.arrayBuffer()) : response.json();
 }
 
+// While the camera is moving, a poll's rebuild+render would jank the
+// interaction. Data still rebuilds immediately; only the render is deferred
+// (coalesced) until movement stops, capped at ~3 s so data never lags visibly.
+let liveRenderPending = false;
+function cameraMovingNow() {
+  try {
+    if (mapMoving) return true;
+    if (map3d && typeof map3d.isMoving === 'function' && map3d.isMoving()) return true;
+  } catch (e) {}
+  return false;
+}
+function scheduleDeferredLiveRender() {
+  if (liveRenderPending) return;
+  liveRenderPending = true;
+  const started = Date.now();
+  const iv = setInterval(() => {
+    if (!cameraMovingNow() || Date.now() - started > 3000) {
+      clearInterval(iv);
+      liveRenderPending = false;
+      try { render(); } catch (err) { console.error('ogn-tracker deferred render error', err); }
+    }
+  }, 200);
+}
+
 async function fetchLive(force = false) {
   if (replayActive || fetching || (document.hidden && !force)) return;
   const nowAttemptMs = Date.now();
@@ -17011,7 +17053,11 @@ async function fetchLive(force = false) {
     const rawNamedIds = new Set();
     let sawUnknown = false;
     const followedKey = followedAddress ? canonicalAddress(followedAddress) : null;
+    let pruneIdx = 0;
     for (const existingId of aprsCache.keys()) {
+      // Yield periodically so a Europe-scale payload (thousands of entries)
+      // does not block input/camera handling in one long task.
+      if ((++pruneIdx & 511) === 0) await new Promise(r => setTimeout(r, 0));
       if (incomingIds.has(existingId)) continue;
       const cached = aprsCache.get(existingId);
       const parsed = parseAprsLineCached(cached?.raw, cached?.timestamp);
@@ -17036,7 +17082,9 @@ async function fetchLive(force = false) {
       if (!cacheKeysByHex.has(hex)) cacheKeysByHex.set(hex, []);
       cacheKeysByHex.get(hex).push(cacheId);
     }
+    let incomingIdx = 0;
     for (const [id, pkt] of Object.entries(incoming)) {
+      if ((++incomingIdx & 511) === 0) await new Promise(r => setTimeout(r, 0));
       if (!knownIds.has(id)) sawUnknown = true;
       knownIds.set(id, nowAttemptMs);
       const tsMs = (Number(pkt.timestamp) || Math.floor(Date.now() / 1000)) * 1000;
@@ -17142,7 +17190,8 @@ async function fetchLive(force = false) {
 
     try {
       rebuildAircraftArray();
-      render();
+      if (!force && cameraMovingNow()) scheduleDeferredLiveRender();
+      else render();
     } catch (err) {
       console.error('ogn-tracker render error', err);
       setStatus('warning', 'Live data received · display refresh issue');
