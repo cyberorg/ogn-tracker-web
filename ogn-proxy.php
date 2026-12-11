@@ -2692,6 +2692,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $toTs = $taskEndSec > $startsAt ? $taskEndSec + 2*3600 : $startsAt + 12*3600;
             $toTs = max($toTs, $startsAt + 6*3600);
             $toTs = min($toTs, $fromTs + 24*3600);
+            // Repair pre-fix parser windows (mirror of comp-scoring.js
+            // renormalizeTaskDistances): multi-gate regatta whose stored
+            // windowHoursAfter is exactly the bare gate spread (the old
+            // derivation when sss.timeClose was absent, e.g. Volandoo
+            // exports) widens to the deadline duration. Already-published
+            // tasks need no re-save for Generate/lazy builds to credit
+            // late starts again.
+            if (count($gatesMs) > 1 && empty($task['sss']['timeClose'])
+                && ($task['windowHoursAfterSource'] ?? '') === 'file'
+                && $taskEndSec > $startsAt) {
+                $spreadH = (max($gatesMs) - min($gatesMs)) / 3600;
+                if (abs($afterH - $spreadH) < 0.011) $afterH = ($taskEndSec - $startsAt) / 3600;
+            }
             // bounds
             $minLat=999; $maxLat=-999; $minLon=999; $maxLon=-999;
             foreach ($tps as $tp) { $la=(float)($tp['lat']??0); $lo=(float)($tp['lon']??0); if ($la==0 && $lo==0) continue; $minLat=min($minLat,$la); $maxLat=max($maxLat,$la); $minLon=min($minLon,$lo); $maxLon=max($maxLon,$lo); }

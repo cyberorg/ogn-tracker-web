@@ -79,6 +79,20 @@ function taskColor(kind) {
   if (kind === 'TAKEOFF' || kind === 'LAUNCH') return '#4ade80';
   return '#f5c451';
 }
+// Sequential numbering among TP-kind turnpoints (TP1, TP2, … in list order),
+// for every place a bare "TP" kind label would otherwise be shown.
+function taskTpSequence(task) {
+  const seq = new Map();
+  let n = 0;
+  (task?.turnpoints || []).forEach((tp, i) => {
+    if (String(tp?.kind || 'TP').toUpperCase() === 'TP') seq.set(i, ++n);
+  });
+  return seq;
+}
+function taskTpKindLabel(kind, tpNum) {
+  const k = String(kind || 'TP').toUpperCase();
+  return k === 'TP' && tpNum != null ? `TP${tpNum}` : k;
+}
 // Turnpoint numbering for markers: launch = 0, then 1, 2, … Consecutive TPs
 // sharing (nearly) the same point collapse into one marker labelled "7-8".
 function taskTpNumberLabels(task) {
@@ -104,9 +118,9 @@ function taskTpMarkerSvg(num, color) {
   const fs = label.length > 2 ? 9 : (label.length > 1 ? 10 : 11);
   return `<svg width="26" height="26" viewBox="0 0 26 26" xmlns="http://www.w3.org/2000/svg"><rect x="5.9" y="5.9" width="14.2" height="14.2" rx="3" transform="rotate(45 13 13)" fill="rgba(13,20,28,.92)" stroke="${color}" stroke-width="2.6"/><text x="13" y="13.5" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="${fs}" font-weight="800" fill="#fff">${label}</text></svg>`;
 }
-function taskPointFeature(tp, index, num) {
+function taskPointFeature(tp, index, num, tpNum) {
   const kind = String(tp.kind || 'TP').toUpperCase();
-  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), name:tp.name||kind, radiusM:tp.radiusM||0, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'point' }, geometry:{ type:'Point', coordinates:[tp.lon, tp.lat] } };
+  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), tpNum: tpNum ?? null, name:tp.name||kind, radiusM:tp.radiusM||0, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'point' }, geometry:{ type:'Point', coordinates:[tp.lon, tp.lat] } };
 }
 function taskCircleCoords(lat, lon, radiusM, steps = 48) {
   const out = [];
@@ -122,11 +136,11 @@ function taskCircleCoords(lat, lon, radiusM, steps = 48) {
   }
   return out;
 }
-function taskCylinderFeature(tp, index) {
+function taskCylinderFeature(tp, index, num, tpNum) {
   const kind = String(tp.kind || 'TP').toUpperCase();
   const radiusM = Math.max(1, Number(tp.radiusM) || 1);
   const ring = taskCircleCoords(tp.lat, tp.lon, radiusM);
-  return { type:'Feature', properties:{ kind, tpIndex:index, name:tp.name||kind, radiusM, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'cylinder' }, geometry:{ type:'Polygon', coordinates:[ring] } };
+  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), tpNum: tpNum ?? null, name:tp.name||kind, radiusM, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'cylinder' }, geometry:{ type:'Polygon', coordinates:[ring] } };
 }
 function taskCourseFeature(task) {
   const pts = taskRoutePoints(task) ||
@@ -135,12 +149,16 @@ function taskCourseFeature(task) {
 }
 // Shared TP details popup (2D layer click + 3D marker click)
 function taskTpPopupHtml(p) {
-  const kind = ctx.esc(String(p.kind || 'Task'));
-  const name = ctx.esc(String(p.name || ''));
+  const kindRaw = String(p.kind || 'Task').toUpperCase();
+  const isTp = kindRaw === 'TP' && p.tpNum != null;
+  const kind = ctx.esc(isTp ? `TP${p.tpNum}` : kindRaw);
+  const nameRaw = String(p.name || '');
+  const name = ctx.esc(nameRaw);
   const radius = Number(p.radiusM);
   const alt = Number(p.altM);
-  const num = p.num ? `#${ctx.esc(String(p.num))} ` : '';
-  return `<b>${num}${kind}${name && name !== kind ? `: ${name}` : ''}</b>`
+  const num = (!isTp && p.num) ? `#${ctx.esc(String(p.num))} ` : '';
+  const showName = nameRaw && nameRaw !== kindRaw && !(isTp && nameRaw === `TP${p.tpNum}`);
+  return `<b>${num}${kind}${showName ? `: ${name}` : ''}</b>`
     + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(String(Math.round(radius)))} m` : '')
     + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(String(Math.round(alt)))} m` : '');
 }
@@ -149,6 +167,7 @@ function taskToGeoJSON(task) {
   const features = [];
   if (task.turnpoints.length >= 2) features.push(taskCourseFeature(task));
   const numLabels = taskTpNumberLabels(task);
+  const tpSeq = taskTpSequence(task);
   // direction-of-flight arrows on each drawn route segment (outside cylinders)
   const routePts = taskRoutePoints(task) || [];
   for (let i = 0; i + 1 < routePts.length; i++) {
@@ -160,8 +179,8 @@ function taskToGeoJSON(task) {
   // have no route geometry to draw and would draw INSIDE a cylinder: skip them
   task.turnpoints.forEach((tp, i) => {
     if (!Number.isFinite(tp.lat) || !Number.isFinite(tp.lon)) return;
-    features.push(taskCylinderFeature(tp, i));
-    if (taskPrefs.showLabels !== false) features.push(taskPointFeature(tp, i, numLabels[i]));
+    features.push(taskCylinderFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
+    if (taskPrefs.showLabels !== false) features.push(taskPointFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
   });
   return { type:'FeatureCollection', features };
 }
@@ -349,7 +368,7 @@ function parseXcTrackTask(input, fileName) {
     finishAltitudeM: Number(raw?.goal?.finishAltitude) || null,
     extensions: raw.extensions || null,
     turnpoints: tps,
-    sss: { type: sssType || 'CYLINDER', direction: (sssDir === 'ENTER' ? 'ENTER' : 'EXIT'), directionSource: rawSssDir ? 'file' : 'default' },
+    sss: { type: sssType || 'CYLINDER', direction: (sssDir === 'ENTER' ? 'ENTER' : 'EXIT'), directionSource: rawSssDir ? 'file' : 'default', timeClose: sss?.timeClose || null },
     ess: ess ? { type: ess.type || ess.kind || 'CYLINDER', direction: String(ess.direction || '').toUpperCase() } : null,
     goal: raw.goal && typeof raw.goal === 'object' ? { ...raw.goal } : null,
     date: rawDate,
@@ -405,14 +424,19 @@ function parseXcTrackTask(input, fileName) {
     task.startModeSource = 'file';
     task.windowBeforeMin = 0; task.windowBeforeMinSource = 'file';
     if (gates.length > 1) {
+      // Only an explicit timeClose defines the window from the gates. When
+      // it is absent (e.g. Volandoo xctsk exports), keep the deadline-derived
+      // or default window above — deriving from the bare gate spread would
+      // shrink the start window to minutes and clobber the deadline value.
       const gateSecs = gates.map(taskTimeSeconds).filter(Number.isFinite);
       const firstSec = gateSecs.length ? Math.min(...gateSecs) : NaN;
-      const closeSec = taskTimeSeconds(sss?.timeClose);
-      let endSec = Number.isFinite(closeSec) ? closeSec : (gateSecs.length ? Math.max(...gateSecs) : NaN);
-      if (Number.isFinite(endSec) && endSec < firstSec) endSec += 24 * 3600; // past-midnight window
-      if (Number.isFinite(firstSec) && Number.isFinite(endSec) && endSec > firstSec) {
-        task.windowHoursAfter = Math.round((endSec - firstSec) / 3600 * 100) / 100;
-        task.windowHoursAfterSource = 'file';
+      let endSec = taskTimeSeconds(sss?.timeClose);
+      if (Number.isFinite(endSec) && Number.isFinite(firstSec)) {
+        if (endSec < firstSec) endSec += 24 * 3600; // past-midnight window
+        if (endSec > firstSec) {
+          task.windowHoursAfter = Math.round((endSec - firstSec) / 3600 * 100) / 100;
+          task.windowHoursAfterSource = 'file';
+        }
       }
     }
   }
@@ -971,7 +995,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     const lineStart = taskTpIsLine(sss.tp);
     const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
     const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
-    const prev = competitionParticipants.get(a.address);
+    const prev = competitionParticipants.get(compAddr(a.address));
     const prevSight = prevSightings?.get(compAddr(a.address)) || null;
     const wasInside = prev ? !!prev.lastInside : (prevSight ? !!prevSight.inside : null);
     const airborne = isAircraftAirborneForComp(a);
@@ -984,6 +1008,10 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp) || now;
     sightingsNow.set(compAddr(a.address), { inside, tsMs: seenMs, distM });
     const name = aircraftNameForComp(a);
+    // Carry the latest raw packet + resolved type on the participant record
+    // so offline cards/popups (synthetic aircraft) can show them too.
+    if (prev && a.aprsPacket) prev.aprsPacket = a.aprsPacket;
+    if (prev && type) prev.type = type;
 
     if (inside && airborne) {
       if (!prev || prev.status === 'outside') {
@@ -1040,7 +1068,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     };
     if (canStartNow && wasInside !== null && airborne) {
       const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
-      const live = competitionParticipants.get(a.address);
+      const live = competitionParticipants.get(compAddr(a.address));
       if (crossed && startEligible(now, live)) {
         // interpolate crossing time when we have previous sample
         let startAtMs = now;
@@ -1070,7 +1098,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0 });
       }
     }
-    const pending = competitionParticipants.get(a.address);
+    const pending = competitionParticipants.get(compAddr(a.address));
     // Direction-aware hold: EXIT confirms after 60 s sustained outside,
     // ENTER after 60 s sustained inside (outsideSinceMs is the crossing
     // sample time in both cases).
@@ -1087,7 +1115,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
     }
 
-    const cur = competitionParticipants.get(a.address);
+    const cur = competitionParticipants.get(compAddr(a.address));
     if (cur) {
       // Capture the previous sample before overwriting it — the gap allowance
       // needs the real previous position/timestamp.
@@ -1106,6 +1134,8 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           dtSec > 0 && dtSec <= 120 && movedM <= 30 && movedM / dtSec <= 1.5;
       }
       cur.lastInside = inside; cur.lastSeenMs = seenMs; cur.name = name;
+      if (a.aprsPacket) cur.aprsPacket = a.aprsPacket;
+      if (type) cur.type = type;
       // Frozen pilots keep their last known position and score; live packets
       // only refresh the age indicator, never the card/marker position.
       const frozenPilot = cur.status === 'landed' || cur.status === 'goal' || cur.frozen;
@@ -1430,10 +1460,11 @@ function renderCompetitionParticipants() {
       if (Number.isFinite(detail.avgKmh)) lines.push(`Avg: ${detail.avgKmh.toFixed(1)} km/h`);
 
       const splitRows = [];
+      const splitSeq = taskTpSequence({ turnpoints: tps });
       for (let i=0;i<tps.length;i++) {
         if (!hits[i]) continue;
         const tp = tps[i];
-        const label = tp.kind || `TP${i+1}`;
+        const label = taskTpKindLabel(tp.kind, splitSeq.get(i));
         const tm = new Date(hits[i]).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
         const prevT = (i>0 && hits[i-1]) ? hits[i-1] : (detail.startedAtMs || null);
         const split = prevT ? ctx.fmtAge(Math.max(0, Math.round((hits[i]-prevT)/1000))) : '';
@@ -1517,7 +1548,8 @@ function syncTaskRulesUI() {
   if (wh) wh.value = String(Number.isFinite(Number(task?.windowHoursAfter)) ? Number(task.windowHoursAfter) : 6);
   if (bm) bm.value = String(Number.isFinite(Number(task?.windowBeforeMin)) ? Number(task.windowBeforeMin) : 90);
   const tps = task?.turnpoints || [];
-  const opts = tps.map((tp, i) => `<option value="${i}">${i+1} ${ctx.esc(tp.kind||'TP')} ${ctx.esc(tp.name||'')}</option>`).join('');
+  const tpSeq = taskTpSequence({ turnpoints: tps });
+  const opts = tps.map((tp, i) => `<option value="${i}">${i+1} ${ctx.esc(taskTpKindLabel(tp.kind, tpSeq.get(i)))} ${ctx.esc(tp.name||'')}</option>`).join('');
   if (essSel) { essSel.innerHTML = opts; essSel.value = String(Number.isInteger(task?.essIndex) ? task.essIndex : Math.max(0,tps.length-1)); essSel.disabled = !task; }
   if (goalSel) { goalSel.innerHTML = opts; goalSel.value = String(Number.isInteger(task?.goalIndex) ? task.goalIndex : Math.max(0,tps.length-1)); goalSel.disabled = !task; }
   for (const id of ['taskDirSelect','taskStartModeSelect','taskWindowHoursInput','taskBeforeMinInput','btnTaskApplyRules']) { const el=$(id); if (el) el.disabled = !task; }
@@ -1628,8 +1660,9 @@ function renderTaskSummary() {
     chip.className = cls;
   }
   if (tpList) {
+    const tpSeq = taskTpSequence(task);
     tpList.innerHTML = (task.turnpoints || []).map((tp, i) => {
-      const kind = String(tp.kind || 'TP').toUpperCase();
+      const kind = taskTpKindLabel(tp.kind, tpSeq.get(i));
       const cls = kind === 'SSS' ? 'is-sss' : (kind === 'ESS' || kind === 'FINISH' ? 'is-ess' : (kind === 'GOAL' ? 'is-goal' : ''));
       const cum = (task.legs || []).slice(0, i).reduce((s, l) => s + (Number(l.distKm)||0), 0);
       const leg = (task.legs || []).find(l => l.from === i);
@@ -1755,7 +1788,7 @@ function s3dOpenTaskPopup(tpIndex) {
   const pane = s3dTaskLabelPane();
   if (!task || !tp || !pane) return;
   const el = s3dTaskPopupEl(pane);
-  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
+  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
   el.innerHTML = `<button type="button" class="icon-close tp-popup-close" title="Close" aria-label="Close">✕</button>${taskTpPopupHtml(p)}`;
   el.hidden = false;
   s3dTaskPopupTpIndex = tpIndex;
@@ -2633,8 +2666,12 @@ function offlineCompAircraft(m) {
     receivedAtMs: Number(p.lastSeenMs) || 0,
     liveLabel: name,
     streamName: name,
-    type: 7,
-    ddbAircraftType: 7,
+    type: Number(p.type) || 7,
+    ddbAircraftType: Number(p.type) || 7,
+    aprsPacket: p.aprsPacket || '',
+    aprsReceivedAt: Number.isFinite(Number(p.lastSeenMs)) && Number(p.lastSeenMs) > 0
+      ? new Date(Number(p.lastSeenMs)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+      : '',
     __offline: true,
   };
 }

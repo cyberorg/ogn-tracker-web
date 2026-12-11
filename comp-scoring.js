@@ -123,6 +123,25 @@ export function taskRoutePoints(task) {
 // once for tasks saved by older builds, so scoring no longer uses the
 // underestimate from centre-distance minus both radii.
 export function renormalizeTaskDistances(task) {
+  // Repair regatta windows stored by the pre-fix parser: when sss.timeClose
+  // was absent it derived windowHoursAfter from the bare gate spread,
+  // clobbering the deadline-derived/default value (e.g. Volandoo exports:
+  // 0.5 h instead of 5 h, cutting live scoring at the last gate + 0.5 h).
+  // Signature: multi-gate regatta, no stored timeClose, source 'file',
+  // window exactly the gate spread, and a later task deadline.
+  if (String(task?.startMode || '').toLowerCase() === 'regatta'
+      && Array.isArray(task.timeGatesMs) && task.timeGatesMs.length > 1
+      && !task.sss?.timeClose && task.windowHoursAfterSource === 'file') {
+    const gates = task.timeGatesMs.map(Number).filter(Number.isFinite);
+    const endMs = Number(task.endEpochMs);
+    const t0 = taskSssEpochMs(task);
+    if (gates.length > 1 && Number.isFinite(endMs) && Number.isFinite(t0) && endMs > t0) {
+      const spreadH = (Math.max(...gates) - Math.min(...gates)) / 3600000;
+      if (Math.abs(Number(task.windowHoursAfter) - spreadH) < 0.011) {
+        task.windowHoursAfter = Math.round(((endMs - t0) / 3600000) * 100) / 100;
+      }
+    }
+  }
   const tps = (task?.turnpoints || []).filter(t => Number.isFinite(t.lat) && Number.isFinite(t.lon));
   if (tps.length < 2) return task;
   // The drawn course already solves the tangent/touch-point problem for

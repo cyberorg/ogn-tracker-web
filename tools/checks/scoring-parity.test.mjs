@@ -249,6 +249,9 @@ const INVARIANTS = {
   enterregatta: {
     enter:        { status: 'started', tp: 2 },
   },
+  volandoo: {
+    enterlate:    { status: 'started', tp: 2 },
+  },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },
     'fly7198_222x': null,
