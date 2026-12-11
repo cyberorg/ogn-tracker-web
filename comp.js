@@ -691,8 +691,13 @@ $('taskFlymasterEnabled')?.addEventListener('change', () => {
 async function fetchFlymasterRosterRows(group) {
   const j = await fetch('ogn-proxy.php?flymaster_roster=1', { cache: 'no-store' }).then(r => r.json());
   const pilots = Array.isArray(j?.pilots) ? j.pilots : [];
-  return pilots.filter(p => Number(p?.group_id) === group
-    || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`));
+  // Entered pilots only: a profile name or a race-assigned competition
+  // number (comp_no, from pilot_list "ci"). Anonymous devices sharing the
+  // group feed (empty name, ci=0) are not competitors — exclude them here
+  // exactly as the server builder's roster filter does.
+  return pilots.filter(p => (Number(p?.group_id) === group
+    || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`))
+    && (String(p?.name || '').trim() !== '' || Number(p?.comp_no) > 0));
 }
 async function applyFlymasterRoster(rows, group) {
   const task = activeTask();
@@ -704,11 +709,20 @@ async function applyFlymasterRoster(rows, group) {
     if (addr) rosterSet.add(addr);
   }
   // Drop stale auto-detections that are not on this roster (e.g. crossings
-  // scored before import); manual flags and roster pilots are kept.
+  // scored before import); manual flags and roster pilots are kept. Also
+  // expel anonymous same-group devices imported before the entered-only
+  // filter existed (empty name, ci=0): they sit in overrides.add, which
+  // would otherwise keep passing the roster guard forever.
+  const groupPrefix = `fly${group}_`;
   for (const [addr, p] of [...competitionParticipants.entries()]) {
     const a = compAddr(addr);
-    if (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto') competitionParticipants.delete(addr);
+    const anonGroupDevice = a.startsWith(groupPrefix) && !rosterSet.has(a);
+    if (anonGroupDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) competitionParticipants.delete(addr);
   }
+  competitionPilotOverrides.add = (competitionPilotOverrides.add || []).filter(a => {
+    const ca = compAddr(a);
+    return !(ca.startsWith(groupPrefix) && !rosterSet.has(ca));
+  });
   let imported = 0;
   for (const p of rows) {
     const addr = compAddr(p?.address);

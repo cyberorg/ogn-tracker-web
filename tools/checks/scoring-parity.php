@@ -66,15 +66,16 @@ foreach ($fx['tracks'][$taskKey] as $addr => $samples) {
 if ($rosterFx !== null) {
     // The copied proxy resolves its Flymaster DB at dirname(main DB)/ogn-flymaster.sqlite.
     $fmDb = new SQLite3($scratch . '/ogn-flymaster.sqlite');
-    $fmDb->exec('CREATE TABLE flymaster_names (sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT)');
+    $fmDb->exec('CREATE TABLE flymaster_names (sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT, comp_no INTEGER)');
     $fmDb->exec('CREATE TABLE flymaster_positions (address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL, speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
     $fmDb->exec('CREATE TABLE flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER, speed REAL, bearing REAL, vario REAL)');
-    $nm = $fmDb->prepare('INSERT INTO flymaster_names (sn, name, group_id, updated_at, icon) VALUES (:sn, :name, :g, 0, :icon)');
+    $nm = $fmDb->prepare('INSERT INTO flymaster_names (sn, name, group_id, updated_at, icon, comp_no) VALUES (:sn, :name, :g, 0, :icon, :ci)');
     foreach (($rosterFx['pilots'] ?? []) as $pl) {
         $nm->bindValue(':sn', (string)($pl['sn'] ?? ''), SQLITE3_TEXT);
         $nm->bindValue(':name', (string)($pl['name'] ?? ''), SQLITE3_TEXT);
         $nm->bindValue(':g', (int)($pl['group_id'] ?? 0), SQLITE3_INTEGER);
         $nm->bindValue(':icon', (string)($pl['icon'] ?? ''), SQLITE3_TEXT);
+        $nm->bindValue(':ci', (int)($pl['ci'] ?? 0), SQLITE3_INTEGER);
         $nm->execute();
     }
     $ft = $fmDb->prepare('INSERT INTO flymaster_tracks (address, lat, lon, alt, ts_ms) VALUES (:a, :lat, :lon, :alt, :ts)');

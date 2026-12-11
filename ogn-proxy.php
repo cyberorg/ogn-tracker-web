@@ -2751,16 +2751,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $rosterSet = [];
                 if ($rosterGroup > 0 && fm_has_table_3($fmDb3, 'flymaster_names')) {
                     try {
-                        $hasIcon = false;
+                        $hasIcon = false; $hasCompNo = false;
                         $cres = $fmDb3->query('PRAGMA table_info(flymaster_names)');
                         if ($cres) {
                             while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
                                 if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                                if (($crow['name'] ?? '') === 'comp_no') $hasCompNo = true;
                             }
                         }
-                        $rq = $fmDb3->prepare($hasIcon
-                            ? 'SELECT sn, icon FROM flymaster_names WHERE group_id = :g'
-                            : 'SELECT sn FROM flymaster_names WHERE group_id = :g');
+                        $rq = $fmDb3->prepare('SELECT sn, name'
+                            . ($hasIcon ? ', icon' : '')
+                            . ($hasCompNo ? ', comp_no' : '')
+                            . ' FROM flymaster_names WHERE group_id = :g');
                         if ($rq) {
                             $rq->bindValue(':g', $rosterGroup, SQLITE3_INTEGER);
                             $rr = $rq->execute();
@@ -2768,6 +2770,14 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                 $rsn = trim((string)($rw['sn'] ?? ''));
                                 if ($rsn === '') continue;
                                 if ($hasIcon && strpos(strtolower((string)($rw['icon'] ?? '')), 'fourbyfour') !== false) continue;
+                                // Entered pilots only: a profile name OR a
+                                // race-assigned competition number (ci). Stray
+                                // anonymous devices in the group feed (empty
+                                // nm, ci=0) are not competitors — exclude them
+                                // even if their tracks cross the start.
+                                $entered = trim((string)($rw['name'] ?? '')) !== ''
+                                    || ($hasCompNo && (int)($rw['comp_no'] ?? 0) > 0);
+                                if (!$entered) continue;
                                 $rosterSet[strtolower('fly' . $rosterGroup . '_' . $rsn . 'X')] = true;
                             }
                         }
@@ -3651,16 +3661,18 @@ if (isset($_GET['flymaster_roster'])) {
     if ($fm) {
         try {
             if (fm_has_table_3($fm, 'flymaster_names')) {
-                $hasIcon = false;
+                $hasIcon = false; $hasCompNo = false;
                 $cres = $fm->query('PRAGMA table_info(flymaster_names)');
                 if ($cres) {
                     while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
                         if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                        if (($crow['name'] ?? '') === 'comp_no') $hasCompNo = true;
                     }
                 }
-                $sql = $hasIcon
-                    ? 'SELECT sn, name, group_id, icon FROM flymaster_names'
-                    : 'SELECT sn, name, group_id FROM flymaster_names';
+                $sql = 'SELECT sn, name, group_id'
+                    . ($hasIcon ? ', icon' : '')
+                    . ($hasCompNo ? ', comp_no' : '')
+                    . ' FROM flymaster_names';
                 $res = $fm->query($sql);
                 if ($res) {
                     while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
@@ -3673,6 +3685,7 @@ if (isset($_GET['flymaster_roster'])) {
                             'sn' => $sn,
                             'name' => trim((string)($r['name'] ?? '')),
                             'group_id' => $gid,
+                            'comp_no' => $hasCompNo ? (int)($r['comp_no'] ?? 0) : 0,
                         ];
                     }
                 }
