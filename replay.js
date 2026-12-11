@@ -330,15 +330,17 @@ export function smoothChaseBearing(target, dtMs = 0, deadbandDeg = 1.0) {
   G.chaseSmoothedBearingAtMs = nowMs;
   // Fluid exponential smoothing. Real turns stay responsive; one- or two-degree
   // course noise is damped heavily so the camera does not twitch with it.
-  const ad = Math.abs(delta);
-  // Replay playback speed scales the constants: at 8x the course changes 8x
+  // Replay playback speed scales the constant: at 8x the course changes 8x
   // faster in wall-clock time and the camera would otherwise lag the turn.
+  // Constant tau (no gain bands): band-switching made the follower hunt in
+  // sustained turns — lag grew under the slow tau, snapped forward under the
+  // fast one, and the chase/FPV bearing surged instead of rotating smoothly.
   let spd = 1;
   if (G.replayActive) {
     const s = Number(typeof replaySpeed === 'function' ? replaySpeed() : (G.replaySpeed?.() ?? 1));
     if (Number.isFinite(s) && s > 1) spd = s;
   }
-  const tau = (ad > 30 ? 0.35 : ad > 12 ? 0.6 : ad > 3 ? 1.4 : 2.8) / spd;
+  const tau = 1.1 / spd;
   const step = delta * (1 - Math.exp(-dt / tau));
   G.chaseSmoothedBearing = ((G.chaseSmoothedBearing + step) % 360 + 360) % 360;
   return G.chaseSmoothedBearing;

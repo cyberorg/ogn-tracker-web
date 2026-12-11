@@ -271,10 +271,14 @@ let lastSoundingData = null;
 // 0 = latest trailing-hour profile; >0 = epoch-second window end chosen with
 // the chip's ‹ › stepper (15-minute steps within the worker's 1 h window).
 let windAloftAtSec = 0;
+let windPrevSliceAvail = null;
+let windPrevSliceKey = '';
+let windSliceProbeSeq = 0;
 let soundingPopupFetchSeq = 0;
 let soundingPopupPendingKey = '';
 let windAloftChipCollapsed = false;
 let windAloftChipInfoOpen = false;
+let windAloftWxOpen = false;
 let windAloftChipLastData = undefined;
 let windAloftChipEventsBound = false;
 let windAloftChipLauncherControl = null;
@@ -670,7 +674,7 @@ function distMeters(lat1, lon1, lat2, lon2) {
   return haversineKm(lat1, lon1, lat2, lon2) * 1000;
 }
 
-let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null, hashHadCoords = false;
+let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null, hashHadCoords = false, initialFromSavedViewport = false;
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -750,6 +754,19 @@ if (location.hash.length > 1) {
   }
 }
 
+// Last-viewport restore: with no hash coords, reopen at the last centre/zoom
+// (saved by updateUrlHash) instead of the Bir default / mobile geo fix.
+if (!hashHadCoords) {
+  try {
+    const sv = JSON.parse(localStorage.getItem('ogn_viewport') || 'null');
+    if (sv && Number.isFinite(sv.lat) && Number.isFinite(sv.lon) && Number.isFinite(sv.zoom)) {
+      initialCenter = [sv.lat, sv.lon];
+      initialZoom = Math.max(1, Math.min(16, sv.zoom));
+      initialFromSavedViewport = true;
+    }
+  } catch (_) {}
+}
+
 const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
   maxNativeZoom: 16, maxZoom: 16,
   attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a>'
@@ -786,7 +803,7 @@ let geoAutoCenterDone = false;
 let geoUserMoved = false;
 map.once('movestart', () => { geoUserMoved = true; });
 function maybeAutoCenterByGeolocation() {
-  if (geoAutoCenterDone || geoUserMoved || hashHadCoords) return;
+  if (geoAutoCenterDone || geoUserMoved || hashHadCoords || initialFromSavedViewport) return;
   if (!compactMenuQuery.matches) return;
   if (!navigator.geolocation) return;
   try { if (localStorage.getItem('ogn_geo_denied')) return; } catch (_) {}
@@ -813,6 +830,9 @@ setTimeout(maybeAutoCenterByGeolocation, 100);
 const CLOUD_MAX_NATIVE_ZOOM = 9;
 const S3D_CLOUDS = 'ogn-clouds';
 let cloudBust = Math.floor(Date.now() / 600000);
+let cloudFrameTimeMs = null;
+let cloudProbeHash = null;
+let cloudProbeSeq = 0;
 let cloud3dBust = -1;
 let cloud3dVisible = null;
 function cloudTileUrl() {
@@ -858,8 +878,10 @@ function refreshClouds() {
   cloudLayer.setUrl(cloudTileUrl());
   syncClouds3D();
   syncRadar3D();
+  probeCloudTileChange();
 }
 setInterval(refreshClouds, 60000);
+probeCloudTileChange();
 
 // Imagery timestamps for the Wind Aloft chip (location-local there; the
 // layers labels stay plain by user decision). Radar: exact frame time from
@@ -890,11 +912,148 @@ function fmtImageryTimeAt(ms, lat, lon) {
 // centre, like its readings): the layers labels stay plain by user decision.
 function windAloftImageryHtml() {
   const bits = [];
-  if (radarFrameTimeMs) bits.push('Radar ' + fmtImageryTimeAt(radarFrameTimeMs));
-  return bits.length ? `<div class="wind-aloft-chip-meta">${esc('Imagery: ' + bits.join(' · '))}</div>` : '';
+  if (radarFrameTimeMs) bits.push('Radar: ' + fmtImageryTimeAt(radarFrameTimeMs));
+  if (cloudFrameTimeMs) bits.push('Clouds: ' + fmtImageryTimeAt(cloudFrameTimeMs));
+  return bits.length ? `<div class="wind-aloft-chip-meta">${esc(bits.join(' · '))}</div>` : '';
 }
 function refreshWindAloftChipImagery() {
   try { if (typeof updateWindAloftChip === 'function') updateWindAloftChip(null, windAloftChipLastData); } catch (_) {}
+}
+// OpenWeatherMap point weather for the chip (via the shared-cache proxy):
+// current temp/RH/wind/gust (dew point derived locally, Magnus) + the next
+// five native 3-hourly forecast slots (temp, dew point, wind, PoP). Fetched
+// only in the chip's readings state; freshness-guarded so rebuilds don't spam.
+let wxCurrent = null, wxForecast = null, wxFetchKey = '', wxCurAtMs = 0, wxFcAtMs = 0, wxFetchSeq = 0;
+function dewPointC(tempC, rh) {
+  if (!Number.isFinite(tempC) || !Number.isFinite(rh) || rh <= 0) return NaN;
+  const a = 17.27, b = 237.7;
+  const alpha = (a * tempC) / (b + tempC) + Math.log(rh / 100);
+  return (b * alpha) / (a - alpha);
+}
+async function fetchOwmWeather() {
+  try {
+    const c = map.getCenter();
+    const lat = +c.lat.toFixed(2), lon = +c.lng.toFixed(2);
+    const key = lat + ',' + lon;
+    const now = Date.now();
+    const needCur = !wxCurrent || wxFetchKey !== key || now - wxCurAtMs > 600000;
+    const needFc = !wxForecast || wxFetchKey !== key || now - wxFcAtMs > 1800000;
+    if (!needCur && !needFc) return;
+    const seq = ++wxFetchSeq;
+    const qs = 'lat=' + lat + '&lon=' + lon;
+    const [curRes, fcRes] = await Promise.allSettled([
+      needCur ? fetch('ogn-proxy.php?wxcur=1&' + qs).then(r => r.ok ? r.json() : null) : Promise.resolve(wxCurrent),
+      needFc ? fetch('ogn-proxy.php?wxfc=1&' + qs).then(r => r.ok ? r.json() : null) : Promise.resolve(wxForecast)
+    ]);
+    if (seq !== wxFetchSeq) return;
+    let any = false;
+    if (needCur && curRes.status === 'fulfilled' && curRes.value) { wxCurrent = curRes.value; wxCurAtMs = Date.now(); any = true; }
+    if (needFc && fcRes.status === 'fulfilled' && fcRes.value) { wxForecast = fcRes.value; wxFcAtMs = Date.now(); any = true; }
+    if (!needCur) wxCurAtMs = wxCurAtMs || now;
+    if (!needFc) wxFcAtMs = wxFcAtMs || now;
+    if (any) {
+      wxFetchKey = key;
+      try { updateWindAloftChip(null, windAloftChipLastData); } catch (_) {}
+    }
+  } catch (_) {}
+}
+function windAloftOwmHtml() {
+  const parts = [];
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const windWordFor = ms => !Number.isFinite(ms) ? null
+    : ms < 0.5 ? 'calm' : ms < 3.3 ? 'light' : ms < 5.5 ? 'gentle' : ms < 8 ? 'moderate' : ms < 10.7 ? 'fresh' : 'strong';
+  const cur = wxCurrent;
+  if (cur?.main) {
+    const sentences = [];
+    const desc = String(cur.weather?.[0]?.description || '').trim();
+    const t = fmtTemp(cur.main.temp);
+    const headBits = [desc, t].filter(Boolean).join(desc && t ? ', ' : ' ');
+    if (headBits) sentences.push(cap(headBits));
+    const spdMs = cur.wind?.speed, gustMs = cur.wind?.gust, deg = cur.wind?.deg;
+    const word = windWordFor(spdMs);
+    if (word) {
+      const dirs = ['northerly', 'north-easterly', 'easterly', 'south-easterly', 'southerly', 'south-westerly', 'westerly', 'north-westerly'];
+      const dirAdj = Number.isFinite(deg) ? dirs[Math.round(deg / 45) % 8] : null;
+      let s = word === 'calm' ? 'Calm' : cap(dirAdj ? `${word} ${dirAdj} wind` : `${word} wind`);
+      if (Number.isFinite(gustMs) && gustMs > spdMs + 1) s += `, gusting ${fmtWindSpeed(gustMs * 3.6)}`;
+      sentences.push(s);
+    }
+    const clauses = [];
+    const dew = dewPointC(cur.main.temp, cur.main.humidity);
+    if (Number.isFinite(dew)) clauses.push('cloud base about ' + fmtAltValue(Math.max(0, Math.round(125 * (cur.main.temp - dew)))));
+    const rainMm = cur.rain?.['1h'];
+    if (Number.isFinite(rainMm) && rainMm > 0) clauses.push(useImperialDistanceUnits() ? `${(rainMm / 25.4).toFixed(rainMm >= 25.4 ? 1 : 2)} in of rain in the last hour` : `${rainMm >= 10 ? Math.round(rainMm) : Math.round(rainMm * 10) / 10} mm of rain in the last hour`);
+    if (clauses.length) sentences.push(cap(clauses.join('; ')));
+    if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${esc(sentences.join('. ') + '.')}</div>`);
+  }
+  const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 5) : [];
+  if (list.length) {
+    const bits = [];
+    const pop0 = list[0]?.pop, popN = list[list.length - 1]?.pop;
+    const rainNow = wxCurrent?.rain?.['1h'];
+    if (Number.isFinite(pop0) && Number.isFinite(popN)) {
+      if (pop0 >= 0.5 && popN < pop0 - 0.25) bits.push('rain easing');
+      else if (popN >= 0.5 && popN > pop0 + 0.25) bits.push('rain arriving');
+      else if (pop0 >= 0.5) bits.push('rain continuing');
+      else if ((rainNow || 0) > 0.1) bits.push('light rain now');
+    } else if ((rainNow || 0) > 0.1) bits.push('light rain now');
+    const baseOf = e => (Number.isFinite(e?.main?.temp) && Number.isFinite(e?.main?.dew_point)) ? Math.max(0, Math.round(125 * (e.main.temp - e.main.dew_point))) : NaN;
+    const b0 = baseOf(list[0]), bN = baseOf(list[list.length - 1]);
+    if (Number.isFinite(b0) && Number.isFinite(bN)) {
+      if (bN > b0 + 100) bits.push('cloud base rising to ~' + fmtAltValue(bN));
+      else if (bN < b0 - 100) bits.push('cloud base lowering to ~' + fmtAltValue(bN));
+      else bits.push('cloud base ~' + fmtAltValue(Math.round((b0 + bN) / 2)));
+    }
+    let maxSpd = NaN, maxGust = NaN;
+    for (const e of list) {
+      if (Number.isFinite(e.wind?.speed)) maxSpd = Math.max(maxSpd || 0, e.wind.speed);
+      if (Number.isFinite(e.wind?.gust)) maxGust = Math.max(maxGust || 0, e.wind.gust);
+    }
+    const windWord = !Number.isFinite(maxSpd) ? null : maxSpd < 0.5 ? 'calm' : maxSpd < 3.3 ? 'light winds' : maxSpd < 5.5 ? 'gentle winds' : maxSpd < 8 ? 'moderate winds' : 'fresh winds';
+    if (windWord) bits.push(windWord + (Number.isFinite(maxGust) && maxGust > maxSpd + 1 ? ', gusts ' + fmtWindSpeed(maxGust * 3.6) : ''));
+    if (bits.length) {
+      parts.push(`<div class="wind-aloft-chip-meta">${esc('Expect: ' + bits.join(', ') + '.')}</div>`);
+    }
+  }
+  if (list.length) {
+    const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Wind</span><span>Rain</span></div>`;
+    const rows = list.map(e => {
+      const time = fmtImageryTimeAt(e.dt * 1000);
+      const temp = fmtTemp(e.main?.temp);
+      const spread = (Number.isFinite(e.main?.temp) && Number.isFinite(e.main?.dew_point)) ? e.main.temp - e.main.dew_point : NaN;
+      const base = Number.isFinite(spread) ? fmtAltValue(Math.max(0, Math.round(125 * spread))) : '—';
+      const arrow = Number.isFinite(e.wind?.deg) ? soundingWindArrow(e.wind.deg) : '·';
+      const spd = fmtWindSpeed(e.wind?.speed * 3.6);
+      const gustTxt = Number.isFinite(e.wind?.gust) ? fmtWindSpeed(e.wind.gust * 3.6) : '';
+      const gustNum = gustTxt ? parseInt(gustTxt, 10) : NaN;
+      const rain = Math.round((e.pop || 0) * 100) + '%';
+      return `<div class="wind-aloft-wx-row"><span>${esc(time)}</span><span>${esc(temp)}</span><span>${esc(base)}</span><span>${esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${esc(rain)}</span></div>`;
+    }).join('');
+    parts.push(`<div class="wind-aloft-wx">${head}${rows}</div>`);
+  }
+  const inner = parts.join('');
+  if (!inner) return '';
+  return `<div class="wind-aloft-wx-section"><button type="button" class="wind-aloft-wx-toggle section-head${windAloftWxOpen ? '' : ' collapsed'}" data-chip-action="wind-wx" aria-expanded="${windAloftWxOpen}" title="Weather from OpenWeatherMap"><span>Weather</span><span class="section-caret" aria-hidden="true">▾</span></button><div class="wind-aloft-wx-body"${windAloftWxOpen ? '' : ' hidden'}>${inner}</div></div>`;
+}
+// OWM tiles carry no frame timestamp, so the clouds time shown in the chip is
+// the last detected change of a probe tile (via the proxy cache): poll one
+// fixed tile's hash each refresh cycle; a change stamps cloudFrameTimeMs=now
+// (approximation of the upstream republication time, within ~10-20 min).
+async function probeCloudTileChange() {
+  const seq = ++cloudProbeSeq;
+  try {
+    const res = await fetch('ogn-proxy.php?cloudtile=3/4/2');
+    if (!res.ok) return;
+    const bytes = new Uint8Array(await res.arrayBuffer());
+    if (!bytes.length) return;
+    let h = 2166136261;
+    for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 16777619) >>> 0; }
+    if (seq !== cloudProbeSeq) return;
+    if (cloudProbeHash === h) return;
+    cloudProbeHash = h;
+    cloudFrameTimeMs = Date.now();
+    refreshWindAloftChipImagery();
+  } catch (_) {}
 }
 
 // Rain radar overlay (RainViewer, no API key): global radar mosaic tiles,
@@ -8970,6 +9129,7 @@ function updateUrlHash(force = false) {
     const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}${replaySuffix}`;
     // Preserve any list-mode history marker when the map hash changes.
     if (location.hash !== hash) history.replaceState(history.state, '', hash);
+    try { localStorage.setItem('ogn_viewport', JSON.stringify({ lat: c.lat, lon: c.lng, zoom: map.getZoom() })); } catch (_) {}
   };
   if (force) {
     if (_urlHashTimer) { clearTimeout(_urlHashTimer); _urlHashTimer = null; }
@@ -9515,6 +9675,9 @@ const CC_TERRAIN_MAX_LIFT_M = 1800;     // covers big-relief crossings (lift is 
 const CC_TERRAIN_CORRIDOR_MS = 48;      // corridor re-sample cadence (replay-speed scaled)
 const CC_TERRAIN_CORRIDOR_STEPS = 6;    // samples along the drone-eye → lead line
 const CC_TERRAIN_LOOKAHEAD_S = 8;       // forward probe beyond the lead point
+const CC_DEM_SMOOTH_TAU_S = 0.5;        // eased base-DEM term (see ccChaseElevation)
+let ccDemCenterSmooth = null;           // eased DEM at the lead point (m)
+let ccDemCenterAtMs = 0;
 let ccTerrainLift = 0;                  // current eased lift (m)
 let ccTerrainLiftAtMs = 0;
 let ccTerrainCorridorAtMs = 0;
@@ -9642,6 +9805,8 @@ function resetFpvCameraState() {
   ccTerrainCorridorTarget = 0;
   ccTerrainCorridorMax = 0;
   ccTerrainDemCenter = 0;
+  ccDemCenterSmooth = null;
+  ccDemCenterAtMs = 0;
   fpvTurnRateState.rate = null;
   fpvTurnRateState.prevCourse = null;
   fpvTurnRateState.prevTsMs = null;
@@ -11024,10 +11189,19 @@ function ccChaseElevation(dest, orientation) {
     }
     const now = performance.now();
     const speedScale = replayActive ? Math.max(1, replaySpeed()) : 1;
+    // Smooth the base DEM term as well: returning raw demCenter made the eye
+    // altitude jump tick-to-tick as the lead point swept terrain samples
+    // (fastest in turns, where the lead point sweeps laterally) — visible as
+    // whole-view shaking despite the slew-smoothed lift on top.
+    const dtDem = Math.min(0.4, Math.max(0.016, (now - (ccDemCenterAtMs || now)) / 1000));
+    ccDemCenterAtMs = now;
+    if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
+    else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * speedScale / CC_DEM_SMOOTH_TAU_S));
+    const demCenterSmooth = ccDemCenterSmooth;
     if (now - ccTerrainCorridorAtMs >= CC_TERRAIN_CORRIDOR_MS / speedScale) {
       ccTerrainCorridorAtMs = now;
-      const eye = camEyeFromCenter(dest.lat, dest.lng, demCenter, zoom, pitchDeg, bearing);
-      let corridorMax = demCenter;
+      const eye = camEyeFromCenter(dest.lat, dest.lng, demCenterSmooth, zoom, pitchDeg, bearing);
+      let corridorMax = demCenterSmooth;
       if (eye) {
         // Dense samples along the drone-eye → lead line: the 3-point corridor
         // could step over a narrow crest and the guard popped on first
@@ -11061,7 +11235,7 @@ function ccChaseElevation(dest, orientation) {
       } else {
         ccTerrainCorridorTarget = 0;
       }
-      ccTerrainDemCenter = demCenter;
+      ccTerrainDemCenter = demCenterSmooth;
     }
     // Slew toward the corridor target. Attack is exponential (time-constant):
     // a big crest demand clears in ~CC_TERRAIN_ATTACK_TAU_S regardless of its
@@ -11082,7 +11256,7 @@ function ccChaseElevation(dest, orientation) {
       ccTerrainLift += Math.max(-step, Math.min(step, deficit));
     }
     if (Math.abs(ccTerrainLift) < 0.05) ccTerrainLift = 0;
-    return demCenter + ccTerrainLift;
+    return demCenterSmooth + ccTerrainLift;
   } catch { return null; }
 }
 
@@ -16625,14 +16799,15 @@ function soundingDataIsFresh(data, key = null, maxAgeMs = 15 * 60 * 1000) {
   return key === null || data._key === key;
 }
 
-function soundingPointParams(lat, lon, radiusKm) {
+function soundingPointParams(lat, lon, radiusKm, atSecOverride) {
   const params = new URLSearchParams({
     sounding: '1',
     lat: Number(lat).toFixed(4),
     lon: thermalNormLon(Number(lon)).toFixed(4),
     radius_km: String(Math.round(Number(radiusKm)))
   });
-  if (windAloftAtSec > 0) params.set('at', String(Math.round(windAloftAtSec)));
+  const atSec = atSecOverride !== undefined ? atSecOverride : windAloftAtSec;
+  if (atSec > 0) params.set('at', String(Math.round(atSec)));
   return params;
 }
 
@@ -16935,6 +17110,7 @@ function windAloftBuildInfoHtml(data, surface, wide = false) {
     SOUNDING_CEILING_TIP,
     SOUNDING_CLOUD_TIP,
     '"low" means the estimate comes from a single aircraft with sparse turns and no independent cross-check; treat the direction and speed as rough guidance only. Low rows are dashed and marked "low".',
+    'Radar/Clouds times in the chip are approximate imagery update times, not observation times.',
     'Estimates only — not a forecast. The chip refreshes every 5 minutes while Wind Aloft is on.'
   ];
   if (wide) {
@@ -16969,18 +17145,24 @@ function windAloftBuildReadingsHtml(data, reason) {
   const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
   const radiusKm = Number.isFinite(data?.radius_km) ? data.radius_km : windAloftLastPointRadius;
   const scope = hasSounding && Number.isFinite(radiusKm)
-    ? `last hour · within ${Math.round(radiusKm)} km`
+    ? `last hour (${useImperialDistanceUnits() ? fmtDistanceKm(radiusKm) : `${Math.round(radiusKm)} km`})`
     : 'last hour';
   const winEndSec = Number.isFinite(data?.window_end) ? data.window_end : (windAloftAtSec > 0 ? windAloftAtSec : 0);
   const winLabel = winEndSec > 0
     ? new Date(winEndSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
     : 'latest';
-  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span><span class="wind-aloft-chip-time"><button type="button" data-chip-action="wind-time-back" title="Earlier window (15 min steps)" aria-label="Earlier wind window">‹</button><span>${esc(winLabel)}</span><button type="button" data-chip-action="wind-time-now" title="Latest window" aria-label="Latest wind window" ${windAloftAtSec > 0 ? '' : 'disabled'}>›</button></span>${windAloftChipActionsHtml()}</div>` +
+  const nowSec = Math.floor((typeof serverNow === 'function' ? serverNow() : Date.now()) / 1000);
+  const canStepBack = (windAloftAtSec === 0 || windAloftAtSec > nowSec - 3600) && windPrevSliceAvail !== false;
+  const canStepFwd = windAloftAtSec > 0;
+  const timeCtl = (canStepBack || canStepFwd)
+    ? `<span class="wind-aloft-chip-time">${canStepBack ? '<button type="button" data-chip-action="wind-time-back" title="Earlier window (15 min steps)" aria-label="Earlier wind window">‹</button>' : ''}<span>${esc(winLabel)}</span>${canStepFwd ? '<button type="button" data-chip-action="wind-time-now" title="Latest window" aria-label="Latest wind window">›</button>' : ''}</span>`
+    : '';
+  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span>${timeCtl}${windAloftChipActionsHtml()}</div>` +
     `${head}${windAloftBuildSurfaceHtml(surface)}`;
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
     const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `${shell}${windAloftImageryHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
+    return `${shell}${windAloftImageryHtml()}${windAloftOwmHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
   }
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
@@ -17000,7 +17182,7 @@ function windAloftBuildReadingsHtml(data, reason) {
       `<span class="wind-aloft-spd">${esc(spd)}</span>` +
       `<span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `${shell}${windAloftImageryHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
+  return `${shell}${windAloftImageryHtml()}${windAloftOwmHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
 }
 
 function windAloftRegionCenter(region) {
@@ -17155,6 +17337,8 @@ function ensureWindAloftChip() {
           const cur = windAloftAtSec > 0 ? windAloftAtSec : nowSec;
           windAloftAtSec = Math.max(nowSec - 3600, cur - 900);
         }
+        windPrevSliceAvail = null;
+        windPrevSliceKey = '';
         lastSoundingData = null;
         if (typeof updateWindAloftLayer === 'function') updateWindAloftLayer();
         return;
@@ -17165,6 +17349,13 @@ function ensureWindAloftChip() {
         if (info) info.hidden = !windAloftChipInfoOpen;
         btn.classList.toggle('active', windAloftChipInfoOpen);
         btn.setAttribute('aria-expanded', String(windAloftChipInfoOpen));
+        if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
+      } else if (btn.dataset.chipAction === 'wind-wx') {
+        windAloftWxOpen = !windAloftWxOpen;
+        const body = el.querySelector('.wind-aloft-wx-body');
+        if (body) body.hidden = !windAloftWxOpen;
+        btn.classList.toggle('collapsed', !windAloftWxOpen);
+        btn.setAttribute('aria-expanded', String(windAloftWxOpen));
         if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
       } else if (btn.dataset.chipAction === 'collapse') {
         setWindAloftChipCollapsed(true);
@@ -17258,6 +17449,32 @@ function ensureWindAloftChip() {
   return el;
 }
 
+// Probe whether the previous 15-min slice has sounding data at the centre;
+// the chip's back stepper only shows when it does (proxy caches by 5-min
+// at-bucket, so repeat probes are cheap).
+async function probeWindPrevSlice() {
+  try {
+    const c = map.getCenter();
+    const nowSec = Math.floor((typeof serverNow === 'function' ? serverNow() : Date.now()) / 1000);
+    const curAt = windAloftAtSec > 0 ? windAloftAtSec : nowSec;
+    const prevAt = curAt - 900;
+    if (prevAt < nowSec - 3600) return;
+    const params = soundingPointParams(c.lat, c.lng, windAloftLastPointRadius, prevAt);
+    const key = params.toString();
+    if (windPrevSliceKey === key && windPrevSliceAvail !== null) return;
+    const seq = ++windSliceProbeSeq;
+    const res = await proxyFetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
+    if (!res.ok) return;
+    const data = await res.json();
+    if (seq !== windSliceProbeSeq) return;
+    const avail = !!(data && data.available !== false && Array.isArray(data.layers) && data.layers.length);
+    if (windPrevSliceKey === key && windPrevSliceAvail === avail) return;
+    windPrevSliceKey = key;
+    windPrevSliceAvail = avail;
+    updateWindAloftChip(null, windAloftChipLastData);
+  } catch (_) {}
+}
+
 function updateWindAloftChip(regions = null, data = undefined) {
   const el = ensureWindAloftChip();
   if (!el) return;
@@ -17279,6 +17496,8 @@ function updateWindAloftChip(regions = null, data = undefined) {
   if (zoomedIn) {
     el.classList.add('has-readings');
     el.setAttribute('aria-label', 'Wind aloft readings');
+    fetchOwmWeather();
+    probeWindPrevSlice();
     el.innerHTML = windAloftBuildReadingsHtml(data, data?.reason || null);
     wrapWindAloftChipScroll(el);
     el.hidden = false;

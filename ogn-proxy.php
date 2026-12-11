@@ -3577,6 +3577,91 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     exit;
 }
 
+/** Cached OWM JSON fetch for weather endpoints (shared across clients). */
+function wx_proxy_json(string $kind, string $upstream, int $ttl): void {
+    $cacheDir = __DIR__ . '/cache/wx';
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $cacheFile = $cacheDir . '/' . $kind . '.json';
+    $serveWx = function (string $file) use ($ttl): void {
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=' . $ttl);
+        readfile($file);
+    };
+    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < $ttl) {
+        $serveWx($cacheFile);
+        return;
+    }
+    $body = null;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($upstream);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($code === 200 && is_string($resp)) $body = $resp;
+    } else {
+        $ctx = stream_context_create(['http' => ['timeout' => 15, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true]]);
+        $raw = @file_get_contents($upstream, false, $ctx);
+        $ok = false;
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+ 200\b#', (string)$h)) { $ok = true; break; }
+        }
+        if ($ok && is_string($raw)) $body = $raw;
+    }
+    if ($body !== null) {
+        $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $body) !== false) @rename($tmp, $cacheFile);
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=' . $ttl);
+        echo $body;
+        return;
+    }
+    if (is_file($cacheFile)) {
+        $serveWx($cacheFile); // stale beats blank while upstream is down
+        return;
+    }
+    http_response_code(502);
+    header('Content-Type: application/json');
+    echo '{"error":"weather unavailable"}';
+}
+
+// --- 5b2. OpenWeatherMap point weather (current + forecast, shared cache) ---
+if (isset($_GET['wxcur']) || isset($_GET['wxfc'])) {
+    $latRaw = $_GET['lat'] ?? '';
+    $lonRaw = $_GET['lon'] ?? '';
+    if (!is_numeric($latRaw) || !is_numeric($lonRaw)) {
+        http_response_code(400);
+        header('Content-Type: application/json');
+        echo '{"error":"bad coords"}';
+        exit;
+    }
+    $lat = (float)$latRaw;
+    $lon = (float)$lonRaw;
+    if ($lat < -90 || $lat > 90 || $lon < -180 || $lon > 180) {
+        http_response_code(400);
+        header('Content-Type: application/json');
+        echo '{"error":"bad coords"}';
+        exit;
+    }
+    $apiKey = ogn_owm_api_key();
+    if ($apiKey === '') {
+        http_response_code(502);
+        header('Content-Type: application/json');
+        echo '{"error":"weather unavailable"}';
+        exit;
+    }
+    $rLat = number_format(round($lat, 2), 2, '.', '');
+    $rLon = number_format(round($lon, 2), 2, '.', '');
+    if (isset($_GET['wxcur'])) {
+        $url = 'https://api.openweathermap.org/data/2.5/weather?lat=' . $rLat . '&lon=' . $rLon . '&units=metric&appid=' . urlencode($apiKey);
+        wx_proxy_json('cur_' . $rLat . '_' . $rLon, $url, 600);
+    } else {
+        $url = 'https://api.openweathermap.org/data/2.5/forecast?lat=' . $rLat . '&lon=' . $rLon . '&units=metric&cnt=8&appid=' . urlencode($apiKey);
+        wx_proxy_json('fc_' . $rLat . '_' . $rLon, $url, 1800);
+    }
+    exit;
+}
+
 // --- 5c. OpenWeatherMap cloud tile proxy (shared cache, key server-side) ---
 // The OWM key lives only in conf.php/env (OGN_OWM_API_KEY). Tiles are cached
 // on disk for 10 minutes so one upstream fetch serves every client; the key's
