@@ -7976,6 +7976,36 @@ const clusterGroup = L.markerClusterGroup({
 // _moveChild dynamically, so this instance override wins); cluster membership
 // still refreshes on zoom/pan end and on poll add/remove.
 clusterGroup._moveChild = function () {};
+// DistanceGrid.removeObject deletes the object's stored point BEFORE
+// looking it up in the cell for the point passed in. Our markers glide
+// (setLatLng every frame) while _moveChild is a no-op, so at removal time
+// the current position can be in a different cell than insertion: the
+// object is orphaned in its old cell with no stored point, and the next
+// getNearObject scanning that cell crashes in _sqDist (undefined.x).
+// Remove at the stored point (the correct cell); if the point is already
+// gone (legacy orphan), sweep any cell still holding the object.
+if (typeof L.DistanceGrid === 'function') {
+  const _dgRemoveObject = L.DistanceGrid.prototype.removeObject;
+  L.DistanceGrid.prototype.removeObject = function (obj, point) {
+    const stored = this._objectPoint[L.Util.stamp(obj)];
+    if (stored) return _dgRemoveObject.call(this, obj, stored);
+    let removed = false;
+    for (const y in this._grid) {
+      const row = this._grid[y];
+      for (const x in row) {
+        const cell = row[x];
+        let i;
+        while ((i = cell.indexOf(obj)) >= 0) { cell.splice(i, 1); removed = true; }
+        if (!cell.length) delete row[x];
+      }
+    }
+    return removed || undefined;
+  };
+  const _dgSqDist = L.DistanceGrid.prototype._sqDist;
+  L.DistanceGrid.prototype._sqDist = function (p, p2) {
+    return (!p || !p2) ? Infinity : _dgSqDist.call(this, p, p2);
+  };
+}
 const emergencyGroup = L.layerGroup().addTo(map);
 const searchResultGroup = L.layerGroup().addTo(map);
 const searchResultMarkers = new Map();
