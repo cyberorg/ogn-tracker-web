@@ -777,6 +777,256 @@ if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
 
 const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 16, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
 
+// Satellite cloud overlay (NASA GIBS, no API key): latest geostationary frame
+// via the WMTS default-time template (server resolves to the newest ~10 min
+// frame). The visible satellite follows the map centre longitude: Himawari
+// (Asia-Pacific/Australia), GOES-West (Pacific/Americas west), GOES-East
+// (Americas east/Atlantic). RainViewer's free satellite frames were empty at
+// integration time, hence GIBS. Tiles are no-store; a 10-minute URL bust
+// bucket keeps the imagery fresh within a session.
+const CLOUD_SATELLITES = {
+  himawari: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Himawari_AHI_Band13_Clean_Infrared/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png', maxZoom: 6, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Himawari_AHI_Band13_Clean_Infrared/default/', tms: 'GoogleMapsCompatible_Level6', probeRow: 2, probeCol: 3 },
+  goesWest: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-West_ABI_GeoColor/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png', maxZoom: 7, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-West_ABI_GeoColor/default/', tms: 'GoogleMapsCompatible_Level7', probeRow: 2, probeCol: 0 },
+  goesEast: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_GeoColor/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png', maxZoom: 7, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_GeoColor/default/', tms: 'GoogleMapsCompatible_Level7', probeRow: 2, probeCol: 1 }
+};
+function cloudSatelliteKeyForLon(lon) {
+  if (lon >= 60 || lon < -160) return 'himawari';
+  if (lon >= -60) return 'goesEast';
+  return 'goesWest';
+}
+const S3D_CLOUDS = 'ogn-clouds';
+let cloudSatKey = cloudSatelliteKeyForLon(Number(initialCenter?.[1]) || 0);
+let cloudFrameTimeMs = null;
+let cloudProbeSeq = 0;
+let cloudBust = Math.floor(Date.now() / 600000);
+let cloud3dSatKey = '';
+let cloud3dBust = -1;
+let cloud3dVisible = null;
+function cloudTileUrl(template) { return template + '?t=' + cloudBust; }
+const cloudLayer = L.tileLayer(cloudTileUrl(CLOUD_SATELLITES[cloudSatKey].url), {
+  opacity: 0.65, maxNativeZoom: CLOUD_SATELLITES[cloudSatKey].maxZoom, maxZoom: 16,
+  attribution: 'Clouds: <a href="https://earthdata.nasa.gov/gibs">NASA GIBS</a>'
+});
+function syncCloudSatelliteByCenter() {
+  const center = (map3dActive && map3dReady && map3d) ? map3d.getCenter() : map.getCenter();
+  const lon = center?.lng;
+  if (!Number.isFinite(lon)) return;
+  const key = cloudSatelliteKeyForLon(lon);
+  if (key === cloudSatKey) return;
+  cloudSatKey = key;
+  cloudLayer.options.maxNativeZoom = CLOUD_SATELLITES[key].maxZoom;
+  cloudLayer.setUrl(cloudTileUrl(CLOUD_SATELLITES[key].url));
+  syncClouds3D();
+  syncRadar3D();
+  probeCloudFrameTime(key);
+}
+function syncClouds3D() {
+  if (!map3d || !map3dActive) return;
+  try {
+    const sat = CLOUD_SATELLITES[cloudSatKey];
+    const url = cloudTileUrl(sat.url);
+    const visible = map.hasLayer(cloudLayer);
+    if (map3d.getSource(S3D_CLOUDS) && cloud3dSatKey !== cloudSatKey) {
+      if (map3d.getLayer('ogn-clouds-raster')) map3d.removeLayer('ogn-clouds-raster');
+      map3d.removeSource(S3D_CLOUDS);
+      cloud3dSatKey = '';
+      cloud3dBust = -1;
+      cloud3dVisible = null;
+    }
+    if (!map3d.getSource(S3D_CLOUDS)) {
+      map3d.addSource(S3D_CLOUDS, { type: 'raster', tiles: [url], tileSize: 256, maxzoom: sat.maxZoom, attribution: 'Clouds: NASA GIBS' });
+      cloud3dSatKey = cloudSatKey;
+      cloud3dBust = cloudBust;
+      cloud3dVisible = null;
+    } else if (cloud3dBust !== cloudBust) {
+      map3d.getSource(S3D_CLOUDS).setTiles([url]);
+      cloud3dBust = cloudBust;
+    }
+    if (!map3d.getLayer('ogn-clouds-raster')) {
+      const styleLayers = map3d.getStyle?.()?.layers || [];
+      const firstSymbol = styleLayers.find(l => l.type === 'symbol');
+      map3d.addLayer({
+        id: 'ogn-clouds-raster', type: 'raster', source: S3D_CLOUDS,
+        paint: { 'raster-opacity': 0.65 }
+      }, firstSymbol?.id);
+    }
+    const vis = visible ? 'visible' : 'none';
+    if (cloud3dVisible !== vis) {
+      map3d.setLayoutProperty('ogn-clouds-raster', 'visibility', vis);
+      cloud3dVisible = vis;
+    }
+  } catch (_) {}
+}
+function refreshClouds() {
+  const bust = Math.floor(Date.now() / 600000);
+  if (bust === cloudBust) return;
+  cloudBust = bust;
+  syncCloudSatelliteByCenter();
+  cloudLayer.setUrl(cloudTileUrl(CLOUD_SATELLITES[cloudSatKey].url));
+  syncClouds3D();
+  syncRadar3D();
+  probeCloudFrameTime(cloudSatKey);
+}
+setInterval(refreshClouds, 60000);
+map.on('moveend', syncCloudSatelliteByCenter);
+
+// Imagery timestamps shown next to the overlay labels. Radar: exact frame
+// time from the RainViewer manifest. Clouds: the GIBS latest-frame template
+// hides the time, so probe explicit-time tiles (10-min steps; availability is
+// monotonic) with a binary search for the newest available frame.
+function fmtImageryTime(ms) {
+  if (!Number.isFinite(ms)) return '';
+  const d = new Date(ms);
+  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + 'Z';
+}
+function fmtImageryTimeAt(ms, lat, lon) {
+  if (!Number.isFinite(ms)) return '';
+  let la = lat, lo = lon;
+  if (!Number.isFinite(la) || !Number.isFinite(lo)) {
+    try { const c = map.getCenter(); la = c?.lat; lo = c?.lng; } catch (_) {}
+  }
+  let tz = '';
+  try { tz = (typeof tzlookup === 'function' && Number.isFinite(la) && Number.isFinite(lo)) ? tzlookup(la, lo) : ''; } catch (_) {}
+  if (tz && tz !== 'UTC') {
+    try {
+      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short' }).formatToParts(new Date(ms));
+      const hh = parts.find(p => p.type === 'hour')?.value || '';
+      const mm = parts.find(p => p.type === 'minute')?.value || '';
+      const zn = parts.find(p => p.type === 'timeZoneName')?.value || '';
+      if (hh) return (hh + ':' + mm + (zn ? ' ' + zn : '')).trim();
+    } catch (_) {}
+  }
+  return fmtImageryTime(ms);
+}
+// Location-local imagery times in the Wind Aloft chip (anchored at the map
+// centre, like its readings): the layers labels show UTC, the chip converts
+// to the centre point's timezone via tzlookup.
+function windAloftImageryHtml() {
+  const bits = [];
+  if (cloudFrameTimeMs) bits.push('Clouds ' + fmtImageryTimeAt(cloudFrameTimeMs));
+  if (radarFrameTimeMs) bits.push('Radar ' + fmtImageryTimeAt(radarFrameTimeMs));
+  return bits.length ? `<div class="wind-aloft-chip-meta">${esc('Imagery: ' + bits.join(' · '))}</div>` : '';
+}
+function refreshWindAloftChipImagery() {
+  try { if (typeof updateWindAloftChip === 'function') updateWindAloftChip(null, windAloftChipLastData); } catch (_) {}
+}
+function setOverlayImageryLabel(baseName, timeMs) {
+  const suffix = timeMs ? ' · ' + fmtImageryTime(timeMs) : '';
+  const labels = layersControl.getContainer()?.querySelectorAll('.leaflet-control-layers-overlays label') || [];
+  for (const lab of labels) {
+    if (!lab.textContent.includes(baseName)) continue;
+    const spans = lab.querySelectorAll('span');
+    const nameEl = spans[spans.length - 1];
+    if (nameEl) nameEl.textContent = ' ' + baseName + suffix;
+  }
+}
+function refreshOverlayTimeLabels() {
+  setOverlayImageryLabel('Clouds (satellite)', cloudFrameTimeMs);
+  setOverlayImageryLabel('Rain Radar', radarFrameTimeMs);
+}
+async function probeCloudFrameTime(satKey) {
+  const sat = CLOUD_SATELLITES[satKey];
+  if (!sat) return;
+  const seq = ++cloudProbeSeq;
+  const step = 600000;
+  const hi0 = Math.floor(Date.now() / step) * step;
+  const existsAt = async (t) => {
+    try {
+      const iso = new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
+      const res = await fetch(`${sat.probeBase}${iso}/${sat.tms}/2/${sat.probeRow}/${sat.probeCol}.png`);
+      try { res.body?.cancel(); } catch (_) {}
+      return res.ok;
+    } catch (_) { return false; }
+  };
+  let result = null;
+  if (await existsAt(hi0)) {
+    result = hi0;
+  } else if (await existsAt(hi0 - 72 * step)) {
+    let loK = 0, hiK = 72;
+    while (hiK - loK > 1) {
+      const mid = (loK + hiK) >> 1;
+      if (await existsAt(hi0 - mid * step)) hiK = mid; else loK = mid;
+    }
+    result = hi0 - hiK * step;
+  }
+  if (seq !== cloudProbeSeq) return;
+  cloudFrameTimeMs = result;
+  setOverlayImageryLabel('Clouds (satellite)', cloudFrameTimeMs);
+  refreshWindAloftChipImagery();
+}
+probeCloudFrameTime(cloudSatKey);
+
+// Rain radar overlay (RainViewer, no API key): global radar mosaic tiles,
+// refreshed from the public manifest every 10 minutes (new frame path hash
+// per sweep). RainViewer tiles are standard XYZ ({z}/{x}/{y}); GIBS WMTS
+// above is {z}/{y}/{x} (TileRow before TileCol) — do not unify the orders.
+const S3D_RADAR = 'ogn-radar';
+let radarHost = 'https://tilecache.rainviewer.com';
+let radarFramePath = null;
+let radarFrameTimeMs = null;
+let radar3dPath = null;
+let radar3dVisible = null;
+function radarTileTemplate() {
+  return radarFramePath ? `${radarHost}${radarFramePath}/512/{z}/{x}/{y}/2/1_1.png` : null;
+}
+// RainViewer radar pyramids top out at z7 at BOTH 256px and 512px (512 only
+// renders the same levels sharper); beyond that the server returns a
+// "Zoom level not supported" placeholder tile. Cap both renderers at the
+// native max so they upscale instead of requesting unsupported levels.
+const radarLayer = L.tileLayer('https://tilecache.rainviewer.com/v2/radar/pending/512/{z}/{x}/{y}/2/1_1.png', {
+  opacity: 0.7, maxZoom: 16, tileSize: 512, maxNativeZoom: 7,
+  attribution: 'Radar: <a href="https://www.rainviewer.com">RainViewer</a>'
+});
+function syncRadar3D() {
+  if (!map3d || !map3dActive || !radarFramePath) return;
+  try {
+    const url = radarTileTemplate();
+    const visible = map.hasLayer(radarLayer);
+    if (!map3d.getSource(S3D_RADAR)) {
+      map3d.addSource(S3D_RADAR, { type: 'raster', tiles: [url], tileSize: 512, maxzoom: 7, attribution: 'Radar: RainViewer' });
+      radar3dPath = radarFramePath;
+      radar3dVisible = null;
+    } else if (radar3dPath !== radarFramePath) {
+      map3d.getSource(S3D_RADAR).setTiles([url]);
+      radar3dPath = radarFramePath;
+    }
+    if (!map3d.getLayer('ogn-radar-raster')) {
+      const styleLayers = map3d.getStyle?.()?.layers || [];
+      const firstSymbol = styleLayers.find(l => l.type === 'symbol');
+      map3d.addLayer({
+        id: 'ogn-radar-raster', type: 'raster', source: S3D_RADAR,
+        paint: { 'raster-opacity': 0.7 }
+      }, firstSymbol?.id);
+      radar3dVisible = null;
+    }
+    const vis = visible ? 'visible' : 'none';
+    if (radar3dVisible !== vis) {
+      map3d.setLayoutProperty('ogn-radar-raster', 'visibility', vis);
+      radar3dVisible = vis;
+    }
+  } catch (_) {}
+}
+async function fetchRainViewerManifest() {
+  try {
+    const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
+    if (!res.ok) return;
+    const data = await res.json();
+    if (typeof data?.host === 'string' && data.host) radarHost = data.host;
+    const past = data?.radar?.past;
+    const latest = Array.isArray(past) && past.length ? past[past.length - 1] : null;
+    if (!latest?.path || latest.path === radarFramePath) return;
+    radarFramePath = latest.path;
+    radarFrameTimeMs = Number(latest.time) * 1000 || null;
+    const url = radarTileTemplate();
+    if (url) radarLayer.setUrl(url);
+    syncRadar3D();
+    setOverlayImageryLabel('Rain Radar', radarFrameTimeMs);
+    refreshWindAloftChipImagery();
+  } catch (_) {}
+}
+fetchRainViewerManifest();
+setInterval(fetchRainViewerManifest, 600000);
+
 // Dense marker fields are part of the map, so two fingers there must zoom the
 // map rather than the page. CSS touch-action handles modern browsers; the
 // gesture guard covers WebKit, including gesture events whose target is the
@@ -5049,6 +5299,8 @@ function setup3DLayers() {
     clusterMaxZoom: S3D_BULK_CLUSTER_MAX_ZOOM
   });
   map3d.setTerrain({ source: S3D_DEM });
+  syncClouds3D();
+  syncRadar3D();
 
   map3d.addLayer({
     id: 'ogn-3d-thermals-heat', type: 'heatmap', source: S3D_THERMALS,
@@ -6657,6 +6909,8 @@ function syncAll3DData() {
     sync3DSatLabels();
     upsertLastKnownAlert3D();
   }
+  syncClouds3D();
+  syncRadar3D();
   if (replayActive) {
     s3dClearDomMarkers('live:');
     if (map3dReady) {
@@ -7402,7 +7656,7 @@ const profileLayer = new (L.Layer.extend({
   onAdd() { setProfile(true); },
   onRemove() { setProfile(false); }
 }))();
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Terrain Profile": profileLayer };
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds (satellite)": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -7412,6 +7666,17 @@ if (layersToggle) {
     '<path d="m2 13 10 5 10-5M2 17l10 5 10-5" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
     '</svg>';
 }
+// Tapping the toggle while the panel is open closes it (Leaflet's toggle
+// handler only ever expands; collapse was hover-out/map-click only, which
+// touch users can't reach). Capture phase on the container runs before
+// Leaflet's bubble handler on the link, so we can suppress the re-expand.
+layersControl.getContainer()?.addEventListener('click', e => {
+  if (!e.target.closest?.('.leaflet-control-layers-toggle')) return;
+  if (!layersControl.getContainer()?.classList.contains('leaflet-control-layers-expanded')) return;
+  e.preventDefault();
+  e.stopPropagation();
+  layersControl.collapse();
+}, true);
 
 // Collapsed chip launcher sits directly above the map-layers control.
 const WindAloftChipLauncherControl = L.Control.extend({
@@ -7556,7 +7821,7 @@ function syncScaleControl() {
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
-const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer, profile: profileLayer };
+const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer, clouds: cloudLayer, radar: radarLayer, profile: profileLayer };
 
 function currentLayerSelection() {
   const baseLayer = Object.keys(BASE_LAYER_KEYS).find(key => map.hasLayer(BASE_LAYER_KEYS[key])) || 'terrain';
@@ -7577,7 +7842,10 @@ function applySavedLayers() {
     }
 
     const wanted = new Set(savedOverlays);
-    if (wanted.has('thermals') && wanted.has('thermals1h')) wanted.delete('thermals1h');
+    // Thermal windows and clouds/radar are separate exclusive groups;
+    // saved state keeps one per group by priority.
+    if (wanted.has('thermals')) wanted.delete('thermals1h');
+    if (wanted.has('radar')) wanted.delete('clouds');
     for (const [key, layer] of Object.entries(OVERLAY_KEYS)) {
       const has = map.hasLayer(layer);
       if (wanted.has(key) && !has) map.addLayer(layer);
@@ -16335,13 +16603,51 @@ async function fetchThermals(force = false, layer = null) {
   }
 }
 
+// Two exclusive overlay groups (user decision): thermals 1h/6h, and clouds/radar.
+// active at a time (user decision). Enabling one removes the others from the
+// map AND unchecks their layers-control inputs — programmatic removeLayer
+// alone can leave the Leaflet control boxes checked.
+const THERMAL_EXCLUSIVE_LAYERS = [thermal1hLayer, thermalLayer];
+const WEATHER_EXCLUSIVE_LAYERS = [cloudLayer, radarLayer];
+function exclusiveGroupOf(layer) {
+  if (THERMAL_EXCLUSIVE_LAYERS.includes(layer)) return THERMAL_EXCLUSIVE_LAYERS;
+  if (WEATHER_EXCLUSIVE_LAYERS.includes(layer)) return WEATHER_EXCLUSIVE_LAYERS;
+  return null;
+}
+function setExclusiveOverlay(activeLayer) {
+  const group = exclusiveGroupOf(activeLayer);
+  if (!group) return;
+  for (const layer of group) {
+    if (layer !== activeLayer && map.hasLayer(layer)) map.removeLayer(layer);
+  }
+}
+// Leaflet's _onInputClick snapshots every checked input BEFORE adding layers,
+// so removing a rival during overlayadd gets it re-added from the snapshot
+// (the two then remove each other). Uncheck rivals in a capture-phase click
+// listener instead — it runs before Leaflet's bubble handler on the input,
+// so the snapshot only ever contains the clicked layer. Inputs live in
+// _layerControlInputs keyed by stamp (there is no entry.input in 1.9).
+layersControl.getContainer()?.querySelector('.leaflet-control-layers-overlays')
+  ?.addEventListener('click', e => {
+    const input = e.target;
+    if (!input || input.type !== 'checkbox' || !input.checked) return;
+    const active = [...THERMAL_EXCLUSIVE_LAYERS, ...WEATHER_EXCLUSIVE_LAYERS]
+      .find(l => L.stamp(l) === Number(input.layerId));
+    const group = active ? exclusiveGroupOf(active) : null;
+    if (!group) return;
+    for (const other of group) {
+      if (other === active) continue;
+      const rival = (layersControl._layerControlInputs || []).find(i => i.layerId === L.stamp(other));
+      if (rival) rival.checked = false;
+    }
+  }, true);
+
 map.on('overlayadd', e => {
+  // Programmatic adds (saved prefs, hash restore): drop rival exclusive layers.
+  // The control's own _update resyncs checkboxes from map state afterwards.
+  if (exclusiveGroupOf(e.layer)) setExclusiveOverlay(e.layer);
   if (e.layer === atmosphereLayer) { atmosphereEnabled = true; apply3DProjectionAndSky(); }
   if (isThermalLayer(e.layer)) {
-    const other = e.layer === thermal1hLayer ? thermalLayer : thermal1hLayer;
-    if (map.hasLayer(other)) map.removeLayer(other);
-    // Leaflet layers control can miss nested overlay changes; enforce once more.
-    setTimeout(() => { if (map.hasLayer(other)) map.removeLayer(other); }, 0);
     fetchThermals(true, e.layer);
   }
   if (e.layer === coverageLayer) updateCoverageLayer();
@@ -16349,6 +16655,9 @@ map.on('overlayadd', e => {
   if (e.layer === airspaceLayer) sync3DAirspace();
   if (e.layer === getTaskLayer()) sync3DTask();
   if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
+  if (e.layer === cloudLayer) syncClouds3D();
+  if (e.layer === radarLayer) syncRadar3D();
+  refreshOverlayTimeLabels();
 });
 
 map.on('overlayremove', e => {
@@ -16358,6 +16667,9 @@ map.on('overlayremove', e => {
   if (e.layer === airspaceLayer) sync3DAirspace();
   if (e.layer === getTaskLayer()) sync3DTask();
   if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
+  if (e.layer === cloudLayer) syncClouds3D();
+  if (e.layer === radarLayer) syncRadar3D();
+  refreshOverlayTimeLabels();
 });
 
 setInterval(() => fetchThermals(true), 600000);
@@ -16729,7 +17041,7 @@ function windAloftBuildReadingsHtml(data, reason) {
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
     const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `${shell}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
+    return `${shell}${windAloftImageryHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
   }
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
@@ -16749,7 +17061,7 @@ function windAloftBuildReadingsHtml(data, reason) {
       `<span class="wind-aloft-spd">${esc(spd)}</span>` +
       `<span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `${shell}<div class="wind-aloft-rows">${rows}</div>${info}`;
+  return `${shell}${windAloftImageryHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
 }
 
 function windAloftRegionCenter(region) {
@@ -17049,7 +17361,7 @@ function updateWindAloftChip(regions = null, data = undefined) {
     return `<a class="wind-aloft-chip-link" href="${esc(href)}" title="Jump to ${esc(label)} at zoom 9">${esc(label)} ↗</a>`;
   }).join('');
   el.innerHTML = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>zoom in for readings</span></span>${windAloftChipActionsHtml()}</div>` +
-    `<div class="wind-aloft-chip-links">${links}</div>${windAloftBuildInfoHtml(null, null, true)}`;
+    `<div class="wind-aloft-chip-links">${links}</div>${windAloftImageryHtml()}${windAloftBuildInfoHtml(null, null, true)}`;
   wrapWindAloftChipScroll(el);
   el.hidden = false;
   if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
