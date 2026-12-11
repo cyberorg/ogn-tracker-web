@@ -420,6 +420,19 @@ function ogn_admin_token(): string {
     return '';
 }
 
+/** OpenWeatherMap API key from env or conf.php (never shipped to the client). */
+function ogn_owm_api_key(): string {
+    $t = trim((string)(getenv('OGN_OWM_API_KEY') ?: ''));
+    if ($t !== '') return $t;
+    $confPath = __DIR__ . '/../conf.php';
+    if (is_readable($confPath)) {
+        $conf = @include $confPath;
+        if (is_array($conf) && !empty($conf['OGN_OWM_API_KEY'])) return trim((string)$conf['OGN_OWM_API_KEY']);
+        if (defined('OGN_OWM_API_KEY')) return trim((string)OGN_OWM_API_KEY);
+    }
+    return '';
+}
+
 /** Shared admin/uploader token check for a competitions row. */
 function comp_token_ok(array $row, ?string $token, string $adminToken = ''): bool {
     $token = trim((string)$token);
@@ -3561,6 +3574,71 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
         }
     } catch (Throwable $e) {}
     echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'admin' => $adminCfg]);
+    exit;
+}
+
+// --- 5c. OpenWeatherMap cloud tile proxy (shared cache, key server-side) ---
+// The OWM key lives only in conf.php/env (OGN_OWM_API_KEY). Tiles are cached
+// on disk for 10 minutes so one upstream fetch serves every client; the key's
+// request quota (1k/day class) is spent on unique tiles only, not per user.
+if (isset($_GET['cloudtile'])) {
+    $parts = explode('/', (string)$_GET['cloudtile']);
+    $z = isset($parts[0]) && is_numeric($parts[0]) ? (int)$parts[0] : -1;
+    $x = isset($parts[1]) && is_numeric($parts[1]) ? (int)$parts[1] : -1;
+    $y = isset($parts[2]) && is_numeric($parts[2]) ? (int)$parts[2] : -1;
+    $maxCoord = ($z >= 0 && $z <= 9) ? (1 << $z) : 0;
+    if ($z < 0 || $z > 9 || $x < 0 || $x >= $maxCoord || $y < 0 || $y >= $maxCoord) {
+        http_response_code(400);
+        header('Content-Type: text/plain');
+        echo 'bad tile coords';
+        exit;
+    }
+    $cacheDir = __DIR__ . '/cache/clouds';
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $cacheFile = $cacheDir . '/' . $z . '_' . $x . '_' . $y . '.png';
+    $serveTile = function (string $file): void {
+        header('Content-Type: image/png');
+        header('Cache-Control: public, max-age=600');
+        readfile($file);
+    };
+    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < 600) {
+        $serveTile($cacheFile);
+        exit;
+    }
+    $tileData = null;
+    $apiKey = ogn_owm_api_key();
+    if ($apiKey !== '') {
+        $url = 'https://tile.openweathermap.org/map/clouds_new/' . $z . '/' . $x . '/' . $y . '.png?appid=' . urlencode($apiKey);
+        $body = null;
+        if (function_exists('curl_init')) {
+            $ch = curl_init($url);
+            curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 10]);
+            $resp = curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+            curl_close($ch);
+            if ($code === 200 && is_string($resp)) $body = $resp;
+        } else {
+            $ctx = stream_context_create(['http' => ['timeout' => 10, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true]]);
+            $raw = @file_get_contents($url, false, $ctx);
+            $ok = false;
+            foreach (($http_response_header ?? []) as $h) {
+                if (preg_match('#^HTTP/\S+ 200\b#', (string)$h)) { $ok = true; break; }
+            }
+            if ($ok && is_string($raw)) $body = $raw;
+        }
+        if (is_string($body) && strlen($body) > 100 && strncmp($body, "\x89PNG", 4) === 0) $tileData = $body;
+    }
+    if ($tileData !== null) {
+        $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $tileData) !== false) @rename($tmp, $cacheFile);
+        $serveTile($cacheFile);
+    } elseif (is_file($cacheFile)) {
+        $serveTile($cacheFile); // stale tile beats a blank while upstream is down
+    } else {
+        http_response_code(502);
+        header('Content-Type: text/plain');
+        echo 'cloud tile unavailable';
+    }
     exit;
 }
 

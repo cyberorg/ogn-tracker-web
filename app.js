@@ -777,65 +777,31 @@ if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
 
 const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 16, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
 
-// Satellite cloud overlay (NASA GIBS, no API key): latest geostationary frame
-// via the WMTS default-time template (server resolves to the newest ~10 min
-// frame). The visible satellite follows the map centre longitude: Himawari
-// (Asia-Pacific/Australia), GOES-West (Pacific/Americas west), GOES-East
-// (Americas east/Atlantic). RainViewer's free satellite frames were empty at
-// integration time, hence GIBS. Tiles are no-store; a 10-minute URL bust
-// bucket keeps the imagery fresh within a session.
-const CLOUD_SATELLITES = {
-  himawari: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Himawari_AHI_Band13_Clean_Infrared/default/GoogleMapsCompatible_Level6/{z}/{y}/{x}.png', maxZoom: 6, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/Himawari_AHI_Band13_Clean_Infrared/default/', tms: 'GoogleMapsCompatible_Level6', probeRow: 2, probeCol: 3 },
-  goesWest: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-West_ABI_GeoColor/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png', maxZoom: 7, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-West_ABI_GeoColor/default/', tms: 'GoogleMapsCompatible_Level7', probeRow: 2, probeCol: 0 },
-  goesEast: { url: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_GeoColor/default/GoogleMapsCompatible_Level7/{z}/{y}/{x}.png', maxZoom: 7, probeBase: 'https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/GOES-East_ABI_GeoColor/default/', tms: 'GoogleMapsCompatible_Level7', probeRow: 2, probeCol: 1 }
-};
-function cloudSatelliteKeyForLon(lon) {
-  if (lon >= 60 || lon < -160) return 'himawari';
-  if (lon >= -60) return 'goesEast';
-  return 'goesWest';
-}
+// Cloud overlay: OpenWeatherMap clouds_new transparent tiles (only cloudy
+// pixels painted, clear sky see-through) — replaces the earlier GIBS WMTS +
+// EUMETView WMS satellite hybrid (user decision). Tiles are fetched through
+// ogn-proxy.php?cloudtile= (key server-side in conf.php, shared 10-min disk
+// cache) so the key's small request quota is spent on unique tiles only, not
+// per user. Native zoom capped at 9 (upscaled beyond).
+const CLOUD_MAX_NATIVE_ZOOM = 9;
 const S3D_CLOUDS = 'ogn-clouds';
-let cloudSatKey = cloudSatelliteKeyForLon(Number(initialCenter?.[1]) || 0);
-let cloudFrameTimeMs = null;
-let cloudProbeSeq = 0;
 let cloudBust = Math.floor(Date.now() / 600000);
-let cloud3dSatKey = '';
 let cloud3dBust = -1;
 let cloud3dVisible = null;
-function cloudTileUrl(template) { return template + '?t=' + cloudBust; }
-const cloudLayer = L.tileLayer(cloudTileUrl(CLOUD_SATELLITES[cloudSatKey].url), {
-  opacity: 0.65, maxNativeZoom: CLOUD_SATELLITES[cloudSatKey].maxZoom, maxZoom: 16,
-  attribution: 'Clouds: <a href="https://earthdata.nasa.gov/gibs">NASA GIBS</a>'
-});
-function syncCloudSatelliteByCenter() {
-  const center = (map3dActive && map3dReady && map3d) ? map3d.getCenter() : map.getCenter();
-  const lon = center?.lng;
-  if (!Number.isFinite(lon)) return;
-  const key = cloudSatelliteKeyForLon(lon);
-  if (key === cloudSatKey) return;
-  cloudSatKey = key;
-  cloudLayer.options.maxNativeZoom = CLOUD_SATELLITES[key].maxZoom;
-  cloudLayer.setUrl(cloudTileUrl(CLOUD_SATELLITES[key].url));
-  syncClouds3D();
-  syncRadar3D();
-  probeCloudFrameTime(key);
+function cloudTileUrl() {
+  return 'ogn-proxy.php?cloudtile={z}/{x}/{y}';
 }
+const cloudLayer = L.tileLayer(cloudTileUrl(), {
+  opacity: 0.85, maxNativeZoom: CLOUD_MAX_NATIVE_ZOOM, maxZoom: 16,
+  attribution: 'Clouds: <a href="https://openweathermap.org/">OpenWeatherMap</a>'
+});
 function syncClouds3D() {
   if (!map3d || !map3dActive) return;
   try {
-    const sat = CLOUD_SATELLITES[cloudSatKey];
-    const url = cloudTileUrl(sat.url);
+    const url = cloudTileUrl();
     const visible = map.hasLayer(cloudLayer);
-    if (map3d.getSource(S3D_CLOUDS) && cloud3dSatKey !== cloudSatKey) {
-      if (map3d.getLayer('ogn-clouds-raster')) map3d.removeLayer('ogn-clouds-raster');
-      map3d.removeSource(S3D_CLOUDS);
-      cloud3dSatKey = '';
-      cloud3dBust = -1;
-      cloud3dVisible = null;
-    }
     if (!map3d.getSource(S3D_CLOUDS)) {
-      map3d.addSource(S3D_CLOUDS, { type: 'raster', tiles: [url], tileSize: 256, maxzoom: sat.maxZoom, attribution: 'Clouds: NASA GIBS' });
-      cloud3dSatKey = cloudSatKey;
+      map3d.addSource(S3D_CLOUDS, { type: 'raster', tiles: [url], tileSize: 256, maxzoom: CLOUD_MAX_NATIVE_ZOOM, attribution: 'Clouds: OpenWeatherMap' });
       cloud3dBust = cloudBust;
       cloud3dVisible = null;
     } else if (cloud3dBust !== cloudBust) {
@@ -847,8 +813,9 @@ function syncClouds3D() {
       const firstSymbol = styleLayers.find(l => l.type === 'symbol');
       map3d.addLayer({
         id: 'ogn-clouds-raster', type: 'raster', source: S3D_CLOUDS,
-        paint: { 'raster-opacity': 0.65 }
+        paint: { 'raster-opacity': 0.85 }
       }, firstSymbol?.id);
+      cloud3dVisible = null;
     }
     const vis = visible ? 'visible' : 'none';
     if (cloud3dVisible !== vis) {
@@ -861,20 +828,16 @@ function refreshClouds() {
   const bust = Math.floor(Date.now() / 600000);
   if (bust === cloudBust) return;
   cloudBust = bust;
-  syncCloudSatelliteByCenter();
-  cloudLayer.setUrl(cloudTileUrl(CLOUD_SATELLITES[cloudSatKey].url));
+  cloudLayer.setUrl(cloudTileUrl());
   syncClouds3D();
   syncRadar3D();
-  probeCloudFrameTime(cloudSatKey);
 }
 setInterval(refreshClouds, 60000);
-map.on('moveend', syncCloudSatelliteByCenter);
 
 // Imagery timestamps for the Wind Aloft chip (location-local there; the
 // layers labels stay plain by user decision). Radar: exact frame time from
-// the RainViewer manifest. Clouds: the GIBS latest-frame template hides the
-// time, so probe explicit-time tiles (10-min steps; availability is
-// monotonic) with a binary search for the newest available frame.
+// the RainViewer manifest. (OpenWeatherMap tiles expose no frame timestamp,
+// so the chip shows radar time only.)
 function fmtImageryTime(ms) {
   if (!Number.isFinite(ms)) return '';
   const d = new Date(ms);
@@ -897,47 +860,15 @@ function fmtImageryTimeAt(ms, lat, lon) {
   return fmtImageryTime(ms);
 }
 // Location-local imagery times in the Wind Aloft chip (anchored at the map
-// centre, like its readings): the layers labels show UTC, the chip converts
-// to the centre point's timezone via tzlookup.
+// centre, like its readings): the layers labels stay plain by user decision.
 function windAloftImageryHtml() {
   const bits = [];
-  if (cloudFrameTimeMs) bits.push('Clouds ' + fmtImageryTimeAt(cloudFrameTimeMs));
   if (radarFrameTimeMs) bits.push('Radar ' + fmtImageryTimeAt(radarFrameTimeMs));
   return bits.length ? `<div class="wind-aloft-chip-meta">${esc('Imagery: ' + bits.join(' · '))}</div>` : '';
 }
 function refreshWindAloftChipImagery() {
   try { if (typeof updateWindAloftChip === 'function') updateWindAloftChip(null, windAloftChipLastData); } catch (_) {}
 }
-async function probeCloudFrameTime(satKey) {
-  const sat = CLOUD_SATELLITES[satKey];
-  if (!sat) return;
-  const seq = ++cloudProbeSeq;
-  const step = 600000;
-  const hi0 = Math.floor(Date.now() / step) * step;
-  const existsAt = async (t) => {
-    try {
-      const iso = new Date(t).toISOString().replace(/\.\d{3}Z$/, 'Z');
-      const res = await fetch(`${sat.probeBase}${iso}/${sat.tms}/2/${sat.probeRow}/${sat.probeCol}.png`);
-      try { res.body?.cancel(); } catch (_) {}
-      return res.ok;
-    } catch (_) { return false; }
-  };
-  let result = null;
-  if (await existsAt(hi0)) {
-    result = hi0;
-  } else if (await existsAt(hi0 - 72 * step)) {
-    let loK = 0, hiK = 72;
-    while (hiK - loK > 1) {
-      const mid = (loK + hiK) >> 1;
-      if (await existsAt(hi0 - mid * step)) hiK = mid; else loK = mid;
-    }
-    result = hi0 - hiK * step;
-  }
-  if (seq !== cloudProbeSeq) return;
-  cloudFrameTimeMs = result;
-  refreshWindAloftChipImagery();
-}
-probeCloudFrameTime(cloudSatKey);
 
 // Rain radar overlay (RainViewer, no API key): global radar mosaic tiles,
 // refreshed from the public manifest every 10 minutes (new frame path hash
@@ -5472,6 +5403,7 @@ function setup3DLayers() {
   } else if (map3dEl) {
     map3dEl.classList.add('no-3d-webgl');
   }
+  bindWebglContextRecovery(map3d.getCanvas());
   // Keep the availability outline visible above dense marker/cluster layers;
   // the translucent fill stays below them.
   if (map3d.getLayer('ogn-3d-wind-line')) {
@@ -7638,7 +7570,7 @@ const profileLayer = new (L.Layer.extend({
   onAdd() { setProfile(true); },
   onRemove() { setProfile(false); }
 }))();
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds (satellite)": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer };
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -18009,12 +17941,54 @@ map.on('moveend', () => {
   }, 300);
 });
 
+// --- Resume recovery ---
+// Android Chrome drops WebGL contexts under memory pressure while the PWA is
+// backgrounded: the MapLibre canvas flashes on return and the shared-context
+// Three.js arrow layer never recovers (models/DOM markers frozen) until a
+// manual refresh recreates the contexts. preventDefault on webglcontextlost
+// lets the browser offer restore; on restored/resume we invalidate caches
+// and force a full re-sync + repaint.
+let s3dContextLost = false;
+function bindWebglContextRecovery(canvas) {
+  if (!canvas || canvas._ognCtxRecoveryBound) return;
+  canvas._ognCtxRecoveryBound = true;
+  canvas.addEventListener('webglcontextlost', e => {
+    e.preventDefault();
+    s3dContextLost = true;
+  });
+  canvas.addEventListener('webglcontextrestored', () => {
+    s3dContextLost = false;
+    recoverAfterResume();
+  });
+}
+function recoverAfterResume() {
+  try { map.invalidateSize({ pan: false }); } catch (_) {}
+  try { resize3D(); } catch (_) {}
+  try { s3dInvalidateViewportSize(); } catch (_) {}
+  try { s3dMarkerGeoJsonSig = ''; } catch (_) {}
+  for (const item of map3dDomMarkers.values()) {
+    item.s3dProjFrame = -1;
+    item.s3dProjX = undefined;
+    item.s3dProjY = undefined;
+    item.s3dLastDisplay = null;
+  }
+  s3dProjectionFrame++;
+  try { syncAll3DData(); } catch (_) {}
+  try { s3dUpdateDomMarkerPositions(); } catch (_) {}
+  try { map3d?.triggerRepaint?.(); } catch (_) {}
+  try { ensureMarkerSmoothRaf(); } catch (_) {}
+}
+
 document.addEventListener('visibilitychange', () => {
   if (!document.hidden && !replayActive) {
     applySavedMenuPrefs();
     syncUnitButtons();
+    recoverAfterResume();
     fetchLive(true);
   }
+});
+window.addEventListener('pageshow', e => {
+  if (e.persisted) recoverAfterResume();
 });
 window.addEventListener('online', () => {
   applySavedMenuPrefs();
