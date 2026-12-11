@@ -3220,7 +3220,9 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
-            if (!$row) { http_response_code(404); echo json_encode(['error' => 'not_found']); exit; }
+            // 200, not 404: shared tasks expire after 24h by design and
+            // polling clients must not spam the console for a stale id.
+            if (!$row) { echo json_encode(['error' => 'not_found']); exit; }
             $task = json_decode((string)$row['task_json'], true);
             // Lazy refresh: if nobody has rebuilt the standings for over a
             // minute, recompute from the collector's tracks on read. This keeps

@@ -37,7 +37,7 @@ let savedTasks = (() => {
       if (!t || typeof t !== 'object' || !t.task) return null;
       const task = renormalizeTaskDistances(t.task);
       repairTaskStartFromGate(task);
-      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
+      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
     }).filter(Boolean);
   } catch (_) { return []; }
 })();
@@ -59,7 +59,7 @@ function slimCachedResults(results) {
   });
   return slimmed ? { ...results, rows } : results;
 }
-function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null })))); } catch (_) {} }
+function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, serverExpiresAt: t.serverExpiresAt || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null })))); } catch (_) {} }
 // Persist the one-time distance renormalisation for tasks from older builds.
 try { saveSavedTasks(); } catch (_) {}
 let activeTaskId = (() => {
@@ -614,6 +614,7 @@ async function syncFlymasterStatus() {
     // Blue dot in the aircraft-list status bar whenever the feeder is live —
     // independent of whether a competition task is loaded.
     if (dot) dot.hidden = !h || stalled;
+    maybeAutoImportFlymasterRoster();
     if (admin) {
       flymasterAdminStatusText(`Override: ${admin.enabled ? `feed ON (group ${admin.group})` : 'feed STOPPED'}${admin.ends_at ? ` · ends ${new Date(admin.ends_at * 1000).toLocaleString()}` : ''}`);
     }
@@ -684,29 +685,15 @@ $('taskFlymasterEnabled')?.addEventListener('change', () => {
 // pilots (task.flymaster.rosterOnly — enforced in evaluateCompetitionStarts
 // and in the server results builder). The daemon must already be fetching
 // the group (feed toggle above) so pilot_list rows exist server-side.
-async function importFlymasterRoster() {
-  const task = activeTask();
-  if (!task) { ctx.showToast('Load a competition task first.', 2200); return; }
-  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? taskFlymasterConfig(task).group;
-  if (group == null) {
-    ctx.showToast('Enter a Flymaster group first.', 2800);
-    $('taskFlymasterGroup')?.focus();
-    return;
-  }
-  let pilots = [];
-  try {
-    const j = await fetch('ogn-proxy.php?flymaster_roster=1', { cache: 'no-store' }).then(r => r.json());
-    pilots = Array.isArray(j?.pilots) ? j.pilots : [];
-  } catch (_) {
-    ctx.showToast('Flymaster roster fetch failed.', 2600);
-    return;
-  }
-  const rows = pilots.filter(p => Number(p?.group_id) === group
+async function fetchFlymasterRosterRows(group) {
+  const j = await fetch('ogn-proxy.php?flymaster_roster=1', { cache: 'no-store' }).then(r => r.json());
+  const pilots = Array.isArray(j?.pilots) ? j.pilots : [];
+  return pilots.filter(p => Number(p?.group_id) === group
     || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`));
-  if (!rows.length) {
-    ctx.showToast(`No Flymaster pilot list yet for group ${group} — enable the feed first, then retry.`, 3400);
-    return;
-  }
+}
+async function applyFlymasterRoster(rows, group) {
+  const task = activeTask();
+  if (!task) return 0;
   const rosterSet = new Set();
   const manualBefore = new Set((competitionPilotOverrides.add || []).map(a => compAddr(a)));
   for (const p of rows) {
@@ -757,7 +744,55 @@ async function importFlymasterRoster() {
     }
   }
   renderCompetitionParticipants();
+  return imported;
+}
+async function importFlymasterRoster() {
+  const task = activeTask();
+  if (!task) { ctx.showToast('Load a competition task first.', 2200); return; }
+  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? taskFlymasterConfig(task).group;
+  if (group == null) {
+    ctx.showToast('Enter a Flymaster group first.', 2800);
+    $('taskFlymasterGroup')?.focus();
+    return;
+  }
+  let rows;
+  try {
+    rows = await fetchFlymasterRosterRows(group);
+  } catch (_) {
+    ctx.showToast('Flymaster roster fetch failed.', 2600);
+    return;
+  }
+  if (!rows.length) {
+    ctx.showToast(`No Flymaster pilot list yet for group ${group} — enable the feed first, then retry.`, 3400);
+    return;
+  }
+  const imported = await applyFlymasterRoster(rows, group);
   ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
+}
+// Automatic import (called from the Flymaster status poll): while the feed
+// is enabled for the active task, import any pilot_list pilots not yet in
+// the overrides/participants. Silent when there is nothing new; the manual
+// button above remains the force-retry.
+let fmRosterAutoInFlight = false;
+async function maybeAutoImportFlymasterRoster() {
+  if (fmRosterAutoInFlight) return;
+  const task = activeTask();
+  if (!task?.flymaster?.enabled) return;
+  const group = taskFlymasterConfig(task).group;
+  if (group == null) return;
+  fmRosterAutoInFlight = true;
+  try {
+    const rows = await fetchFlymasterRosterRows(group);
+    const missing = rows.filter(p => {
+      const addr = compAddr(p?.address);
+      return addr && !compIsRemoved(addr)
+        && (!competitionPilotOverrides.add.includes(addr) || !competitionParticipants.has(addr));
+    });
+    if (!missing.length) return;
+    const imported = await applyFlymasterRoster(rows, group);
+    if (imported > 0) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
+  } catch (_) {}
+  finally { fmRosterAutoInFlight = false; }
 }
 $('btnFlymasterRoster')?.addEventListener('click', () => { importFlymasterRoster(); });
 
@@ -3062,6 +3097,7 @@ async function publishActiveTask(retryAfterDelete = false) {
     if (data.deduped) { ctx.showToast('Task already published (same task).', 2600); }
     if (data.competition?.id) {
       entry.serverId = data.competition.id;
+      entry.serverExpiresAt = Number(data.competition.expires_at) || null;
       if (data.delete_token) saveTaskPublishToken(data.competition.id, data.delete_token);
       saveSavedTasks(); renderSavedTasks(); renderTaskSummary();
       const url = activeTaskShareUrl();
@@ -3126,7 +3162,7 @@ async function loadSharedCompetitionById(id) {
     }
     computeTaskMeta(task);
     task.tz = compTaskLocationTz(task) || task.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-    const entry = { id: 'srv_' + comp.id, serverId: comp.id, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides) };
+    const entry = { id: 'srv_' + comp.id, serverId: comp.id, serverExpiresAt: Number(comp.expires_at) || null, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides) };
     // replace existing same serverId
     savedTasks = savedTasks.filter(t => t.serverId !== comp.id);
     savedTasks.push(entry);
@@ -3282,11 +3318,16 @@ function compOverridesSig(o) {
 async function pollSharedCompOverrides() {
   const entry = getActiveTaskEntry();
   if (!entry?.serverId || compOverridesDirty) return;
+  if (compServerIdExpired(entry)) { clearCompServerId(entry); return; }
   try {
     const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId), { cache: 'no-store' });
     const data = await res.json().catch(() => null);
     const comp = data?.competition;
-    if (!res.ok || !comp) return;
+    if (!res.ok || !comp) {
+      if (res.status === 404 || data?.error === 'not_found') clearCompServerId(entry);
+      return;
+    }
+    if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
     const remote = normalizeCompOverrides(comp.pilot_overrides || {});
     if (compOverridesSig(remote) === compOverridesSig(competitionPilotOverrides)) return;
     competitionPilotOverrides = remote;
@@ -3337,17 +3378,36 @@ function applyCompetitionSeed(seed) {
   if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
   return n;
 }
+// Shared tasks expire server-side after 24h; a stale serverId would
+// otherwise be re-fetched on every autoload and every 15 s overrides poll.
+// Clearing it (keeping the local task) makes the entry local-only and stops
+// the requests permanently.
+function compServerIdExpired(entry) {
+  const exp = Number(entry?.serverExpiresAt);
+  return !!entry?.serverId && Number.isFinite(exp) && exp > 0 && Date.now() / 1000 >= exp;
+}
+function clearCompServerId(entry) {
+  if (!entry?.serverId) return;
+  entry.serverId = null;
+  entry.serverExpiresAt = null;
+  saveSavedTasks();
+}
 // Pull latest overrides/results/participants snapshot for a shared task
 // (used on task load and after browser refresh / autoload).
 async function refreshSharedTaskState(entry, opts = {}) {
   const forceResults = opts.forceResults !== false;
   const serverId = entry?.serverId;
   if (!serverId) return;
+  if (compServerIdExpired(entry)) { clearCompServerId(entry); return; }
   try {
     const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(serverId), { cache: 'no-store' });
     const data = await res.json().catch(() => null);
     const comp = data?.competition;
-    if (!res.ok || !comp) return;
+    if (!res.ok || !comp) {
+      if (res.status === 404 || data?.error === 'not_found') clearCompServerId(entry);
+      return;
+    }
+    if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
     if (comp.pilot_overrides && !compOverridesDirty) {
       competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
       entry.pilotOverrides = competitionPilotOverrides;

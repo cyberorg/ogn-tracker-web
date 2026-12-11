@@ -57,7 +57,7 @@ check('avg guards: absurd speed rejected, normal kept', compPlausibleKmh(10135.8
 // the PHP engine): TP-hit times use the tagging sample's timestamp (no
 // interpolation), and the SSS line gate keeps the sample time as the pending
 // start (no signed-distance interpolation) — exactly what ogn-proxy.php does.
-function scoreClientTrack(task, samples) {
+function scoreClientTrack(task, samples, address = '', rosterSet = null) {
   const sss = taskSssTurnpoint(task);
   const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
   const lineStart = taskTpIsLine(sss.tp);
@@ -72,6 +72,9 @@ function scoreClientTrack(task, samples) {
     tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
     frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0,
   };
+  // Roster-only mode (mirrors the comp.js evaluateCompetitionStarts guard):
+  // non-roster pilots are never scored.
+  if (task.flymaster?.rosterOnly && rosterSet && !rosterSet.has(String(address).toLowerCase())) return st;
   const startEligible = (ms) => {
     if (!st.startedAtMs) return true;
     if (gatesMs.length <= 1) return false; // first valid crossing wins
@@ -191,8 +194,11 @@ function scoreClientTrack(task, samples) {
 function jsResults(taskKey) {
   const task = renormalizeTaskDistances(JSON.parse(JSON.stringify(fx.tasks[taskKey]))); // like loadSavedTasks
   const out = {};
+  const rosterSet = task.flymaster?.rosterOnly
+    ? new Set((fx.roster?.[taskKey]?.addresses || []).map(a => String(a).toLowerCase()))
+    : null;
   for (const [addr, samples] of Object.entries(fx.tracks[taskKey])) {
-    const st = scoreClientTrack(task, samples);
+    const st = scoreClientTrack(task, samples, addr, rosterSet);
     if (st.status === 'started' || st.status === 'goal' || st.status === 'landed') out[addr] = st;
   }
   return { task, out };
@@ -239,6 +245,12 @@ const INVARIANTS = {
   },
   sharedess: {
     clean:        { status: 'goal', tp: 4 },
+  },
+  rosteronly: {
+    'fly7197_111x': { status: 'goal', tp: 4 },
+    'fly7198_222x': null,
+    'fly7197_999x': null,
+    'aabbcc':       null,
   },
 };
 

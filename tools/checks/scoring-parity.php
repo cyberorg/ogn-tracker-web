@@ -42,9 +42,19 @@ $db->exec('CREATE TABLE competitions (
 $task = $fx['tasks'][$taskKey];
 $id = 'parity-' . $taskKey;
 $startsAt = (int)floor(((float)$task['sssEpochMs']) / 1000);
+// Roster fixtures (fx.roster[taskKey]): fly* addresses are Flymaster-fed
+// pilots — seed them into the scratch Flymaster DB (tracks + pilot_list
+// names), exactly as the daemon would; everything else stays in OGN tracks.
+$rosterFx = is_array($fx['roster'][$taskKey] ?? null) ? $fx['roster'][$taskKey] : null;
 $ins = $db->prepare('INSERT INTO tracks (id, ts, lat, lon, alt) VALUES (:id, :ts, :lat, :lon, :alt)');
+$fmTrackRows = [];
 foreach ($fx['tracks'][$taskKey] as $addr => $samples) {
+    $isFly = $rosterFx !== null && preg_match('/^fly\d+_/i', (string)$addr);
     foreach ($samples as $s) {
+        if ($isFly) {
+            $fmTrackRows[] = [(string)$addr, (float)$s['lat'], (float)$s['lon'], (float)($s['altM'] ?? 0), (int)floor((float)$s['tsMs'])]; // flymaster_tracks.ts_ms is milliseconds
+            continue;
+        }
         $ins->bindValue(':id', (string)$addr, SQLITE3_TEXT);
         $ins->bindValue(':ts', (int)floor(((float)$s['tsMs']) / 1000), SQLITE3_INTEGER);
         $ins->bindValue(':lat', (float)$s['lat'], SQLITE3_FLOAT);
@@ -52,6 +62,31 @@ foreach ($fx['tracks'][$taskKey] as $addr => $samples) {
         $ins->bindValue(':alt', (float)($s['altM'] ?? 0), SQLITE3_FLOAT);
         $ins->execute();
     }
+}
+if ($rosterFx !== null) {
+    // The copied proxy resolves its Flymaster DB at dirname(main DB)/ogn-flymaster.sqlite.
+    $fmDb = new SQLite3($scratch . '/ogn-flymaster.sqlite');
+    $fmDb->exec('CREATE TABLE flymaster_names (sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT)');
+    $fmDb->exec('CREATE TABLE flymaster_positions (address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL, speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
+    $fmDb->exec('CREATE TABLE flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER, speed REAL, bearing REAL, vario REAL)');
+    $nm = $fmDb->prepare('INSERT INTO flymaster_names (sn, name, group_id, updated_at, icon) VALUES (:sn, :name, :g, 0, :icon)');
+    foreach (($rosterFx['pilots'] ?? []) as $pl) {
+        $nm->bindValue(':sn', (string)($pl['sn'] ?? ''), SQLITE3_TEXT);
+        $nm->bindValue(':name', (string)($pl['name'] ?? ''), SQLITE3_TEXT);
+        $nm->bindValue(':g', (int)($pl['group_id'] ?? 0), SQLITE3_INTEGER);
+        $nm->bindValue(':icon', (string)($pl['icon'] ?? ''), SQLITE3_TEXT);
+        $nm->execute();
+    }
+    $ft = $fmDb->prepare('INSERT INTO flymaster_tracks (address, lat, lon, alt, ts_ms) VALUES (:a, :lat, :lon, :alt, :ts)');
+    foreach ($fmTrackRows as $row) {
+        $ft->bindValue(':a', $row[0], SQLITE3_TEXT);
+        $ft->bindValue(':lat', $row[1], SQLITE3_FLOAT);
+        $ft->bindValue(':lon', $row[2], SQLITE3_FLOAT);
+        $ft->bindValue(':alt', $row[3], SQLITE3_FLOAT);
+        $ft->bindValue(':ts', $row[4], SQLITE3_INTEGER);
+        $ft->execute();
+    }
+    $fmDb->close();
 }
 $st = $db->prepare('INSERT INTO competitions (id, name, task_json, task_hash, starts_at, turnpoint_count, distance_km, created_at, expires_at, delete_token_hash, source)
     VALUES (:id, :name, :task, :hash, :starts_at, :tps, :dist, :created, :expires, \'\', \'parity\')');
