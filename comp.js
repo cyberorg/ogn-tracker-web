@@ -625,7 +625,10 @@ async function syncFlymasterStatus() {
     if (!h) { el.textContent = 'Flymaster: no feeder status yet.'; return; }
     const ago = ageSec == null ? '' : ` · last tick ${ctx.fmtAge(ageSec)}`;
     const adminTxt = admin ? ` · admin override ${admin.enabled ? 'ON' : 'STOPPED'}` : '';
-    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}${adminTxt}`;
+    const bfList = Array.isArray(j.backfills) ? j.backfills : [];
+    const bf = bfList.find(b => Number(b?.group_id) === Number(task?.flymaster?.group)) || bfList[0] || null;
+    const bfTxt = bf?.done_at ? ` · backfill ${Number(bf.group_id) || ''} done ${new Date(Number(bf.done_at) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}`;
     el.classList.toggle('comp-warn', !!stalled);
   } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
 }

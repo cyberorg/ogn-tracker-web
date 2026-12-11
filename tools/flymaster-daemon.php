@@ -251,9 +251,14 @@ function fmHealthSet(SQLite3 $db, array $fields): void {
     $st->execute();
 }
 
-/** Record one received tick and its marker count. */
+/** Record one received tick and its marker count. last_write_ms is the
+ *  RECEIPT wall time, not the tick's event time: groups run with a
+ *  play_delay (e.g. 240 s) that delivers frames minutes after the event,
+ *  so event-time age permanently trips the panel's stall threshold while
+ *  the stream is flowing normally. Event time stays in last_tick_fm and
+ *  in the per-minute bucket below. */
 function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): void {
-    $writeMs = (int)(($tickFm + 946684800) * 1000);
+    $writeMs = (int)(time() * 1000);
     $minute = intdiv($tickFm, 60);
     $markers = max(0, $markers);
     $db->exec('UPDATE flymaster_health SET state="connected", last_tick_fm=' . $tickFm

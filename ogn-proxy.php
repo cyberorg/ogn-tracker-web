@@ -874,14 +874,27 @@ function flymasterAprsLine(array $r): string {
     // its van marker instead of the paraglider one.
     $icon = strtolower((string)($r['icon'] ?? ''));
     if (strpos($icon, 'fourbyfour') !== false) $statusToken = ' FNT72';
+    // Aircraft type from the pilot_list icon: the packet otherwise carries
+    // only the paraglider symbol 'g' below, so hang-glider pilots (e.g. the
+    // Canaries Open) all resolved as type 7. Emit a real OGN id token —
+    // byte = type<<2 (hang glider 0x18, paraglider 0x1c) plus a stable
+    // per-serial hex suffix — which both the client parser and
+    // packet_aircraft_type() decode first. Vehicles keep the old shape.
+    $idToken = '';
+    if (strpos($icon, 'fourbyfour') === false) {
+        $type = strpos($icon, 'hang') !== false ? 6 : 7;
+        $sn = preg_match('/_(\d+)X$/i', (string)($r['address'] ?? ''), $sm) ? $sm[1] : (string)($r['address'] ?? '');
+        $devHex = substr(hash('crc32b', $sn), -6);
+        $idToken = sprintf(' id%02x%s', ($type << 2), $devHex);
+    }
     // The pilot name comes from the feeder's pilot_list; the client resolves
     // stream names from the APRS Name="..." token, so include it here instead
     // of leaving the synthetic address as the displayed name.
     $pilotName = str_replace('"', "'", clean_ogn_name($r['name'] ?? ''));
     $nameToken = $pilotName !== '' ? ' Name="' . $pilotName . '"' : '';
-    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d !W05!%s %+dfpm %dmAGL%s',
+    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d%s !W05!%s %+dfpm %dmAGL%s',
         $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
-        $course, $knots, $feet, $statusToken, $fpm, $agl, $nameToken);
+        $course, $knots, $feet, $idToken, $statusToken, $fpm, $agl, $nameToken);
 }
 function flymasterLatest(PDO $pdo, string $id): ?array {
     try {
@@ -3591,6 +3604,7 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     header('Cache-Control: no-store');
     $health = null;
     $minutes = [];
+    $backfills = [];
     $adminCfg = null;
     $fm = open_fm_db3($dbFile);
     if ($fm) {
@@ -3599,6 +3613,12 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
         if (is_array($row)) $health = $row;
         $res = $fm->query('SELECT minute,ticks,markers FROM flymaster_tick_minute ORDER BY minute DESC LIMIT 60');
         while ($r = $res->fetchArray(SQLITE3_ASSOC)) $minutes[] = $r;
+        if (fm_has_table_3($fm, 'flymaster_backfill')) {
+            $bres = $fm->query('SELECT group_id, start_ts, end_ts, done_at FROM flymaster_backfill ORDER BY done_at DESC LIMIT 5');
+            if ($bres) {
+                while ($br = $bres->fetchArray(SQLITE3_ASSOC)) $backfills[] = $br;
+            }
+        }
         $fm->close();
     }
     // Admin override state so the panel can show what is really in control.
@@ -3615,7 +3635,7 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
             ];
         }
     } catch (Throwable $e) {}
-    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'admin' => $adminCfg]);
+    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'backfills' => $backfills, 'admin' => $adminCfg]);
     exit;
 }
 
