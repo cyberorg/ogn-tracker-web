@@ -870,9 +870,10 @@ function refreshClouds() {
 setInterval(refreshClouds, 60000);
 map.on('moveend', syncCloudSatelliteByCenter);
 
-// Imagery timestamps shown next to the overlay labels. Radar: exact frame
-// time from the RainViewer manifest. Clouds: the GIBS latest-frame template
-// hides the time, so probe explicit-time tiles (10-min steps; availability is
+// Imagery timestamps for the Wind Aloft chip (location-local there; the
+// layers labels stay plain by user decision). Radar: exact frame time from
+// the RainViewer manifest. Clouds: the GIBS latest-frame template hides the
+// time, so probe explicit-time tiles (10-min steps; availability is
 // monotonic) with a binary search for the newest available frame.
 function fmtImageryTime(ms) {
   if (!Number.isFinite(ms)) return '';
@@ -889,11 +890,8 @@ function fmtImageryTimeAt(ms, lat, lon) {
   try { tz = (typeof tzlookup === 'function' && Number.isFinite(la) && Number.isFinite(lo)) ? tzlookup(la, lo) : ''; } catch (_) {}
   if (tz && tz !== 'UTC') {
     try {
-      const parts = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false, timeZoneName: 'short' }).formatToParts(new Date(ms));
-      const hh = parts.find(p => p.type === 'hour')?.value || '';
-      const mm = parts.find(p => p.type === 'minute')?.value || '';
-      const zn = parts.find(p => p.type === 'timeZoneName')?.value || '';
-      if (hh) return (hh + ':' + mm + (zn ? ' ' + zn : '')).trim();
+      const t = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+      if (t) return t;
     } catch (_) {}
   }
   return fmtImageryTime(ms);
@@ -909,20 +907,6 @@ function windAloftImageryHtml() {
 }
 function refreshWindAloftChipImagery() {
   try { if (typeof updateWindAloftChip === 'function') updateWindAloftChip(null, windAloftChipLastData); } catch (_) {}
-}
-function setOverlayImageryLabel(baseName, timeMs) {
-  const suffix = timeMs ? ' · ' + fmtImageryTime(timeMs) : '';
-  const labels = layersControl.getContainer()?.querySelectorAll('.leaflet-control-layers-overlays label') || [];
-  for (const lab of labels) {
-    if (!lab.textContent.includes(baseName)) continue;
-    const spans = lab.querySelectorAll('span');
-    const nameEl = spans[spans.length - 1];
-    if (nameEl) nameEl.textContent = ' ' + baseName + suffix;
-  }
-}
-function refreshOverlayTimeLabels() {
-  setOverlayImageryLabel('Clouds (satellite)', cloudFrameTimeMs);
-  setOverlayImageryLabel('Rain Radar', radarFrameTimeMs);
 }
 async function probeCloudFrameTime(satKey) {
   const sat = CLOUD_SATELLITES[satKey];
@@ -951,7 +935,6 @@ async function probeCloudFrameTime(satKey) {
   }
   if (seq !== cloudProbeSeq) return;
   cloudFrameTimeMs = result;
-  setOverlayImageryLabel('Clouds (satellite)', cloudFrameTimeMs);
   refreshWindAloftChipImagery();
 }
 probeCloudFrameTime(cloudSatKey);
@@ -1020,7 +1003,6 @@ async function fetchRainViewerManifest() {
     const url = radarTileTemplate();
     if (url) radarLayer.setUrl(url);
     syncRadar3D();
-    setOverlayImageryLabel('Rain Radar', radarFrameTimeMs);
     refreshWindAloftChipImagery();
   } catch (_) {}
 }
@@ -16657,7 +16639,6 @@ map.on('overlayadd', e => {
   if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
   if (e.layer === cloudLayer) syncClouds3D();
   if (e.layer === radarLayer) syncRadar3D();
-  refreshOverlayTimeLabels();
 });
 
 map.on('overlayremove', e => {
@@ -16669,7 +16650,6 @@ map.on('overlayremove', e => {
   if (e.layer === satelliteLabelsLayer) sync3DSatLabels();
   if (e.layer === cloudLayer) syncClouds3D();
   if (e.layer === radarLayer) syncRadar3D();
-  refreshOverlayTimeLabels();
 });
 
 setInterval(() => fetchThermals(true), 600000);

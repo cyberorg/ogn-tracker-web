@@ -131,7 +131,7 @@ details.comp-section[open]>summary.comp-section-title{margin-bottom:2px}
 /* Keep the build stamp pinned on the status line on mobile: the changing
    "updated Xs ago" text must not push it onto a second line and back. */
 .status-row>.status>#statusText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-.status-row>.status>#statusUpdated,.status-row>.status>#buildStamp{flex:0 0 auto}
+.status-row>.status>#statusUpdated{flex:0 0 auto}
 .status-updated{color:var(--muted-dim);font-size:11px}
 .flymaster-dot{display:inline-block;width:7px;height:7px;flex:0 0 7px;border-radius:50%;background:var(--focus);box-shadow:0 0 0 2px color-mix(in srgb,var(--focus) 25%,transparent)}
 .flymaster-dot[hidden]{display:none}
