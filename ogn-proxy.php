@@ -3699,6 +3699,8 @@ if (isset($_GET['flymaster_roster'])) {
                             'name' => trim((string)($r['name'] ?? '')),
                             'group_id' => $gid,
                             'comp_no' => $hasCompNo ? (int)($r['comp_no'] ?? 0) : 0,
+                            'icon' => $hasIcon ? (string)($r['icon'] ?? '') : '',
+                            'type' => strpos(strtolower((string)($r['icon'] ?? '')), 'hang') !== false ? 6 : 7,
                         ];
                     }
                 }

@@ -759,7 +759,8 @@ async function applyFlymasterRoster(rows, group) {
     if (!competitionPilotOverrides.add.includes(addr)) competitionPilotOverrides.add.push(addr);
     const prev = competitionParticipants.get(addr);
     const name = String(p?.name || prev?.name || addr).trim() || addr;
-    const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow() };
+    const rowType = Number(p?.type) || (String(p?.icon || '').toLowerCase().includes('hang') ? 6 : 7);
+    const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow(), type: rowType };
     if (!prev) patch.status = 'armed';
     upsertCompetitionParticipant(addr, patch);
     compRememberName(addr, name);
@@ -832,7 +833,8 @@ async function maybeAutoImportFlymasterRoster() {
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
       return addr && !compIsRemoved(addr)
-        && (!competitionPilotOverrides.add.includes(addr) || !competitionParticipants.has(addr));
+        && (!competitionPilotOverrides.add.includes(addr) || !competitionParticipants.has(addr)
+          || !competitionParticipants.get(addr)?.type);
     });
     if (!missing.length) return;
     const imported = await applyFlymasterRoster(rows, group);
@@ -2651,6 +2653,18 @@ function syncCompTaskTimer() {
   el.hidden = false;
 }
 
+// Offline participants have no live object to resolve a type from: use the
+// type carried on the participant record (roster import / live ticks), else
+// decode it from the stored raw packet's OGN id token, else paraglider.
+function compParticipantType(p) {
+  if (Number(p?.type) > 0) return Number(p.type);
+  const m = String(p?.aprsPacket || '').match(/\bid([0-9a-fA-F]{2})[0-9a-fA-F]{6,8}\b/);
+  if (m) {
+    const t = (parseInt(m[1], 16) >> 2) & 0x0F;
+    if (t > 0) return t;
+  }
+  return 7;
+}
 function offlineCompAircraft(m) {
   const p = m?.participant;
   if (!p) return null;
@@ -2666,8 +2680,8 @@ function offlineCompAircraft(m) {
     receivedAtMs: Number(p.lastSeenMs) || 0,
     liveLabel: name,
     streamName: name,
-    type: Number(p.type) || 7,
-    ddbAircraftType: Number(p.type) || 7,
+    type: compParticipantType(p),
+    ddbAircraftType: compParticipantType(p),
     aprsPacket: p.aprsPacket || '',
     aprsReceivedAt: Number.isFinite(Number(p.lastSeenMs)) && Number(p.lastSeenMs) > 0
       ? new Date(Number(p.lastSeenMs)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
@@ -3334,6 +3348,14 @@ function seedCompetitionParticipants(list) {
       // Upgrade an address-like name with a real one (never the reverse).
       const name = compBestName(addr, existing.name, p.name);
       if (name !== existing.name) { existing.name = name; n++; }
+      // An armed placeholder (e.g. just created from overrides above) must
+      // not shadow the snapshot's started/progress state — otherwise
+      // snapshot-started pilots stay invisible in the standings after reload.
+      if (existing.status === 'armed' && p.status && p.status !== 'armed') {
+        const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
+        competitionParticipants.set(addr, row);
+        n++;
+      }
       continue;
     }
     const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
@@ -3498,7 +3520,18 @@ async function refreshSharedTaskState(entry, opts = {}) {
         let merged = 0;
         for (const p of comp.participants) {
           const addr = compAddr(p?.address);
-          if (!addr || competitionParticipants.has(addr) || compIsRemoved(addr)) continue;
+          if (!addr || compIsRemoved(addr)) continue;
+          const existing = competitionParticipants.get(addr);
+          if (existing) {
+            // An armed placeholder (e.g. just created from overrides above)
+            // must not shadow the snapshot's started state.
+            if (existing.status === 'armed' && (p.status === 'started' || p.status === 'goal' || p.status === 'landed')) {
+              const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
+              competitionParticipants.set(addr, row);
+              merged++;
+            }
+            continue;
+          }
           if (p.status !== 'started' && p.status !== 'goal' && p.status !== 'landed') continue;
           const row = recomputeSeededProgress(activeTask(), { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
           competitionParticipants.set(addr, row);
