@@ -3002,11 +3002,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                     $pendingStart = (int)round((int)$lastPt['ts'] + $f*($ts - (int)$lastPt['ts']));
                                 }
                             }
-                        } elseif ($inside && $pendingStart !== null) {
-                            $outsideSince = null; $pendingStart = null; // re-entered before the hold
+                        } elseif ($dir==='EXIT' && $inside && $pendingStart !== null) {
+                            $outsideSince = null; $pendingStart = null; // re-entered before the hold (EXIT only: ENTER must stay inside to confirm)
                         }
                     }
-                    if ($pendingStart !== null && !$inside && $outsideSince !== null &&
+                    if ($pendingStart !== null && $outsideSince !== null && ($dir==='EXIT' ? !$inside : $inside) &&
                         ($ts - $outsideSince) >= 60 && $startEligible($pendingStart)) {
                         $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
                         $outsideSince = null; $pendingStart = null;

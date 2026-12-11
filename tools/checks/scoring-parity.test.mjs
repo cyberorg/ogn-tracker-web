@@ -124,11 +124,11 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
           }
         }
         st.outsideSinceMs = now; st.pendingStartMs = startAtMs;
-      } else if (inside && st.pendingStartMs) {
-        st.pendingStartMs = 0; st.outsideSinceMs = 0; // re-entered before the hold
+      } else if (dir === 'EXIT' && inside && st.pendingStartMs) {
+        st.pendingStartMs = 0; st.outsideSinceMs = 0; // re-entered before the hold (EXIT only; ENTER confirms sustained inside)
       }
     }
-    if (st.pendingStartMs && !inside && airborne &&
+    if (st.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne &&
         now - st.outsideSinceMs >= 60 * 1000 && startEligible(st.pendingStartMs)) {
       st.status = 'started';
       st.startedAtMs = st.pendingStartMs;
@@ -245,6 +245,9 @@ const INVARIANTS = {
   },
   sharedess: {
     clean:        { status: 'goal', tp: 4 },
+  },
+  enterregatta: {
+    enter:        { status: 'started', tp: 2 },
   },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },

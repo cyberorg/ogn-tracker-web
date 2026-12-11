@@ -455,6 +455,11 @@ function activeTask() {
 }
 
 const competitionParticipants = new Map(); // address -> {address,name,status,startedAtMs,armedAtMs,lastInside,lastSeenMs,startLat,startLon,startAltM,startSpeedMs,rule,source}
+// Previous evaluate-call sightings (address -> {inside,tsMs,distM}), keyed by
+// task identity. Pilots first seen OUTSIDE the SSS get no participant record
+// (membership must not include them), so without this baseline an ENTER
+// crossing (outside -> inside) is undetectable in the live engine.
+let compPrevSightings = null;
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
 let competitionEvalLastTs = 0;
 let compDetailAddr = null;
@@ -945,8 +950,12 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
   if (replayMode && competitionEvalLastTs && now < competitionEvalLastTs - 5000) {
     // scrub backward: reset derived state so standings reflect "as it happened"
     competitionParticipants.clear();
+    compPrevSightings = null;
   }
   competitionEvalLastTs = now;
+  const sightingsTaskKey = `${task.name || ''}|${task.sssEpochMs || ''}|${sss.tp.lat},${sss.tp.lon},${sss.tp.radiusM}`;
+  const prevSightings = (compPrevSightings && compPrevSightings.key === sightingsTaskKey) ? compPrevSightings.map : null;
+  const sightingsNow = new Map();
   let changed = false;
   for (const a of (list || [])) {
     if (!a || !a.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
@@ -963,7 +972,8 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
     const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
     const prev = competitionParticipants.get(a.address);
-    const wasInside = prev ? !!prev.lastInside : null;
+    const prevSight = prevSightings?.get(compAddr(a.address)) || null;
+    const wasInside = prev ? !!prev.lastInside : (prevSight ? !!prevSight.inside : null);
     const airborne = isAircraftAirborneForComp(a);
     // A landed/goal pilot stays frozen: a later gate crossing must never
     // resurrect them with a new start newer than their landing (that produced
@@ -972,6 +982,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
     // Normalise here so crossing interpolation and lastSeenMs stay consistent.
     const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp) || now;
+    sightingsNow.set(compAddr(a.address), { inside, tsMs: seenMs, distM });
     const name = aircraftNameForComp(a);
 
     if (inside && airborne) {
@@ -1033,8 +1044,8 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       if (crossed && startEligible(now, live)) {
         // interpolate crossing time when we have previous sample
         let startAtMs = now;
-        const prevTs = Number(prev?.lastSampleMs);
-        const prevDist = Number(prev?.lastDistM);
+        const prevTs = Number(prev?.lastSampleMs ?? prevSight?.tsMs);
+        const prevDist = Number(prev?.lastDistM ?? prevSight?.distM);
         if (Number.isFinite(prevTs) && prevTs > 0 && prevTs < now && Number.isFinite(prevDist)) {
           const gateR = lineStart ? 0 : (Number(sss.tp.radiusM) || 0);
           const d1 = prevDist - gateR;
@@ -1053,13 +1064,17 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           pendingStartAltM: Number.isFinite(a.altitude) ? a.altitude : null,
           pendingStartSpeedMs: Number.isFinite(a.speed) ? a.speed : null,
         });
-      } else if (inside && live?.pendingStartMs) {
+      } else if (dir === 'EXIT' && inside && live?.pendingStartMs) {
         // Re-entered the SSS before the hold elapsed — not a real start.
+        // (EXIT only: an ENTER start must stay INSIDE to confirm, below.)
         upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0 });
       }
     }
     const pending = competitionParticipants.get(a.address);
-    if (!frozenStart && pending?.pendingStartMs && !inside && airborne &&
+    // Direction-aware hold: EXIT confirms after 60 s sustained outside,
+    // ENTER after 60 s sustained inside (outsideSinceMs is the crossing
+    // sample time in both cases).
+    if (!frozenStart && pending?.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne &&
         now - Number(pending.outsideSinceMs || now) >= 60 * 1000 && startEligible(pending.pendingStartMs, pending)) {
       upsertCompetitionParticipant(a.address, {
         name, status: 'started', startedAtMs: pending.pendingStartMs, lastInside: inside, lastSeenMs: seenMs,
@@ -1201,6 +1216,8 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       changed = true;
     }
   }
+
+  compPrevSightings = { key: sightingsTaskKey, map: sightingsNow };
 
   // Competition members stay in the standings regardless of how long ago they
   // were seen — the Active-window preference must not expire their cards.
