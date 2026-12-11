@@ -1093,28 +1093,35 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
           pendingStartLat: a.lat, pendingStartLon: a.lon,
           pendingStartAltM: Number.isFinite(a.altitude) ? a.altitude : null,
           pendingStartSpeedMs: Number.isFinite(a.speed) ? a.speed : null,
+          pendingFixCount: 1, pendingLastSeenMs: seenMs,
         });
-      } else if (dir === 'EXIT' && inside && live?.pendingStartMs) {
-        // Re-entered the SSS before the hold elapsed — not a real start.
-        // (EXIT only: an ENTER start must stay INSIDE to confirm, below.)
-        upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0 });
+      } else if (live?.pendingStartMs && (dir === 'EXIT' ? inside : !inside)) {
+        // Back on the origin side before two-fix confirmation — the single
+        // crossed-side fix was noise (or a sub-fix graze), not a real start.
+        upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0, pendingFixCount: 0, pendingLastSeenMs: 0 });
       }
     }
     const pending = competitionParticipants.get(compAddr(a.address));
-    // Direction-aware hold: EXIT confirms after 60 s sustained outside,
-    // ENTER after 60 s sustained inside (outsideSinceMs is the crossing
-    // sample time in both cases).
-    if (!frozenStart && pending?.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne &&
-        now - Number(pending.outsideSinceMs || now) >= 60 * 1000 && startEligible(pending.pendingStartMs, pending)) {
+    // Two-fix confirmation (both directions): a second DISTINCT fix on the
+    // crossed side confirms the start (backdated to the crossing instant).
+    // Replaces the 60 s sustained hold, which missed genuine brief transits
+    // through the start cylinder edge; a single-fix crossing is still noise.
+    if (!frozenStart && pending?.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne) {
+      if (seenMs !== pending.pendingLastSeenMs) {
+        pending.pendingFixCount = (Number(pending.pendingFixCount) || 1) + 1;
+        pending.pendingLastSeenMs = seenMs;
+      }
+      if (pending.pendingFixCount >= 2 && startEligible(pending.pendingStartMs, pending)) {
       upsertCompetitionParticipant(a.address, {
         name, status: 'started', startedAtMs: pending.pendingStartMs, lastInside: inside, lastSeenMs: seenMs,
         startLat: pending.pendingStartLat, startLon: pending.pendingStartLon,
         startAltM: pending.pendingStartAltM, startSpeedMs: pending.pendingStartSpeedMs,
-        rule: dir, source: 'auto', outsideSinceMs: 0, pendingStartMs: 0,
+        rule: dir, source: 'auto', outsideSinceMs: 0, pendingStartMs: 0, pendingFixCount: 0, pendingLastSeenMs: 0,
         tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
       });
       changed = true;
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
+      }
     }
 
     const cur = competitionParticipants.get(compAddr(a.address));

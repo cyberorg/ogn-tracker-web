@@ -68,7 +68,7 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
   const gateIndexFor = (ms) => gatesMs.findIndex(g => ms >= g && ms <= g + gateAfterMs);
   const fixedGateMs = String(task.startMode || 'regatta') === 'fixed' && gatesMs.length === 1 ? Number(gatesMs[0]) : 0;
   const st = {
-    status: 'none', lastInside: null, startedAtMs: 0, pendingStartMs: 0, outsideSinceMs: 0,
+    status: 'none', lastInside: null, startedAtMs: 0, pendingStartMs: 0, outsideSinceMs: 0, pendingFixCount: 0, pendingSinceMs: 0,
     tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
     frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0,
   };
@@ -123,17 +123,20 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
             startAtMs = Math.round((st.lastSampleMs + f * (now - st.lastSampleMs)) / 1000) * 1000;
           }
         }
-        st.outsideSinceMs = now; st.pendingStartMs = startAtMs;
-      } else if (dir === 'EXIT' && inside && st.pendingStartMs) {
-        st.pendingStartMs = 0; st.outsideSinceMs = 0; // re-entered before the hold (EXIT only; ENTER confirms sustained inside)
+        st.outsideSinceMs = now; st.pendingStartMs = startAtMs; st.pendingFixCount = 1; st.pendingSinceMs = now;
+      } else if (st.pendingStartMs && (dir === 'EXIT' ? inside : !inside)) {
+        st.pendingStartMs = 0; st.outsideSinceMs = 0; st.pendingFixCount = 0; st.pendingSinceMs = 0; // back on origin side before two-fix confirmation
       }
     }
-    if (st.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne &&
-        now - st.outsideSinceMs >= 60 * 1000 && startEligible(st.pendingStartMs)) {
-      st.status = 'started';
-      st.startedAtMs = st.pendingStartMs;
-      st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
-      st.pendingStartMs = 0; st.outsideSinceMs = 0;
+    // Two-fix confirmation (both directions, mirrors comp.js + builder).
+    if (st.pendingStartMs && (dir === 'EXIT' ? !inside : inside) && airborne) {
+      if (now !== st.pendingSinceMs) { st.pendingFixCount++; st.pendingSinceMs = now; }
+      if (st.pendingFixCount >= 2 && startEligible(st.pendingStartMs)) {
+        st.status = 'started';
+        st.startedAtMs = st.pendingStartMs;
+        st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+        st.pendingStartMs = 0; st.outsideSinceMs = 0; st.pendingFixCount = 0; st.pendingSinceMs = 0;
+      }
     }
 
     const prevLandingSample = st.lastSampleMs > 0 && Number.isFinite(st.lastLat) && Number.isFinite(st.lastLon)
@@ -248,6 +251,10 @@ const INVARIANTS = {
   },
   enterregatta: {
     enter:        { status: 'started', tp: 2 },
+  },
+  brieftransit: {
+    brief2:       { status: 'started', tp: 2 },
+    brief1:       null,
   },
   volandoo: {
     enterlate:    { status: 'started', tp: 2 },

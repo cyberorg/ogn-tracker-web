@@ -2935,7 +2935,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (count($pts) < 5) continue;
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
-                $outsideSince=null; $pendingStart=null;
+                $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
                 $gateAfterMs = max(0.5,$afterH)*3600;
                 $gateIndexFor = static function(int $ms) use ($gatesMs,$gateAfterMs): int {
                     foreach ($gatesMs as $gi => $gm) { if ($ms >= $gm && $ms <= $gm + $gateAfterMs) return $gi; }
@@ -3001,7 +3001,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($takeoffClose && $ts > $takeoffClose) $gateOk = false;
                         }
                         if ($crossed && $gateOk && $startEligible($ts)) {
-                            $outsideSince = $ts; $pendingStart = $ts;
+                            $outsideSince = $ts; $pendingStart = $ts; $pendingFixCount = 1; $pendingSinceTs = $ts;
                             // Backdate to the interpolated crossing instant
                             // (mirrors comp.js): signed distance to the SSS edge
                             // at the previous and current fix. Line SSS gates have
@@ -3015,14 +3015,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                     $pendingStart = (int)round((int)$lastPt['ts'] + $f*($ts - (int)$lastPt['ts']));
                                 }
                             }
-                        } elseif ($dir==='EXIT' && $inside && $pendingStart !== null) {
-                            $outsideSince = null; $pendingStart = null; // re-entered before the hold (EXIT only: ENTER must stay inside to confirm)
+                        } elseif ($pendingStart !== null && ($dir==='EXIT' ? $inside : !$inside)) {
+                            // Back on the origin side before two-fix confirmation.
+                            $outsideSince = null; $pendingStart = null; $pendingFixCount = 0; $pendingSinceTs = null;
                         }
                     }
-                    if ($pendingStart !== null && $outsideSince !== null && ($dir==='EXIT' ? !$inside : $inside) &&
-                        ($ts - $outsideSince) >= 60 && $startEligible($pendingStart)) {
-                        $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
-                        $outsideSince = null; $pendingStart = null;
+                    // Two-fix confirmation (both directions, mirrors comp.js):
+                    // a second distinct fix on the crossed side confirms.
+                    if ($pendingStart !== null && $outsideSince !== null && ($dir==='EXIT' ? !$inside : $inside)) {
+                        if ($ts !== $pendingSinceTs) { $pendingFixCount++; $pendingSinceTs = $ts; }
+                        if ($pendingFixCount >= 2 && $startEligible($pendingStart)) {
+                            $startedAt = $pendingStart; $reached = $sssIndex; $tpHits = [];
+                            $outsideSince = null; $pendingStart = null; $pendingFixCount = 0; $pendingSinceTs = null;
+                        }
                     }
                     // Landing proxy: genuinely stationary for >=60 s at the
                     // aircraft's lowest observed altitude (+/-10 m). AGL is not
