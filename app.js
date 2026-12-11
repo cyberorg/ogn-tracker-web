@@ -904,6 +904,12 @@ const RESTORE_FULLSCREEN_ICON =
   '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">' +
   '<path d="M9 4v5H4M15 4v5h5M9 20v-5H4M15 20v-5h5" fill="none" stroke="currentColor" ' +
   'stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+const FS_CONTROLS_ICON =
+  '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">' +
+  '<path d="M4 7h9m4 0h3M4 17h3m4 0h9" fill="none" stroke="currentColor" ' +
+  'stroke-width="2" stroke-linecap="round"/>' +
+  '<circle cx="15" cy="7" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/>' +
+  '<circle cx="9" cy="17" r="2.2" fill="none" stroke="currentColor" stroke-width="2"/></svg>';
 const UNSELECT_ALL_ICON =
   '<svg viewBox="0 0 16 16" aria-hidden="true" focusable="false">' +
   '<rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/>' +
@@ -942,6 +948,14 @@ const FullscreenControl = L.Control.extend({
     clearTracksButton.innerHTML = SHOW_TRACKS_ICON;
     clearTracksButton.setAttribute('aria-label', 'Hide tracks');
     clearTracksButton.title = 'Hide tracks';
+
+    // Fullscreen-only toggle that reveals the hidden map controls on demand.
+    const controlsButton = L.DomUtil.create('button', 'leaflet-control-fs-controls-btn', container);
+    controlsButton.type = 'button';
+    controlsButton.innerHTML = FS_CONTROLS_ICON;
+    controlsButton.setAttribute('aria-label', 'Show map controls');
+    controlsButton.setAttribute('aria-pressed', 'false');
+    controlsButton.title = 'Show map controls';
     L.DomEvent.disableClickPropagation(container);
     L.DomEvent.on(button, 'click', event => {
       L.DomEvent.preventDefault(event);
@@ -951,8 +965,13 @@ const FullscreenControl = L.Control.extend({
       L.DomEvent.preventDefault(event);
       toggleTrackVisibility();
     });
+    L.DomEvent.on(controlsButton, 'click', event => {
+      L.DomEvent.preventDefault(event);
+      toggleFullscreenControls();
+    });
     this._button = button;
     this._clearTracksButton = clearTracksButton;
+    this._controlsButton = controlsButton;
     return container;
   }
 });
@@ -985,14 +1004,33 @@ function toggleMapFullscreen() {
   }
 }
 
+function syncFullscreenControlsButton() {
+  const button = mapFullscreenControl?._controlsButton;
+  if (!button) return;
+  const shown = mapIsFullscreen() && $('mapWrap')?.classList.contains('fs-controls-shown');
+  button.classList.toggle('on', shown);
+  button.setAttribute('aria-pressed', String(shown));
+  const label = shown ? 'Hide map controls' : 'Show map controls';
+  button.setAttribute('aria-label', label);
+  button.title = label;
+}
+
+function toggleFullscreenControls() {
+  if (!mapIsFullscreen()) return;
+  $('mapWrap').classList.toggle('fs-controls-shown');
+  syncFullscreenControlsButton();
+}
+
 function syncMapFullscreenUi() {
   const button = mapFullscreenControl?._button;
   if (!button) return;
   const active = mapIsFullscreen();
+  if (!active) $('mapWrap')?.classList.remove('fs-controls-shown');
   button.innerHTML = active ? RESTORE_FULLSCREEN_ICON : FULLSCREEN_ICON;
   button.setAttribute('aria-label', active ? 'Restore map' : 'Maximize map');
   button.title = active ? 'Restore map' : 'Maximize map';
   button.setAttribute('aria-pressed', String(active));
+  syncFullscreenControlsButton();
   requestAnimationFrame(() => { map.invalidateSize(); resize3D(); });
 }
 
@@ -1247,6 +1285,7 @@ let replayUnfollowNext = false;
 let camDebugLast = null;
 let liveFollowSmooth = null; // {addr,lat,lon,alt,ts}
 let liveFollowSmoothRaf = null;
+const trackHeadLines = new Map(); // address -> short 2D line from last fix to the marker's smoothed pose
 let chaseSmoothedBearing = null;
 let chaseSmoothedBearingAtMs = 0;
 let chaseCirclingUntilMs = 0;
@@ -1286,6 +1325,7 @@ let fpvSmoothClimb = null;       // slow climb EMA behind the FPV pitch target
 let fpvSmoothClimbAtMs = 0;
 let fpvBankRollDeg = null;       // smoothed bank angle applied as camera roll
 let fpvBankRollAtMs = 0;
+let fpvBankRateSmooth = null;    // pre-smoothed turn rate feeding the bank target
 let fpvLastRollDeg = 0;          // roll actually applied last frame (HUD uses it)
 const fpvTurnRateState = { rate: null, prevCourse: null, prevTsMs: null };
 let fpvClimbTrendEma = null;     // slow climb baseline for the HUD trend arrow
@@ -1971,12 +2011,19 @@ function s3dTerrainFootprintMaxM(lng, lat) {
 
 // Visual altitude only. The real aircraft altitude in the popup/list is never
 // changed, so a below-terrain fix is still reported honestly.
-function s3dRenderAltitude(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M) {
-  const ground = s3dTerrainMaxM(lng, lat);
+function s3dRenderAltitude(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M, noLift = false) {
   const alt = Number.isFinite(altMSL) ? Number(altMSL) : null;
+  // FPV-followed aircraft: the eye is AT the aircraft altitude, so the model
+  // must render at exactly that altitude — terrain-clearance lift would
+  // float it above/below the eye as terrain varies underneath.
+  if (noLift && alt != null) return alt;
+  const ground = s3dTerrainMaxM(lng, lat);
   if (alt == null) return ground ?? 0;
   if (ground == null) return alt;
   return Math.max(alt, ground + clearance);
+}
+function s3dFpvLiftSkip(item) {
+  return !!(item && isFollowedLiveMarker(item) && (followFpvActive || replayFpvActive));
 }
 
 function s3dScheduleTerrainRefresh() {
@@ -2088,16 +2135,55 @@ function fillTrackAltitudes(points) {
   return out;
 }
 
-// Long tracks otherwise produce hundreds of overlapping 3D curtain segments,
-// which look like a wall of lines. Keep the endpoints and sample evenly.
+// Curvature-aware simplification (Douglas-Peucker in local metres): uniform
+// stride sampling starved fast turns — a thermal could be left with ~2 points
+// and collapse into a chord in 3D — while straight glides wasted the budget on
+// collinear fixes. DP keeps points where the track bends and drops them where
+// it runs straight. maxPoints stays a hard cap: tolerance doubles until the
+// kept set fits, with stride sampling as the last resort.
+const S3D_SIMPLIFY_TOLERANCE_M = 10;
 function s3dSimplifyPoints(points, maxPoints) {
   const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
-  if (valid.length <= maxPoints) return valid;
-  const out = [];
-  for (let i = 0; i < maxPoints; i++) {
-    out.push(valid[Math.round(i * (valid.length - 1) / (maxPoints - 1))]);
+  const cap = Math.max(2, maxPoints || valid.length);
+  if (valid.length <= cap) return valid;
+  const cosLat = Math.max(0.2, Math.cos(valid[0][0] * Math.PI / 180));
+  const xs = new Float64Array(valid.length);
+  const ys = new Float64Array(valid.length);
+  for (let i = 0; i < valid.length; i++) {
+    xs[i] = valid[i][1] * cosLat * 111320;
+    ys[i] = valid[i][0] * 111320;
   }
-  return out;
+  const dp = (tolM) => {
+    const keep = new Uint8Array(valid.length);
+    keep[0] = keep[valid.length - 1] = 1;
+    const stack = [[0, valid.length - 1]];
+    while (stack.length) {
+      const seg = stack.pop();
+      const a = seg[0], b = seg[1];
+      const ax = xs[a], ay = ys[a], dx = xs[b] - ax, dy = ys[b] - ay;
+      const len = Math.hypot(dx, dy);
+      let worst = -1, worstD = tolM;
+      for (let i = a + 1; i < b; i++) {
+        const d = len > 0
+          ? Math.abs((xs[i] - ax) * dy - (ys[i] - ay) * dx) / len
+          : Math.hypot(xs[i] - ax, ys[i] - ay);
+        if (d > worstD) { worstD = d; worst = i; }
+      }
+      if (worst >= 0) { keep[worst] = 1; stack.push([a, worst], [worst, b]); }
+    }
+    const out = [];
+    for (let i = 0; i < valid.length; i++) if (keep[i]) out.push(valid[i]);
+    return out;
+  };
+  let kept = dp(S3D_SIMPLIFY_TOLERANCE_M);
+  let tol = S3D_SIMPLIFY_TOLERANCE_M;
+  while (kept.length > cap && tol < 4096) { tol *= 2; kept = dp(tol); }
+  if (kept.length > cap) {
+    const out = [];
+    for (let i = 0; i < cap; i++) out.push(kept[Math.round(i * (kept.length - 1) / (cap - 1))]);
+    return out;
+  }
+  return kept;
 }
 
 // --- Native 3D aircraft models and smooth track lines ---------------------
@@ -2117,8 +2203,8 @@ const S3D_HELICOPTER_PX = 72;    // helicopter marker size at every zoom
 const S3D_JET_PX = 72;           // jet/passenger aircraft marker size at every zoom
 const S3D_POWERED_PX = 72;       // powered/propeller aircraft marker size at every zoom
 const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
-const S3D_TRACK_PX = 2;                      // slim continuous track line (2 px)
-const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant 2 px
+const S3D_TRACK_PX = 1.5;                    // slim continuous track line
+const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant width
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
 const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot back through themselves
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
@@ -2332,7 +2418,7 @@ function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = S3D_TRACK_SPLIN
 function s3dCurveFromPoints(points) {
   const THREE = s3dThree();
   if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
-  const valid = s3dSimplifyPoints(fillTrackAltitudes(points), 160);
+  const valid = s3dSimplifyPoints(fillTrackAltitudes(points), 600);
   if (valid.length < 2) return null;
   const vecs = valid.map(p => {
     const elevation = s3dRenderAltitude(p[1], p[0], p[2]);
@@ -2522,6 +2608,24 @@ function s3dUpdateSceneSun(layer, latDeg) {
   } catch (_) {}
 }
 
+// 3D frame-rate readout for the instrument HUD. Counts real custom-layer
+// renders (after the paused/bulk/matrix early returns) and refreshes twice a
+// second; the HUD row is the only consumer.
+let s3dFpsFrames = 0;
+let s3dFpsAtMs = 0;
+function s3dCountFrame() {
+  s3dFpsFrames++;
+  const now = performance.now();
+  if (!s3dFpsAtMs) { s3dFpsAtMs = now; return; }
+  const elapsedMs = now - s3dFpsAtMs;
+  if (elapsedMs < 500) return;
+  const fps = s3dFpsFrames * 1000 / elapsedMs;
+  s3dFpsFrames = 0;
+  s3dFpsAtMs = now;
+  const el = document.getElementById('hudFps');
+  if (el) el.textContent = fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1);
+}
+
 function s3dCreateArrowLayer() {
   const THREE = s3dThree();
   if (!THREE) return null;
@@ -2613,6 +2717,7 @@ function s3dCreateArrowLayer() {
 
       const matrix = args?.defaultProjectionData?.mainMatrix;
       if (!matrix || !this.renderer || !this.scene || !map3dDomMarkers) return;
+      s3dCountFrame();
       // Solar-real lighting rig: the fixed "summer afternoon" sun (see
       // s3dUpdateSceneSun). Trig per frame is trivial; the env repaint inside
       // is throttled by a quantized signature.
@@ -2652,7 +2757,7 @@ function s3dCreateArrowLayer() {
         // the ground instead of floating above it. The DOM overlay projects
         // through s3dMarkerClearanceForItem() so both agree on the altitude.
         const markerClearance = s3dMarkerClearanceForItem(item);
-        const elevation = autoGlobeActive ? 0 : s3dRenderAltitude(rLon, rLat, rAlt, markerClearance);
+        const elevation = autoGlobeActive ? 0 : s3dRenderAltitude(rLon, rLat, rAlt, markerClearance, s3dFpvLiftSkip(item));
         let projectedPt = null;
         if (autoGlobeActive) {
           projectedPt = map3d.project?.([rLon, rLat]);
@@ -3020,13 +3125,13 @@ function s3dApplyVarioVertexColors(geom, curve, steps, colors, fallbackColor, TH
 }
 
 // Geometry only depends on the sampled (simplified) fixes, so hash just those.
-// Sampling keeps the signature O(160) instead of O(n) per sync; live head
+// Sampling keeps the signature O(600) instead of O(n) per sync; live head
 // updates call this ~15 Hz. Collisions are acceptable because the segment key
 // and style are mixed in as well.
 function s3dHashTrackPoints(points) {
   const n = points?.length || 0;
   if (!n) return 0;
-  const step = Math.max(1, Math.ceil(n / 160));
+  const step = Math.max(1, Math.ceil(n / 600));
   let h = 2166136261;
   const feed = p => {
     if (!Array.isArray(p)) return;
@@ -3082,10 +3187,10 @@ function s3dReplaceThreeLines(group, segments) {
     if (!curve) continue;
     const radius = s3dLineRadius(seg.points, seg.widthPx ?? S3D_TRACK_PX);
     if (!(radius > 0)) continue;
-    const valid = s3dSimplifyPoints(seg.points, 160);
+    const valid = s3dSimplifyPoints(seg.points, 600);
     const fallback = s3dResolveColor(seg.color, THEME.accent);
     const pointColors = s3dVarioTrackColors(valid, fallback);
-    const steps = Math.min(420, Math.max(2, curve.points.length * 2));
+    const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
     const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
     const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
     // Honour per-segment opacity (replay base underlays are intentionally
@@ -3883,13 +3988,13 @@ function s3dGlobePointOnFront(lng, lat, pt) {
   }
 }
 
-function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M) {
+function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M, noLift = false) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   if (!autoGlobeActive) {
     const Mc = window.maplibregl?.MercatorCoordinate;
     const m = s3dGetMainProjectionMatrix();
     if (Mc && m) {
-      const elevation = s3dRenderAltitude(lng, lat, altMSL, clearance);
+      const elevation = s3dRenderAltitude(lng, lat, altMSL, clearance, noLift);
       const mc = Mc.fromLngLat([lng, lat], elevation);
       // Project at AIRCRAFT altitude (mc.z = elevation*meterInMercatorCoordinateUnits).
       const pt = s3dProjectMercatorWithMatrix(mc.x, mc.y, mc.z, m);
@@ -4272,7 +4377,7 @@ function s3dUpdateDomMarkerPosition(item) {
   } else {
     const pt = autoGlobeActive
       ? map3d.project?.([pos.lon, pos.lat])
-      : s3dProject3DPoint(pos.lon, pos.lat, pos.alt, s3dMarkerClearanceForItem(item));
+      : s3dProject3DPoint(pos.lon, pos.lat, pos.alt, s3dMarkerClearanceForItem(item), s3dFpvLiftSkip(item));
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       item.onScreen = false;
       if (item.s3dLastDisplay !== 'none') {
@@ -4930,7 +5035,7 @@ function setup3DLayers() {
     tiles: [MAP3D_DEM_URL],
     encoding: 'terrarium',
     tileSize: 256,
-    maxzoom: 15,
+    maxzoom: 12,
     attribution: 'Terrain &copy; <a href="https://registry.opendata.aws/terrain-tiles/">Mapzen / Tilezen / AWS Open Data</a>'
   });
   for (const id of [S3D_TRACKS, S3D_STATION_RANGE, S3D_CURTAINS, S3D_AIRSPACE, S3D_TASK, S3D_THERMALS, S3D_WIND, S3D_REPLAY_TRACK, S3D_REPLAY_PROGRESS, S3D_MARKERS]) {
@@ -5788,6 +5893,11 @@ function set3DMapPaused(paused) {
   }
   // The container was hidden while paused; measure it again and repaint once.
   resize3D();
+  // The camera may have jumped while paused (e.g. list-selection focus during
+  // the list-exit animation), skipping the zoom handler that flips globe
+  // state. Reconcile it now or autoGlobeActive stays stale at the new zoom
+  // and markers/models stay hidden until the next manual camera move.
+  syncAutoGlobeProjection();
   syncAll3DData();
   try { map3d.triggerRepaint?.(); } catch (err) {}
 }
@@ -7490,6 +7600,14 @@ const clusterGroup = L.markerClusterGroup({
   maxClusterRadius: 35, spiderfyOnMaxZoom: true, showCoverageOnHover: false, zoomToBoundsOnClick: true, spiderfyDistanceMultiplier: 1.5,
   iconCreateFunction: cluster => L.divIcon({ html: `<div>${cluster.getChildCount()}</div>`, className: 'ogn-cluster', iconSize: L.point(34, 34) })
 }).addTo(map);
+// markercluster re-clusters on every marker `move` by removing + re-adding the
+// marker (_childMarkerMoved -> _moveChild), which recreates its icon DOM node.
+// Live markers glide every animation frame, so that churned the node ~60x/s:
+// taps/clicks lost their target before mouseup and moving markers could not be
+// selected or opened. Disable move-driven re-clustering (the handler resolves
+// _moveChild dynamically, so this instance override wins); cluster membership
+// still refreshes on zoom/pan end and on poll add/remove.
+clusterGroup._moveChild = function () {};
 const emergencyGroup = L.layerGroup().addTo(map);
 const searchResultGroup = L.layerGroup().addTo(map);
 const searchResultMarkers = new Map();
@@ -7565,11 +7683,10 @@ function livePredictedNow(a) {
 }
 
 // Real aircraft don't slide sideways: they bank into a turn to intercept their
-// track. Convert cross-track error into a bounded heading change (proportional
-// navigation toward a look-ahead point) instead of translating laterally.
-// Pure pursuit: cross-track error feeds a bounded turn-rate command. The
-// display heading is integrated from this single rate — no direct course snap
-// toward the noisy raw packet bearing (which caused quick heading swings).
+// track. Steer with a first-order heading loop on the bearing to the target
+// (the old lateral-offset P controller was a double integrator: it kept
+// turning after the error had been crossed, then flipped sign on the next
+// packet — the visible bank/heading shiver).
 function s3dSteerCrossTrack(s, baseCourse) {
   if (!s || !Number.isFinite(baseCourse) || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) return;
   const latM = 111320;
@@ -7577,15 +7694,17 @@ function s3dSteerCrossTrack(s, baseCourse) {
   const north = (s.targetLat - s.lat) * latM;
   const east = s3dWrapLon(s.targetLon - s.lon) * lonM;
   if (!Number.isFinite(north) || !Number.isFinite(east)) return;
-  const rad = baseCourse * Math.PI / 180;
-  const lateral = -north * Math.sin(rad) + east * Math.cos(rad);
-  const lookahead = Math.max(300, (Number(s.speedMps) || 0) * 3);
-  const offset = Math.max(-25, Math.min(25, Math.atan2(lateral, lookahead) * 180 / Math.PI));
-  // Bounded correction on top of the feed-forward rate from packet course
-  // deltas; both are integrated as one rate in the step loop.
-  const pursuit = Math.max(-12, Math.min(12, offset * 0.5));
   const feed = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
-  s.tTurnRateDps = Math.max(-35, Math.min(35, feed + pursuit));
+  const rad = baseCourse * Math.PI / 180;
+  const along = north * Math.cos(rad) + east * Math.sin(rad);
+  const distM = Math.hypot(north, east);
+  // Target behind the pose: do not U-turn. The speed controller in the step
+  // loop slows the pose down instead; steering around would swing the view.
+  if (along < 0 || distM < 30) { s.tTurnRateDps = feed; return; }
+  const targetBearing = Math.atan2(east, north) * 180 / Math.PI;
+  const errDeg = ((targetBearing - baseCourse + 540) % 360) - 180;
+  const cmd = Math.max(-10, Math.min(10, errDeg * 0.5));
+  s.tTurnRateDps = Math.max(-35, Math.min(35, feed + cmd));
 }
 
 // Positional corrections are gone: along-track error becomes a small speed
@@ -7596,6 +7715,29 @@ function s3dApplyLiveCorrection(s, dtMs) {
   const k = 1 - Math.exp(-Math.max(0, Math.min(200, dtMs)) / LIVE_CORRECTION_TAU_MS);
   s.corrAlongM = (Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0) * (1 - k);
   s.corrLateralM = (Number.isFinite(s.corrLateralM) ? s.corrLateralM : 0) * (1 - k);
+}
+
+// Keep a dead-reckoned target moving with the aircraft between packets. A
+// frozen snapshot made the pose close for a few seconds and then jump when the
+// next packet re-predicted it. Uses the aircraft's own smoothed motion (never
+// the corrected pose state) and lets the turn feed decay over a gap.
+function advanceExtrapTarget(s, dt, ageMs, maxAgeMs) {
+  if (!s || !(ageMs < maxAgeMs)) return;
+  const speed = Number.isFinite(s.pktSpeedMps) ? s.pktSpeedMps
+    : (Number.isFinite(s.speedMps) ? s.speedMps : null);
+  if (!(speed > 0.5)) return;
+  if (!Number.isFinite(s.targetCourseDeg)) {
+    s.targetCourseDeg = Number.isFinite(s.pktCourseDeg) ? s.pktCourseDeg
+      : (Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
+  }
+  if (!Number.isFinite(s.targetCourseDeg)) return;
+  const trad = s.targetCourseDeg * Math.PI / 180;
+  const adv = speed * dt;
+  s.targetLat += (adv / 111320) * Math.cos(trad);
+  s.targetLon = s3dWrapLon(s.targetLon + (adv / (111320 * Math.max(0.2, Math.cos(s.targetLat * Math.PI / 180)))) * Math.sin(trad));
+  const feed = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
+  const turnScale = Math.exp(-Math.max(0, ageMs - (s.pktAgeMs || 0)) / 6000);
+  s.targetCourseDeg = s3dWrapLon(s.targetCourseDeg + feed * turnScale * dt);
 }
 
 function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
@@ -7641,15 +7783,21 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   }
   let poseLat = targetLat, poseLon = targetLon, poseAlt = targetAlt;
   let corrAlongM = 0, corrLateralM = 0, corrAltM = 0;
-  if (prev && !reAnchor) {
-    // Keep the old pose; store the one-sided error to spread over frames.
+  // Keep the old pose across gaps and catch up smoothly; only a real teleport
+  // (or a huge stale offset) re-anchors. The hard re-anchor was a visible snap
+  // plus a course jump every time packets paused.
+  const poseGapM = (prev && Number.isFinite(prev.lat) && Number.isFinite(prev.lon))
+    ? distMeters(prev.lat, prev.lon, targetLat, targetLon) : Infinity;
+  const keepPose = !!(prev && Number.isFinite(prev.lat) && Number.isFinite(prev.lon) && poseGapM < 1500);
+  if (keepPose) {
     poseLat = prev.lat; poseLon = prev.lon;
     const latM = 111320;
     const lonM = 111320 * Math.max(0.2, Math.cos(prev.lat * Math.PI / 180));
     const rad = (Number.isFinite(useCourse) ? useCourse : 0) * Math.PI / 180;
     const north = (targetLat - prev.lat) * latM;
     const east = s3dWrapLon(targetLon - prev.lon) * lonM;
-    corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
+    // Signed: a pose ahead of the target must slow down, not just stop speeding up.
+    corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
     corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
     poseAlt = prev.alt;
     if (prev.alt != null && targetAlt != null) corrAltM = Math.max(-80, Math.min(80, targetAlt - prev.alt));
@@ -7661,22 +7809,24 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lastPacketMs: pktMs,
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
+    pktAgeMs: ageSec * 1000,
+    pktSpeedMps: speedMps, pktCourseDeg: course,
+    targetCourseDeg: Number.isFinite(course) ? course : (prev?.targetCourseDeg ?? null),
     // Ease the dead-reckoning velocity toward raw packet values: assigning the
     // packet speed directly made the aircraft jump-start every update.
-    speedMps: (prev && !reAnchor) ? prev.speedMps : speedMps,
-    climbMps: (prev && !reAnchor) ? prev.climbMps : climbMps,
-    // Keep the dead-reckoned course continuous while turning (the follow path
-    // already does this): snapping to the packet bearing every 3 s was a
-    // visible heading step. Straight flight eases toward the packet bearing.
-    courseDeg: (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course,
+    speedMps: keepPose ? prev.speedMps : speedMps,
+    climbMps: keepPose ? prev.climbMps : climbMps,
+    // Keep the dead-reckoned course continuous across gaps: a snap to the
+    // packet bearing was a visible heading step. The step loop turns toward
+    // the target at a bounded rate.
+    courseDeg: (keepPose && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course,
     tSpeedMps: speedMps, tClimbMps: climbMps, tCourseDeg: course,
-    // Feed-forward turn rate from packet course deltas; cross-track pursuit
-    // adds to it each frame in s3dSteerCrossTrack().
-    turnRateDps: (prev && !reAnchor) ? prev.turnRateDps : turnRateDps,
+    turnRateDps: keepPose ? prev.turnRateDps : turnRateDps,
     tFeedTurnDps: turnRateDps, tTurnRateDps: turnRateDps,
     corrAlongM, corrLateralM, corrAltM,
+    speedFactor: keepPose && Number.isFinite(prev.speedFactor) ? prev.speedFactor : 1,
     targetLat, targetLon,
-    confidence: reAnchor ? 1 : (prev?.confidence ?? 1),
+    confidence: keepPose ? (prev.confidence ?? 1) : 1,
     lastStepMs: performance.now(),
     packetCount: (prev?.packetCount || 0) + 1
   };
@@ -7689,8 +7839,6 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   if (!s || replayActive) return null;
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
-  // Decay the stored seeds; along error becomes speed, cross-track becomes turn.
-  s3dApplyLiveCorrection(s, dt * 1000);
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
     const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
     if (s.alt == null) s.alt = s.lastPacketAlt;
@@ -7713,19 +7861,56 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   s.confidence = Number.isFinite(s.confidence)
     ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
   const confidence = s.confidence;
+  // Keep the target moving with the aircraft and re-measure the along error
+  // live; a frozen target plus a one-sided seed was the stop-start weave.
+  advanceExtrapTarget(s, dt, ageMs, S3D_LIVE_EXTRAP_MAX_AGE_MS);
+  {
+    const latM = 111320;
+    const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+    const rad = s.courseDeg * Math.PI / 180;
+    const north = (s.targetLat - s.lat) * latM;
+    const east = s3dWrapLon(s.targetLon - s.lon) * lonM;
+    if (Number.isFinite(north) && Number.isFinite(east)) {
+      s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
+    }
+  }
+  // Motion keeps a floor while the extrapolation budget fades, then stops once
+  // the data is truly gone (4× the 8 s budget).
+  const motionScale = ageMs > S3D_LIVE_EXTRAP_MAX_AGE_MS * 4 ? 0 : 0.4 + 0.6 * confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
-  if (moving && confidence > 0 && dt > 0) {
-    // One course mechanism: a single eased turn rate (packet feed-forward +
-    // cross-track pursuit), integrated. No direct snap to the raw bearing.
-    s3dSteerCrossTrack(s, s.courseDeg);
-    if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
-    s.courseDeg = s3dWrapLon(s.courseDeg + s.turnRateDps * dt * confidence);
-    // Along-track error becomes a small forward speed change — never a
-    // positional jump, and never backwards.
-    const alongErr = Math.max(0, Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0);
-    const lookahead = Math.max(300, s.speedMps * 3);
-    const speedFactor = 1 + Math.max(-0.15, Math.min(0.15, alongErr / lookahead));
-    const dist = s.speedMps * speedFactor * dt * confidence;
+  if (moving && motionScale > 0 && dt > 0) {
+    // Heading: bounded first-order follower toward the bearing to the target.
+    // The old feed+pursuit integration was a double integrator (packet course
+    // steps plus steering switching on/off around the target), which wove the
+    // marker side to side. A first-order follower cannot overshoot.
+    const latM = 111320;
+    const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+    const tN = (s.targetLat - s.lat) * latM;
+    const tE = s3dWrapLon(s.targetLon - s.lon) * lonM;
+    const tDist = Math.hypot(tN, tE);
+    const rad0 = s.courseDeg * Math.PI / 180;
+    const tAlong = tN * Math.cos(rad0) + tE * Math.sin(rad0);
+    // Only steer toward a target that is ahead (turning to one behind spins the
+    // marker around); otherwise ease back to the aircraft's own course.
+    const targetCrs = (Number.isFinite(tDist) && tDist > 30 && tAlong > 0)
+      ? Math.atan2(tE, tN) * 180 / Math.PI
+      : (Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
+    const err = ((targetCrs - s.courseDeg + 540) % 360) - 180;
+    const maxStep = 15 * dt;
+    const step = Math.max(-maxStep, Math.min(maxStep, err * (1 - Math.exp(-dt / 0.8))));
+    s.courseDeg = s3dWrapLon(s.courseDeg + step * confidence);
+    s.turnRateDps = step / dt; // effective rate, telemetry only
+    s.tTurnRateDps = s.turnRateDps;
+    // Along-track error becomes a bounded speed change, never a positional
+    // jump: behind speeds up, ahead slows down, never backwards.
+    const alongErr = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
+    // Same deadband as the follow path: match the aircraft's speed on track.
+    const excess = Math.max(0, Math.abs(alongErr) - 100);
+    const targetFactor = 1 + Math.sign(alongErr) * Math.min(1, excess / 300) * 0.5;
+    const kFactor = 1 - Math.exp(-dt / 1.0);
+    s.speedFactor = Number.isFinite(s.speedFactor)
+      ? s.speedFactor + (targetFactor - s.speedFactor) * kFactor : targetFactor;
+    const dist = s.speedMps * s.speedFactor * dt * motionScale;
     const rad = s.courseDeg * Math.PI / 180;
     s.lat += (dist / 111320) * Math.cos(rad);
     s.lon = s3dWrapLon(s.lon + (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad));
@@ -7750,7 +7935,47 @@ function ensureMarkerSmoothRaf() {
     let needRepaint = false;
     const now = performance.now();
     const smoothOne = (m) => {
-      if (!m || m._targetLat == null || m._targetLon == null) return;
+      if (!m) return;
+      // Dead-reckoned markers (all live 2D markers now): step the shared
+      // extrapolator per frame. The followed aircraft reads the shared
+      // follow pose instead, exactly like its 3D model.
+      if (m._liveExtrap) {
+        // Hold the display pose while its popup is open: Leaflet retargets the
+        // popup on every marker move, so a gliding marker shakes the text being
+        // read. Keep the extrapolator clock current so closing the popup resumes
+        // smoothly from here instead of taking one big catch-up step.
+        if (m.isPopupOpen()) {
+          m._liveExtrap.lastStepMs = now;
+          return;
+        }
+        const addr = typeof m.key === 'string' && m.key.startsWith('live:') ? m.key.slice(5) : null;
+        let pose = null;
+        if (addr && followedAddress && canonicalAddress(addr) === canonicalAddress(followedAddress)) {
+          const fp = liveFollowDisplayPos(addr);
+          if (fp && Number.isFinite(fp.lat) && Number.isFinite(fp.lon)) pose = fp;
+        }
+        if (!pose) pose = s3dStepLiveExtrapolation(m, now);
+        if (pose && Number.isFinite(pose.lat) && Number.isFinite(pose.lon)) {
+          const cur = m.getLatLng();
+          if (!cur || cur.lat !== pose.lat || cur.lng !== pose.lon) {
+            m.setLatLng([pose.lat, pose.lon]);
+            // Followed aircraft: rotate with the live follow course, not the
+            // extrapolation seed (which is never stepped for this marker).
+            const dc = Number.isFinite(pose.courseDeg) ? pose.courseDeg : m._liveExtrap.courseDeg;
+            if (Number.isFinite(dc)) {
+              m._displayCourse = dc;
+              if (m._data) m._data.displayCourse = dc;
+              const svg = m._icon?.querySelector?.('.glider-wrap svg');
+              if (svg) svg.style.transform = `rotate(${dc}deg)`;
+            }
+            any = true;
+          }
+          // Keep this aircraft's drawn track attached to its gliding marker.
+          if (addr) syncTrackHeadLine(addr, pose);
+        }
+        return;
+      }
+      if (m._targetLat == null || m._targetLon == null) return;
       const cur = m.getLatLng();
       if (!cur) { m._targetLat = m._targetLon = null; return; }
       let dLat = m._targetLat - cur.lat;
@@ -8819,18 +9044,19 @@ function buildTrackLayer(points, flatColor) {
   const smooth = roundedTrackPoints(points);
   const pane = trackPaneName();
   const segments = splitTrackSegments(smooth);
+  const polylineOpts = { pane, color: flatColor, weight: 2, opacity: 0.9, interactive: false };
   if (!varioTrackMode) {
     if (segments.length <= 1) {
-      return L.polyline(smooth.map(p => [p[0], p[1]]), { pane, color: flatColor, weight: 3, opacity: 0.9 });
+      return L.polyline(smooth.map(p => [p[0], p[1]]), polylineOpts);
     }
     const grp = L.layerGroup();
     for (const segment of segments) {
-      L.polyline(segment.map(p => [p[0], p[1]]), { pane, color: flatColor, weight: 3, opacity: 0.9 }).addTo(grp);
+      L.polyline(segment.map(p => [p[0], p[1]]), polylineOpts).addTo(grp);
     }
     return grp;
   }
   const grp = L.layerGroup();
-  for (const layer of varioPolylineRuns(smooth, { pane, weight: 3.5, opacity: 0.92 })) layer.addTo(grp);
+  for (const layer of varioPolylineRuns(smooth, { ...polylineOpts, weight: 2.5, opacity: 0.92 })) layer.addTo(grp);
   return grp;
 }
 
@@ -8961,6 +9187,10 @@ function toggleFollow(address, opts = {}) {
 // the user's zoom and only pans when the aircraft hits the edge band.
 const FOLLOW_START_ZOOM = 13;
 const FOLLOW_EDGE_MARGIN = 0.2;
+// The Leaflet mirror under the 3D canvas is hidden; it only needs to stay near
+// the aircraft so popups/hit tests and mode exits land close. Re-syncing it on
+// every animation tick churned its move handlers for nothing.
+const FOLLOW_MIRROR_MIN_M = 150;
 const FOLLOW_FRAME_MIN_ZOOM_2D = 10;
 const FOLLOW_FRAME_MAX_ZOOM_2D = 15;
 const FOLLOW_FRAME_RATIO = 0.60; // aircraft-context diameter as fraction of smaller viewport dim
@@ -9194,6 +9424,7 @@ function resetFpvCameraState() {
   fpvSmoothClimbAtMs = 0;
   fpvBankRollDeg = null;
   fpvBankRollAtMs = 0;
+  fpvBankRateSmooth = null;
   fpvLastRollDeg = 0;
   // The chase terrain lift does not survive a mode change.
   ccTerrainLift = 0;
@@ -9801,7 +10032,7 @@ function align3DFollowedMarker(address) {
     return;
   }
   const alignPos = s3dEffectiveMarkerPos(item);
-  const pt = s3dProject3DPoint(alignPos.lon, alignPos.lat, alignPos.alt, s3dMarkerClearanceForItem(item));
+  const pt = s3dProject3DPoint(alignPos.lon, alignPos.lat, alignPos.alt, s3dMarkerClearanceForItem(item), s3dFpvLiftSkip(item));
   const { width, height } = s3dViewportSize();
   if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !width || !height) {
     stop3DFollowAlign();
@@ -9891,11 +10122,16 @@ function focusFollowedOnMap(address) {
 
 function liveFollowExtrapMaxAgeMs(a) {
   const type = typeof getResolvedType === 'function' ? getResolvedType(a || {}) : Number(a?.type);
-  if (type === 1) return 10000; // glider: p90 ~10s
+  // Sparse-coverage regions (e.g. Namibia FLARM) routinely gap 15-30 s. At a
+  // 10 s confidence limit the followed pose froze, then snapped on the next
+  // packet — in FPV that reads as slide-back / hammer-forward. Dead-reckoning
+  // through the gap (and easing the eventual correction) looks far better
+  // than freezing, so gliders/unknowns get 30 s.
+  if (type === 1) return 30000; // glider
   if (type === 7 || type === 20 || type === 6) return 12000; // paraglider/hang
   if (type === 9) return 8000; // jet
   if (type === 2 || type === 3 || type === 5 || type === 8) return 12000; // powered/heli/tow/drop
-  return 10000;
+  return 30000;
 }
 
 function liveFollowTurnRateCap(a) {
@@ -9928,6 +10164,7 @@ function resetLiveFollowSmooth(addr) {
     lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
     lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
     corrAlongM: 0, corrLateralM: 0, corrAltM: 0, confidence: 1,
+    speedFactor: 1,
     targetLat: a.lat, targetLon: a.lon,
     tSpeedMps: speedMps, tClimbMps: Number.isFinite(a.climb) ? a.climb : 0,
     tCourseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
@@ -9956,15 +10193,19 @@ function stepLiveFollowSmooth(nowMs) {
   }
 
   const s = liveFollowSmooth;
-  const jumpM = distMeters(s.lat, s.lon, pktLat, pktLon);
-  if (Number.isFinite(jumpM) && jumpM > 5000) {
-    resetLiveFollowSmooth(addr);
-    return liveFollowSmooth;
-  }
 
   // New packet: update velocity/turn rate and correct display position.
   if (pktMs > (s.lastPacketMs || 0)) {
     const dtPkt = Math.max(0.5, (pktMs - (s.lastPacketMs || pktMs)) / 1000);
+    // Teleport guard: an implausible jump on a fresh packet is bad data and
+    // re-anchors. A jump after a genuine coverage gap is NOT: the catch-up
+    // speed below closes it smoothly. The old guard ran before the glide and
+    // reset the pose every time the lag crossed 5 km (the hammer).
+    const jumpM = distMeters(s.lat, s.lon, pktLat, pktLon);
+    if (Number.isFinite(jumpM) && jumpM > 5000 && dtPkt < 15) {
+      resetLiveFollowSmooth(addr);
+      return liveFollowSmooth;
+    }
     if (s.lastPacketLat != null && dtPkt < 120) {
       if (Number.isFinite(s.lastPacketCourse) && Number.isFinite(pktCourse) && pktSpeedMps > 0.5) {
         let dCourse = ((pktCourse - s.lastPacketCourse + 540) % 360) - 180;
@@ -9982,37 +10223,39 @@ function stepLiveFollowSmooth(nowMs) {
     s.lastPacketCourse = pktCourse;
     s.packetCount = (s.packetCount || 0) + 1;
 
-    // Predict with the smoothed display velocity/heading, not raw packet fields.
+    // Predict with the AIRCRAFT's own smoothed speed/course, never the display
+    // state: feeding the corrected pose speed back into the target made the
+    // target run away from the pose (grow-while-ahead loop).
+    const kPkt = 1 - Math.exp(-dtPkt / 3);
+    s.pktAgeMs = Math.max(0, serverNow() - pktMs);
+    if (!Number.isFinite(s.pktSpeedMps)) s.pktSpeedMps = pktSpeedMps;
+    else s.pktSpeedMps += (pktSpeedMps - s.pktSpeedMps) * kPkt;
+    if (!Number.isFinite(s.pktCourseDeg)) s.pktCourseDeg = pktCourse;
+    else if (Number.isFinite(pktCourse)) s.pktCourseDeg = s3dWrapLon(s.pktCourseDeg + s3dWrapLon(pktCourse - s.pktCourseDeg) * kPkt);
+    const maxAgeSec = liveFollowExtrapMaxAgeMs(a) / 1000;
     const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
-    const useSpeed = Number.isFinite(s.speedMps) ? s.speedMps : pktSpeedMps;
-    const useCourse = Number.isFinite(s.courseDeg) ? s.courseDeg : pktCourse;
-    const useClimb = Number.isFinite(s.climbMps) ? s.climbMps : pktClimbMps;
     let targetLat = pktLat, targetLon = pktLon, targetAlt = pktAlt;
-    if (ageSec < 15 && useSpeed > 0.5 && Number.isFinite(useCourse)) {
-      const dist = useSpeed * ageSec;
-      const rad = useCourse * Math.PI / 180;
+    if (ageSec < maxAgeSec && s.pktSpeedMps > 0.5 && Number.isFinite(s.pktCourseDeg)) {
+      const dist = s.pktSpeedMps * ageSec;
+      const rad = s.pktCourseDeg * Math.PI / 180;
       targetLat = pktLat + (dist / 111320) * Math.cos(rad);
       targetLon = s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
       // Keep the packet altitude as the target; climb is integrated per frame.
       // Extrapolating it over the underestimated packet age made the followed
       // marker rise and fall once per update.
     }
-    // A real gap still re-anchors honestly; otherwise the cross-track error is
-    // steered away over frames (no positional snap).
-    const reAnchor = dtPkt > liveFollowExtrapMaxAgeMs(a) / 1000;
     s.targetLat = targetLat; s.targetLon = targetLon;
-    if (reAnchor) {
-      s.lat = targetLat; s.lon = targetLon;
-      s.corrAlongM = s.corrLateralM = s.corrAltM = 0;
-      s.confidence = 1;
-      if (targetAlt != null) s.alt = targetAlt;
-    } else {
+    s.targetCourseDeg = Number.isFinite(s.pktCourseDeg) ? s.pktCourseDeg : s.courseDeg;
+    {
       const latM = 111320;
       const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
       const rad = (Number.isFinite(s.courseDeg) ? s.courseDeg : (Number.isFinite(pktCourse) ? pktCourse : 0)) * Math.PI / 180;
       const north = (targetLat - s.lat) * latM;
       const east = s3dWrapLon(targetLon - s.lon) * lonM;
-      s.corrAlongM = Math.max(0, north * Math.cos(rad) + east * Math.sin(rad));
+      // Signed seed, refreshed live against the advancing target below. A pose
+      // ahead of the target must be able to slow down: the old max(0, …) clamp
+      // could only speed up, so an overshoot never recovered.
+      s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
       s.corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
       s.corrAltM = (s.alt != null && targetAlt != null) ? Math.max(-80, Math.min(80, targetAlt - s.alt)) : 0;
     }
@@ -10027,10 +10270,16 @@ function stepLiveFollowSmooth(nowMs) {
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
   if (dt <= 0) return s;
-  // Decay the stored seeds; along error becomes speed, cross-track becomes turn.
-  s3dApplyLiveCorrection(s, dt * 1000);
+  // The packet correction is not a snapshot to chase: advance the target with
+  // the aircraft's own smoothed motion and re-measure the along error live.
+  // Chasing a frozen target made the gap saw-tooth (close for a few seconds,
+  // jump forward on the next packet) and the pose overshoot into the turn
+  // controller. corrLateralM is not read: steering is the bearing loop.
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
-    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+    // Slower than the horizontal correction: at FPV's near-vertical pitch an
+    // altitude step re-solves the zoom, so a fast ease reads as the whole
+    // world surging. 2.5 s makes it a continuous climb instead.
+    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / 2500);
     s.alt += s.corrAltM * k; s.corrAltM *= (1 - k);
   }
 
@@ -10048,18 +10297,45 @@ function stepLiveFollowSmooth(nowMs) {
   s.confidence = Number.isFinite(s.confidence)
     ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
   const confidence = s.confidence;
-  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
+  // Motion is NOT scaled by confidence: fading it made the pose fall behind the
+  // aircraft and then lurch when a packet restored it (the wall/hammer cycle).
+  // A stale target only stops the steering correction; travel continues at the
+  // aircraft's own speed until the data is truly gone.
+  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg) && ageMs <= maxAge * 3;
 
-  if (moving && confidence > 0) {
-    // One integrated turn-rate path: packet feed-forward + cross-track pursuit.
-    s3dSteerCrossTrack(s, s.courseDeg);
+  if (moving) {
+    // Advance the target with the aircraft's own smoothed motion and
+    // re-measure the along error live (shared with the marker extrapolator).
+    advanceExtrapTarget(s, dt, ageMs, maxAge);
+    {
+      const latM = 111320;
+      const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+      const rad0 = s.courseDeg * Math.PI / 180;
+      const north = (s.targetLat - s.lat) * latM;
+      const east = s3dWrapLon(s.targetLon - s.lon) * lonM;
+      if (Number.isFinite(north) && Number.isFinite(east)) {
+        s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad0) + east * Math.sin(rad0)));
+      }
+    }
+    // One integrated turn-rate path: packet feed-forward + bearing correction
+    // (the correction only while the target is still trustworthy).
+    if (confidence > 0.05) s3dSteerCrossTrack(s, s.courseDeg);
+    else s.tTurnRateDps = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
     if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
-    s.courseDeg = s3dWrapLon(s.courseDeg + s.turnRateDps * dt * confidence);
+    s.courseDeg = s3dWrapLon(s.courseDeg + s.turnRateDps * dt);
     // Along-track error adjusts forward speed, never position or direction.
-    const alongErr = Math.max(0, Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0);
-    const lookahead = Math.max(300, s.speedMps * 3);
-    const speedFactor = 1 + Math.max(-0.15, Math.min(0.15, alongErr / lookahead));
-    const dist = s.speedMps * speedFactor * dt * confidence;
+    // Symmetric and bounded: behind the target speeds up (catch-up), ahead
+    // slows down. Never backwards and never a kilometre-scale lurch.
+    const alongErr = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
+    // Deadband: run at the aircraft's own speed while the pose is on track and
+    // correct gently only when it is genuinely off. Full-authority correction
+    // was felt as surge/stall; no correction at all never catches up.
+    const excess = Math.max(0, Math.abs(alongErr) - 150);
+    const targetFactor = 1 + Math.sign(alongErr) * Math.min(1, excess / 500) * 0.6;
+    const kFactor = 1 - Math.exp(-dt / 1.2);
+    s.speedFactor = Number.isFinite(s.speedFactor)
+      ? s.speedFactor + (targetFactor - s.speedFactor) * kFactor : targetFactor;
+    const dist = s.speedMps * s.speedFactor * dt;
     const rad = s.courseDeg * Math.PI / 180;
     const dLat = (dist / 111320) * Math.cos(rad);
     const dLng = (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad);
@@ -10088,6 +10364,50 @@ function liveFollowDisplayPos(addr) {
     return { addr: key, lat: a.lat, lon: a.lon, alt: Number.isFinite(a.altitude) ? a.altitude : null, courseDeg: Number.isFinite(a.course) ? a.course : null };
   }
   return null;
+}
+
+function removeTrackHeadLine(address) {
+  const addr = address ? canonicalAddress(address) : '';
+  const line = trackHeadLines.get(addr);
+  if (line) {
+    map.removeLayer(line);
+    trackHeadLines.delete(addr);
+  }
+}
+
+// A live marker glides ahead of its last raw fix on dead reckoning. Extend the
+// drawn track to the current smoothed pose with a cheap 2-point head polyline
+// for EVERY selected aircraft (not just the followed one), so its line stays
+// attached to its marker. The full track is never rebuilt and no synthetic
+// fixes enter its point data.
+function syncTrackHeadLine(address, pose) {
+  const addr = address ? canonicalAddress(address) : '';
+  const entry = addr ? selectedTracks.get(addr) : null;
+  const pts = entry?.points;
+  const last = Array.isArray(pts) && pts.length ? pts[pts.length - 1] : null;
+  let show = false;
+  if (addr && !replayActive && pose && last && !varioTrackMode && entry.layer && map.hasLayer(entry.layer) &&
+      Number.isFinite(pose.lat) && Number.isFinite(pose.lon) &&
+      Number.isFinite(last[0]) && Number.isFinite(last[1])) {
+    const dN = (pose.lat - last[0]) * 111320;
+    const dE = s3dWrapLon(pose.lon - last[1]) * 111320 * Math.max(0.2, Math.cos(last[0] * Math.PI / 180));
+    // Draw the head wherever the marker actually is: the point is to keep the
+    // line attached to it, including after a one-sided correction holds the
+    // marker ahead of a lagging packet. Only skip a zero-length head.
+    show = Math.hypot(dN, dE) > 2;
+  }
+  if (!show) {
+    removeTrackHeadLine(addr);
+    return;
+  }
+  let line = trackHeadLines.get(addr);
+  if (!line) {
+    line = L.polyline([], { pane: trackPaneName(), weight: 2, opacity: 0.9, interactive: false });
+    line.addTo(map);
+    trackHeadLines.set(addr, line);
+  }
+  line.setStyle({ color: entry.color });
+  line.setLatLngs([[last[0], last[1]], [pose.lat, pose.lon]]);
 }
 
 function ensureLiveFollowSmoothRaf() {
@@ -10137,8 +10457,10 @@ function ensureLiveFollowSmoothRaf() {
       }
       // Keep 3D track head attached to the smoothed followed marker between
       // data syncs. Geometry rebuilds are far more expensive than the camera
-      // move, so cap them to ~5 Hz instead of the camera cadence.
-      if (map3dActive && map3dReady && !replayActive && tracksVisible && followedAddress && !followFpvActive &&
+      // move, so cap them to ~5 Hz instead of the camera cadence. FPV is
+      // included: its ahead-of-cockpit trim is computed from the eye, so it
+      // must refresh as the eye advances or the dim track juts in front.
+      if (map3dActive && map3dReady && !replayActive && tracksVisible && followedAddress &&
           nowMs - lastLineMs >= 200) {
         lastLineMs = nowMs;
         s3dMarkLines({ tracks: true });
@@ -10334,25 +10656,28 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       );
     }
   }
+  // Leaflet is hidden in 3D. Move its state only when the mirror is meaningfully
+  // off (syncing a hidden map every tick just churns its move handlers) and tag
+  // the moveend with the expected camera so the two maps do not ping-pong.
+  // FPV syncs its own mirror below.
+  const mirrorMoved = map.getCenter().distanceTo(dest) > FOLLOW_MIRROR_MIN_M;
   if (use3D) {
-    // Leaflet is hidden in 3D mode. Move its state instantly and tag both
-    // moveends with their expected cameras; otherwise the two maps ping-pong
-    // and replay visibly shakes.
-    armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
+    if (!fpvOnly && mirrorMoved) armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
     arm3DCameraStop(dest.lng, dest.lat, map3d.getZoom());
   }
-  if (map.getCenter().distanceTo(dest) > 1) {
+  if (!fpvOnly && mirrorMoved) {
     map.setView(dest, map.getZoom(), { animate: use3D ? false : animate, duration: panDuration });
   }
   if (use3D) {
-    const fpvActive = replayActive ? !!replayFpvActive : !!followFpvActive;
-    if (fpvActive) {
+    if (fpvOnly) {
       // Eye altitude and the ground-clearance lift are applied inside
       // applyFpvCamera (smoothed + eased there); Leaflet mirror stays in sync
       // near the aircraft.
-      armLeafletCameraStop(lat, lon, map.getZoom());
+      if (map.getCenter().distanceTo(ground) > FOLLOW_MIRROR_MIN_M) {
+        armLeafletCameraStop(lat, lon, map.getZoom());
+        map.setView(ground, map.getZoom(), { animate: false });
+      }
       arm3DCameraStop(lon, lat, map3d.getZoom());
-      map.setView(ground, map.getZoom(), { animate: false });
       applyFpvCamera(lat, lon, alt, { animate, force, durationMs: force ? 350 : 180 });
       syncWatchHud();
       if (align3D) start3DFollowAlign(addr, 80);
@@ -10632,8 +10957,16 @@ let _watchHudLastMs = 0;
 // The instrument HUD serves every watching mode: FPV, CC chase, live follow
 // and a focused selection — anything with a target in the 3D view.
 function watchHudTargetActive() {
-  if (!map3dReady || !map3dActive || map3dPaused) return false;
-  if (replayActive) return !!replayFollowAddress;
+  // Replay stays 3D-only: its HUD is driven by the playback loop's camera.
+  if (replayActive) {
+    if (!map3dReady || !map3dActive || map3dPaused) return false;
+    return !!replayFollowAddress;
+  }
+  // Live HUD works in 2D too. Follow and a single focused selection read the
+  // same live aircraft state the 3D view uses, and syncWatchHud is driven from
+  // both render() and the follow rAF. Only the 3D mobile-list pause suppresses
+  // it (map3dPaused is also true whenever 3D is simply inactive).
+  if (map3dActive && map3dPaused) return false;
   if (followedAddress) return true;
   // Several selected tracks have no single owner for the instrument HUD; only
   // an explicit follow target makes it unambiguous.
@@ -10659,7 +10992,8 @@ function syncWatchHud(force) {
   initWatchHudDrag();
   const active = watchHudTargetActive();
   const wasActive = !el.hidden && !watchHudCollapsed;
-  el.hidden = !active || watchHudCollapsed;
+  const wantHidden = !active || watchHudCollapsed;
+  if (el.hidden !== wantHidden) el.hidden = wantHidden;
   syncWatchHudRestoreButton();
   const soundBtn = document.getElementById('hudSoundBtn');
   // Vario beeper is a camera-mode instrument in live flight: chase and FPV
@@ -10668,7 +11002,10 @@ function syncWatchHud(force) {
   // a visible button there would promise sound that may not come. Replay
   // shows it in every mode; the playback loop drives it there.
   const liveBeepMode = !replayActive && (!!followChaseActive || !!followFpvActive);
-  if (soundBtn) soundBtn.hidden = !(replayActive || liveBeepMode);
+  if (soundBtn) {
+    const hideSound = !(replayActive || liveBeepMode);
+    if (soundBtn.hidden !== hideSound) soundBtn.hidden = hideSound;
+  }
   syncHudSoundButton();
   syncFpvAttitude(force || wasActive !== active);
   if (wasActive !== active) {
@@ -10713,11 +11050,14 @@ function syncWatchHud(force) {
       }
     }
   }
-  const set = (id, v) => { const n = document.getElementById(id); if (n) n.textContent = v; };
+  const set = (id, v) => { const n = document.getElementById(id); if (n && n.textContent !== v) n.textContent = v; };
   const hdg = Number.isFinite(course) ? Math.round(((course%360)+360)%360) : null;
   set('hudHdg', hdg != null ? `${hdg}°` : '--');
   const arrow = document.getElementById('hudHdgArrow');
-  if (arrow) arrow.style.transform = hdg != null ? `rotate(${hdg - 90}deg)` : 'rotate(-90deg)';
+  if (arrow) {
+    const rot = hdg != null ? `rotate(${hdg - 90}deg)` : 'rotate(-90deg)';
+    if (arrow.style.transform !== rot) arrow.style.transform = rot;
+  }
   set('hudSpd', Number.isFinite(speedKmh) ? `${Math.round(speedKmh)} km/h` : '--');
   set('hudAlt', Number.isFinite(alt) ? fmtAlt(alt) : '--');
   set('hudAgl', Number.isFinite(agl) ? fmtAlt(agl) : '--');
@@ -10750,11 +11090,12 @@ function syncWatchHud(force) {
       if (!Number.isFinite(fpvClimbTrendEma)) fpvClimbTrendEma = climb;
       else fpvClimbTrendEma += (climb - fpvClimbTrendEma) * (1 - Math.exp(-dt / 10));
       const d = climb - fpvClimbTrendEma;
-      trend.textContent = d > 0.15 ? '▲' : d < -0.15 ? '▼' : '';
+      const mark = d > 0.15 ? '▲' : d < -0.15 ? '▼' : '';
+      if (trend.textContent !== mark) trend.textContent = mark;
       trend.classList.toggle('up', d > 0.15);
       trend.classList.toggle('down', d < -0.15);
     } else {
-      trend.textContent = '';
+      if (trend.textContent !== '') trend.textContent = '';
       trend.classList.remove('up', 'down');
     }
   }
@@ -11109,7 +11450,18 @@ function fpvTurnRateNow() {
     return Number.isFinite(st.rate) ? st.rate : null;
   }
   const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
-  const r = Number(s?.turnRateDps);
+  // Bank must reflect the pilot's sustained turn, i.e. the feed-forward rate
+  // from packet course deltas. turnRateDps additionally carries steering
+  // (our extrapolation correcting itself) and fed the roll a closed loop that
+  // made the horizon vibrate while banking.
+  const feed = s?.tFeedTurnDps;
+  if (Number.isFinite(feed)) {
+    // The feed is only refreshed by packets; fade it out over a gap instead
+    // of holding the last turn's bank forever.
+    const ageMs = Number.isFinite(s.lastPacketMs) ? Math.max(0, serverNow() - s.lastPacketMs) : 0;
+    return ageMs <= 6000 ? feed : feed * Math.max(0, 1 - (ageMs - 6000) / 6000);
+  }
+  const r = s?.turnRateDps;
   return Number.isFinite(r) ? r : null;
 }
 
@@ -11121,8 +11473,20 @@ function fpvTurnRateNow() {
 function fpvBankRoll() {
   const rate = fpvTurnRateNow();
   const now = performance.now();
-  const target = Number.isFinite(rate)
-    ? Math.max(-FPV_BANK_MAX_DEG, Math.min(FPV_BANK_MAX_DEG, rate * FPV_BANK_FACTOR))
+  // Pre-smooth the rate (tau 1.2 s) ahead of the bank output smoothing
+  // (tau 1.0 s): packet course-delta spikes at sparse coverage otherwise
+  // step straight into the target and shiver through the horizon.
+  const dtR = Math.min(0.2, Math.max(0.016, ((now - (fpvBankRollAtMs || now)) / 1000)));
+  if (Number.isFinite(rate)) {
+    fpvBankRateSmooth = fpvBankRateSmooth == null
+      ? rate
+      : fpvBankRateSmooth + (rate - fpvBankRateSmooth) * (1 - Math.exp(-dtR / 1.2));
+  } else {
+    fpvBankRateSmooth = fpvBankRateSmooth == null ? 0 : fpvBankRateSmooth * Math.exp(-dtR / 1.2);
+  }
+  const effRate = fpvBankRateSmooth;
+  const target = Number.isFinite(effRate)
+    ? Math.max(-FPV_BANK_MAX_DEG, Math.min(FPV_BANK_MAX_DEG, effRate * FPV_BANK_FACTOR))
     : 0;
   if (!Number.isFinite(fpvBankRollDeg)) {
     fpvBankRollDeg = target;
@@ -11154,7 +11518,8 @@ function syncFpvAttitude(force) {
   // Nose down (steeper camera pitch) raises the horizon on the indicator.
   const dy = Math.max(-12, Math.min(12, (pitchNow - FPV_PITCH) * 0.9));
   const roll = Number.isFinite(fpvLastRollDeg) ? fpvLastRollDeg : 0;
-  horizon.setAttribute('transform', `rotate(${(-roll).toFixed(1)} 18 18) translate(0 ${(-dy).toFixed(1)})`);
+  const tf = `rotate(${(-roll).toFixed(1)} 18 18) translate(0 ${(-dy).toFixed(1)})`;
+  if (horizon.getAttribute('transform') !== tf) horizon.setAttribute('transform', tf);
 }
 
 function fpvStandardCameraForEye(eyeLat, eyeLng, eyeAlt, bearing, pitch) {
@@ -11437,7 +11802,10 @@ function applyFpvCamera(lat, lon, alt, opts = {}) {
   // Eye altitude stays exactly on the aircraft's reported altitude (+ the eye
   // offset) — no terrain clearance lift. The camera may pass through terrain
   // when the flight goes low; that is the honest view of the flight path.
-  const eyeAlt = smoothCameraAltitude(hudAltKey, rawEyeAlt, replayActive ? 0 : fpvTauSec(0.9));
+  // No second smoothing here: the followed pose altitude (sm.alt) is already
+  // eased via corrAltM, and re-smoothing only for the eye made the model bob
+  // vertically against the eye on every altitude step.
+  const eyeAlt = smoothCameraAltitude(hudAltKey, rawEyeAlt, 0);
 
   const lookAheadM = FPV_LOOK_AHEAD_M;
 
@@ -11604,6 +11972,7 @@ function removeTrack(address) {
     if (entry.layer) map.removeLayer(entry.layer);
     selectedTracks.delete(address);
   }
+  removeTrackHeadLine(address);
   // Unselecting the alert aircraft dismisses its last-known pin + popup.
   if (lastKnownAlert3DData && canonicalAddress(lastKnownAlert3DData.address || '') === address) {
     clearLastKnownAlertVisuals();
@@ -11632,6 +12001,7 @@ function clearAllTracks() {
   for (const entry of selectedTracks.values()) {
     if (entry.layer) map.removeLayer(entry.layer);
   }
+  for (const addr of [...trackHeadLines.keys()]) removeTrackHeadLine(addr);
   selectedTracks.clear();
   autoSelectedTracks.clear();
   // Unselect-all dismisses the last-known alert pin + popup with the rest.
@@ -15248,6 +15618,11 @@ function syncLiveMarkers(visible, keep, now) {
       if (isSpiderfied && !emerg) return;
       m = L.marker([a.lat, a.lon], { icon: markerIcon(a), zIndexOffset: emerg ? 1000 : (focusedLive ? 900 : 0) });
       m._iconSig = iconSig; m._isEmergency = emerg; m._trueLat = a.lat; m._trueLon = a.lon; m._data = a; m._trackerMarker = true;
+      // Dead-reckoning state (shared with the 3D marker extrapolator): the
+      // 2D marker glides between sparse packets instead of easing toward
+      // each stale predicted point and stopping (stop-start judder).
+      m.key = 'live:' + key; m.popupData = a;
+      s3dSeedLiveExtrapolation(m, a.lat, a.lon, a.altitude, true);
       m.on('click', e => {
         if (measureMode) {
           if (e && typeof e.originalEvent !== 'undefined') L.DomEvent.stopPropagation(e.originalEvent);
@@ -15280,6 +15655,9 @@ function syncLiveMarkers(visible, keep, now) {
       });
       });
       m.bindPopup(() => popup(m._data), { ...POPUP_OPTIONS, maxWidth: 360, autoPan: false, keepInView: false });
+      // The position rAF parks itself while the popup holds the marker still;
+      // restart it when reading is done so gliding resumes.
+      m.on('popupclose', () => ensureMarkerSmoothRaf());
       setMeasurePopupDetached(m, measureMode);
       markers.set(key, m);
       if (emerg) emergencyAdd.push(m);
@@ -15292,17 +15670,29 @@ function syncLiveMarkers(visible, keep, now) {
       m._data = a;
       const moved = m._trueLat !== a.lat || m._trueLon !== a.lon;
       if ((!isSpiderfied || m._isEmergency) && moved) {
-        const pred = livePredictedNow(a);
-        m._targetLat = pred.lat; m._targetLon = pred.lon;
-        m._smoothFromLat = m.getLatLng().lat; m._smoothFromLon = m.getLatLng().lng;
-        m._smoothStart = performance.now();
+        // Seed the dead-reckoning state with the new packet (one-sided
+        // correction, no positional snap); the rAF loop steps it per frame.
+        if (m.key !== 'live:' + key) m.key = 'live:' + key;
+        m.popupData = a;
+        s3dSeedLiveExtrapolation(m, a.lat, a.lon, a.altitude);
         ensureMarkerSmoothRaf();
         m._trueLat = a.lat; m._trueLon = a.lon;
       }
       if (moved) {
         const trackEntry = selectedTracks.get(key);
         if (trackEntry && trackEntry.points) {
-          const fix = [a.lat, a.lon, a.altitude, Math.floor(a.receivedAtMs / 1000)];
+          // The drawn line must end where the marker actually is, not at the
+          // raw packet fix. Seeding the dead-reckoner holds the marker at its
+          // previous pose and eases forward over several frames; appending the
+          // raw fix here made the line jump ahead of the marker. Keep the raw
+          // timestamp for dt/window math; only the position is the held pose.
+          const ex = m._liveExtrap;
+          const fix = [
+            Number.isFinite(ex?.lat) ? ex.lat : a.lat,
+            Number.isFinite(ex?.lon) ? ex.lon : a.lon,
+            Number.isFinite(ex?.alt) ? ex.alt : a.altitude,
+            Math.floor(a.receivedAtMs / 1000),
+          ];
           trackEntry.points.push(fix);
           const cutoffSec = trackWindowCutoffSec(now, key);
           let trimmed = 0;
