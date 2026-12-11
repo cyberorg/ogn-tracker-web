@@ -535,17 +535,17 @@ function s3dParagliderModel(colorHex, quality = 1) {
   if (!THREE) return null;
   const hi = quality >= 2;
   const accent = new THREE.Color(_resolveColor(colorHex, _theme().accent));
-  // Canopy and light details use marker stripe/accent. The pilot's jacket,
-  // the pod harness and the coral wingtips keep their original fixed colours;
-  // only the canopy bands follow the marker/track colour.
+  // Canopy bands and the pilot's jacket follow the marker/track colour
+  // (jacket slightly darkened); pod, helmet and gloves keep fixed tones.
   const orange = accent;
   const skyBlue = accent;
   const white = accent.clone().lerp(new THREE.Color('#ffffff'), 0.35);
   const tipColor = s3dComplementaryTip(accent); // complementary wingtips
   const darkPod = new THREE.Color('#18202a');
-  const pilotJacket = new THREE.Color('#dc2626');
+  const pilotJacket = accent.clone().multiplyScalar(0.88);
   const helmetColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.45);
-  const gloveColor = new THREE.Color('#111827');
+  const gloveColor = new THREE.Color('#334155');
+  const skinColor = new THREE.Color('#c9976f');
   const toggleColor = accent.clone().lerp(new THREE.Color('#ffffff'), 0.4);
 
   const group = new THREE.Group();
@@ -558,6 +558,47 @@ function s3dParagliderModel(colorHex, quality = 1) {
   // Suspension lines live in their own list: they are detail, not structure,
   // so the marker can hide them when small or when the model is huge.
   const suspendSegs = [];
+
+  // Tapered prism between two points (limbs, straps): square-ish section
+  // oriented by the segment direction, no caps (joints overlap neighbours).
+  const limbPrism = (p0, p1, r0, r1, color) => {
+    const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    d[0] /= dl; d[1] /= dl; d[2] /= dl;
+    const ref = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    let u = [d[1] * ref[2] - d[2] * ref[1], d[2] * ref[0] - d[0] * ref[2], d[0] * ref[1] - d[1] * ref[0]];
+    const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+    u = u.map(v => v / ul);
+    const v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    const SIDES = 6;
+    const ringAt = (p, r) => {
+      const pts = [];
+      for (let i = 0; i < SIDES; i++) {
+        const a = (i / SIDES) * Math.PI * 2;
+        pts.push([p[0] + (u[0] * Math.cos(a) + v[0] * Math.sin(a)) * r,
+                  p[1] + (u[1] * Math.cos(a) + v[1] * Math.sin(a)) * r,
+                  p[2] + (u[2] * Math.cos(a) + v[2] * Math.sin(a)) * r]);
+      }
+      return pts;
+    };
+    const ra = ringAt(p0, r0), rb = ringAt(p1, r1);
+    for (let i = 0; i < SIDES; i++) {
+      const j = (i + 1) % SIDES;
+      faces.push(
+        { points: [ra[i], ra[j], rb[j]], color },
+        { points: [ra[i], rb[j], rb[i]], color }
+      );
+    }
+  };
+  const addBox = (cx, cy, cz, sx, sy, sz, color) => {
+    const c = [[-1, -1, -1], [1, -1, -1], [1, 1, -1], [-1, 1, -1], [-1, -1, 1], [1, -1, 1], [1, 1, 1], [-1, 1, 1]]
+      .map(([x, y, z]) => [cx + x * sx / 2, cy + y * sy / 2, cz + z * sz / 2]);
+    const quads = [[0, 1, 2, 3], [4, 7, 6, 5], [0, 4, 5, 1], [1, 5, 6, 2], [2, 6, 7, 3], [3, 7, 4, 0]];
+    for (const q of quads) faces.push(
+      { points: [c[q[0]], c[q[1]], c[q[2]]], color },
+      { points: [c[q[0]], c[q[2]], c[q[3]]], color }
+    );
+  };
 
   const spanHalf = 9.0;
   const chordHalf = 1.75;
@@ -617,54 +658,142 @@ function s3dParagliderModel(colorHex, quality = 1) {
     }
   }
 
-  // 2. Streamlined pod harness (+Y is forward nose/feet, shortened cleanly at the back)
+  // 2. Streamlined pod harness (+Y is forward nose/feet): elliptical
+  // cross-sections nose->stern so the speedbag reads smooth instead of an
+  // 8-triangle octahedron, plus a proud rim band at the cockpit opening.
   const podNose = [0, 3.6, 0.35];
   const podCockpit = [0, 0.6, 0.75];
   const podStern = [0, -0.95, 0.88];
-  const podLeft = [-0.65, 0.2, 0.15];
-  const podRight = [0.65, 0.2, 0.15];
-  const podKeel = [0, 0.25, -0.45];
+  const podStations = [
+    { y: 3.6, w: 0.03, zc: 0.35, h: 0.03 },
+    { y: 2.9, w: 0.34, zc: 0.28, h: 0.30 },
+    { y: 1.9, w: 0.52, zc: 0.30, h: 0.42 },
+    { y: 0.9, w: 0.63, zc: 0.38, h: 0.50 },
+    { y: 0.1, w: 0.66, zc: 0.45, h: 0.52 },
+    { y: -0.95, w: 0.30, zc: 0.62, h: 0.34 },
+    { y: -1.25, w: 0.03, zc: 0.70, h: 0.03 }
+  ];
+  const POD_SEGS = 10;
+  const podRing = (st) => {
+    const pts = [];
+    for (let i = 0; i < POD_SEGS; i++) {
+      const a = (i / POD_SEGS) * Math.PI * 2;
+      pts.push([Math.cos(a) * st.w, st.y, st.zc + Math.sin(a) * st.h]);
+    }
+    return pts;
+  };
+  const podRings = podStations.map(st => podRing(st));
+  for (let s = 0; s < podRings.length - 1; s++) {
+    for (let i = 0; i < POD_SEGS; i++) {
+      const j = (i + 1) % POD_SEGS;
+      faces.push(
+        { points: [podRings[s][i], podRings[s][j], podRings[s + 1][j]], color: darkPod },
+        { points: [podRings[s][i], podRings[s + 1][j], podRings[s + 1][i]], color: darkPod }
+      );
+    }
+  }
+  const rimColor = new THREE.Color('#64748b');
+  const rimA = podRing({ y: 0.55, w: 0.68, zc: 0.42, h: 0.54 });
+  const rimB = podRing({ y: 0.05, w: 0.69, zc: 0.44, h: 0.55 });
+  for (let i = 0; i < POD_SEGS; i++) {
+    const j = (i + 1) % POD_SEGS;
+    faces.push(
+      { points: [rimA[i], rimA[j], rimB[j]], color: rimColor },
+      { points: [rimA[i], rimB[j], rimB[i]], color: rimColor }
+    );
+  }
+  // Longitudinal seams (sides + underside stations), speedbar with cords,
+  // reserve handle and hip pockets.
+  for (const idx of [0, 5, 7, 8]) {
+    for (let s = 0; s < podRings.length - 1; s++) lineSegs.push([podRings[s][idx], podRings[s + 1][idx]]);
+  }
+  addBox(0.66, 0.55, 0.55, 0.12, 0.36, 0.18, new THREE.Color('#991b1b'));
+  addBox(-0.64, 0.05, 0.30, 0.14, 0.42, 0.30, darkPod);
+  addBox(0.64, 0.05, 0.30, 0.14, 0.42, 0.30, darkPod);
 
-  faces.push(
-    { points: [podNose, podLeft, podCockpit], color: darkPod },
-    { points: [podNose, podCockpit, podRight], color: darkPod },
-    { points: [podNose, podKeel, podLeft], color: darkPod },
-    { points: [podNose, podRight, podKeel], color: darkPod },
-    { points: [podCockpit, podLeft, podStern], color: darkPod },
-    { points: [podCockpit, podStern, podRight], color: darkPod },
-    { points: [podKeel, podStern, podLeft], color: darkPod },
-    { points: [podKeel, podRight, podStern], color: darkPod }
-  );
-  lineSegs.push(
-    [podNose, podCockpit], [podCockpit, podStern],
-    [podNose, podLeft], [podNose, podRight],
-    [podStern, podLeft], [podStern, podRight],
-    [podLeft, podCockpit], [podRight, podCockpit]
-  );
+  // 3. Pilot torso seated in pod: elliptical rings hips->neck with a slight
+  // back-lean; front segments use the light chest colour.
+  const shL = [-0.50, -0.24, 1.24];
+  const shR = [0.50, -0.24, 1.24];
+  const torsoStations = [
+    { z: 0.25, rx: 0.30, ry: 0.22, y: 0.10 },
+    { z: 0.55, rx: 0.48, ry: 0.32, y: 0.04 },
+    { z: 0.82, rx: 0.47, ry: 0.31, y: -0.04 },
+    { z: 1.08, rx: 0.50, ry: 0.33, y: -0.14 },
+    { z: 1.26, rx: 0.52, ry: 0.27, y: -0.24 },
+    { z: 1.65, rx: 0.20, ry: 0.16, y: -0.30 }
+  ];
+  const TORSO_SEGS = 12;
+  const torsoRing = (st) => {
+    const pts = [];
+    for (let i = 0; i < TORSO_SEGS; i++) {
+      const a = (i / TORSO_SEGS) * Math.PI * 2;
+      pts.push([Math.cos(a) * st.rx, st.y + Math.sin(a) * st.ry, st.z]);
+    }
+    return pts;
+  };
+  const torsoRings = torsoStations.map(torsoRing);
+  for (let s = 0; s < torsoRings.length - 1; s++) {
+    for (let i = 0; i < TORSO_SEGS; i++) {
+      const j = (i + 1) % TORSO_SEGS;
+      const midA = ((i + 0.5) / TORSO_SEGS) * Math.PI * 2;
+      const col = s === torsoStations.length - 2 ? skinColor : (Math.sin(midA) > 0.35 ? white : pilotJacket);
+      faces.push(
+        { points: [torsoRings[s][i], torsoRings[s][j], torsoRings[s + 1][j]], color: col },
+        { points: [torsoRings[s][i], torsoRings[s + 1][j], torsoRings[s + 1][i]], color: col }
+      );
+    }
+  }
+  const neckTop = [0, -0.30, 1.71];
+  const neckRing = torsoRings[torsoRings.length - 1];
+  for (let i = 0; i < TORSO_SEGS; i++) {
+    const j = (i + 1) % TORSO_SEGS;
+    faces.push({ points: [neckRing[i], neckRing[j], neckTop], color: pilotJacket });
+  }
 
-  // 3. Pilot torso & helmet seated in pod
-  const torsoBase = [0, 0.1, 0.75];
-  const torsoTop = [0, -0.35, 1.85];
-  const shL = [-0.55, -0.2, 1.75];
-  const shR = [0.55, -0.2, 1.75];
-  const chestFront = [0, 0.25, 1.65];
+  // Shoulder straps: pod sides -> chest -> over the shoulders -> down the
+  // back, joined by a sternum strap across the chest.
+  const strapColor = new THREE.Color('#1f2937');
+  limbPrism([-0.58, 0.30, 0.85], [-0.38, 0.08, 1.42], 0.055, 0.055, strapColor);
+  limbPrism([-0.38, 0.08, 1.42], [-0.40, -0.22, 1.62], 0.055, 0.052, strapColor);
+  limbPrism([-0.40, -0.22, 1.62], [-0.42, -0.38, 1.05], 0.052, 0.05, strapColor);
+  limbPrism([0.58, 0.30, 0.85], [0.38, 0.08, 1.42], 0.055, 0.055, strapColor);
+  limbPrism([0.38, 0.08, 1.42], [0.40, -0.22, 1.62], 0.055, 0.052, strapColor);
+  limbPrism([0.40, -0.22, 1.62], [0.42, -0.38, 1.05], 0.052, 0.05, strapColor);
+  limbPrism([-0.34, 0.17, 1.25], [0, 0.26, 1.25], 0.05, 0.05, strapColor);
+  limbPrism([0, 0.26, 1.25], [0.34, 0.17, 1.25], 0.05, 0.05, strapColor);
 
-  const hFront = [0, 0.3, 2.35];
-  const hLeft = [-0.35, -0.15, 2.35];
-  const hRight = [0.35, -0.15, 2.35];
-  const hBack = [0, -0.55, 2.35];
-  const hTop = [0, -0.15, 2.75];
+  // Rounded helmet (ring dome) with a dark visor band across the front.
+  const visorColor = new THREE.Color('#0f172a');
+  const helmetRings = [
+    { z: 1.98, s: 0.30 },
+    { z: 1.90, s: 0.66 },
+    { z: 1.74, s: 0.94 },
+    { z: 1.56, s: 1.0 },
+    { z: 1.40, s: 0.86 }
+  ];
+  const HELM_SEGS = 12;
+  const helmPt = (ring, i) => {
+    const a = (i / HELM_SEGS) * Math.PI * 2;
+    return [Math.cos(a) * 0.33 * ring.s, -0.30 + Math.sin(a) * 0.40 * ring.s, ring.z];
+  };
+  for (let r = 0; r < helmetRings.length - 1; r++) {
+    for (let i = 0; i < HELM_SEGS; i++) {
+      const j = (i + 1) % HELM_SEGS;
+      const midA = ((i + 0.5) / HELM_SEGS) * Math.PI * 2;
+      const col = (r === 2 && Math.sin(midA) > 0.5) ? visorColor : helmetColor;
+      faces.push(
+        { points: [helmPt(helmetRings[r], i), helmPt(helmetRings[r + 1], i), helmPt(helmetRings[r + 1], j)], color: col },
+        { points: [helmPt(helmetRings[r], i), helmPt(helmetRings[r + 1], j), helmPt(helmetRings[r], j)], color: col }
+      );
+    }
+  }
 
-  faces.push(
-    { points: [torsoBase, shL, torsoTop], color: pilotJacket },
-    { points: [torsoBase, torsoTop, shR], color: pilotJacket },
-    { points: [shL, chestFront, torsoTop], color: white },
-    { points: [shR, torsoTop, chestFront], color: white },
-    { points: [hFront, hLeft, hTop], color: helmetColor },
-    { points: [hFront, hTop, hRight], color: helmetColor },
-    { points: [hLeft, hBack, hTop], color: helmetColor },
-    { points: [hBack, hRight, hTop], color: helmetColor }
-  );
+  const helmTopC = [0, -0.30, 2.02];
+  for (let i = 0; i < HELM_SEGS; i++) {
+    const j = (i + 1) % HELM_SEGS;
+    faces.push({ points: [helmPt(helmetRings[0], i), helmPt(helmetRings[0], j), helmTopC], color: helmetColor });
+  }
 
   // 4. Suspension lines: 2 spanwise stations per side. Anchors stop just
   // under the zero-thickness canopy shell so a 1 px line never pokes through
@@ -687,34 +816,21 @@ function s3dParagliderModel(colorHex, quality = 1) {
   lineSegs.push([riserL, podCockpit], [riserR, podCockpit]);
 
   // 5. Arms, gloved hands holding brake toggles, and brake lines going up to trailing edge
-  const elbowL = [-0.68, 0.12, 1.48];
-  const elbowR = [0.68, 0.12, 1.48];
-  const handL = [-0.52, 0.32, 1.88];
-  const handR = [0.52, 0.32, 1.88];
+  const elbowL = [-0.72, -0.10, 0.85];
+  const elbowR = [0.72, -0.10, 0.85];
+  const handL = [-0.54, 0.18, 1.28];
+  const handR = [0.54, 0.18, 1.28];
 
   const addArmAndHand = (sh, elbow, hand, sideSign) => {
     const s = sideSign * 0.12;
-    const shIn = [sh[0] - s, sh[1], sh[2]];
-    const elOut = [elbow[0] + s, elbow[1], elbow[2]];
-    const elIn = [elbow[0] - s, elbow[1], elbow[2]];
-    const hOut = [hand[0] + s * 0.8, hand[1], hand[2]];
-    const hIn = [hand[0] - s * 0.8, hand[1], hand[2]];
-
-    faces.push(
-      { points: [sh, elbow, shIn], color: pilotJacket },
-      { points: [shIn, elbow, elIn], color: pilotJacket },
-      { points: [elbow, hOut, elIn], color: pilotJacket },
-      { points: [elIn, hOut, hIn], color: pilotJacket }
-    );
-    lineSegs.push([sh, elbow], [elbow, hand]);
-
-    // Gloved hand gripping brake toggle
-    const gTop = [hand[0], hand[1] + 0.08, hand[2] + 0.12];
-    const gBot = [hand[0], hand[1] - 0.08, hand[2] - 0.12];
-    faces.push(
-      { points: [gTop, hOut, gBot], color: gloveColor },
-      { points: [gTop, gBot, hIn], color: gloveColor }
-    );
+    limbPrism([sideSign * 0.38, -0.22, 1.30], sh, 0.135, 0.11, pilotJacket);
+    limbPrism(sh, elbow, 0.11, 0.085, pilotJacket);
+    limbPrism(elbow, hand, 0.085, 0.065, pilotJacket);
+    // Gloved hand gripping brake toggle: short prism past the hand point.
+    const gDir = [hand[0] - elbow[0], hand[1] - elbow[1], hand[2] - elbow[2]];
+    const gl = Math.hypot(gDir[0], gDir[1], gDir[2]) || 1;
+    const gEnd = [hand[0] + gDir[0] / gl * 0.24, hand[1] + gDir[1] / gl * 0.24, hand[2] + gDir[2] / gl * 0.24];
+    limbPrism(hand, gEnd, 0.088, 0.068, gloveColor);
 
     // Brake toggle and brake line extending up to canopy trailing edge
     const toggleTop = [hand[0], hand[1], hand[2] + 0.18];
