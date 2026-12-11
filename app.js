@@ -14603,8 +14603,9 @@ async function fetchBircomNodes(force = false) {
     bircomNodes = nodes.map(bircomToAircraft).filter(a => a && (a.receivedAtMs || 0) >= cutoff);
     rebuildAircraftArray();
     render();
-  } catch (err) {
-    console.warn('Bircom fetch failed', err);
+  } catch (_) {
+    // Auxiliary overlay: stay silent (the 60 s attempt throttle above still
+    // applies) rather than spamming the console when the upstream is down.
   }
 }
 

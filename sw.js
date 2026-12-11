@@ -17,6 +17,7 @@ const SHELL = [
   './build-id.js',
   './s3d-models.js',
   './tz-lookup.js',
+  './leaflet-heat.js',
   // F7: guide.html precached (27 KB) so the guide opens offline. Its
   // screenshots (23 MB) are deliberately NOT precached — they ride the
   // stale-while-revalidate path once viewed, which makes the guide fully
