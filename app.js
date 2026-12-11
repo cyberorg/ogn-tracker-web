@@ -670,7 +670,7 @@ function distMeters(lat1, lon1, lat2, lon2) {
   return haversineKm(lat1, lon1, lat2, lon2) * 1000;
 }
 
-let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null;
+let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null, hashHadCoords = false;
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -710,6 +710,7 @@ if (location.hash.length > 1) {
   if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(z)) {
     initialCenter = [lat, lon];
     initialZoom = Math.max(1, Math.min(16, z));
+    hashHadCoords = true;
     const p3 = parts[3] ?? '';
     const p4 = parts[4] ?? '';
     const p3View = parseHashViewToken(p3);
@@ -776,6 +777,32 @@ if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
 }
 
 const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 16, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
+
+// Mobile open-at-my-location: on compact viewports with no hash coords, centre
+// on the browser position once (permission prompt on first use; works in
+// mobile browsers and installed PWAs on secure origins). Cancelled if the
+// user moves the map first; a denied permission is remembered.
+let geoAutoCenterDone = false;
+let geoUserMoved = false;
+map.once('movestart', () => { geoUserMoved = true; });
+function maybeAutoCenterByGeolocation() {
+  if (geoAutoCenterDone || geoUserMoved || hashHadCoords) return;
+  if (!compactMenuQuery.matches) return;
+  if (!navigator.geolocation) return;
+  try { if (localStorage.getItem('ogn_geo_denied')) return; } catch (_) {}
+  navigator.geolocation.getCurrentPosition(pos => {
+    geoAutoCenterDone = true;
+    if (geoUserMoved) return;
+    const lat = pos?.coords?.latitude, lon = pos?.coords?.longitude;
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    map.setView([lat, lon], Math.max(map.getZoom(), 10), { animate: false });
+    if (map3dActive) { try { sync3DFromLeaflet(); } catch (_) {} }
+  }, err => {
+    geoAutoCenterDone = true;
+    if (err && err.code === 1) { try { localStorage.setItem('ogn_geo_denied', '1'); } catch (_) {} }
+  }, { enableHighAccuracy: false, timeout: 8000, maximumAge: 600000 });
+}
+setTimeout(maybeAutoCenterByGeolocation, 100);
 
 // Cloud overlay: OpenWeatherMap clouds_new transparent tiles (only cloudy
 // pixels painted, clear sky see-through) — replaces the earlier GIBS WMTS +
