@@ -17,6 +17,7 @@ const {
   initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, aircraftInActiveTaskArea,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
+  taskTpPopupHtml,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay
 } = __compModule;
 
@@ -5898,7 +5899,7 @@ async function ensure3DMap() {
         const k = `${kind}|${name}|${p.tpIndex ?? ''}|${p.radiusM ?? ''}`;
         if (seenTask.has(k)) return;
         seenTask.add(k);
-        taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM });
+        taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM, num: p.num ?? null, tpNum: p.tpNum ?? null });
       };
       for (const h of map3d.queryRenderedFeatures(e.point, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course'].filter(id => map3d.getLayer(id)) })) addTaskHit(h?.properties);
       if (!taskHits.length && compTaskMode3d() !== 'flat' && s3dArrowLayer?.taskGroup?.children?.length) {
@@ -5929,14 +5930,9 @@ async function ensure3DMap() {
         if (!st.popup) st.popup = s3dCreatePopupController(tKey);
         st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
         const show = taskHits.slice(0, 5);
-        const html = show.map(p => {
-          const kind = esc(p.kind || 'TP');
-          const name = esc(p.name || '');
-          const r = Number(p.radiusM); const a = Number(p.altM);
-          return `<b>${kind}${name && name !== kind ? `: ${name}` : ''}</b>`
-            + (Number.isFinite(r) && r > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${Math.round(r)} m` : '')
-            + (Number.isFinite(a) ? `<br><span style="color:var(--muted)">Alt:</span> ${Math.round(a)} m` : '');
-        }).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
+        // One shared TP popup builder (comp.js): TPn titles for TP-kind
+        // hits, #diamondnum prefix otherwise. app.js only dedupes/stacks.
+        const html = show.map(p => taskTpPopupHtml(p)).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
         st.popup.setHTML(html, html);
         st.popup.addTo(map3d);
         map3dDomPopupState.set(tKey, st);

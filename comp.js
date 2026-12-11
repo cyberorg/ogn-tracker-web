@@ -148,7 +148,7 @@ function taskCourseFeature(task) {
   return { type:'Feature', properties:{ kind:'COURSE', name:task.name||'Task', __color:'#38bdf8', __featureType:'course' }, geometry:{ type:'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } };
 }
 // Shared TP details popup (2D layer click + 3D marker click)
-function taskTpPopupHtml(p) {
+export function taskTpPopupHtml(p) {
   const kindRaw = String(p.kind || 'Task').toUpperCase();
   const isTp = kindRaw === 'TP' && p.tpNum != null;
   const kind = ctx.esc(isTp ? `TP${p.tpNum}` : kindRaw);
@@ -1819,6 +1819,8 @@ function s3dBuildTaskVolumes(task) {
   s3dClearTaskGroup();
   if (!task) return;
   const tps = (task.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon));
+  const tpSeq = taskTpSequence(task);
+  const tpNumLabels = taskTpNumberLabels(task);
   const baseAlpha = Math.max(0.02, Math.min(0.5, Number(taskPrefs.fillOpacity) || 0.18));
   const firstTp = tps[0] || null;
   const firstAltMsl = Number.isFinite(firstTp?.altM) ? Number(firstTp.altM) : 0;
@@ -1826,6 +1828,9 @@ function s3dBuildTaskVolumes(task) {
   for (let i = 0; i < tps.length; i++) {
     const tp = tps[i];
     const kind = String(tp.kind || 'TP').toUpperCase();
+    const origIndex = task.turnpoints.indexOf(tp);
+    const tpNum = tpSeq.get(origIndex) ?? null;
+    const numLabel = tpNumLabels[origIndex] ?? null;
     const color = new THREE.Color(ctx.s3dResolveColor(taskColor(kind), ctx.THEME.yellow));
     const radiusM = Math.max(1, Number(tp.radiusM) || 400);
     // cylinder polygon ring
@@ -1860,7 +1865,7 @@ function s3dBuildTaskVolumes(task) {
       const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.45, side: THREE.DoubleSide, depthWrite: false });
       const wallMesh = new THREE.Mesh(wallGeom, wallMat);
       wallMesh.renderOrder = -0.5;
-      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
       wallMesh.userData.taskKind = 'wall';
       group.add(wallMesh);
     }
@@ -1878,7 +1883,7 @@ function s3dBuildTaskVolumes(task) {
           const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
           const capMesh = new THREE.Mesh(capGeom, capMat);
           capMesh.renderOrder = -0.5;
-          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
           capMesh.userData.taskKind = 'cap';
           group.add(capMesh);
         }
@@ -1895,7 +1900,7 @@ function s3dBuildTaskVolumes(task) {
       const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
       const line = new THREE.LineSegments(lineGeom, lineMat);
       line.renderOrder = -0.4;
-      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i };
+      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
       group.add(line);
     }
   }
@@ -3260,12 +3265,11 @@ async function loadSharedCompetitionById(id) {
     // The pushed snapshot can be hours/days old (e.g. no GOAL rows at all).
     // Server-built results and their seed summary are authoritative — apply
     // them here too, as refreshSharedTaskState() does on the autoload path.
-    // Roster-only tasks skip results seeding entirely (their server builds
-    // are roster-filtered, and the live snapshot is the standings source).
-    if (!task.flymaster?.rosterOnly) {
-      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
-      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
-    }
+    // Roster-only tasks seed from results too: the builder roster-filters
+    // rows when flymaster.rosterOnly is set, so this restores standings
+    // after a reload instead of leaving only the armed snapshot behind.
+    if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
+    if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
     syncTaskLayer();
     renderSavedTasks();
     renderTaskSummary();
@@ -3541,13 +3545,13 @@ async function refreshSharedTaskState(entry, opts = {}) {
       }
       // A snapshot pushed before any start holds only 'armed' rows; backfill
       // terminal statuses from the (newer) server-built results. Roster-only
-      // tasks never seed from results — the pushed snapshot is authoritative.
-      const rosterOnly = !!entry?.task?.flymaster?.rosterOnly;
-      if (!rosterOnly && comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
+      // tasks seed too: builder rows are roster-filtered when the flag is
+      // set, so reloads restore starters instead of clearing the list.
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
       // The seed is a frozen summary; only the explicit load/Generate-Results
       // paths may overwrite live terminal states with it.
-      if (!rosterOnly && forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
-    } else if (!entry?.task?.flymaster?.rosterOnly && comp.results?.rows?.length) {
+      if (forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+    } else if (comp.results?.rows?.length) {
       // No live snapshot yet (e.g. task published mid-race): backfill the
       // leaderboard from server-built results.
       seedCompetitionFromResults(comp.results.rows, true);
