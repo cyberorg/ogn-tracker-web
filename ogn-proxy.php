@@ -2727,6 +2727,46 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 }
             }
+            // Roster-only mode (single-class Flymaster comp, opted in via
+            // task.flymaster.rosterOnly): score only pilot_list pilots of the
+            // task's Flymaster group — other groups' Flymaster tracks and all
+            // OGN candidates are excluded. Fails closed when the daemon has
+            // not populated the roster for the group yet, so an early build
+            // can never overwrite standings with cross-class rows.
+            if (!empty($task['flymaster']['rosterOnly'])) {
+                $rosterGroup = (int)($task['flymaster']['group'] ?? 0);
+                $rosterSet = [];
+                if ($rosterGroup > 0 && fm_has_table_3($fmDb3, 'flymaster_names')) {
+                    try {
+                        $hasIcon = false;
+                        $cres = $fmDb3->query('PRAGMA table_info(flymaster_names)');
+                        if ($cres) {
+                            while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
+                                if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                            }
+                        }
+                        $rq = $fmDb3->prepare($hasIcon
+                            ? 'SELECT sn, icon FROM flymaster_names WHERE group_id = :g'
+                            : 'SELECT sn FROM flymaster_names WHERE group_id = :g');
+                        if ($rq) {
+                            $rq->bindValue(':g', $rosterGroup, SQLITE3_INTEGER);
+                            $rr = $rq->execute();
+                            while ($rw = $rr->fetchArray(SQLITE3_ASSOC)) {
+                                $rsn = trim((string)($rw['sn'] ?? ''));
+                                if ($rsn === '') continue;
+                                if ($hasIcon && strpos(strtolower((string)($rw['icon'] ?? '')), 'fourbyfour') !== false) continue;
+                                $rosterSet[strtolower('fly' . $rosterGroup . '_' . $rsn . 'X')] = true;
+                            }
+                        }
+                    } catch (Throwable $e) {}
+                }
+                if (!$rosterSet) throw new RuntimeException('roster_empty');
+                $ids = array_values(array_filter(array_unique($ids),
+                    static fn($id) => isset($rosterSet[strtolower((string)$id)])));
+                foreach (array_keys($fmPoints) as $fa) {
+                    if (!isset($rosterSet[strtolower((string)$fa)])) unset($fmPoints[$fa]);
+                }
+            }
             // One device can arrive under several relay callsigns. Canonicalise
             // to the 24-bit hex (from the callsign or the collector's ddb_id)
             // and scan one merged timeline per device, so results never contain
@@ -3574,6 +3614,51 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
         }
     } catch (Throwable $e) {}
     echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'admin' => $adminCfg]);
+    exit;
+}
+
+// --- 5c. Flymaster pilot_list roster (read-only) ---
+// Rows accumulated from pilot_list frames (live or backfill replay), across
+// every group the daemon has fetched. The client imports the rows matching
+// its task's group; vehicles (fourbyfour icon) are excluded here.
+if (isset($_GET['flymaster_roster'])) {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $pilots = [];
+    $fm = open_fm_db3($dbFile);
+    if ($fm) {
+        try {
+            if (fm_has_table_3($fm, 'flymaster_names')) {
+                $hasIcon = false;
+                $cres = $fm->query('PRAGMA table_info(flymaster_names)');
+                if ($cres) {
+                    while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
+                        if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                    }
+                }
+                $sql = $hasIcon
+                    ? 'SELECT sn, name, group_id, icon FROM flymaster_names'
+                    : 'SELECT sn, name, group_id FROM flymaster_names';
+                $res = $fm->query($sql);
+                if ($res) {
+                    while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
+                        $sn = trim((string)($r['sn'] ?? ''));
+                        $gid = (int)($r['group_id'] ?? 0);
+                        if ($sn === '' || $gid <= 0) continue;
+                        if ($hasIcon && strpos(strtolower((string)($r['icon'] ?? '')), 'fourbyfour') !== false) continue;
+                        $pilots[] = [
+                            'address' => 'fly' . $gid . '_' . $sn . 'X',
+                            'sn' => $sn,
+                            'name' => trim((string)($r['name'] ?? '')),
+                            'group_id' => $gid,
+                        ];
+                    }
+                }
+            }
+        } catch (Throwable $e) {}
+        $fm->close();
+    }
+    echo json_encode(['ok' => true, 'pilots' => $pilots]);
     exit;
 }
 

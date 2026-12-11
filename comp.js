@@ -671,12 +671,95 @@ $('taskFlymasterEnabled')?.addEventListener('change', () => {
   }
   task.flymaster = {
     enabled: on, group: on ? group : taskFlymasterConfig(task).group,
-    savedAtMs: on ? (Number(task.flymaster?.savedAtMs) || Date.now()) : null
+    savedAtMs: on ? (Number(task.flymaster?.savedAtMs) || Date.now()) : null,
+    rosterOnly: !!task.flymaster?.rosterOnly
   };
   saveSavedTasks();
   syncFlymasterHint();
   syncFlymasterConfig();
 });
+
+// Single-class roster import: populate participants from the Flymaster
+// pilot_list accumulated for this task's group, then score only those
+// pilots (task.flymaster.rosterOnly — enforced in evaluateCompetitionStarts
+// and in the server results builder). The daemon must already be fetching
+// the group (feed toggle above) so pilot_list rows exist server-side.
+async function importFlymasterRoster() {
+  const task = activeTask();
+  if (!task) { ctx.showToast('Load a competition task first.', 2200); return; }
+  const group = flymasterGroupFromInput($('taskFlymasterGroup')?.value) ?? taskFlymasterConfig(task).group;
+  if (group == null) {
+    ctx.showToast('Enter a Flymaster group first.', 2800);
+    $('taskFlymasterGroup')?.focus();
+    return;
+  }
+  let pilots = [];
+  try {
+    const j = await fetch('ogn-proxy.php?flymaster_roster=1', { cache: 'no-store' }).then(r => r.json());
+    pilots = Array.isArray(j?.pilots) ? j.pilots : [];
+  } catch (_) {
+    ctx.showToast('Flymaster roster fetch failed.', 2600);
+    return;
+  }
+  const rows = pilots.filter(p => Number(p?.group_id) === group
+    || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`));
+  if (!rows.length) {
+    ctx.showToast(`No Flymaster pilot list yet for group ${group} — enable the feed first, then retry.`, 3400);
+    return;
+  }
+  const rosterSet = new Set();
+  const manualBefore = new Set((competitionPilotOverrides.add || []).map(a => compAddr(a)));
+  for (const p of rows) {
+    const addr = compAddr(p?.address);
+    if (addr) rosterSet.add(addr);
+  }
+  // Drop stale auto-detections that are not on this roster (e.g. crossings
+  // scored before import); manual flags and roster pilots are kept.
+  for (const [addr, p] of [...competitionParticipants.entries()]) {
+    const a = compAddr(addr);
+    if (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto') competitionParticipants.delete(addr);
+  }
+  let imported = 0;
+  for (const p of rows) {
+    const addr = compAddr(p?.address);
+    if (!addr || compIsRemoved(addr)) continue;
+    if (!competitionPilotOverrides.add.includes(addr)) competitionPilotOverrides.add.push(addr);
+    const prev = competitionParticipants.get(addr);
+    const name = String(p?.name || prev?.name || addr).trim() || addr;
+    const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow() };
+    if (!prev) patch.status = 'armed';
+    upsertCompetitionParticipant(addr, patch);
+    compRememberName(addr, name);
+    imported++;
+  }
+  task.flymaster = {
+    ...(task.flymaster || {}),
+    enabled: !!task.flymaster?.enabled, group,
+    rosterOnly: true
+  };
+  const entry = getActiveTaskEntry();
+  if (entry) entry.pilotOverrides = competitionPilotOverrides;
+  saveSavedTasks();
+  // Plant rosterOnly server-side (the results builder reads it from
+  // task_json) and push overrides+participants with it, when we hold the
+  // uploader/admin token for this published task.
+  if (entry?.serverId) {
+    const token = compCurrentAuthToken(entry.serverId);
+    if (token) {
+      const participants = [...competitionParticipants.values()]
+        .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
+      try {
+        await fetch('ogn-proxy.php?competition_update=1', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: entry.serverId, token, task, participants, pilot_overrides: competitionPilotOverrides })
+        });
+      } catch (_) {}
+    }
+  }
+  renderCompetitionParticipants();
+  ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
+}
+$('btnFlymasterRoster')?.addEventListener('click', () => { importFlymasterRoster(); });
 
 // Admin override controls. The token is typed by an admin and remembered in
 // this browser (it is never shipped in the page).
@@ -818,6 +901,9 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     // A pilot removed via the 🏁 button must stay out — detection would
     // otherwise re-add them on the very next live tick from an SSS crossing.
     if (compIsRemoved(a.address)) continue;
+    // Single-class roster mode: only imported Flymaster pilot_list pilots
+    // (and manual flags) are scored — everyone else in the SSS is ignored.
+    if (task.flymaster?.rosterOnly && !compPilotIsInList(a.address)) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
     const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
@@ -3053,8 +3139,12 @@ async function loadSharedCompetitionById(id) {
     // The pushed snapshot can be hours/days old (e.g. no GOAL rows at all).
     // Server-built results and their seed summary are authoritative — apply
     // them here too, as refreshSharedTaskState() does on the autoload path.
-    if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
-    if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+    // Roster-only tasks skip results seeding entirely (their server builds
+    // are roster-filtered, and the live snapshot is the standings source).
+    if (!task.flymaster?.rosterOnly) {
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
+      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+    }
     syncTaskLayer();
     renderSavedTasks();
     renderTaskSummary();
@@ -3286,12 +3376,14 @@ async function refreshSharedTaskState(entry, opts = {}) {
         if (merged) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
       }
       // A snapshot pushed before any start holds only 'armed' rows; backfill
-      // terminal statuses from the (newer) server-built results.
-      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
+      // terminal statuses from the (newer) server-built results. Roster-only
+      // tasks never seed from results — the pushed snapshot is authoritative.
+      const rosterOnly = !!entry?.task?.flymaster?.rosterOnly;
+      if (!rosterOnly && comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
       // The seed is a frozen summary; only the explicit load/Generate-Results
       // paths may overwrite live terminal states with it.
-      if (forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
-    } else if (comp.results?.rows?.length) {
+      if (!rosterOnly && forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+    } else if (!entry?.task?.flymaster?.rosterOnly && comp.results?.rows?.length) {
       // No live snapshot yet (e.g. task published mid-race): backfill the
       // leaderboard from server-built results.
       seedCompetitionFromResults(comp.results.rows, true);
