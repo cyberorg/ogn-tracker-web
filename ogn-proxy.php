@@ -2281,11 +2281,15 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                     LIMIT 2000
                 ");
                 $fmStmt->execute($fmParams);
-                $fmNames = [];
+                $fmNames = []; $fmIcons = [];
                 if (fm_has_table_pdo($fmPdo, 'flymaster_names')) {
                     try {
-                        foreach ($fmPdo->query('SELECT sn, name FROM flymaster_names') as $fn) {
+                        $hasIcon = false;
+                        $fmCols = $fmPdo->query('PRAGMA table_info(flymaster_names)')->fetchAll(PDO::FETCH_COLUMN, 1);
+                        $hasIcon = in_array('icon', $fmCols, true);
+                        foreach ($fmPdo->query('SELECT sn, name' . ($hasIcon ? ', icon' : '') . ' FROM flymaster_names') as $fn) {
                             $fmNames[(string)$fn['sn']] = clean_ogn_name((string)($fn['name'] ?? ''));
+                            if ($hasIcon) $fmIcons[(string)$fn['sn']] = strtolower((string)($fn['icon'] ?? ''));
                         }
                     } catch (Throwable $e) {}
                 }
@@ -2300,9 +2304,9 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                         'lon' => (float)$fr['lon'],
                         'alt' => $fr['alt'] !== null ? round((float)$fr['alt']) : null,
                         'ts' => intdiv((int)$fr['ts_ms'], 1000),
-                        // Flymaster rows carry no aircraft type; paraglider is
-                        // the common case for this feed.
-                        'type' => 7,
+                        // Aircraft type from the pilot_list icon, mirroring
+                        // the live merge (hang glider -> 6, else paraglider).
+                        'type' => ($serial !== '' && strpos($fmIcons[$serial] ?? '', 'hang') !== false) ? 6 : 7,
                         'merged_ids' => [$faddr],
                     ];
                 }
@@ -2922,7 +2926,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // Merge Flymaster history (appended by the feeder daemon). These
             // points are not in the OGN tracks table, so the results scan would
             // otherwise never see those pilots.
-            $fmPoints = []; $fmNames = [];
+            $fmPoints = []; $fmNames = []; $fmIcons = [];
             if (fm_has_table_3($fmDb3, 'flymaster_tracks')) {
                 $fmp = $fmDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC');
                 $fmp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
@@ -2950,6 +2954,31 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         if ($fmName !== '') $fmNames[$addr] = $fmName;
                     }
                 }
+                // Aircraft type per Flymaster address from the pilot_list
+                // icon (live merge tokenises the same way): hang -> 6.
+                $fmIcons = [];
+                try {
+                    if (fm_has_table_3($fmDb3, 'flymaster_roster')) {
+                        foreach ($fmDb3->query('SELECT group_id,sn,icon FROM flymaster_roster') as $fr) {
+                            $fmIcons[strtolower('fly' . (int)($fr['group_id'] ?? 0) . '_' . (string)$fr['sn'] . 'X')] = strtolower((string)($fr['icon'] ?? ''));
+                        }
+                    }
+                    if (fm_has_table_3($fmDb3, 'flymaster_names')) {
+                        $hasIcon = false;
+                        $cres = $fmDb3->query('PRAGMA table_info(flymaster_names)');
+                        if ($cres) {
+                            while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
+                                if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                            }
+                        }
+                        if ($hasIcon) {
+                            foreach ($fmDb3->query('SELECT sn,group_id,icon FROM flymaster_names') as $fn) {
+                                $k = strtolower('fly' . (int)($fn['group_id'] ?? 0) . '_' . (string)$fn['sn'] . 'X');
+                                if (!isset($fmIcons[$k])) $fmIcons[$k] = strtolower((string)($fn['icon'] ?? ''));
+                            }
+                        }
+                    }
+                } catch (Throwable $e) {}
             }
             // Roster-only mode (single-class Flymaster comp, opted in via
             // task.flymaster.rosterOnly): score only pilot_list pilots of the
@@ -3097,7 +3126,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             };
             // Landed client snapshots refine the server's own track-based
             // detection; they are never required for it (pilots can be offline).
-            $snapLanded = [];
+            $snapLanded = []; $snapType = [];
             try {
                 $stSnap = $db->prepare('SELECT participants_json FROM competitions WHERE id = :id LIMIT 1');
                 $stSnap->bindValue(':id', $id, SQLITE3_TEXT);
@@ -3107,6 +3136,9 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 foreach ($snapRows as $sr) {
                     $saddr = strtolower(trim((string)($sr['address'] ?? '')));
                     if ($saddr !== '' && (string)($sr['status'] ?? '') === 'landed' && !empty($sr['landedAtMs'])) $snapLanded[$saddr] = $sr;
+                    // Snapshot types come from live-resolved packets (most
+                    // accurate source for seeded rows).
+                    if ($saddr !== '' && (int)($sr['type'] ?? 0) > 0) $snapType[$saddr] = (int)$sr['type'];
                 }
             } catch (Throwable $e) {}
             foreach ($devices as $dev) {
@@ -3365,8 +3397,15 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $avg = ($snapHr && $made > 0) ? $plausibleKmh($made / $snapHr) : null;
                     }
                 }
+                // Aircraft type for seeded cards: snapshot (live-resolved)
+                // first, then Flymaster icon, else omitted (client falls
+                // back to DDB/7).
+                $rowType = $snapType[$aid] ?? null;
+                if ($rowType === null && isset($fmIcons[$aid])) {
+                    $rowType = strpos($fmIcons[$aid], 'hang') !== false ? 6 : 7;
+                }
                 $results[] = [
-                    'address'=>$aid,'name'=>$name,'status'=>$status,'startedAtMs'=>$startedAt?($startedAt*1000):null,
+                    'address'=>$aid,'name'=>$name,'status'=>$status,'type'=>$rowType,'startedAtMs'=>$startedAt?($startedAt*1000):null,
                     'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
                     'landedAtMs'=>$landedTs?($landedTs*1000):null,
                     'madeKm'=>round($made,2),'bestMadeKm'=>round($bestMade,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
@@ -3438,6 +3477,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if (!$lastPt) continue;
                     $seed['pilots'][$addr] = [
                         'status' => $r['status'] ?? '',
+                        'type' => $r['type'] ?? null,
                         'startedAtMs' => $r['startedAtMs'] ?? null,
                         'landedAtMs' => $r['landedAtMs'] ?? null,
                         'madeKm' => $r['madeKm'] ?? 0,

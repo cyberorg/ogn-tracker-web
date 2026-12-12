@@ -125,22 +125,30 @@ function taskTpKindLabel(kind, tpNum) {
   const k = String(kind || 'TP').toUpperCase();
   return k === 'TP' && tpNum != null ? `TP${tpNum}` : k;
 }
-// Turnpoint numbering for markers: launch = 0, then 1, 2, … Consecutive TPs
-// sharing (nearly) the same point collapse into one marker labelled "7-8".
+// Turnpoint numbering for markers (user decision Dec 12 2026): numbers match
+// the TP sequence (TP1, TP2, …); takeoff shows "TO", SSS shows 0, ESS/GOAL
+// show "ES"/"GO". Consecutive points sharing (nearly) the same location
+// collapse into one marker labelled e.g. "TO-0" or "7-8".
 function taskTpNumberLabels(task) {
   const tps = task?.turnpoints || [];
   const labels = new Array(tps.length);
-  let n = 0;
+  let tpN = 0;
   for (let i = 0; i < tps.length; i++) {
     const tp = tps[i];
     if (!Number.isFinite(tp?.lat) || !Number.isFinite(tp?.lon)) { labels[i] = '?'; continue; }
+    const kind = String(tp?.kind || 'TP').toUpperCase();
+    let label;
+    if (kind === 'TAKEOFF' || kind === 'LAUNCH') label = 'TO';
+    else if (kind === 'SSS' || kind === 'START') label = '0';
+    else if (kind === 'ESS') label = 'ES';
+    else if (kind === 'GOAL' || kind === 'FINISH') label = 'GO';
+    else label = String(++tpN);
     const prev = tps[i - 1];
     if (i > 0 && Number.isFinite(prev?.lat) && ctx.haversineKm(prev.lat, prev.lon, tp.lat, tp.lon) < 0.05) {
-      labels[i] = `${String(labels[i - 1]).split('-')[0]}-${n}`;
+      labels[i] = `${String(labels[i - 1]).split('-')[0]}-${label}`;
     } else {
-      labels[i] = String(n);
+      labels[i] = label;
     }
-    n++;
   }
   return labels;
 }
@@ -188,7 +196,7 @@ export function taskTpPopupHtml(p) {
   const name = ctx.esc(nameRaw);
   const radius = Number(p.radiusM);
   const alt = Number(p.altM);
-  const num = (!isTp && p.num) ? `#${ctx.esc(String(p.num))} ` : '';
+  const num = (!isTp && p.num && /^\d+(-\d+)?$/.test(String(p.num))) ? `#${ctx.esc(String(p.num))} ` : '';
   const showName = nameRaw && nameRaw !== kindRaw && !(isTp && nameRaw === `TP${p.tpNum}`);
   return `<b>${num}${kind}${showName ? `: ${name}` : ''}</b>`
     + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(String(Math.round(radius)))} m` : '')
@@ -3573,6 +3581,11 @@ function seedCompetitionFromResults(rows, force = false, entryId = null) {
     participantsFor().set(addr, {
       ...r,
       name: compBestName(addr, r.name, prev?.name),
+      // Preserve live-resolved type/packet when the row lacks them (older
+      // server builds emit typeless rows; wiping type reset every seeded
+      // hang glider to the paraglider fallback).
+      type: Number(r.type) > 0 ? Number(r.type) : prev?.type,
+      aprsPacket: r.aprsPacket || prev?.aprsPacket || '',
       lastInside: prev ? (prev.lastInside ?? null) : null,
       lastSeenMs: prev ? Math.max(prev.lastSeenMs || 0, r.startedAtMs || 0) : (r.finishedAtMs || r.essAtMs || r.startedAtMs || Date.now()),
       retrieve: prev ? (prev.retrieve || compIsRetrieve(addr)) : compIsRetrieve(addr),
@@ -3744,6 +3757,7 @@ function applyCompetitionSeed(seed, entryId = null) {
       address: addr,
       name: prev.name || s.name || addr,
       status: s.status || prev.status || 'started',
+      type: Number(s.type) > 0 ? Number(s.type) : prev.type,
       startedAtMs: s.startedAtMs ?? prev.startedAtMs ?? null,
       landedAtMs: s.landedAtMs ?? prev.landedAtMs ?? null,
       madeKm: Number.isFinite(Number(s.madeKm)) ? Number(s.madeKm) : (prev.madeKm ?? 0),
