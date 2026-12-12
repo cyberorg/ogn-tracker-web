@@ -899,7 +899,8 @@ function fmtBrowserLocalTime(ms) {
   }
 }
 // Radar/Clouds imagery times in the Wind Aloft chip (browser-local; rendered
-// under the Weather section / forecast table in the readings state).
+// inside the collapsible Weather section, below the forecast table, in the
+// readings state — hidden while that section is collapsed).
 function windAloftImageryHtml() {
   const bits = [];
   if (radarFrameTimeMs) bits.push('Radar: ' + fmtBrowserLocalTime(radarFrameTimeMs));
@@ -1021,6 +1022,8 @@ function windAloftOwmHtml() {
     }).join('');
     parts.push(`<div class="wind-aloft-chip-meta">Forecast:</div><div class="wind-aloft-wx">${head}${rows}</div>`);
   }
+  const imageryHtml = windAloftImageryHtml();
+  if (imageryHtml) parts.push(imageryHtml);
   const inner = parts.join('');
   if (!inner) return '';
   return `<div class="wind-aloft-wx-section"><button type="button" class="wind-aloft-wx-toggle section-head${windAloftWxOpen ? '' : ' collapsed'}" data-chip-action="wind-wx" aria-expanded="${windAloftWxOpen}" title="Weather from OpenWeatherMap"><span>Weather</span><span class="section-caret" aria-hidden="true">▾</span></button><div class="wind-aloft-wx-body"${windAloftWxOpen ? '' : ' hidden'}>${inner}</div></div>`;
@@ -17178,7 +17181,7 @@ function windAloftBuildReadingsHtml(data, reason) {
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
     const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `${shell}${windAloftOwmHtml()}${windAloftImageryHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
+    return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
   }
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
@@ -17198,7 +17201,7 @@ function windAloftBuildReadingsHtml(data, reason) {
       `<span class="wind-aloft-spd">${esc(spd)}</span>` +
       `<span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `${shell}${windAloftOwmHtml()}${windAloftImageryHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
+  return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
 }
 
 function windAloftRegionCenter(region) {
