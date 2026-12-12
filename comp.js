@@ -3205,6 +3205,22 @@ function compRowSig(a, member, offline, task, leader = null) {
   ].join('|');
 }
 
+// In-list replay affordance (single-task): lives inside the expanded list
+// instead of the section head, where it was easily confused with the
+// collapse toggle. Multi-task mode uses the per-group replay buttons.
+function ensureCompReplayBar(body, taskId) {
+  let bar = body.querySelector('.comp-replay-bar');
+  if (!bar) {
+    bar = document.createElement('button');
+    bar.type = 'button';
+    bar.className = 'comp-btn comp-replay-bar';
+    bar.title = 'Replay competition participants only';
+    bar.setAttribute('aria-label', 'Replay competition participants only');
+    bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
+    body.prepend(bar);
+  }
+  if (taskId) bar.dataset.compReplay = String(taskId);
+}
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
   const body = $('compLiveSummary');
@@ -3317,6 +3333,7 @@ function renderCompLiveSummary() {
   const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
   const buildRow = (r, i) => makeRow(groups[0], r, i, leader);
   if (orderSig === lastCompOrderSig) {
+    ensureCompReplayBar(body, groups[0]?.entry?.id);
     // Same order: only rows whose signature changed are touched.
     let changed = 0;
     for (let i = 0; i < rows.length; i++) {
@@ -3330,6 +3347,7 @@ function renderCompLiveSummary() {
     if (!changed) { lastCompRowSigs = rowSigs; return; }
   } else {
     body.innerHTML = '';
+    ensureCompReplayBar(body, groups[0]?.entry?.id);
     const wrap = document.createElement('div');
     wrap.className = 'aircraft-list competition-list';
     wrap.setAttribute('role', 'listbox');
@@ -3342,7 +3360,6 @@ function renderCompLiveSummary() {
   if (scroller) scroller.scrollTop = scrollTop;
 }
 
-$('btnCompReplay')?.addEventListener('click', e => { e.stopPropagation(); startCompReplay(); });
 $('compLiveSummary')?.addEventListener('click', e => {
   const btn = e.target.closest?.('[data-comp-replay]');
   if (btn) { e.stopPropagation(); startCompReplay(btn.dataset.compReplay); }

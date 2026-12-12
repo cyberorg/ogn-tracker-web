@@ -16406,9 +16406,12 @@ function renderAircraftList(listVisible, now) {
     const existingRows = [...listEl.querySelectorAll('.aircraft[data-key]')];
     const existingMap = new Map(existingRows.map(r => [r.dataset.key, r]));
     const frag = document.createDocumentFragment();
-    let changedStructure = existingRows.length !== sorted.length;
+    // Cap rendered rows (zoomed-out views can hold thousands of aircraft;
+    // building/keeping every row DOM node makes pan/zoom and polls jank).
+    const cappedSorted = sorted.length > 500 ? sorted.slice(0, 500) : sorted;
+    let changedStructure = existingRows.length !== cappedSorted.length;
 
-    sorted.forEach(a => {
+    cappedSorted.forEach(a => {
       const key = a.address;
       const sig = rowSignature(a);
       let row = existingMap.get(key);
@@ -16433,9 +16436,15 @@ function renderAircraftList(listVisible, now) {
       }
       frag.appendChild(row);
     });
+    if (cappedSorted.length < sorted.length) {
+      const note = document.createElement('div');
+      note.className = 'airspace-empty';
+      note.textContent = `Showing ${cappedSorted.length} of ${sorted.length} aircraft — zoom in or search to narrow.`;
+      frag.appendChild(note);
+    }
 
     if (existingMap.size > 0) changedStructure = true;
-    if (changedStructure || listEl.children.length !== sorted.length) {
+    if (changedStructure || listEl.children.length !== cappedSorted.length + (cappedSorted.length < sorted.length ? 1 : 0)) {
       listEl.replaceChildren(frag);
     } else {
       // Order same and no structural change; rows were updated in place above.
