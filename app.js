@@ -1596,6 +1596,9 @@ const S3D_FULL_MARKER_MIN_ZOOM = 10;
 // Unselected aircraft render 10% smaller than selected/focused/followed ones
 // so the watched aircraft stands out from background traffic.
 const S3D_UNSELECTED_MARKER_SCALE = 0.9;
+// Emphasized markers keep a constant 1.34x size ratio vs unselected at every
+// zoom (same zoomScale, scale factor 0.9*1.34) instead of ballooning with zoom.
+const S3D_SELECTED_MARKER_SCALE = S3D_UNSELECTED_MARKER_SCALE * 1.34;
 // Unselected aircraft below this zoom keep their DOM vector icon and get no
 // WebGL model at all, so a wide view never builds or draws hundreds of 3D
 // meshes. Sailplanes are exempt from the zoom gate (they use the flattened
@@ -3278,7 +3281,7 @@ function s3dCreateArrowLayer() {
         // eased scale also gives a smooth grow/shrink on selection changes.
         // Ground stations are not aircraft and keep their full marker.
         const unselectedScale = type === S3D_STATION_TYPE ? 1 : S3D_UNSELECTED_MARKER_SCALE;
-        const targetSel = emphasized ? 1.15 : unselectedScale;
+        const targetSel = emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale;
         if (!Number.isFinite(item._sizeScale)) item._sizeScale = targetSel;
         else {
           const dtS = Math.max(0.016, Math.min(0.2, (nowS - (item._sizeAt || nowS)) / 1000));
@@ -3294,18 +3297,14 @@ function s3dCreateArrowLayer() {
           Number.isFinite(speedModel) && speedModel < 5;
         const landedScale = landedModel ? 0.5 : 1;
         const dimModel = staleModel ? 0.78 : 1;
-        // The selected model grows as the map zooms in so its extra detail is
-        // actually visible; below ~z14 it stays at the requested 72 px.
-        const selPx = 72 * Math.max(1, Math.min(3.6, 1 + Math.max(0, zoomNow - 14) * 0.7));
-        // Only the emphasized aircraft takes the zoom-growth size; all other
-        // markers keep fleet marker sizing.
+        // Both branches share the fleet zoomScale; emphasized keeps a constant
+        // 1.34x ratio vs unselected (1.206 vs 0.9 eased scales) at every zoom.
         const markerPx = emphasized
-          ? selPx * landedScale
+          ? baseMarkerPx * zoomScale * item._sizeScale * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
-        // The DOM halo/label follow the same half-size state plus the
-        // unselected 10% reduction. CSS scales from --marker-scale so a
-        // routine style refresh cannot undo it.
-        const domScale = landedScale * (emphasized ? 1 : unselectedScale);
+        // The DOM halo/label follow the same half-size state and scale ratio.
+        // CSS scales from --marker-scale so a routine style refresh cannot undo it.
+        const domScale = landedScale * (emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale);
         if (item._s3dDomScale !== domScale) {
           item._s3dDomScale = domScale;
           item.el?.style?.setProperty('--marker-scale', String(domScale));
