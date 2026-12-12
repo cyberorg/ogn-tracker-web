@@ -19,7 +19,7 @@ const {
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor,
-  compReplayRosterIds, compReplayClear
+  compReplayRosterIds, compReplayClear, suppressAutoTopSync
 } = __compModule;
 
 // Wire G for cross-module access
@@ -13348,7 +13348,7 @@ function syncAutoTracks(addresses) {
     lastCompTrackKey = taskKey;
     for (const addr of selectedTracks.keys()) loadTrack(addr);
   }
-  const desired = new Set((addresses || []).map(canonicalAddress).filter(Boolean));
+  const desired = new Set((addresses || []).map(addr => findAircraftByAddress(addr)?.address || canonicalAddress(addr)).filter(Boolean));
   autoSelectionInProgress = true;
   try {
     for (const addr of [...autoSelectedTracks]) {
@@ -13369,6 +13369,10 @@ function syncAutoTracks(addresses) {
 function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
   address = canonicalAddress(address);
   if (!address) return;
+  // Flymaster/comp callers pass fly<group>_<sn>x keys while live aircraft
+  // are addressed by CRC hex: resolve so selectedTracks keys match a.address.
+  const resolvedAddr = findAircraftByAddress(address)?.address;
+  if (resolvedAddr) address = resolvedAddr;
   if (!autoSelectionInProgress) autoSelectedTracks.delete(address);
   const target = findAircraftByAddress(address);
   // A searched aircraft gets one render free of the type preference filters.
@@ -13893,7 +13897,7 @@ map.on('dragstart', () => { pauseFollowCentering(); });
 map.on('dragend', () => { endReplayManualPan(); });
 map.on('move zoom resize', () => { syncRecenterButton(); });
 $('recenterBtn').addEventListener('click', () => { centerOnFollowed(true, true, 0.2, true, true); });
-$('unselectAllBtn')?.addEventListener('click', () => { clearAllTracks(); render(); });
+$('unselectAllBtn')?.addEventListener('click', () => { suppressAutoTopSync?.(); clearAllTracks(); render(); });
 $('mapUnselectAllBtn')?.addEventListener('click', () => {
   if (replayActive) {
     disableReplayCameraMode({ noCamera: false });
@@ -15840,9 +15844,14 @@ function findAircraftByAddress(address) {
   const direct = x => x.address === key || canonicalAddress(x.id) === key;
   const group = deviceGroupKey({ address: key });
   const byGroup = x => deviceGroupKey(x) === group;
+  // Flymaster synthetic ids (fly7197_746823x) canonicalize to themselves
+  // while the aircraft address is the CRC hex from its id token: match the
+  // original callsign/packet so comp (fly-keyed) lookups find live aircraft.
+  const byLabel = x => x.liveLabel && canonicalAddress(x.liveLabel) === key;
+  const byPacket = x => String(x.aprsPacket || '').toLowerCase().startsWith(key + '>');
   const searchResults = effectiveSearch24hResults();
-  return aircraft.find(direct) || aircraft.find(byGroup) ||
-    searchResults.find(direct) || searchResults.find(byGroup) || null;
+  return aircraft.find(direct) || aircraft.find(byGroup) || aircraft.find(byLabel) || aircraft.find(byPacket) ||
+    searchResults.find(direct) || searchResults.find(byGroup) || searchResults.find(byLabel) || searchResults.find(byPacket) || null;
 }
 
 function ensureSearchResultMarker(a) {

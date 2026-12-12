@@ -2836,9 +2836,12 @@ let autoTopStable = [];
 let autoTopPendingKey = '';
 let autoTopPendingSinceMs = 0;
 let autoTopTaskKey = '';
+let autoTopSuppressedKey = '';
 
 function stabilizedAutoTopAddresses(n = 3) {
-  const members = competitionListMembers();
+  // Only live pilots can be auto-selected (armed flagged pilots may not be
+  // transmitting yet — selecting them draws nothing and blocks the top 3).
+  const members = competitionListMembers().filter(m => ctx.findAircraftByAddress(m.address));
   const result = members.slice(0, n).map(m => m.address);
   const last = result[n - 1];
   const outsider = members[n];
@@ -2862,6 +2865,11 @@ function autoTopTaskEnded(task) {
   return end > 0 && Date.now() > end;
 }
 
+// Called on explicit unselect-all: suppress re-adding the current top-3
+// until the desired set changes (see scheduleAutoTopSync).
+export function suppressAutoTopSync() {
+  autoTopSuppressedKey = [...stabilizedAutoTopAddresses(3)].sort().join('|');
+}
 function scheduleAutoTopSync() {
   if (typeof ctx.syncAutoTracks !== 'function' || autoTopScheduled) return;
   autoTopScheduled = true;
@@ -2874,7 +2882,7 @@ function scheduleAutoTopSync() {
       const taskKey = task ? [task.name, task.sssEpochMs, task.scoringKm].join('|') : '';
       if (taskKey !== autoTopTaskKey) {
         autoTopTaskKey = taskKey;
-        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0;
+        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0; autoTopSuppressedKey = '';
       }
       if (autoTopTaskEnded(task)) {
         autoTopStable = []; autoTopPendingKey = '';
@@ -2883,6 +2891,10 @@ function scheduleAutoTopSync() {
       }
       const desired = stabilizedAutoTopAddresses(3);
       const key = [...desired].sort().join('|');
+      // User cleared all selections: don't re-add this same top-3 until the
+      // desired set changes (new leaders resume auto-selection).
+      if (key && key === autoTopSuppressedKey) { ctx.syncAutoTracks([]); return; }
+      if (key !== autoTopSuppressedKey) autoTopSuppressedKey = '';
       // syncAutoTracks stays idempotent and runs every tick: it re-adds a
       // top-3 pilot the user manually unselected (existing behaviour).
       if (key === [...autoTopStable].sort().join('|')) {
