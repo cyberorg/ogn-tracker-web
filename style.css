@@ -54,6 +54,8 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .fm-task-list{display:flex;flex-direction:column;gap:4px;max-height:220px;overflow:auto}
 .comp-muted.comp-warn{color:var(--yellow)}
 .comp-check{display:flex;align-items:center;gap:8px;font-size:12px;color:var(--muted-light);margin-top:2px}
+.comp-visible-row .comp-visible-dot,.comp-group-head .comp-visible-dot{width:9px;height:9px;border-radius:50%;flex:0 0 auto;border:1px solid rgba(255,255,255,.35)}
+.comp-group-head{display:flex;align-items:center;gap:6px;font-size:11px;font-weight:600;color:var(--muted-light);padding:6px 8px 2px}
 /* Panel controls: one hierarchy (primary / secondary / danger) instead of the
    shared menu button everywhere. */
 .comp-btn{display:inline-flex;align-items:center;justify-content:center;gap:6px;min-height:26px;padding:4px 9px;border-radius:8px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);font:inherit;font-size:12px;line-height:1.2;white-space:nowrap;cursor:pointer}

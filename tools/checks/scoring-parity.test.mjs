@@ -259,6 +259,9 @@ const INVARIANTS = {
   volandoo: {
     enterlate:    { status: 'started', tp: 2 },
   },
+  thailand: {
+    clean:        { status: 'goal', tp: 8 },
+  },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },
     'fly7198_222x': null,

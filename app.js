@@ -18,7 +18,7 @@ const {
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml,
-  isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay
+  isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor
 } = __compModule;
 
 // Wire G for cross-module access
@@ -12517,6 +12517,9 @@ function clearAllTracks() {
 // Competition members always show their track from the task's start gate,
 // regardless of the Track window selector.
 function compTrackSinceSec(address) {
+  // MT-2: earliest SSS among visible tasks this pilot belongs to.
+  const multi = compTrackSinceSecFor?.(address);
+  if (multi) return multi;
   const task = activeTask();
   if (!task || !compPilotIsInList(address)) return null;
   const startMs = Number(task.sssEpochMs) || 0;
@@ -16559,13 +16562,13 @@ function onAircraftRowClick(e) {
   const compAddBtn = e.target.closest('[data-comp-add]');
   if (compAddBtn) {
     e.stopPropagation();
-    toggleCompetitionPilot(compAddBtn.dataset.compAdd);
+    toggleCompetitionPilot(compAddBtn.dataset.compAdd, e.target.closest('.aircraft')?.__compTaskId || undefined);
     return;
   }
   const retrieveBtn = e.target.closest('[data-comp-retrieve]');
   if (retrieveBtn) {
     e.stopPropagation();
-    toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve);
+    toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, e.target.closest('.aircraft')?.__compTaskId || undefined);
     return;
   }
   const buddyBtn = e.target.closest('.buddy-btn');
@@ -16651,13 +16654,13 @@ function onAircraftRowKeydown(e) {
     const compAddBtn = e.target.closest('[data-comp-add]');
     if (compAddBtn) {
       e.preventDefault();
-      toggleCompetitionPilot(compAddBtn.dataset.compAdd);
+      toggleCompetitionPilot(compAddBtn.dataset.compAdd, row.__compTaskId || undefined);
       return;
     }
     const retrieveBtn = e.target.closest('[data-comp-retrieve]');
     if (retrieveBtn) {
       e.preventDefault();
-      toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve);
+      toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, row.__compTaskId || undefined);
       return;
     }
     const buddyBtn = e.target.closest('.buddy-btn');

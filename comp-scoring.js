@@ -98,23 +98,160 @@ export function taskNearestRimPoint(X, B) {
   const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
   return taskPointOnCircle(B, taskBearingDeg(B.lat, B.lon, X.lat, X.lon), rKm);
 }
+// WGS84 geodesic helpers (ellipsoidal radii locally, Vincenty inverse at
+// >=100 km), ported from the XCstats route optimizer — the same computation
+// FSComp uses for its optimized route/total distances (XCstats' dss matches
+// FSComp ss_distance to <1 m). Points are [lat, lon] pairs; distances in
+// metres, bearings in degrees. Mirrored in ogn-proxy.php's builder.
+// NOTE: route LEG LENGTHS must use geoDistKm, not spherical haversine —
+// haversine (R=6371) inflated the Thailand task total by ~0.09 km.
+// Earth model from the .xctsk: FAI_SPHERE tasks use the sphere metric
+// (R=6371.0088 km, like FSComp's "FAI Sphere" setting); anything else
+// (WGS-84 Ellipsoid / unspecified) uses the WGS84 geodesic above. The
+// optional sphereR parameter (metres, 0 = ellipsoid) threads the choice
+// through the helpers.
+const GEO_A = 6378137, GEO_F = 1 / 298.257223563, GEO_B = GEO_A * (1 - GEO_F);
+const GEO_E2 = 1 - (GEO_B * GEO_B) / (GEO_A * GEO_A);
+const geoRad = (d) => d * Math.PI / 180, geoDeg = (r) => r * 180 / Math.PI;
+export function geoSphereR(task) {
+  return String(task?.earthModel || '').toUpperCase() === 'FAI_SPHERE' ? 6371008.8 : 0;
+}
+function geoRadii(latRad, sphereR = 0) {
+  if (sphereR) return [sphereR, sphereR];
+  const s = Math.sin(latRad), n = Math.sqrt(1 - GEO_E2 * s * s);
+  return [GEO_A * (1 - GEO_E2) / (n * n * n), GEO_A / n];
+}
+function geoVincentyM([e, t], [n, s]) {
+  const a = geoRad(s - t);
+  const r = Math.atan((1 - GEO_F) * Math.tan(geoRad(e))), i = Math.atan((1 - GEO_F) * Math.tan(geoRad(n)));
+  const c = Math.sin(r), l = Math.cos(r), d = Math.sin(i), u = Math.cos(i);
+  let h = a, p, g, x, y, w;
+  for (let iter = 0; iter < 200; iter++) {
+    const I = Math.sin(h), q = Math.cos(h);
+    p = Math.sqrt((u * I) ** 2 + (l * d - c * u * q) ** 2);
+    if (p === 0) return 0;
+    g = c * d + l * u * q; x = Math.atan2(p, g); y = l * u * I / p;
+    const B = 1 - y * y;
+    w = B === 0 ? 0 : g - 2 * c * d / B;
+    const k = GEO_F / 16 * B * (4 + GEO_F * (4 - 3 * B));
+    const f = h; h = a + (1 - k) * GEO_F * y * (x + k * p * (w + k * g * (-1 + 2 * w * w)));
+    if (Math.abs(h - f) <= 1e-12) break;
+  }
+  const v = 1 - y * y;
+  const A = v * (GEO_A * GEO_A - GEO_B * GEO_B) / (GEO_B * GEO_B);
+  const S = 1 + A / 16384 * (4096 + A * (-768 + A * (320 - 175 * A)));
+  const M = A / 1024 * (256 + A * (-128 + A * (74 - 47 * A)));
+  const T = M * p * (w + M / 4 * (g * (-1 + 2 * w * w) - M / 6 * w * (-3 + 4 * p * p) * (-3 + 4 * w * w)));
+  return GEO_B * S * (x - T);
+}
+function geoDistM([e, t], [n, s], sphereR = 0) {
+  const a = geoRad((e + n) / 2), [M, N] = geoRadii(a, sphereR);
+  const c = Math.hypot(M * geoRad(n - e), N * Math.cos(a) * geoRad(s - t));
+  if (c < 1e5) return c;
+  if (sphereR) {
+    const dLat = geoRad(n - e), dLon = geoRad(s - t);
+    const h = Math.sin(dLat / 2) ** 2 + Math.cos(geoRad(e)) * Math.cos(geoRad(n)) * Math.sin(dLon / 2) ** 2;
+    return sphereR * 2 * Math.asin(Math.min(1, Math.sqrt(h)));
+  }
+  return geoVincentyM([e, t], [n, s]);
+}
+function geoBearingDeg([e, t], [n, s], sphereR = 0) {
+  const a = geoRad((e + n) / 2), [M, N] = geoRadii(a, sphereR);
+  const c = N * Math.cos(a) * geoRad(s - t), l = M * geoRad(n - e);
+  return (geoDeg(Math.atan2(c, l)) + 360) % 360;
+}
+function geoDestM([e, t], rM, brgDeg, sphereR = 0) {
+  const a = geoRad(brgDeg), east = rM * Math.sin(a), north = rM * Math.cos(a);
+  const c = geoRad(e) + north / geoRadii(geoRad(e), sphereR)[0] / 2;
+  const [M2, N2] = geoRadii(c, sphereR);
+  return [e + geoDeg(north / M2), t + geoDeg(east / (N2 * Math.cos(c)))];
+}
+export function geoDistKm(a, b, task = null) { return geoDistM([a.lat, a.lon], [b.lat, b.lon], geoSphereR(task)) / 1000; }
+function geoFrame([e, t], sphereR = 0) {
+  const n = geoRad(e), [M, N] = geoRadii(n, sphereR);
+  const r = geoRad(N * Math.cos(n)), i = geoRad(M);
+  return {
+    toXY: ([c, l]) => [(l - t) * r, (c - e) * i],
+    fromXY: ([c, l]) => [e + l / i, t + c / r],
+  };
+}
+function geoLineCircle(prevLL, nextLL, centreLL, rM, sphereR = 0) {
+  const { toXY, fromXY } = geoFrame(centreLL, sphereR);
+  const [x1, y1] = toXY(prevLL), [x2, y2] = toXY(nextLL);
+  const dx = x2 - x1, dy = y2 - y1, f = dx * dx + dy * dy;
+  if (!f) return null;
+  const p = x1 * dx + y1 * dy;
+  const g = p * p - f * (x1 * x1 + y1 * y1 - rM * rM);
+  if (g < 0) return null;
+  const sq = Math.sqrt(g);
+  const w = (Math.hypot(x1, y1) < rM ? -p + sq : -p - sq) / f;
+  if (w < 0 || w > 1) return null;
+  return fromXY([x1 + dx * w, y1 + dy * w]);
+}
 export function taskRoutePoints(task) {
   const tps = (task?.turnpoints || []).filter(tp => Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon));
   if (tps.length < 2) return null;
+  // XCstats/FSComp-style optimizer (xd): initialize each touch on the rim
+  // facing the first centre >1 m away, then iterate up to 200 passes — snap
+  // each touch to the prev->next line's circle intersection when it exists,
+  // else a shrinking +/-deg (initially 45 deg) local search; endpoints take
+  // the nearest rim point toward their only neighbor. Variables run only up
+  // to ESS (a free GOAL touch on the same centre drags the ESS touch
+  // off-optimum); the takeoff is a fixed centre (radius 0), and any
+  // turnpoints after ESS get nearest-rim touches appended. Mirrored in
+  // ogn-proxy.php. Points align 1:1 with turnpoints.
+  const essIdx = (Number.isInteger(task?.essIndex) && task.essIndex > 0 && task.essIndex < tps.length) ? task.essIndex : tps.length - 1;
+  const sphereR = geoSphereR(task);
+  const nodes = tps.slice(0, essIdx + 1).map((tp, i) => ({
+    c: [tp.lat, tp.lon], r: i === 0 ? 0 : Math.max(0, Number(tp.radiusM) || 0), at: [tp.lat, tp.lon], deg: 45,
+  }));
+  for (let i = 1; i < nodes.length; i++) {
+    const nd = nodes[i];
+    if (!nd.r) continue;
+    const cand = [nodes[i - 1]?.c, nodes[i + 1]?.c, ...nodes.map(l => l.c)].find(l => l && geoDistM(l, nd.c, sphereR) > 1);
+    nd.at = cand ? geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, cand, sphereR), sphereR) : geoDestM(nd.c, nd.r, 0, sphereR);
+  }
+  for (let pass = 0; pass < 200; pass++) {
+    let changed = false;
+    for (let i = 1; i < nodes.length; i++) {
+      const nd = nodes[i];
+      if (!nd.r) continue;
+      const prev = nodes[i - 1].at;
+      const next = i < nodes.length - 1 ? nodes[i + 1].at : null;
+      const oldAt = nd.at;
+      if (!next) {
+        nd.at = geoDistM(nd.c, prev, sphereR) < 1 ? nd.at : geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, prev, sphereR), sphereR);
+      } else {
+        const f = geoLineCircle(prev, next, nd.c, nd.r, sphereR);
+        if (f) {
+          nd.at = geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, f, sphereR), sphereR);
+        } else {
+          const p = geoBearingDeg(nd.c, nd.at, sphereR);
+          let g = nd.at, x = geoDistM(prev, nd.at, sphereR) + geoDistM(nd.at, next, sphereR);
+          for (const dy of [nd.deg, -nd.deg]) {
+            const w = geoDestM(nd.c, nd.r, p + dy, sphereR);
+            const k = geoDistM(prev, w, sphereR) + geoDistM(w, next, sphereR);
+            if (k < x - 1e-6) { x = k; g = w; }
+          }
+          if (g === nd.at) nd.deg /= 2; else nd.at = g;
+          if (Math.PI * nd.r * nd.deg / 180 > 10) changed = true;
+        }
+      }
+      if (geoDistM(oldAt, nd.at, sphereR) > 0.5) changed = true;
+    }
+    if (!changed) break;
+  }
   const pts = [{ lon: tps[0].lon, lat: tps[0].lat, altM: Number.isFinite(tps[0].altM) ? tps[0].altM : 0 }];
-  let prev = pts[0];
-  for (let i = 1; i < tps.length; i++) {
-    const B = tps[i];
-    const rKm = Math.max(1, Number(B.radiusM) || 0) / 1000;
-    const last = i === tps.length - 1;
-    const C = last ? null : tps[i + 1];
-    // overlapping cylinders (prev or next inside this one) have no outside
-    // touch point — skip the leg (scored distance is 0 there anyway)
-    if (taskHaversineKm(prev, B, task) < rKm) continue;
-    if (C && taskHaversineKm(C, B, task) < rKm) continue;
-    const P = last ? taskNearestRimPoint(prev, B) : taskTouchPoint(prev, B, C);
-    pts.push({ lon: P.lon, lat: P.lat, altM: Number.isFinite(B.altM) ? B.altM : 0 });
-    prev = P;
+  for (let i = 1; i <= essIdx; i++) {
+    pts.push({ lon: nodes[i].at[1], lat: nodes[i].at[0], altM: Number.isFinite(tps[i].altM) ? tps[i].altM : 0 });
+  }
+  for (let i = essIdx + 1; i < tps.length; i++) {
+    const prevPt = pts[pts.length - 1];
+    const cen = [tps[i].lat, tps[i].lon];
+    const r = Math.max(0, Number(tps[i].radiusM) || 0);
+    const prevLL = [prevPt.lat, prevPt.lon];
+    const at = geoDistM(cen, prevLL, sphereR) < 1 ? prevLL : geoDestM(cen, r, geoBearingDeg(cen, prevLL, sphereR), sphereR);
+    pts.push({ lon: at[1], lat: at[0], altM: Number.isFinite(tps[i].altM) ? tps[i].altM : 0 });
   }
   return pts.length >= 2 ? pts : null;
 }
@@ -144,28 +281,19 @@ export function renormalizeTaskDistances(task) {
   }
   const tps = (task?.turnpoints || []).filter(t => Number.isFinite(t.lat) && Number.isFinite(t.lon));
   if (tps.length < 2) return task;
-  // The drawn course already solves the tangent/touch-point problem for
-  // overlapping cylinders. Sum it directly; legs keep their edge-to-edge
-  // values for partial progress (the server scales them to this total).
+  // Optimized route: shortest path touching each rim in order (see
+  // taskRoutePoints). Legs below are the route segments themselves.
   const route = taskRoutePoints(task);
   if (!route || route.length < 2) return task;
+  const segKm = [];
   let total = 0;
-  for (let i = 1; i < route.length; i++) total += taskHaversineKm(route[i-1], route[i], task);
+  for (let i = 1; i < route.length; i++) { const d = geoDistKm(route[i-1], route[i], task); segKm.push(d); total += d; }
   if (!(total > 0)) return task;
-  // The speed section starts at the SSS edge, not at the first route point.
-  // taskRoutePoints() skips an SSS cylinder that overlaps takeoff (distance to
-  // its centre < radius), so route[1] is then the NEXT turnpoint and the whole
-  // first scoring leg would be wrongly subtracted as pre-start. Compute the
-  // edge distance directly in that case.
   const sIdx = (Number.isInteger(task.sssIndex) && task.sssIndex >= 0) ? task.sssIndex : 0;
-  let preStart = taskHaversineKm(route[0], route[1], task);
-  const sss = tps[sIdx];
-  if (sss && sIdx > 0) {
-    const rKm = Math.max(1, Number(sss.radiusM) || 0) / 1000;
-    if (taskHaversineKm(tps[0], sss, task) < rKm) {
-      preStart = taskHaversineKm(tps[0], taskNearestRimPoint(tps[0], sss), task);
-    }
-  }
+  // Speed section starts at the SSS touch point (route aligns 1:1 with
+  // turnpoints): pre-start is the route distance before it.
+  let preStart = 0;
+  for (let i = 0; i < Math.min(sIdx, segKm.length); i++) preStart += segKm[i];
   const gIdx = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (tps.length - 1);
   const eIdx = (Number.isInteger(task.essIndex) && task.essIndex > sIdx && task.essIndex < gIdx)
     ? task.essIndex : gIdx;
@@ -187,17 +315,34 @@ export function renormalizeTaskDistances(task) {
   task.distanceKm = task.scoringKm;
   task.totalTaskKm = total;
   task.distanceModel = 'optimized_tangent';
-  // Scale stored leg distances to the corrected speed-section total so the
-  // client and server compute identical partial progress. (Rebuilding legs
-  // from prefix routes distorts dense/overlapping fixture tasks.)
-  if (Array.isArray(task.legs)) {
-    let edgeTotal = 0;
-    for (const l of task.legs) {
-      if (Number(l.from) >= sIdx && Number(l.to) <= gIdx) edgeTotal += Number(l.distKm) || 0;
+  // Legs are the optimized route segments (touch point to touch point),
+  // rebuilt from the route so completed-leg totals match FSComp's legs.
+  // (Previously legs were centreline edge-to-edge distances rescaled to the
+  // route total, which distorted proportions on big/overlapping cylinders.
+  // The server rebuilds the same route legs in its results builder.)
+  if (route.length === tps.length) {
+    // Published FSComp leg lengths, when present (task.fsLegsKm, same length
+    // as segKm), override the computed route segment lengths so completed-
+    // leg totals and the goal total match FSComp exactly. Route geometry
+    // (start/end touch points) still comes from the optimizer above.
+    const fsLegs = (Array.isArray(task.fsLegsKm) && task.fsLegsKm.length === segKm.length
+      && task.fsLegsKm.every(v => Number.isFinite(Number(v)) && Number(v) >= 0))
+      ? task.fsLegsKm.map(Number) : null;
+    if (fsLegs) {
+      const fsTotal = fsLegs.reduce((a, b) => a + b, 0);
+      let fsPre = essGoalSliceKm;
+      for (let i = 0; i < Math.min(sIdx, fsLegs.length); i++) fsPre += fsLegs[i];
+      task.scoringKm = sIdx > 0 ? Math.max(0, fsTotal - fsPre) : fsTotal;
+      task.distanceKm = task.scoringKm;
+      task.totalTaskKm = fsTotal;
     }
-    const legScale = edgeTotal > 0 ? task.scoringKm / edgeTotal : 1;
-    for (const l of task.legs) l.distKm = (Number(l.distKm) || 0) * legScale;
-    task.legScale = legScale;
+    task.legs = segKm.map((d, i) => ({
+      from: i, to: i + 1, distKm: fsLegs ? fsLegs[i] : d,
+      centerKm: taskHaversineKm(tps[i], tps[i + 1], task),
+      bearingDeg: taskBearingDeg(tps[i].lat, tps[i].lon, tps[i + 1].lat, tps[i + 1].lon),
+      start: [route[i].lon, route[i].lat], end: [route[i + 1].lon, route[i + 1].lat],
+    }));
+    task.legScale = 1;
   }
   return task;
 }
@@ -308,6 +453,23 @@ export function taskEssGoalSliceKm(task) {
   if (!(taskHaversineKm(ess, goal, task) < 0.1)) return 0;
   return Math.max(0, (Number(ess.radiusM) || 0) - (Number(goal.radiusM) || 0)) / 1000;
 }
+// Fraction (0..1) of a leg's edge-to-edge segment (leg.start -> leg.end,
+// [lon,lat] rim points) reached by projecting point a onto it. Used for
+// FSComp-style sequential progress: credit only counts along the current leg.
+export function taskLegFractionAlong(a, leg, task) {
+  if (!a || !leg || !Array.isArray(leg.start) || !Array.isArray(leg.end)) return 0;
+  const s = { lat: Number(leg.start[1]), lon: Number(leg.start[0]) };
+  const e = { lat: Number(leg.end[1]), lon: Number(leg.end[0]) };
+  if (!Number.isFinite(s.lat) || !Number.isFinite(s.lon) || !Number.isFinite(e.lat) || !Number.isFinite(e.lon)) return 0;
+  const u = tpUnitVector(s, e);
+  if (!u) return 0;
+  const lenM = taskPointDistanceM(s, e, task);
+  if (!(lenM > 0)) return 0;
+  const mPerDegLon = 111320 * Math.cos((s.lat * Math.PI) / 180);
+  const px = (Number(a.lon) - s.lon) * mPerDegLon;
+  const py = (Number(a.lat) - s.lat) * 111320;
+  return Math.max(0, Math.min(1, (px * u[0] + py * u[1]) / lenM));
+}
 export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
   const tps = task?.turnpoints || [];
   const legs = task?.legs || [];
@@ -353,26 +515,22 @@ export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
     madeKm = totalKm;
     remainingKm = 0;
   } else {
-    // Distance-to-goal convention: straight line to the next TP edge (line
-    // gates use the perpendicular/along residual), plus edge-to-edge legs from
-    // there to goal. Cylinder interiors never count, so a pilot inside the
-    // start cylinder has madeKm ~ 0 regardless of cylinder size.
-    const next = tps[nextIdx];
-    if (next && Number.isFinite(next.lat) && Number.isFinite(next.lon)) {
-      const rNext = Math.max(0, Number(next.radiusM) || 0);
-      const dNextM = taskTpIsLine(next)
-        ? taskTpRemainingM(a, next, tps[nextIdx - 1], task)
-        : Math.max(0, taskPointDistanceM(a, next, task) - rNext);
-      let rem = Math.max(0, dNextM) / 1000;
-      for (const leg of legs) {
-        if (Number(leg.from) >= nextIdx && Number(leg.to) <= goalIdx) rem += Number(leg.distKm) || 0;
-      }
-      remainingKm = Math.max(0, rem);
-      madeKm = Math.max(0, Math.min(totalKm, totalKm - remainingKm));
-    } else {
-      remainingKm = totalKm;
-      madeKm = 0;
+    // FSComp-style sequential progress along the optimized legs: completed
+    // legs to the last rounded TP plus the clamped projection onto the
+    // current leg. (Replaces the former distance-to-goal convention, which
+    // credited straight-line closeness to later TPs — e.g. Ferreiro/Emms
+    // scoring ~20 km on Dec 11 vs FSComp's ~13 km.) Cylinder interiors
+    // never count, so a pilot inside the start cylinder has madeKm ~ 0.
+    let seqKm = 0;
+    let partialKm = 0;
+    for (const leg of legs) {
+      const from = Number(leg.from), to = Number(leg.to);
+      if (!Number.isFinite(from) || !Number.isFinite(to)) continue;
+      if (from >= startIdx && to <= reached) seqKm += Number(leg.distKm) || 0;
+      else if (from === reached && to === reached + 1) partialKm = taskLegFractionAlong(a, leg, task) * (Number(leg.distKm) || 0);
     }
+    madeKm = Math.max(0, Math.min(totalKm, seqKm + partialKm));
+    remainingKm = Math.max(0, totalKm - madeKm);
   }
   const finished = reached >= goalIdx;
   const essReached = reached >= essIdx;

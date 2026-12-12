@@ -67,9 +67,18 @@ if ($rosterFx !== null) {
     // The copied proxy resolves its Flymaster DB at dirname(main DB)/ogn-flymaster.sqlite.
     $fmDb = new SQLite3($scratch . '/ogn-flymaster.sqlite');
     $fmDb->exec('CREATE TABLE flymaster_names (sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT, comp_no INTEGER)');
+    // MT-4a roster table: the builder prefers it over flymaster_names, so
+    // seed both with the same pilots to exercise the preferred path.
+    $fmDb->exec('CREATE TABLE flymaster_roster (group_id INTEGER NOT NULL, sn TEXT NOT NULL, name TEXT, icon TEXT, comp_no INTEGER, seen_at INTEGER, PRIMARY KEY(group_id, sn))');
     $fmDb->exec('CREATE TABLE flymaster_positions (address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL, speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
     $fmDb->exec('CREATE TABLE flymaster_tracks (address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER, speed REAL, bearing REAL, vario REAL)');
-    $nm = $fmDb->prepare('INSERT INTO flymaster_names (sn, name, group_id, updated_at, icon, comp_no) VALUES (:sn, :name, :g, 0, :icon, :ci)');
+    // Mirror the daemon's upsert (ON CONFLICT(sn) DO UPDATE): with serial
+    // 111 seeded in both groups, the names row ends up under the LAST group
+    // (7198) — only the roster table keeps both, which is what locks the
+    // builder's flymaster_roster preference.
+    $nm = $fmDb->prepare('INSERT INTO flymaster_names (sn, name, group_id, updated_at, icon, comp_no) VALUES (:sn, :name, :g, 0, :icon, :ci)
+        ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id, icon=excluded.icon, comp_no=excluded.comp_no');
+    $rm = $fmDb->prepare('INSERT INTO flymaster_roster (group_id, sn, name, icon, comp_no, seen_at) VALUES (:g, :sn, :name, :icon, :ci, 0)');
     foreach (($rosterFx['pilots'] ?? []) as $pl) {
         $nm->bindValue(':sn', (string)($pl['sn'] ?? ''), SQLITE3_TEXT);
         $nm->bindValue(':name', (string)($pl['name'] ?? ''), SQLITE3_TEXT);
@@ -77,6 +86,12 @@ if ($rosterFx !== null) {
         $nm->bindValue(':icon', (string)($pl['icon'] ?? ''), SQLITE3_TEXT);
         $nm->bindValue(':ci', (int)($pl['ci'] ?? 0), SQLITE3_INTEGER);
         $nm->execute();
+        $rm->bindValue(':g', (int)($pl['group_id'] ?? 0), SQLITE3_INTEGER);
+        $rm->bindValue(':sn', (string)($pl['sn'] ?? ''), SQLITE3_TEXT);
+        $rm->bindValue(':name', (string)($pl['name'] ?? ''), SQLITE3_TEXT);
+        $rm->bindValue(':icon', (string)($pl['icon'] ?? ''), SQLITE3_TEXT);
+        $rm->bindValue(':ci', (int)($pl['ci'] ?? 0), SQLITE3_INTEGER);
+        $rm->execute();
     }
     $ft = $fmDb->prepare('INSERT INTO flymaster_tracks (address, lat, lon, alt, ts_ms) VALUES (:a, :lat, :lon, :alt, :ts)');
     foreach ($fmTrackRows as $row) {

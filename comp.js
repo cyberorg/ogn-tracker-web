@@ -37,7 +37,7 @@ let savedTasks = (() => {
       if (!t || typeof t !== 'object' || !t.task) return null;
       const task = renormalizeTaskDistances(t.task);
       repairTaskStartFromGate(task);
-      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null };
+      return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: (typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color)) ? t.color : null };
     }).filter(Boolean);
   } catch (_) { return []; }
 })();
@@ -59,7 +59,7 @@ function slimCachedResults(results) {
   });
   return slimmed ? { ...results, rows } : results;
 }
-function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, serverExpiresAt: t.serverExpiresAt || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null })))); } catch (_) {} }
+function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, serverExpiresAt: t.serverExpiresAt || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: t.color || null })))); } catch (_) {} }
 // Persist the one-time distance renormalisation for tasks from older builds.
 try { saveSavedTasks(); } catch (_) {}
 let activeTaskId = (() => {
@@ -70,6 +70,38 @@ let activeTaskId = (() => {
   } catch (_) { return null; }
 })();
 function saveActiveTaskId() { try { if (activeTaskId) localStorage.setItem(TASK_ACTIVE_STORAGE_KEY, activeTaskId); else localStorage.removeItem(TASK_ACTIVE_STORAGE_KEY); } catch (_) {} }
+// --- MT-1: simultaneous task variants (visible set + primary) ----------------
+// The primary (activeTaskId) drives scoring/labels/panel exactly as before;
+// additional saved tasks can be marked visible and drawn alongside (course +
+// cylinders only, no TP labels/arrows — those stay primary-only). Legacy
+// saves with no explicit flags show just the primary.
+const MT1_TASK_COLORS = ['#38bdf8', '#f97316', '#a855f7', '#22c55e', '#f43f5e', '#eab308', '#ec4899', '#14b8a6', '#818cf8', '#84cc16'];
+function visibleTaskEntries() {
+  const marked = savedTasks.filter(t => t && t.visible === true);
+  if (marked.length) return marked;
+  const primary = savedTasks.find(t => t.id === activeTaskId);
+  return primary ? [primary] : [];
+}
+function ensurePrimaryVisible() {
+  const p = savedTasks.find(t => t.id === activeTaskId);
+  if (p && p.visible !== true) { p.visible = true; saveSavedTasks(); }
+}
+function entryCourseColor(entry, isPrimary, visIndex) {
+  if (entry?.color) return entry.color;
+  if (isPrimary) return MT1_TASK_COLORS[0];
+  return MT1_TASK_COLORS[1 + (Math.max(0, visIndex) % (MT1_TASK_COLORS.length - 1))];
+}
+function setEntryVisible(id, on) {
+  const entry = savedTasks.find(t => t.id === id);
+  if (!entry) return;
+  if (!on && id === activeTaskId) return; // primary always visible (drives labels/scoring UI)
+  // Materialise the legacy implicit state (primary-only) before toggling.
+  const current = new Set(visibleTaskEntries().map(t => t.id));
+  if (on) current.add(id); else current.delete(id);
+  for (const t of savedTasks) t.visible = current.has(t.id);
+  saveSavedTasks();
+  syncTaskLayer();
+}
 let pendingTaskImport = null; // { task, nameMissing, timeMissing }
 
 function taskColor(kind) {
@@ -142,10 +174,10 @@ function taskCylinderFeature(tp, index, num, tpNum) {
   const ring = taskCircleCoords(tp.lat, tp.lon, radiusM);
   return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), tpNum: tpNum ?? null, name:tp.name||kind, radiusM, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'cylinder' }, geometry:{ type:'Polygon', coordinates:[ring] } };
 }
-function taskCourseFeature(task) {
+function taskCourseFeature(task, color) {
   const pts = taskRoutePoints(task) ||
     (task?.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon)).map(tp => ({ lon: tp.lon, lat: tp.lat }));
-  return { type:'Feature', properties:{ kind:'COURSE', name:task.name||'Task', __color:'#38bdf8', __featureType:'course' }, geometry:{ type:'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } };
+  return { type:'Feature', properties:{ kind:'COURSE', name:task.name||'Task', __color: color || '#38bdf8', __featureType:'course' }, geometry:{ type:'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } };
 }
 // Shared TP details popup (2D layer click + 3D marker click)
 export function taskTpPopupHtml(p) {
@@ -162,33 +194,38 @@ export function taskTpPopupHtml(p) {
     + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(String(Math.round(radius)))} m` : '')
     + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(String(Math.round(alt)))} m` : '');
 }
-function taskToGeoJSON(task) {
+function taskToGeoJSON(task, opts = {}) {
   if (!task || !Array.isArray(task.turnpoints)) return { type:'FeatureCollection', features: [] };
   const features = [];
-  if (task.turnpoints.length >= 2) features.push(taskCourseFeature(task));
+  if (task.turnpoints.length >= 2) features.push(taskCourseFeature(task, opts.courseColor));
   const numLabels = taskTpNumberLabels(task);
   const tpSeq = taskTpSequence(task);
-  // direction-of-flight arrows on each drawn route segment (outside cylinders)
-  const routePts = taskRoutePoints(task) || [];
-  for (let i = 0; i + 1 < routePts.length; i++) {
-    const A = routePts[i], B = routePts[i + 1];
-    if (ctx.haversineKm(A.lat, A.lon, B.lat, B.lon) < 0.05) continue;
-    features.push({ type:'Feature', properties:{ __featureType:'arrow', __bearingDeg: ctx.bearingDeg(A.lat, A.lon, B.lat, B.lon), __color:'#38bdf8' }, geometry:{ type:'Point', coordinates:[(A.lon + B.lon) / 2, (A.lat + B.lat) / 2] } });
+  // direction-of-flight arrows on each drawn route segment (outside cylinders).
+  // Non-primary visible tasks (MT-1) draw course + cylinders only.
+  if (opts.arrows !== false) {
+    const routePts = taskRoutePoints(task) || [];
+    for (let i = 0; i + 1 < routePts.length; i++) {
+      const A = routePts[i], B = routePts[i + 1];
+      if (ctx.haversineKm(A.lat, A.lon, B.lat, B.lon) < 0.05) continue;
+      features.push({ type:'Feature', properties:{ __featureType:'arrow', __bearingDeg: ctx.bearingDeg(A.lat, A.lon, B.lat, B.lon), __color:'#38bdf8' }, geometry:{ type:'Point', coordinates:[(A.lon + B.lon) / 2, (A.lat + B.lat) / 2] } });
+    }
   }
   // zero-scored legs (a cylinder swallowing the next — launch->SSS, ESS->finish)
   // have no route geometry to draw and would draw INSIDE a cylinder: skip them
+  const showPoints = opts.labels !== undefined ? !!opts.labels : taskPrefs.showLabels !== false;
   task.turnpoints.forEach((tp, i) => {
     if (!Number.isFinite(tp.lat) || !Number.isFinite(tp.lon)) return;
     features.push(taskCylinderFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
-    if (taskPrefs.showLabels !== false) features.push(taskPointFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
+    if (showPoints) features.push(taskPointFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
   });
+  if (opts.taskId != null) for (const f of features) f.properties.__taskId = opts.taskId;
   return { type:'FeatureCollection', features };
 }
 // Volumes mode renders cylinders as Three.js meshes; legs and direction arrows
 // stay on the flat MapLibre layers (dashed course + rotated symbol arrows), so
 // a closed loop stays a route and only cylinders have volume.
-function taskCourseGeoJSON(task) {
-  const fc = taskToGeoJSON(task);
+function taskCourseGeoJSON(task, opts) {
+  const fc = taskToGeoJSON(task, opts);
   return { type:'FeatureCollection', features: fc.features.filter(f => f.geometry?.type === 'LineString' || f.properties?.__featureType === 'arrow') };
 }
 function taskBounds(task) {
@@ -478,14 +515,54 @@ function activeTask() {
   return savedTasks.find(t => t.id === activeTaskId)?.task || null;
 }
 
-const competitionParticipants = new Map(); // address -> {address,name,status,startedAtMs,armedAtMs,lastInside,lastSeenMs,startLat,startLon,startAltM,startSpeedMs,rule,source}
-// Previous evaluate-call sightings (address -> {inside,tsMs,distM}), keyed by
-// task identity. Pilots first seen OUTSIDE the SSS get no participant record
-// (membership must not include them), so without this baseline an ENTER
-// crossing (outside -> inside) is undetectable in the live engine.
-let compPrevSightings = null;
+// MT-2: participants/overrides are per task. `participantsByTask` maps
+// entry id -> Map(address -> participant record). Ambient helpers
+// (participantsFor()/overridesFor()/compIsRemoved/...) resolve against
+// `compTaskCtx` — the entry id currently being scored/seeded/rendered —
+// falling back to the primary (active) task. Every entry-scoped function
+// MUST set compTaskCtx (and restore it) around map access; primary-only
+// paths can rely on the fallback.
+const participantsByTask = new Map();
+let compTaskCtx = null;
+function participantsFor(taskId) {
+  const id = taskId ?? compTaskCtx ?? activeTaskId ?? '__none__';
+  let m = participantsByTask.get(id);
+  if (!m) { m = new Map(); participantsByTask.set(id, m); }
+  return m;
+}
+function withCompTask(taskId, fn) {
+  const prev = compTaskCtx;
+  compTaskCtx = taskId;
+  try { return fn(); } finally { compTaskCtx = prev; }
+}
+// Previous evaluate-call sightings per task identity (address ->
+// {inside,tsMs,distM}). Pilots first seen OUTSIDE the SSS get no participant
+// record (membership must not include them), so without this baseline an
+// ENTER crossing (outside -> inside) is undetectable in the live engine.
+const compPrevSightingsByTask = new Map();
+const compEvalLastByTask = new Map();
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
-let competitionEvalLastTs = 0;
+function overridesFor(taskId) {
+  const id = taskId ?? compTaskCtx ?? activeTaskId;
+  const entry = id ? savedTasks.find(t => t.id === id) : null;
+  if (!entry) return competitionPilotOverrides;
+  if (entry.id === activeTaskId) { entry._ov = competitionPilotOverrides; return competitionPilotOverrides; }
+  if (!entry._ov) entry._ov = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+  return entry._ov;
+}
+function setOverridesFor(taskId, obj) {
+  const normalized = normalizeCompOverrides(obj || {});
+  const entry = taskId ? savedTasks.find(t => t.id === taskId) : null;
+  if (entry) { entry._ov = normalized; entry.pilotOverrides = normalized; }
+  if (!entry || entry.id === activeTaskId) competitionPilotOverrides = normalized;
+  return normalized;
+}
+function persistTaskOverrides(taskId) {
+  const entry = taskId ? savedTasks.find(t => t.id === taskId) : getActiveTaskEntry();
+  if (!entry) return;
+  entry.pilotOverrides = normalizeCompOverrides(overridesFor(entry.id));
+  saveSavedTasks();
+}
 let compDetailAddr = null;
 let compListCollapsed = true;
 try {
@@ -505,22 +582,22 @@ function normalizeCompOverrides(o) {
   return { add: clean('add'), remove: clean('remove'), retrieve: clean('retrieve') };
 }
 function compOverrideHas(list, addr) { return (list||[]).includes(compAddr(addr)); }
-function compIsRemoved(addr) { return compOverrideHas(competitionPilotOverrides.remove, addr); }
-function compIsRetrieve(addr) { return compOverrideHas(competitionPilotOverrides.retrieve, addr); }
+function compIsRemoved(addr) { return compOverrideHas(overridesFor().remove, addr); }
+function compIsRetrieve(addr) { return compOverrideHas(overridesFor().retrieve, addr); }
 function applyCompetitionOverrides() {
   // ensure added pilots exist
-  for (const addr of (competitionPilotOverrides.add || [])) {
+  for (const addr of (overridesFor().add || [])) {
     if (compIsRemoved(addr)) continue;
-    if (!competitionParticipants.has(addr)) {
+    if (!participantsFor().has(addr)) {
       const a = ctx.findAircraftByAddress(addr);
       upsertCompetitionParticipant(addr, { name: aircraftNameForComp(a) || addr, status:'armed', source:'manual', lastSeenMs: ctx.serverNow(), retrieve: compIsRetrieve(addr) });
     }
   }
   // apply flags/removals
-  for (const [addr, p] of competitionParticipants.entries()) {
-    if (compIsRemoved(addr)) { competitionParticipants.delete(addr); continue; }
+  for (const [addr, p] of participantsFor().entries()) {
+    if (compIsRemoved(addr)) { participantsFor().delete(addr); continue; }
     p.retrieve = compIsRetrieve(addr);
-    if (compOverrideHas(competitionPilotOverrides.add, addr) && p.source !== 'auto') p.source = 'manual';
+    if (compOverrideHas(overridesFor().add, addr) && p.source !== 'auto') p.source = 'manual';
   }
 }
 // The task's own zone (derived from its SSS coordinates) is authoritative for
@@ -561,7 +638,10 @@ function flymasterGroupFromInput(value) {
 function taskFlymasterConfig(task) {
   const f = task?.flymaster || {};
   const group = Number(f.group);
-  return { enabled: !!f.enabled && Number.isFinite(group) && group > 0, group: Number.isFinite(group) && group > 0 ? group : null };
+  const valid = Number.isFinite(group) && group > 0;
+  // `groups` array form (MT-4a): single active task sends just its group;
+  // a multi-task union push lands with MT-2.
+  return { enabled: !!f.enabled && valid, group: valid ? group : null, groups: valid ? [group] : [] };
 }
 // Task end: uploaded deadline first, then the Rules field, else 6 h after SSS.
 function taskEndMs(task) {
@@ -611,16 +691,28 @@ function expireFlymasterConfig(task) {
   return true;
 }
 function checkFlymasterExpiry() {
-  const task = activeTask();
-  if (!task) return;
-  const expired = expireFlymasterConfig(task);
-  const ended = !!task.flymaster?.enabled && Date.now() > taskEndMs(task);
-  if (!expired && !ended) return;
-  if (ended) task.flymaster = { enabled: false, group: null, savedAtMs: null };
+  const primary = activeTask();
+  if (!primary) return;
+  let changed = false;
+  let primaryEnded = false;
+  let primaryExpired = false;
+  for (const e of visibleTaskEntries()) {
+    const task = e.task;
+    if (!task) continue;
+    const expired = expireFlymasterConfig(task);
+    const ended = !!task.flymaster?.enabled && Date.now() > taskEndMs(task);
+    if (!expired && !ended) continue;
+    if (ended) task.flymaster = { enabled: false, group: null, savedAtMs: null };
+    changed = true;
+    if (e.id === activeTaskId) { primaryEnded = ended; primaryExpired = expired; }
+  }
+  if (!changed) return;
   saveSavedTasks();
   syncFlymasterConfig();
   syncFlymasterHint();
-  ctx.showToast(ended ? 'Task ended — Flymaster feed stopped.' : 'Flymaster group expired after 24 hours.', 3600);
+  if (primaryEnded || primaryExpired) {
+    ctx.showToast(primaryEnded ? 'Task ended — Flymaster feed stopped.' : 'Flymaster group expired after 24 hours.', 3600);
+  }
 }
 function syncFlymasterHint() {
   const el = $('taskFlymasterHint');
@@ -665,12 +757,37 @@ async function syncFlymasterStatus() {
 async function syncFlymasterConfig() {
   const task = activeTask();
   const cfg = taskFlymasterConfig(task);
-  cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
-  // The proxy passes this to the one-shot backfill so a task published after
-  // takeoff can still replay the earlier fixes.
-  const win = taskStartWindowMs(task);
-  repairTaskStartFromGate(task);
-  cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+  // MT-2: union of the visible tasks' Flymaster groups (Flymaster stays
+  // optional per task — tasks without a group contribute nothing).
+  const visEntries = visibleTaskEntries().filter(e => e?.task);
+  if (visEntries.length > 1) {
+    const groups = [];
+    let enabled = false;
+    let endsAt = 0;
+    let startsAt = Infinity;
+    for (const e of visEntries) {
+      repairTaskStartFromGate(e.task);
+      const c = taskFlymasterConfig(e.task);
+      if (c.group != null && !groups.includes(c.group)) groups.push(c.group);
+      if (c.enabled) enabled = true;
+      endsAt = Math.max(endsAt, Math.floor(taskEndMs(e.task) / 1000));
+      const w = taskStartWindowMs(e.task);
+      const st = Math.floor((Number(e.task?.sssEpochMs) || (w && w.start) || Date.now()) / 1000);
+      if (st < startsAt) startsAt = st;
+    }
+    cfg.groups = groups;
+    cfg.group = groups[0] ?? null;
+    cfg.enabled = enabled && groups.length > 0;
+    cfg.ends_at = endsAt;
+    cfg.starts_at = Number.isFinite(startsAt) ? startsAt : Math.floor(Date.now() / 1000);
+  } else {
+    cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
+    // The proxy passes this to the one-shot backfill so a task published after
+    // takeoff can still replay the earlier fixes.
+    const win = taskStartWindowMs(task);
+    repairTaskStartFromGate(task);
+    cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+  }
   // Identify the task so the server can require the uploader/admin token for
   // this write: viewers without one can no longer change the global config.
   const entry = getActiveTaskEntry();
@@ -731,8 +848,9 @@ async function fetchFlymasterRosterRows(group) {
 async function applyFlymasterRoster(rows, group) {
   const task = activeTask();
   if (!task) return 0;
+  compTaskCtx = activeTaskId; // primary-scoped import (sync part below)
   const rosterSet = new Set();
-  const manualBefore = new Set((competitionPilotOverrides.add || []).map(a => compAddr(a)));
+  const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
   for (const p of rows) {
     const addr = compAddr(p?.address);
     if (addr) rosterSet.add(addr);
@@ -743,12 +861,12 @@ async function applyFlymasterRoster(rows, group) {
   // filter existed (empty name, ci=0): they sit in overrides.add, which
   // would otherwise keep passing the roster guard forever.
   const groupPrefix = `fly${group}_`;
-  for (const [addr, p] of [...competitionParticipants.entries()]) {
+  for (const [addr, p] of [...participantsFor().entries()]) {
     const a = compAddr(addr);
     const anonGroupDevice = a.startsWith(groupPrefix) && !rosterSet.has(a);
-    if (anonGroupDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) competitionParticipants.delete(addr);
+    if (anonGroupDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) participantsFor().delete(addr);
   }
-  competitionPilotOverrides.add = (competitionPilotOverrides.add || []).filter(a => {
+  overridesFor().add = (overridesFor().add || []).filter(a => {
     const ca = compAddr(a);
     return !(ca.startsWith(groupPrefix) && !rosterSet.has(ca));
   });
@@ -756,8 +874,8 @@ async function applyFlymasterRoster(rows, group) {
   for (const p of rows) {
     const addr = compAddr(p?.address);
     if (!addr || compIsRemoved(addr)) continue;
-    if (!competitionPilotOverrides.add.includes(addr)) competitionPilotOverrides.add.push(addr);
-    const prev = competitionParticipants.get(addr);
+    if (!overridesFor().add.includes(addr)) overridesFor().add.push(addr);
+    const prev = participantsFor().get(addr);
     const name = String(p?.name || prev?.name || addr).trim() || addr;
     const rowType = Number(p?.type) || (String(p?.icon || '').toLowerCase().includes('hang') ? 6 : 7);
     const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow(), type: rowType };
@@ -780,7 +898,7 @@ async function applyFlymasterRoster(rows, group) {
   if (entry?.serverId) {
     const token = compCurrentAuthToken(entry.serverId);
     if (token) {
-      const participants = [...competitionParticipants.values()]
+      const participants = [...participantsFor().values()]
         .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
       try {
         await fetch('ogn-proxy.php?competition_update=1', {
@@ -833,8 +951,8 @@ async function maybeAutoImportFlymasterRoster() {
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
       return addr && !compIsRemoved(addr)
-        && (!competitionPilotOverrides.add.includes(addr) || !competitionParticipants.has(addr)
-          || !competitionParticipants.get(addr)?.type);
+        && (!overridesFor().add.includes(addr) || !participantsFor().has(addr)
+          || !participantsFor().get(addr)?.type);
     });
     if (!missing.length) return;
     const imported = await applyFlymasterRoster(rows, group);
@@ -953,18 +1071,27 @@ function isAircraftLandedForComp(a, prev, now) {
   // landed heuristic: seen recently but slow/low for a while (tracked via prev)
   return slow && (low || !Number.isFinite(agl)) && age < 10*60*1000;
 }
-function resetCompetitionParticipants() { competitionParticipants.clear(); competitionEvalLastTs = 0; renderCompetitionParticipants(); }
+function resetCompetitionParticipants(taskId) {
+  const id = taskId ?? activeTaskId;
+  if (id) { participantsByTask.delete(id); compEvalLastByTask.delete(id); }
+  else { participantsByTask.clear(); compEvalLastByTask.clear(); compPrevSightingsByTask.clear(); }
+  renderCompetitionParticipants();
+}
+function resetAllCompetitionParticipants() {
+  participantsByTask.clear(); compEvalLastByTask.clear(); compPrevSightingsByTask.clear();
+  renderCompetitionParticipants();
+}
 function upsertCompetitionParticipant(address, patch) {
   const addr = compAddr(address);
-  const prev = competitionParticipants.get(addr) || { address: addr, status: 'armed', source: 'auto' };
-  competitionParticipants.set(addr, { ...prev, ...patch, address: addr });
+  const prev = participantsFor().get(addr) || { address: addr, status: 'armed', source: 'auto' };
+  participantsFor().set(addr, { ...prev, ...patch, address: addr });
 }
-function evaluateCompetitionStarts(list, nowMs, opts = {}) {
-  const task = activeTask();
-  if (!task) { if (competitionParticipants.size) { competitionParticipants.clear(); renderCompetitionParticipants(); } return; }
-  if (String(task.taskType || '') === 'WAYPOINTS') return; // navigation-only task
+function evaluateTask(entry, list, nowMs, opts = {}) {
+  const task = entry?.task || null;
+  if (!task) return false;
+  if (String(task.taskType || '') === 'WAYPOINTS') return false; // navigation-only task
   const sss = taskSssTurnpoint(task);
-  if (!sss || !Number.isFinite(sss.tp.lat) || !Number.isFinite(sss.tp.lon) || !Number.isFinite(sss.tp.radiusM)) return;
+  if (!sss || !Number.isFinite(sss.tp.lat) || !Number.isFinite(sss.tp.lon) || !Number.isFinite(sss.tp.radiusM)) return false;
   const dir = taskStartDirection(task);
   const win = taskStartWindowMs(task);
   const now = Number.isFinite(nowMs) ? nowMs : ctx.serverNow();
@@ -972,15 +1099,16 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
   // A task flown yesterday is outside today's live start window. Keep the
   // server-seeded standings instead of letting live data re-score them with a
   // bogus elapsed time. Replay uses task-relative timestamps and is unaffected.
-  if (win && !replayMode && now > win.end) return;
-  if (replayMode && competitionEvalLastTs && now < competitionEvalLastTs - 5000) {
+  if (win && !replayMode && now > win.end) return false;
+  const sightingsTaskKey = `${entry.id}|${task.name || ''}|${task.sssEpochMs || ''}|${sss.tp.lat},${sss.tp.lon},${sss.tp.radiusM}`;
+  const lastTs = compEvalLastByTask.get(entry.id) || 0;
+  if (replayMode && lastTs && now < lastTs - 5000) {
     // scrub backward: reset derived state so standings reflect "as it happened"
-    competitionParticipants.clear();
-    compPrevSightings = null;
+    participantsFor(entry.id).clear();
+    compPrevSightingsByTask.delete(sightingsTaskKey);
   }
-  competitionEvalLastTs = now;
-  const sightingsTaskKey = `${task.name || ''}|${task.sssEpochMs || ''}|${sss.tp.lat},${sss.tp.lon},${sss.tp.radiusM}`;
-  const prevSightings = (compPrevSightings && compPrevSightings.key === sightingsTaskKey) ? compPrevSightings.map : null;
+  compEvalLastByTask.set(entry.id, now);
+  const prevSightings = compPrevSightingsByTask.get(sightingsTaskKey) || null;
   const sightingsNow = new Map();
   let changed = false;
   for (const a of (list || [])) {
@@ -990,14 +1118,14 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     if (compIsRemoved(a.address)) continue;
     // Single-class roster mode: only imported Flymaster pilot_list pilots
     // (and manual flags) are scored — everyone else in the SSS is ignored.
-    if (task.flymaster?.rosterOnly && !compPilotIsInList(a.address)) continue;
+    if (task.flymaster?.rosterOnly && !compPilotIsInListFor(entry.id, a.address)) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
     const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
     const lineStart = taskTpIsLine(sss.tp);
     const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
     const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
-    const prev = competitionParticipants.get(compAddr(a.address));
+    const prev = participantsFor().get(compAddr(a.address));
     const prevSight = prevSightings?.get(compAddr(a.address)) || null;
     const wasInside = prev ? !!prev.lastInside : (prevSight ? !!prevSight.inside : null);
     const airborne = isAircraftAirborneForComp(a);
@@ -1070,7 +1198,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     };
     if (canStartNow && wasInside !== null && airborne) {
       const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
-      const live = competitionParticipants.get(compAddr(a.address));
+      const live = participantsFor().get(compAddr(a.address));
       if (crossed && startEligible(now, live)) {
         // interpolate crossing time when we have previous sample
         let startAtMs = now;
@@ -1101,7 +1229,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
         upsertCompetitionParticipant(a.address, { outsideSinceMs: 0, pendingStartMs: 0, pendingFixCount: 0, pendingLastSeenMs: 0 });
       }
     }
-    const pending = competitionParticipants.get(compAddr(a.address));
+    const pending = participantsFor().get(compAddr(a.address));
     // Two-fix confirmation (both directions): a second DISTINCT fix on the
     // crossed side confirms the start (backdated to the crossing instant).
     // Replaces the 60 s sustained hold, which missed genuine brief transits
@@ -1124,7 +1252,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       }
     }
 
-    const cur = competitionParticipants.get(compAddr(a.address));
+    const cur = participantsFor().get(compAddr(a.address));
     if (cur) {
       // Capture the previous sample before overwriting it — the gap allowance
       // needs the real previous position/timestamp.
@@ -1256,17 +1384,32 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     }
   }
 
-  compPrevSightings = { key: sightingsTaskKey, map: sightingsNow };
+  compPrevSightingsByTask.set(sightingsTaskKey, sightingsNow);
 
   // Competition members stay in the standings regardless of how long ago they
   // were seen — the Active-window preference must not expire their cards.
   // Removal is handled by applyCompetitionOverrides(), not by an age cutoff.
-  for (const [addr, p] of competitionParticipants.entries()) {
+  for (const [addr, p] of participantsFor(entry.id).entries()) {
     if (p.status === 'started' || p.status === 'goal' || p.status === 'landed') continue;
-    if (!compPilotIsInList(addr)) { competitionParticipants.delete(addr); changed = true; }
+    if (!compPilotIsInListFor(entry.id, addr)) { participantsFor(entry.id).delete(addr); changed = true; }
   }
   applyCompetitionOverrides();
-  if (competitionParticipants.size) renderCompetitionParticipants();
+  return changed;
+}
+function evaluateCompetitionStarts(list, nowMs, opts = {}) {
+  const entries = visibleTaskEntries().filter(e => e?.task);
+  if (!entries.length) {
+    if (participantsFor().size) { participantsFor().clear(); renderCompetitionParticipants(); }
+    return;
+  }
+  let changed = false;
+  for (const entry of entries) {
+    const prevCtx = compTaskCtx;
+    compTaskCtx = entry.id;
+    try { if (evaluateTask(entry, list, nowMs, opts)) changed = true; } finally { compTaskCtx = prevCtx; }
+  }
+  compTaskCtx = null;
+  if (participantsFor().size) renderCompetitionParticipants();
   else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
   scheduleCompetitionSnapshotPush(changed);
 }
@@ -1310,9 +1453,10 @@ function evaluateCompetitionReplay() {
   const task = activeTask();
 
   // Backward scrub: reset and rebuild by scanning forward to this moment.
-  if (task && competitionEvalLastTs && ts < competitionEvalLastTs - 5000) {
-    competitionParticipants.clear();
-    competitionEvalLastTs = 0;
+  // Per-task eval timestamps: any visible task scrubbed backward resets all.
+  const wentBackward = [...compEvalLastByTask.values()].some(lastTs => lastTs && ts < lastTs - 5000);
+  if (wentBackward) {
+    resetAllCompetitionParticipants();
     for (const t of replayIgcTracksForComp()) evaluateIgcTrackAgainstTask(task, t, ts);
     // Server replay: rebuild focused aircraft from loaded full track points when available.
     if (G.replaySource !== 'igc' && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress) {
@@ -1367,10 +1511,12 @@ function renderCachedCompetitionResults(results) {
 let restoredMembersKey = '';
 function maybeRestoreCompetitionMembers() {
   if (!ctx?.restoreCompMemberPositions) return;
-  const addrs = [...new Set([
-    ...competitionParticipants.keys(),
-    ...(competitionPilotOverrides.add || [])
-  ])].filter(a => a && !compIsRemoved(a)).map(String).sort();
+  const addrSet = new Set();
+  for (const e of visibleTaskEntries()) {
+    for (const a of participantsFor(e.id).keys()) addrSet.add(compAddr(a));
+    for (const a of (overridesFor(e.id).add || [])) addrSet.add(compAddr(a));
+  }
+  const addrs = [...addrSet].filter(a => a && compPilotIsInList(a)).map(String).sort();
   const key = addrs.join('|');
   if (key === restoredMembersKey) return;
   restoredMembersKey = key;
@@ -1384,7 +1530,7 @@ function renderCompetitionParticipants() {
   maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
   const count = $('compParticipantsCount');
-  const rows = [...competitionParticipants.values()];
+  const rows = [...participantsFor().values()];
   const sortTask = activeTask();
   rows.sort((a,b) => {
     const ga = compGoalReached(a, sortTask), gb = compGoalReached(b, sortTask);
@@ -1531,13 +1677,32 @@ function getActiveTaskEntry() { return savedTasks.find(t => t.id === activeTaskI
 function renderSavedTasks() {
   const list = $('savedTaskList');
   if (!list) return;
-  if (!savedTasks.length) { list.innerHTML = '<span class="airspace-empty">No saved tasks</span>'; return; }
+  if (!savedTasks.length) { list.innerHTML = '<span class="airspace-empty">No saved tasks</span>'; renderDisplayTaskList(); return; }
   list.innerHTML = savedTasks.map(t =>
     `<span class="bookmark-item airspace-item${t.id === activeTaskId ? '' : ' is-disabled'}">` +
     `<button type="button" class="bookmark-pill" data-task="${ctx.esc(t.id)}" title="Show ${ctx.esc(t.name)}">${ctx.esc(t.name)}</button>` +
     `<button type="button" class="bookmark-delete icon-close" data-task-delete="${ctx.esc(t.id)}" title="Delete ${ctx.esc(t.name)}" aria-label="Delete ${ctx.esc(t.name)}">×</button>` +
     `</span>`
   ).join('');
+  renderDisplayTaskList();
+}
+function renderDisplayTaskList() {
+  const box = $('compVisibleTasks');
+  if (!box) return;
+  if (savedTasks.length < 2) { box.innerHTML = ''; return; }
+  const vis = new Set(visibleTaskEntries().map(t => t.id));
+  const colors = new Map();
+  let vi = 0;
+  for (const t of savedTasks) {
+    const isPrimary = t.id === activeTaskId;
+    if (isPrimary) colors.set(t.id, entryCourseColor(t, true, vi));
+    else if (vis.has(t.id)) colors.set(t.id, entryCourseColor(t, false, vi++));
+    else colors.set(t.id, t.color || MT1_TASK_COLORS[1 + (vi % (MT1_TASK_COLORS.length - 1))]);
+  }
+  box.innerHTML = savedTasks.map(t => {
+    const isPrimary = t.id === activeTaskId;
+    return `<label class="comp-check comp-visible-row"><input type="checkbox" data-task-visible="${ctx.esc(t.id)}"${vis.has(t.id) ? ' checked' : ''}${isPrimary ? ' disabled' : ''}><span class="comp-visible-dot" style="background:${ctx.esc(colors.get(t.id) || MT1_TASK_COLORS[0])}"></span><span>${ctx.esc(t.name)}${isPrimary ? ' (primary)' : ''}</span></label>`;
+  }).join('');
 }
 function syncTaskRulesUI() {
   const task = activeTask();
@@ -1684,10 +1849,34 @@ function renderTaskSummary() {
   syncTaskRulesUI();
   if (!pendingTaskImport?.task) syncActiveTaskDetails(task);
 }
+// Visible entries in draw order: non-primary variants first (saved order),
+// primary last so its cylinders/labels sit on top. Each entry carries its
+// course colour; labels/arrows are primary-only (MT-1/D3).
+function orderedVisibleEntries() {
+  ensurePrimaryVisible();
+  const vis = visibleTaskEntries().filter(e => e?.task);
+  const ordered = [];
+  let visIdx = 0;
+  for (const e of vis) {
+    if (e.id === activeTaskId) continue;
+    ordered.push({ entry: e, isPrimary: false, color: entryCourseColor(e, false, visIdx++) });
+  }
+  const primary = vis.find(e => e.id === activeTaskId) || null;
+  if (primary) ordered.push({ entry: primary, isPrimary: true, color: entryCourseColor(primary, true, visIdx) });
+  return ordered;
+}
+function taskGeoJSONOpts(item) {
+  return {
+    taskId: item.entry.id,
+    courseColor: item.color,
+    labels: item.isPrimary && taskPrefs.showLabels !== false,
+    arrows: item.isPrimary,
+  };
+}
 function syncTaskLayer() {
   taskLayer.clearLayers();
-  const task = activeTask();
-  if (!task) {
+  const ordered = orderedVisibleEntries();
+  if (!ordered.length) {
     if (ctx.map.hasLayer(taskLayer)) ctx.map.removeLayer(taskLayer);
     sync3DTask();
     renderTaskSummary();
@@ -1695,8 +1884,10 @@ function syncTaskLayer() {
     renderCompetitionParticipants();
     return;
   }
-  computeTaskMeta(task); // ensure distances/edge route are up to date
-  taskLayer.addData(taskToGeoJSON(task));
+  for (const item of ordered) {
+    computeTaskMeta(item.entry.task); // ensure distances/edge route are up to date
+    taskLayer.addData(taskToGeoJSON(item.entry.task, taskGeoJSONOpts(item)));
+  }
   if (!ctx.map.hasLayer(taskLayer)) taskLayer.addTo(ctx.map);
   sync3DTask();
   renderTaskSummary();
@@ -1818,13 +2009,18 @@ function s3dRepositionTaskPopup(task, pane, w, h) {
   el.style.display = '';
   el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, calc(-100% - 10px))`;
 }
-function s3dBuildTaskVolumes(task) {
+function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   const THREE = ctx.s3dThree();
   const Mc = window.maplibregl?.MercatorCoordinate;
   const group = ctx.s3dArrowLayer?.taskGroup;
   if (!THREE || !Mc || !group) return;
-  s3dClearTaskGroup();
   if (!task) return;
+  // One subgroup per visible task (MT-1); caller clears the parent group.
+  // renderOrder offsets keep nested variant cylinders sorting consistently.
+  const sub = new THREE.Group();
+  sub.name = 'task-' + (taskId ?? 'primary');
+  group.add(sub);
+  const roOff = (Number(orderIdx) || 0) * 0.02;
   const tps = (task.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon));
   const tpSeq = taskTpSequence(task);
   const tpNumLabels = taskTpNumberLabels(task);
@@ -1871,10 +2067,10 @@ function s3dBuildTaskVolumes(task) {
       wallGeom.computeVertexNormals();
       const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.45, side: THREE.DoubleSide, depthWrite: false });
       const wallMesh = new THREE.Mesh(wallGeom, wallMat);
-      wallMesh.renderOrder = -0.5;
-      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
+      wallMesh.renderOrder = -0.5 + roOff;
+      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
       wallMesh.userData.taskKind = 'wall';
-      group.add(wallMesh);
+      sub.add(wallMesh);
     }
     // cap
     try {
@@ -1889,10 +2085,10 @@ function s3dBuildTaskVolumes(task) {
           capGeom.computeVertexNormals();
           const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
           const capMesh = new THREE.Mesh(capGeom, capMat);
-          capMesh.renderOrder = -0.5;
-          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
+          capMesh.renderOrder = -0.5 + roOff;
+          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
           capMesh.userData.taskKind = 'cap';
-          group.add(capMesh);
+          sub.add(capMesh);
         }
       }
     } catch (_) {}
@@ -1906,39 +2102,49 @@ function s3dBuildTaskVolumes(task) {
       lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
       const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
       const line = new THREE.LineSegments(lineGeom, lineMat);
-      line.renderOrder = -0.4;
-      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum };
-      group.add(line);
+      line.renderOrder = -0.4 + roOff;
+      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
+      sub.add(line);
     }
   }
 }
 function sync3DTask() {
   if (!ctx.map3dReady) return;
-  const task = activeTask();
-  const active = !!task && ctx.map.hasLayer(taskLayer);
+  const ordered = orderedVisibleEntries();
+  const active = ordered.length > 0 && ctx.map.hasLayer(taskLayer);
   if (!active) {
     ctx.s3dSetData(ctx.S3D_TASK, ctx.S3D_EMPTY_FC);
     s3dClearTaskGroup();
     s3dTaskClearLabels();
     return;
   }
-  const fc = taskToGeoJSON(task);
+  // MT-1: merge every visible task into the one flat source (features carry
+  // __taskId; course __color is per-task). Primary is ordered last (on top).
+  const mergedFC = (courseOnly) => {
+    const features = [];
+    for (const item of ordered) {
+      const fc = courseOnly ? taskCourseGeoJSON(item.entry.task, taskGeoJSONOpts(item)) : taskToGeoJSON(item.entry.task, taskGeoJSONOpts(item));
+      features.push(...fc.features);
+    }
+    return { type: 'FeatureCollection', features };
+  };
   // paint per-feature __color is used; opacity from prefs
   const mode = taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes';
   if (mode === 'flat') {
     s3dClearTaskGroup();
-    ctx.s3dSetData(ctx.S3D_TASK, fc);
+    ctx.s3dSetData(ctx.S3D_TASK, mergedFC(false));
     try { if (ctx.map3d.getLayer('ogn-3d-task-fill')) ctx.map3d.setPaintProperty('ogn-3d-task-fill', 'fill-opacity', Math.max(0, taskPrefs.fillOpacity)); } catch(_) {}
     try { if (ctx.map3d.getLayer('ogn-3d-task-line')) ctx.map3d.setPaintProperty('ogn-3d-task-line', 'line-opacity', 0.9); } catch(_) {}
   } else {
     const canBuild = !!(ctx.s3dThree() && window.maplibregl?.MercatorCoordinate && ctx.s3dArrowLayer?.taskGroup);
     if (!canBuild) {
-      ctx.s3dSetData(ctx.S3D_TASK, fc);
+      ctx.s3dSetData(ctx.S3D_TASK, mergedFC(false));
     } else {
       // Cylinders become Three.js volumes; legs/arrows keep the flat dashed
       // course + symbol arrows (only cylinders carry volume).
-      ctx.s3dSetData(ctx.S3D_TASK, taskCourseGeoJSON(task));
-      s3dBuildTaskVolumes(task);
+      ctx.s3dSetData(ctx.S3D_TASK, mergedFC(true));
+      s3dClearTaskGroup();
+      ordered.forEach((item, idx) => s3dBuildTaskVolumes(item.entry.task, item.entry.id, idx));
     }
   }
   s3dUpdateTaskLabels();
@@ -2112,7 +2318,7 @@ function finalizeTaskImport() {
   computeTaskMeta(task);
   if (pendingTaskImport?.task) {
     const id = (globalThis.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `task${Date.now()}`;
-    const entry = { id, name: task.name, task, enabled: true };
+    const entry = { id, name: task.name, task, enabled: true, visible: true, color: null };
     savedTasks.push(entry);
     activeTaskId = id;
     saveActiveTaskId();
@@ -2265,11 +2471,12 @@ $('btnTaskZoom')?.addEventListener('click', () => {
 });
 $('btnTaskClear')?.addEventListener('click', () => {
   if (!confirm('Clear the active task from the map? Saved tasks are kept.')) return;
+  const prevPrimaryId = activeTaskId;
   activeTaskId = null;
   saveActiveTaskId();
   competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
   compDetailAddr = null;
-  resetCompetitionParticipants();
+  resetCompetitionParticipants(prevPrimaryId);
   syncTaskLayer();
   ctx.showToast('Task cleared from map.', 2000);
   syncFlymasterConfig();
@@ -2354,12 +2561,16 @@ function compRememberName(address, name) {
 function compResultNameFor(address) {
   const addr = compAddr(address);
   if (!addr) return '';
-  const rows = getActiveTaskEntry()?.cachedResults?.rows;
-  if (!Array.isArray(rows)) return '';
-  for (const r of rows) {
-    if (compAddr(r?.address) !== addr) continue;
-    const name = String(r?.name || '').trim();
-    if (name && !compAddressLike(name)) return name;
+  const seenEntries = new Set();
+  const entries = [getActiveTaskEntry(), ...visibleTaskEntries()].filter(e => e && !seenEntries.has(e.id) && seenEntries.add(e.id));
+  for (const entry of entries) {
+    const rows = entry.cachedResults?.rows;
+    if (!Array.isArray(rows)) continue;
+    for (const r of rows) {
+      if (compAddr(r?.address) !== addr) continue;
+      const name = String(r?.name || '').trim();
+      if (name && !compAddressLike(name)) return name;
+    }
   }
   return '';
 }
@@ -2382,21 +2593,23 @@ function compDisplayName(m) {
     live ? ctx.displayName(live) : '');
 }
 
-function competitionListMembers() {
-  const task = activeTask();
+function competitionListMembers(entry) {
+  const ent = entry || getActiveTaskEntry();
+  const task = ent?.task;
   if (!task) return [];
+  if (compTaskCtx !== ent.id) return withCompTask(ent.id, () => competitionListMembers(ent));
   const seen = new Set();
   const out = [];
   const push = (address, flagged) => {
     const addr = compAddr(address);
     if (!addr || seen.has(addr) || compIsRemoved(addr)) return;
     seen.add(addr);
-    out.push({ address: addr, participant: competitionParticipants.get(addr) || null, flagged });
+    out.push({ address: addr, participant: participantsFor().get(addr) || null, flagged });
   };
   // Curated (flagged) and auto-detected pilots share one list, ordered by live
   // competition standing with the same keys as the panel leaderboard.
-  for (const addr of (competitionPilotOverrides.add || [])) push(addr, true);
-  for (const addr of competitionParticipants.keys()) push(addr, compOverrideHas(competitionPilotOverrides.add, addr));
+  for (const addr of (overridesFor().add || [])) push(addr, true);
+  for (const addr of participantsFor().keys()) push(addr, compOverrideHas(overridesFor().add, addr));
   const nameOf = (m) => compDisplayName(m);
   const validStarter = m => {
     const p = m.participant;
@@ -2677,10 +2890,10 @@ function compParticipantType(p) {
   }
   return 7;
 }
-function offlineCompAircraft(m) {
+function offlineCompAircraft(m, taskOverride) {
   const p = m?.participant;
   if (!p) return null;
-  const task = activeTask();
+  const task = taskOverride || activeTask();
   const tp = task?.turnpoints?.[Number.isInteger(task.sssIndex) && task.sssIndex >= 0 ? task.sssIndex : 0] || task?.turnpoints?.[0] || null;
   const fallbackLat = Number.isFinite(p.lastLat) ? p.lastLat : (Number.isFinite(tp?.lat) ? tp.lat : 0);
   const fallbackLon = Number.isFinite(p.lastLon) ? p.lastLon : (Number.isFinite(tp?.lon) ? tp.lon : 0);
@@ -2854,22 +3067,36 @@ function renderCompLiveSummary() {
   const body = $('compLiveSummary');
   const title = $('compListTitle');
   const count = $('compListCount');
-  const task = activeTask();
+  const primaryEntry = getActiveTaskEntry();
+  const task = primaryEntry?.task || null;
+  // MT-2: one standings group per visible task (primary first, then the
+  // other variants in saved order). Single visible task keeps the existing
+  // incremental path below.
+  const visEntries = visibleTaskEntries().filter(e => e?.task);
+  const sidebarEntries = visEntries.length
+    ? [primaryEntry, ...visEntries.filter(e => e.id !== primaryEntry?.id)].filter(Boolean)
+    : [];
   // Every competition member in the database gets a card: live aircraft use
   // their live object, offline members fall back to their last known position
   // (or the task centre when no fix exists) so landed or dropped pilots stay
   // in the standings instead of disappearing.
-  const seenLive = new Set();
-  const rows = [];
-  for (const m of competitionListMembers()) {
-    const live = ctx.findAircraftByAddress(m.address);
-    const a = live || offlineCompAircraft(m);
-    if (!a || seenLive.has(a.address)) continue;
-    seenLive.add(a.address);
-    rows.push({ a, member: m, offline: !live });
-  }
-  if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
-  if (count) count.textContent = String(rows.length);
+  const groups = sidebarEntries.map(entry => {
+    const seenLive = new Set();
+    const rows = [];
+    for (const m of competitionListMembers(entry)) {
+      const live = ctx.findAircraftByAddress(m.address);
+      const a = live || offlineCompAircraft(m, entry.task);
+      if (!a || seenLive.has(a.address)) continue;
+      seenLive.add(a.address);
+      rows.push({ a, member: m, offline: !live, entry });
+    }
+    return { entry, task: entry.task, rows };
+  });
+  const totalRows = groups.reduce((n, g) => n + g.rows.length, 0);
+  if (title) title.textContent = task?.name
+    ? (groups.length > 1 ? `Competition · ${task.name} +${groups.length - 1}` : `Competition · ${task.name}`)
+    : 'Competition';
+  if (count) count.textContent = String(totalRows);
   if (head) head.hidden = !task;
   if (body) body.hidden = !task || compListCollapsed;
   const caret = head?.querySelector('.section-caret');
@@ -2877,7 +3104,7 @@ function renderCompLiveSummary() {
   const btn = $('compListToggle');
   if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
   if (!body || !task) return;
-  if (!rows.length) {
+  if (!totalRows) {
     body.innerHTML = '<span class="airspace-empty" style="padding:6px 14px;display:block">No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.</span>';
     lastCompOrderSig = '';
     lastCompRowSigs.clear();
@@ -2888,23 +3115,56 @@ function renderCompLiveSummary() {
   const scroller = body.closest('.sidebar-sections');
   const scrollTop = scroller ? scroller.scrollTop : 0;
   const now = ctx.serverNow();
-  const orderSig = rows.map(r => r.a.address).join('|');
-  const leader = rows[0]?.member?.participant || null;
-  const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
-  const buildRow = ({ a, member, offline }, i) => {
+  const makeRow = (group, { a, member, offline }, i, leader) => {
     const html = ctx.buildRowHtml(a, now,
       compCardStatsHtml(i + 1, member.participant, leader) + compFinishMetaHtml(member.participant),
-      compRankHtml(i + 1, member.participant, task),
+      compRankHtml(i + 1, member.participant, group.task),
       { compactAge: true, afterAgeHtml: offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : '' });
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
     const el = tmp.firstElementChild;
-    el.dataset.rowSig = rowSigs.get(a.address) || '';
+    el.dataset.rowSig = compRowSig(a, member, offline, group.task, leader);
     // Offline members have no live aircraft object; keep the last-known one on
-    // the row so clicking it can still open a popup.
+    // the row so clicking it can still open a popup. __compTaskId scopes the
+    // row's 🏁 toggle to this standings group (MT-2).
     el.__compAircraft = a;
+    el.__compTaskId = group.entry.id;
     return el;
   };
+  if (groups.length > 1) {
+    // Multi-task: full rebuild per tick (groups are small; the incremental
+    // single-task path below stays the hot path for the common case).
+    body.innerHTML = '';
+    let dotIdx = 0;
+    for (const group of groups) {
+      if (!group.rows.length) continue;
+      const isPrimary = group.entry.id === primaryEntry?.id;
+      const gh = document.createElement('div');
+      gh.className = 'comp-group-head';
+      const dot = document.createElement('span');
+      dot.className = 'comp-visible-dot';
+      dot.style.background = entryCourseColor(group.entry, isPrimary, dotIdx++);
+      gh.appendChild(dot);
+      gh.appendChild(document.createTextNode(`${group.entry.name} · ${group.rows.length}`));
+      body.appendChild(gh);
+      const wrap = document.createElement('div');
+      wrap.className = 'aircraft-list competition-list';
+      wrap.setAttribute('role', 'listbox');
+      wrap.setAttribute('aria-label', group.entry.name);
+      const leader = group.rows[0]?.member?.participant || null;
+      group.rows.forEach((r, i) => wrap.appendChild(makeRow(group, r, i, leader)));
+      body.appendChild(wrap);
+    }
+    lastCompOrderSig = '';
+    lastCompRowSigs.clear();
+    if (scroller) scroller.scrollTop = scrollTop;
+    return;
+  }
+  const rows = groups[0]?.rows || [];
+  const orderSig = rows.map(r => r.a.address).join('|');
+  const leader = rows[0]?.member?.participant || null;
+  const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
+  const buildRow = (r, i) => makeRow(groups[0], r, i, leader);
   if (orderSig === lastCompOrderSig) {
     // Same order: only rows whose signature changed are touched.
     let changed = 0;
@@ -2974,49 +3234,55 @@ $('btnCompPilotPick')?.addEventListener('click', () => {
   if (addr) setCompPilotAddrInput(addr);
   else ctx.showToast('Select an aircraft first.', 2000);
 });
-function persistActiveTaskOverrides() {
-  const entry = getActiveTaskEntry();
-  if (!entry) return;
-  entry.pilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
-  saveSavedTasks();
-}
-function toggleCompetitionPilot(addr) {
-  if (!activeTask()) { ctx.showToast('Load a competition task first.', 2200); return; }
+function persistActiveTaskOverrides() { persistTaskOverrides(activeTaskId); }
+function toggleCompetitionPilot(addr, taskId) {
+  const entry = (taskId ? savedTasks.find(t => t.id === taskId) : null) || getActiveTaskEntry();
+  if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return; }
   addr = compAddr(addr); if (!addr) return;
-  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
-  const exists = competitionPilotOverrides.add.includes(addr) || (!!competitionParticipants.get(addr) && !competitionPilotOverrides.remove.includes(addr));
-  mutateCompOverrides(o => {
-    if (exists) { o.add = o.add.filter(x=>x!==addr); if (!o.remove.includes(addr)) o.remove.push(addr); o.retrieve = o.retrieve.filter(x=>x!==addr); }
-    else { if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); }
+  withCompTask(entry.id, () => {
+    const ov = overridesFor(entry.id);
+    const exists = ov.add.includes(addr) || (!!participantsFor(entry.id).get(addr) && !ov.remove.includes(addr));
+    mutateCompOverrides(o => {
+      if (exists) { o.add = o.add.filter(x=>x!==addr); if (!o.remove.includes(addr)) o.remove.push(addr); o.retrieve = o.retrieve.filter(x=>x!==addr); }
+      else { if (!o.add.includes(addr)) o.add.push(addr); o.remove = o.remove.filter(x=>x!==addr); }
+    }, entry.id);
+    ctx.render();
+    ctx.showToast(exists ? 'Removed from competition list' : 'Added to competition list', 1600);
   });
-  persistActiveTaskOverrides();
-  ctx.render();
-  ctx.showToast(exists ? 'Removed from competition list' : 'Added to competition list', 1600);
 }
-function mutateCompOverrides(mutator) {
-  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
-  mutator(competitionPilotOverrides);
-  competitionPilotOverrides = normalizeCompOverrides(competitionPilotOverrides);
-  compOverridesDirty = true;
-  applyCompetitionOverrides();
-  renderCompetitionParticipants();
-  persistActiveTaskOverrides();
-  scheduleCompetitionSnapshotPush(true);
+function mutateCompOverrides(mutator, taskId) {
+  const id = taskId ?? compTaskCtx ?? activeTaskId;
+  const run = () => {
+    let ov = normalizeCompOverrides(overridesFor(id));
+    mutator(ov);
+    ov = normalizeCompOverrides(ov);
+    setOverridesFor(id, ov);
+    if (id) compOverridesDirtyTasks.add(id);
+    applyCompetitionOverrides();
+    renderCompetitionParticipants();
+    persistTaskOverrides(id);
+    scheduleCompetitionSnapshotPush(true);
+  };
+  if (id && compTaskCtx !== id) return withCompTask(id, run);
+  return run();
 }
-export function toggleCompetitionRetrieve(addr) {
-  if (!activeTask()) { ctx.showToast('Load a competition task first.', 2200); return; }
+export function toggleCompetitionRetrieve(addr, taskId) {
+  const entry = (taskId ? savedTasks.find(t => t.id === taskId) : null) || getActiveTaskEntry();
+  if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return; }
   addr = compAddr(addr); if (!addr) return;
-  const on = compIsRetrieve(addr);
-  mutateCompOverrides(o => {
-    if (on) o.retrieve = o.retrieve.filter(x => x !== addr);
-    else {
-      if (!o.retrieve.includes(addr)) o.retrieve.push(addr);
-      if (!o.add.includes(addr)) o.add.push(addr);
-      o.remove = o.remove.filter(x => x !== addr);
-    }
+  withCompTask(entry.id, () => {
+    const on = compIsRetrieve(addr);
+    mutateCompOverrides(o => {
+      if (on) o.retrieve = o.retrieve.filter(x => x !== addr);
+      else {
+        if (!o.retrieve.includes(addr)) o.retrieve.push(addr);
+        if (!o.add.includes(addr)) o.add.push(addr);
+        o.remove = o.remove.filter(x => x !== addr);
+      }
+    }, entry.id);
+    ctx.render();
+    ctx.showToast(on ? 'Retrieve vehicle removed' : 'Marked as retrieve vehicle', 1600);
   });
-  ctx.render();
-  ctx.showToast(on ? 'Retrieve vehicle removed' : 'Marked as retrieve vehicle', 1600);
 }
 $('btnCompPilotAdd')?.addEventListener('click', () => {
   const addr = compPilotAddrInput(); if (!addr) return;
@@ -3060,6 +3326,10 @@ $('taskOpacity')?.addEventListener('input', e => {
   sync3DTask();
 });
 $('taskShowLabels')?.addEventListener('change', e => { taskPrefs.showLabels = !!e.target.checked; saveTaskPrefs(); syncTaskLayer(); });
+$('compVisibleTasks')?.addEventListener('change', e => {
+  const cb = e.target.closest?.('[data-task-visible]');
+  if (cb) setEntryVisible(cb.dataset.taskVisible, !!cb.checked);
+});
 
 $('savedTaskList')?.addEventListener('click', e => {
   const del = e.target.closest('[data-task-delete]');
@@ -3068,7 +3338,7 @@ $('savedTaskList')?.addEventListener('click', e => {
     const id = del.dataset.taskDelete;
     const entry = savedTasks.find(t => t.id === id);
     savedTasks = savedTasks.filter(t => t.id !== id);
-    if (activeTaskId === id) { activeTaskId = null; saveActiveTaskId(); competitionPilotOverrides = { add: [], remove: [], retrieve: [] }; resetCompetitionParticipants(); }
+    if (activeTaskId === id) { activeTaskId = null; saveActiveTaskId(); competitionPilotOverrides = { add: [], remove: [], retrieve: [] }; resetCompetitionParticipants(id); }
     saveSavedTasks();
     syncTaskLayer();
     if (entry) ctx.showToast(`Removed task "${entry.name}"`, 2000);
@@ -3259,7 +3529,7 @@ async function loadSharedCompetitionById(id) {
     }
     computeTaskMeta(task);
     task.tz = compTaskLocationTz(task) || task.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || null;
-    const entry = { id: 'srv_' + comp.id, serverId: comp.id, serverExpiresAt: Number(comp.expires_at) || null, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides) };
+    const entry = { id: 'srv_' + comp.id, serverId: comp.id, serverExpiresAt: Number(comp.expires_at) || null, name: task.name, task, enabled: true, cachedResults: comp.results || null, pilotOverrides: normalizeCompOverrides(comp.pilot_overrides), visible: true, color: null };
     // replace existing same serverId
     savedTasks = savedTasks.filter(t => t.serverId !== comp.id);
     savedTasks.push(entry);
@@ -3268,15 +3538,15 @@ async function loadSharedCompetitionById(id) {
     competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
     saveSavedTasks();
     resetCompetitionParticipants();
-    seedCompetitionParticipants(comp.participants);
+    seedCompetitionParticipants(comp.participants, entry.id);
     // The pushed snapshot can be hours/days old (e.g. no GOAL rows at all).
     // Server-built results and their seed summary are authoritative — apply
     // them here too, as refreshSharedTaskState() does on the autoload path.
     // Roster-only tasks seed from results too: the builder roster-filters
     // rows when flymaster.rosterOnly is set, so this restores standings
     // after a reload instead of leaving only the armed snapshot behind.
-    if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true);
-    if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+    if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, true, entry.id);
+    if (comp.results?.seed) applyCompetitionSeed(comp.results.seed, entry.id);
     syncTaskLayer();
     renderSavedTasks();
     renderTaskSummary();
@@ -3290,16 +3560,17 @@ async function loadSharedCompetitionById(id) {
 }
 // Seed the participants map from server-built result rows (backfill for a task
 // published mid-race). Only started/goal/landed rows; 'armed' is live territory.
-function seedCompetitionFromResults(rows, force = false) {
+function seedCompetitionFromResults(rows, force = false, entryId = null) {
+  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionFromResults(rows, force, null));
   if (!Array.isArray(rows)) return 0;
   let n = 0;
   for (const r of rows) {
     const addr = compAddr(r?.address);
     if (!addr || compIsRemoved(addr)) continue;
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
-    const prev = competitionParticipants.get(addr);
+    const prev = participantsFor().get(addr);
     if (prev && prev.status !== 'armed' && prev.status !== 'outside' && !force) continue; // live terminal state wins
-    competitionParticipants.set(addr, {
+    participantsFor().set(addr, {
       ...r,
       name: compBestName(addr, r.name, prev?.name),
       lastInside: prev ? (prev.lastInside ?? null) : null,
@@ -3348,13 +3619,15 @@ function recomputeSeededProgress(task, p) {
   return p;
 }
 // Seed participants from a server snapshot (last-writer-wins baseline for refresh).
-function seedCompetitionParticipants(list) {
+function seedCompetitionParticipants(list, entryId = null) {
+  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionParticipants(list, null));
   if (!Array.isArray(list)) return 0;
+  const seedTask = (entryId ? savedTasks.find(t => t.id === entryId)?.task : null) || activeTask();
   let n = 0;
   for (const p of list) {
     const addr = compAddr(p?.address);
     if (!addr || compIsRemoved(addr)) continue;
-    const existing = competitionParticipants.get(addr);
+    const existing = participantsFor().get(addr);
     if (existing) {
       // Upgrade an address-like name with a real one (never the reverse).
       const name = compBestName(addr, existing.name, p.name);
@@ -3363,14 +3636,14 @@ function seedCompetitionParticipants(list) {
       // not shadow the snapshot's started/progress state — otherwise
       // snapshot-started pilots stay invisible in the standings after reload.
       if (existing.status === 'armed' && p.status && p.status !== 'armed') {
-        const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
-        competitionParticipants.set(addr, row);
+        const row = recomputeSeededProgress(seedTask, { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
+        participantsFor().set(addr, row);
         n++;
       }
       continue;
     }
-    const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
-    competitionParticipants.set(addr, row);
+    const row = recomputeSeededProgress(seedTask, { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+    participantsFor().set(addr, row);
     n++;
   }
   if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
@@ -3378,15 +3651,18 @@ function seedCompetitionParticipants(list) {
 }
 // Push the live standings snapshot to the shared store so refreshes and other
 // viewers can seed from it. Uploader-token gated; throttled, best-effort.
-let compSnapshotLastPushAtMs = 0;
+const compSnapshotLastPushByTask = new Map(); // taskId -> last push ms
 let compSnapshotPushTimer = null;
-let compOverridesDirty = false; // local override edits not yet acknowledged by the server
+// Local override edits not yet acknowledged by the server, per task.
+const compOverridesDirtyTasks = new Set();
+function compOverridesDirtyFor(taskId) { return compOverridesDirtyTasks.has(taskId ?? activeTaskId); }
 const compSnapshotSessionStartMs = Date.now();
 function scheduleCompetitionSnapshotPush(soon = false) {
-  const entry = getActiveTaskEntry();
-  if (!entry?.serverId || !competitionParticipants.size) return;
+  const anyPushable = visibleTaskEntries().some(e => e?.serverId && participantsFor(e.id).size);
+  if (!anyPushable) return;
   if (compSnapshotPushTimer) return;
-  const anchor = compSnapshotLastPushAtMs || compSnapshotSessionStartMs;
+  const anchors = [...compSnapshotLastPushByTask.values()];
+  const anchor = anchors.length ? Math.min(...anchors) : compSnapshotSessionStartMs;
   const wait = Math.max(500, anchor + (soon ? 5000 : 30000) - Date.now());
   compSnapshotPushTimer = setTimeout(() => {
     compSnapshotPushTimer = null;
@@ -3394,22 +3670,27 @@ function scheduleCompetitionSnapshotPush(soon = false) {
   }, Math.min(wait, 30000));
 }
 async function pushCompetitionSnapshot() {
-  const entry = getActiveTaskEntry();
-  const serverId = entry?.serverId;
-  if (!serverId) { compOverridesDirty = false; return; }
-  const token = compCurrentAuthToken(serverId);
-  if (!token) { compOverridesDirty = false; return; } // viewer: server stays authoritative
-  const participants = [...competitionParticipants.values()]
-    .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
-  if (!participants.length) { compOverridesDirty = false; return; }
-  compSnapshotLastPushAtMs = Date.now();
-  try {
-    // Overrides travel with the snapshot so flag/retrieve changes reach other
-    // viewers without the manual "Save overrides" step.
-    const res = await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants, pilot_overrides: competitionPilotOverrides }) });
-    const data = await res.json().catch(() => null);
-    if (res.ok && data?.ok) compOverridesDirty = false;
-  } catch (_) { compOverridesDirty = false; } // let the poll restore server truth
+  // MT-2: push every visible published task's snapshot under its own token.
+  const entries = visibleTaskEntries().filter(e => e?.serverId);
+  for (const entry of entries) {
+    const serverId = entry.serverId;
+    const token = compCurrentAuthToken(serverId);
+    if (!token) { compOverridesDirtyTasks.delete(entry.id); continue; } // viewer: server stays authoritative
+    const captured = withCompTask(entry.id, () => ({
+      participants: [...participantsFor(entry.id).values()]
+        .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) })),
+      pilot_overrides: overridesFor(entry.id),
+    }));
+    if (!captured.participants.length) { compOverridesDirtyTasks.delete(entry.id); continue; }
+    compSnapshotLastPushByTask.set(entry.id, Date.now());
+    try {
+      // Overrides travel with the snapshot so flag/retrieve changes reach other
+      // viewers without the manual "Save overrides" step.
+      const res = await fetch('ogn-proxy.php?competition_update=1', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ id: serverId, token, participants: captured.participants, pilot_overrides: captured.pilot_overrides }) });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.ok) compOverridesDirtyTasks.delete(entry.id);
+    } catch (_) { compOverridesDirtyTasks.delete(entry.id); } // let the poll restore server truth
+  }
 }
 // Compare overrides without depending on array order (normalization preserves
 // insertion order, which differs between clients).
@@ -3420,39 +3701,44 @@ function compOverridesSig(o) {
 // Lightweight shared-state poll: apply only remote overrides, never force-reseed
 // standings from results (live re-scoring stays authoritative between syncs).
 async function pollSharedCompOverrides() {
-  const entry = getActiveTaskEntry();
-  if (!entry?.serverId || compOverridesDirty) return;
-  if (compServerIdExpired(entry)) { clearCompServerId(entry); return; }
-  try {
-    const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId), { cache: 'no-store' });
-    const data = await res.json().catch(() => null);
-    const comp = data?.competition;
-    if (!res.ok || !comp) {
-      if (res.status === 404 || data?.error === 'not_found') clearCompServerId(entry);
-      return;
-    }
-    if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
-    const remote = normalizeCompOverrides(comp.pilot_overrides || {});
-    if (compOverridesSig(remote) === compOverridesSig(competitionPilotOverrides)) return;
-    competitionPilotOverrides = remote;
-    entry.pilotOverrides = remote;
+  let applied = false;
+  for (const entry of visibleTaskEntries().filter(e => e?.serverId)) {
+    if (compOverridesDirtyFor(entry.id)) continue;
+    if (compServerIdExpired(entry)) { clearCompServerId(entry); continue; }
+    try {
+      const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId), { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      const comp = data?.competition;
+      if (!res.ok || !comp) {
+        if (res.status === 404 || data?.error === 'not_found') clearCompServerId(entry);
+        continue;
+      }
+      if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
+      const remote = normalizeCompOverrides(comp.pilot_overrides || {});
+      if (compOverridesSig(remote) === compOverridesSig(overridesFor(entry.id))) continue;
+      setOverridesFor(entry.id, remote);
+      withCompTask(entry.id, () => applyCompetitionOverrides());
+      applied = true;
+    } catch (_) {}
+  }
+  if (applied) {
     saveSavedTasks();
-    applyCompetitionOverrides();
     renderCompetitionParticipants();
     ctx.render();
-  } catch (_) {}
+  }
 }
 // Apply the server's cached seed tracks (history since the SSS crossing) to the
 // participants map. The server is authoritative for starts/progress; the client
 // continues live scoring from this baseline.
-function applyCompetitionSeed(seed) {
+function applyCompetitionSeed(seed, entryId = null) {
+  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => applyCompetitionSeed(seed, null));
   const pilots = seed?.pilots;
   if (!pilots || typeof pilots !== 'object') return 0;
   let n = 0;
   for (const [addrKey, s] of Object.entries(pilots)) {
     const addr = compAddr(addrKey);
     if (!addr || compIsRemoved(addr)) continue;
-    const prev = competitionParticipants.get(addr) || {};
+    const prev = participantsFor().get(addr) || {};
     const patch = {
       ...prev,
       address: addr,
@@ -3476,7 +3762,7 @@ function applyCompetitionSeed(seed) {
       patch.lastSampleMs = Number(s.lastSeenMs) || patch.lastSeenMs || Date.now();
       patch.lastSeenMs = Math.max(prev.lastSeenMs || 0, patch.lastSampleMs);
     }
-    competitionParticipants.set(addr, patch);
+    participantsFor().set(addr, patch);
     n++;
   }
   if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
@@ -3512,19 +3798,19 @@ async function refreshSharedTaskState(entry, opts = {}) {
       return;
     }
     if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
-    if (comp.pilot_overrides && !compOverridesDirty) {
-      competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
-      entry.pilotOverrides = competitionPilotOverrides;
-      applyCompetitionOverrides();
+    if (comp.pilot_overrides && !compOverridesDirtyFor(entry.id)) {
+      setOverridesFor(entry.id, comp.pilot_overrides);
+      withCompTask(entry.id, () => applyCompetitionOverrides());
     }
     if (comp.results) {
       const newHash = String(comp.results.results_hash || '');
       const oldHash = String(entry.cachedResults?.results_hash || '');
       if (!newHash || !oldHash || newHash !== oldHash) entry.cachedResults = comp.results;
     }
+    withCompTask(entry.id, () => {
     if (Array.isArray(comp.participants) && comp.participants.length) {
-      if (!competitionParticipants.size) {
-        seedCompetitionParticipants(comp.participants);
+      if (!participantsFor(entry.id).size) {
+        seedCompetitionParticipants(comp.participants, entry.id);
       } else {
         // Live detection already ran: merge only terminal statuses (started/
         // goal/landed) so a refresh race can't lose pilots who already started.
@@ -3532,20 +3818,20 @@ async function refreshSharedTaskState(entry, opts = {}) {
         for (const p of comp.participants) {
           const addr = compAddr(p?.address);
           if (!addr || compIsRemoved(addr)) continue;
-          const existing = competitionParticipants.get(addr);
+          const existing = participantsFor().get(addr);
           if (existing) {
             // An armed placeholder (e.g. just created from overrides above)
             // must not shadow the snapshot's started state.
             if (existing.status === 'armed' && (p.status === 'started' || p.status === 'goal' || p.status === 'landed')) {
-              const row = recomputeSeededProgress(activeTask(), { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
-              competitionParticipants.set(addr, row);
+              const row = recomputeSeededProgress(entry.task, { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
+              participantsFor().set(addr, row);
               merged++;
             }
             continue;
           }
           if (p.status !== 'started' && p.status !== 'goal' && p.status !== 'landed') continue;
-          const row = recomputeSeededProgress(activeTask(), { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
-          competitionParticipants.set(addr, row);
+          const row = recomputeSeededProgress(entry.task, { ...p, address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+          participantsFor().set(addr, row);
           merged++;
         }
         if (merged) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
@@ -3554,16 +3840,17 @@ async function refreshSharedTaskState(entry, opts = {}) {
       // terminal statuses from the (newer) server-built results. Roster-only
       // tasks seed too: builder rows are roster-filtered when the flag is
       // set, so reloads restore starters instead of clearing the list.
-      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults);
+      if (comp.results?.rows?.length) seedCompetitionFromResults(comp.results.rows, forceResults, entry.id);
       // The seed is a frozen summary; only the explicit load/Generate-Results
       // paths may overwrite live terminal states with it.
-      if (forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+      if (forceResults && comp.results?.seed) applyCompetitionSeed(comp.results.seed, entry.id);
     } else if (comp.results?.rows?.length) {
       // No live snapshot yet (e.g. task published mid-race): backfill the
       // leaderboard from server-built results.
-      seedCompetitionFromResults(comp.results.rows, true);
-      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed);
+      seedCompetitionFromResults(comp.results.rows, true, entry.id);
+      if (comp.results?.seed) applyCompetitionSeed(comp.results.seed, entry.id);
     }
+    });
     saveSavedTasks();
     renderTaskSummary();
     renderCompetitionParticipants();
@@ -3577,8 +3864,9 @@ export function refreshCompetitionOnReconnect() {
   const now = Date.now();
   if (now - _lastReconnectRefreshMs < 20000) return;
   _lastReconnectRefreshMs = now;
-  const entry = savedTasks.find(t => t.id === activeTaskId);
-  if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: false });
+  for (const entry of visibleTaskEntries()) {
+    if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: false });
+  }
 }
 
 let _loadedTaskFromUrl = null;
@@ -3628,10 +3916,34 @@ setTimeout(maybeLoadTaskFromHash, 1200);
 
 export function getTaskLayer() { return taskLayer; }
 export function compTaskMode3d() { return taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes'; }
+export function compPilotIsInListFor(taskId, addr) {
+  const key = compAddr(addr);
+  if (!key || !taskId) return false;
+  const ov = overridesFor(taskId);
+  if (compOverrideHas(ov.remove, key)) return false;
+  return participantsFor(taskId).has(key) || compOverrideHas(ov.add, key);
+}
+// Union over visible tasks (app.js stripe colour, prune exemptions, track
+// auto-expand). Falls back to the primary map when nothing is marked visible.
 export function compPilotIsInList(addr) {
   const key = compAddr(addr);
-  return !compIsRemoved(key) &&
-    (competitionParticipants.has(key) || compOverrideHas(competitionPilotOverrides.add, key));
+  if (!key) return false;
+  const vis = visibleTaskEntries();
+  if (vis.length) return vis.some(e => compPilotIsInListFor(e.id, key));
+  return compPilotIsInListFor(activeTaskId, key);
+}
+// Earliest SSS epoch among visible tasks this pilot is a member of (track
+// auto-expand window), or null.
+export function compTrackSinceSecFor(address) {
+  const key = compAddr(address);
+  if (!key) return null;
+  let best = null;
+  for (const e of visibleTaskEntries()) {
+    if (!compPilotIsInListFor(e.id, key)) continue;
+    const ms = Number(e.task?.sssEpochMs) || 0;
+    if (ms > 0) { const sec = Math.floor(ms / 1000); if (best == null || sec < best) best = sec; }
+  }
+  return best;
 }
 export function isCompetitionsOpen() { return !!competitionsModal && !competitionsModal.hidden; }
 

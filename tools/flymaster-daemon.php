@@ -103,36 +103,49 @@ final class WsClient {
         for ($i = 0; $i < $n; $i++) $masked .= $payload[$i] ^ $mask[$i % 4];
         fwrite($this->sock, $head . $mask . $masked);
     }
+    public function socket() { return $this->sock; }
+    /** One select+read attempt; true when a chunk was appended to the buffer. */
+    public function fillOnce(int $waitUs = 0): bool {
+        if (!$this->sock) throw new RuntimeException('websocket not connected');
+        $r = [$this->sock]; $w = null; $e = null;
+        $n = @stream_select($r, $w, $e, 0, $waitUs);
+        if ($n > 0) {
+            $chunk = fread($this->sock, 65536);
+            if ($chunk === '' || $chunk === false) throw new RuntimeException('websocket read failed');
+            $this->buf .= $chunk;
+            return true;
+        }
+        return false;
+    }
+    /** Parse one complete frame out of the buffer, or null when incomplete.
+     *  Ping frames are answered inline; the multi-group loop drains this. */
+    public function frameIfReady(): ?array {
+        while (strlen($this->buf) >= 2) {
+            $b0 = ord($this->buf[0]); $b1 = ord($this->buf[1]);
+            $op = $b0 & 0x0f; $masked = ($b1 & 0x80) !== 0;
+            $len = $b1 & 0x7f; $off = 2;
+            if ($len === 126) { if (strlen($this->buf) < 4) return null; $len = unpack('n', substr($this->buf, 2, 2))[1]; $off = 4; }
+            elseif ($len === 127) { if (strlen($this->buf) < 10) return null; $len = unpack('J', substr($this->buf, 2, 8))[1]; $off = 10; }
+            $mask = '';
+            if ($masked) { if (strlen($this->buf) < $off + 4) return null; $mask = substr($this->buf, $off, 4); $off += 4; }
+            if (strlen($this->buf) < $off + $len) return null;
+            $payload = substr($this->buf, $off, $len);
+            $this->buf = substr($this->buf, $off + $len);
+            if ($mask !== '') { $u = ''; for ($i = 0; $i < $len; $i++) $u .= $payload[$i] ^ $mask[$i % 4]; $payload = $u; }
+            if ($op === 0x9) { $this->pong($payload); continue; }
+            if ($op === 0x8) throw new RuntimeException('server closed websocket');
+            if ($op === 0x1 || $op === 0x2 || $op === 0x0) return [$op, $payload];
+        }
+        return null;
+    }
     /** @return array{0:int,1:string}|null */
     public function nextFrame(int $maxWaitUs = 300000): ?array {
         $deadline = microtime(true) + $maxWaitUs / 1e6;
         while (true) {
-            if (strlen($this->buf) >= 2) {
-                $b0 = ord($this->buf[0]); $b1 = ord($this->buf[1]);
-                $fin = ($b0 & 0x80) !== 0; $op = $b0 & 0x0f; $masked = ($b1 & 0x80) !== 0;
-                $len = $b1 & 0x7f; $off = 2;
-                if ($len === 126) { if (strlen($this->buf) < 4) goto read_more; $len = unpack('n', substr($this->buf, 2, 2))[1]; $off = 4; }
-                elseif ($len === 127) { if (strlen($this->buf) < 10) goto read_more; $len = unpack('J', substr($this->buf, 2, 8))[1]; $off = 10; }
-                $mask = '';
-                if ($masked) { if (strlen($this->buf) < $off + 4) goto read_more; $mask = substr($this->buf, $off, 4); $off += 4; }
-                if (strlen($this->buf) < $off + $len) goto read_more;
-                $payload = substr($this->buf, $off, $len);
-                $this->buf = substr($this->buf, $off + $len);
-                if ($mask !== '') { $u = ''; for ($i = 0; $i < $len; $i++) $u .= $payload[$i] ^ $mask[$i % 4]; $payload = $u; }
-                if ($op === 0x9) { $this->pong($payload); continue; }
-                if ($op === 0x8) throw new RuntimeException('server closed websocket');
-                if ($op === 0x1 || $op === 0x2 || $op === 0x0) return [$op, $payload];
-                continue;
-            }
-            read_more:
+            $frame = $this->frameIfReady();
+            if ($frame !== null) return $frame;
             if (microtime(true) >= $deadline) return null;
-            $r = [$this->sock]; $w = null; $e = null;
-            $n = @stream_select($r, $w, $e, 0, 200000);
-            if ($n > 0) {
-                $chunk = fread($this->sock, 65536);
-                if ($chunk === '' || $chunk === false) throw new RuntimeException('websocket read failed');
-                $this->buf .= $chunk;
-            }
+            $this->fillOnce(200000);
         }
     }
     private function pong(string $payload): void {
@@ -226,11 +239,21 @@ function fmDb(string $path): SQLite3 {
     }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_ts ON flymaster_tracks(ts_ms)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_fmtracks_addr_ts ON flymaster_tracks(address, ts_ms)');
+    // Multi-group roster (MT-4a): (group_id, sn) is the source of truth per
+    // class; flymaster_names above stays for the legacy sn-keyed consumers.
+    $db->exec('CREATE TABLE IF NOT EXISTS flymaster_roster (
+        group_id INTEGER NOT NULL, sn TEXT NOT NULL, name TEXT, icon TEXT,
+        comp_no INTEGER, seen_at INTEGER, PRIMARY KEY(group_id, sn))');
+    $db->exec('CREATE INDEX IF NOT EXISTS idx_fmroster_gid ON flymaster_roster(group_id)');
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_health (
         id INTEGER PRIMARY KEY CHECK(id=1), group_id INTEGER, state TEXT,
         config_seen_at INTEGER, connected_at INTEGER, last_tick_fm INTEGER,
         last_write_ms INTEGER, ticks_total INTEGER, rows_written INTEGER,
         last_error TEXT, updated_at INTEGER)');
+    $hcols = $db->query('PRAGMA table_info(flymaster_health)');
+    $hasGroups = false;
+    while ($col = $hcols->fetchArray(SQLITE3_ASSOC)) if ($col['name'] === 'groups') $hasGroups = true;
+    if (!$hasGroups) { try { $db->exec('ALTER TABLE flymaster_health ADD COLUMN groups TEXT'); } catch (Throwable $e) {} }
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_tick_minute (minute INTEGER PRIMARY KEY, ticks INTEGER, markers INTEGER)');
     return $db;
 }
@@ -238,23 +261,24 @@ function fmDb(string $path): SQLite3 {
 /** Upsert the single health row; omitted fields keep their previous values. */
 function fmHealthSet(SQLite3 $db, array $fields): void {
     $defaults = [
-        'group_id' => 0, 'state' => 'unknown', 'config_seen_at' => 0, 'connected_at' => 0,
+        'group_id' => 0, 'groups' => '', 'state' => 'unknown', 'config_seen_at' => 0, 'connected_at' => 0,
         'last_tick_fm' => 0, 'last_write_ms' => 0, 'ticks_total' => 0, 'rows_written' => 0,
         'last_error' => '', 'updated_at' => 0,
     ];
-    $cur = $db->querySingle('SELECT group_id,state,config_seen_at,connected_at,last_tick_fm,
+    $cur = $db->querySingle('SELECT group_id,groups,state,config_seen_at,connected_at,last_tick_fm,
         last_write_ms,ticks_total,rows_written,last_error FROM flymaster_health WHERE id=1', true);
     $v = array_merge($defaults, is_array($cur) ? $cur : [], $fields);
     $v['updated_at'] = time();
     $st = $db->prepare('INSERT OR REPLACE INTO flymaster_health
-        (id,group_id,state,config_seen_at,connected_at,last_tick_fm,last_write_ms,
+        (id,group_id,groups,state,config_seen_at,connected_at,last_tick_fm,last_write_ms,
          ticks_total,rows_written,last_error,updated_at)
-        VALUES (1,:g,:s,:cs,:ca,:lt,:lw,:tt,:rw,:e,:u)');
+        VALUES (1,:g,:gr,:s,:cs,:ca,:lt,:lw,:tt,:rw,:e,:u)');
     foreach (['g' => 'group_id', 'cs' => 'config_seen_at', 'ca' => 'connected_at', 'lt' => 'last_tick_fm',
         'lw' => 'last_write_ms', 'tt' => 'ticks_total', 'rw' => 'rows_written', 'u' => 'updated_at'] as $key => $field) {
-        $st->bindValue(':' . $key, (int)$v[$field], SQLITE3_INTEGER);
+        $st->bindValue(':' . $key, (int)($v[$field] ?? 0), SQLITE3_INTEGER);
     }
     $st->bindValue(':s', (string)$v['state'], SQLITE3_TEXT);
+    $st->bindValue(':gr', (string)($v['groups'] ?? ''), SQLITE3_TEXT);
     $st->bindValue(':e', (string)$v['last_error'], SQLITE3_TEXT);
     $st->execute();
 }
@@ -282,6 +306,9 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         $nm = $db->prepare('INSERT INTO flymaster_names (sn,name,group_id,updated_at,icon,comp_no) VALUES (:sn,:name,:g,:u,:icon,:ci)
             ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id,
             updated_at=excluded.updated_at, icon=excluded.icon, comp_no=excluded.comp_no');
+        $rm = $db->prepare('INSERT INTO flymaster_roster (group_id,sn,name,icon,comp_no,seen_at) VALUES (:g,:sn,:name,:icon,:ci,:seen)
+            ON CONFLICT(group_id,sn) DO UPDATE SET name=excluded.name, icon=excluded.icon,
+            comp_no=excluded.comp_no, seen_at=excluded.seen_at');
         foreach ($msg['pilots'] as $p) {
             if (!is_array($p) || !isset($p['sn'])) continue;
             $sn = (string)$p['sn'];
@@ -295,6 +322,13 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             // authoritative device-type hint in the Flymaster feed.
             $nm->bindValue(':icon', (string)($p['i'] ?? ''), SQLITE3_TEXT);
             $nm->execute();
+            $rm->bindValue(':g', $groupId, SQLITE3_INTEGER);
+            $rm->bindValue(':sn', $sn, SQLITE3_TEXT);
+            $rm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
+            $rm->bindValue(':icon', (string)($p['i'] ?? ''), SQLITE3_TEXT);
+            $rm->bindValue(':ci', (int)($p['ci'] ?? 0), SQLITE3_INTEGER);
+            $rm->bindValue(':seen', time(), SQLITE3_INTEGER);
+            $rm->execute();
         }
         return;
     }
@@ -367,7 +401,8 @@ function fmPruneTracks(SQLite3 $db): void {
  *  Times are unix epoch seconds or anything strtotime() accepts; omitted times
  *  are read from the newest competition whose task config matches the group. */
 function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
-    $lock = fopen(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_flymaster_backfill.lock', 'c');
+    // Per-group lock so multi-group config pushes can backfill in parallel.
+    $lock = fopen(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_flymaster_backfill_' . $groupId . '.lock', 'c');
     if (!$lock || !flock($lock, LOCK_EX | LOCK_NB)) {
         fwrite(STDERR, "another backfill is running\n");
         return 0;
@@ -651,6 +686,22 @@ function fmCheckpoint(SQLite3 $db): void {
 // --- Main loop ---------------------------------------------------------------
 // Admin override (meta.flymaster_admin_config) takes precedence over the
 // task-driven config so collection can start before a task is uploaded.
+/** Group list from a decoded config row: `groups` (array or comma string)
+ *  wins, falling back to the legacy single `group`. Returns [] when none. */
+function fmGroupsFromJson(array $j): array {
+    $out = [];
+    $raw = $j['groups'] ?? null;
+    if (is_string($raw)) $raw = explode(',', $raw);
+    if (is_array($raw)) {
+        foreach ($raw as $v) {
+            $g = is_numeric($v) ? (int)$v : 0;
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $out, true)) $out[] = $g;
+            if (count($out) >= 20) break;
+        }
+    }
+    if (!$out && (int)($j['group'] ?? 0) > 0) $out = [(int)$j['group']];
+    return $out;
+}
 function fmAdminConfig(?SQLite3 $db): ?array {
     if ($db === null) return null;
     if (!$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='meta'")) return null;
@@ -660,12 +711,12 @@ function fmAdminConfig(?SQLite3 $db): ?array {
     if (!is_array($j)) return null;
     // A deliberate stop is authoritative: it never falls back to the task
     // config or env (clear the row to hand control back).
-    if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0];
+    if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0, 'groups' => []];
     $savedAt = (int)($j['saved_at'] ?? 0);
     $endsAt = (int)($j['ends_at'] ?? 0);
     if ($savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
-    $group = (int)($j['group'] ?? 0);
-    return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
+    $groups = fmGroupsFromJson($j);
+    return $groups ? ['enabled' => true, 'group' => $groups[0], 'groups' => $groups] : null;
 }
 
 // Per-task config written by the competitions panel (meta.flymaster_config).
@@ -679,12 +730,13 @@ function fmConfig(?SQLite3 $db): ?array {
     if (!is_string($raw)) return null;
     $j = json_decode($raw, true);
     if (!is_array($j)) return null;
-    $group = (int)($j['group'] ?? 0);
+    $groups = fmGroupsFromJson($j);
     $savedAt = (int)($j['saved_at'] ?? 0);
     $endsAt = (int)($j['ends_at'] ?? 0);
     $fresh = $savedAt > 0 && time() - $savedAt <= 86400;
     $open = $endsAt <= 0 || time() <= $endsAt;
-    return ['enabled' => !empty($j['enabled']) && $group > 0 && $fresh && $open, 'group' => $group];
+    return ['enabled' => !empty($j['enabled']) && $groups && $fresh && $open,
+        'group' => $groups[0] ?? 0, 'groups' => $groups];
 }
 
 // No config row means the feed is OFF; an explicit env var is only a manual
@@ -693,8 +745,11 @@ function fmEffectiveConfig(?SQLite3 $db, int $cliGroup): array {
     $cfg = fmConfig($db);
     if ($cfg !== null) return $cfg;
     $env = getenv('OGN_FLYMASTER_GROUP');
-    if ($env && ctype_digit($env) && (int)$env > 0) return ['enabled' => true, 'group' => (int)$env];
-    return ['enabled' => false, 'group' => 0];
+    if ($env) {
+        $groups = fmGroupsFromJson(['groups' => $env]);
+        if ($groups) return ['enabled' => true, 'group' => $groups[0], 'groups' => $groups];
+    }
+    return ['enabled' => false, 'group' => 0, 'groups' => []];
 }
 
 if (isset($argv[1]) && $argv[1] === '--enrich') {
@@ -756,93 +811,118 @@ if (function_exists('pcntl_async_signals')) {
     pcntl_signal(SIGTERM, function () use (&$stop) { $stop = true; });
     pcntl_signal(SIGINT, function () use (&$stop) { $stop = true; });
 }
-$pilots = [];
-$attempt = 0;
-$activeGroup = 0; $playDelay = 240; $cleared = false;
+$conns = []; // gid => ['ws','pilots','fragment','attempt','nextRetry','playDelay']
+$cleared = false;
+$nextCfgCheck = 0.0;
 while (!$stop) {
     $checkCode();
-    $cfg = fmEffectiveConfig($cfgDb, $cliGroup);
-    if (!$cfg['enabled']) {
-        if (!$cleared) {
-            // Clear only the live snapshot. flymaster_tracks is the historical
-            // replay/results source; wiping it here lost whole tasks whenever
-            // the config expired or was toggled off.
-            $db->exec('DELETE FROM flymaster_positions');
-            fmPruneTracks($db);
-            $cleared = true;
-            fwrite(STDERR, "flymaster feed disabled; live rows cleared, history kept\n");
-        }
-        $pilots = []; $activeGroup = 0;
-        fmHealthSet($db, [
-            'state' => 'disabled',
-            'config_seen_at' => time(),
-            'last_error' => $cfg['group'] > 0 ? 'config disabled or expired' : 'no config row',
-        ]);
-        sleep(5);
-        continue;
-    }
-    $cleared = false;
-    if ($activeGroup !== $cfg['group']) {
-        $activeGroup = $cfg['group'];
-        $pilots = [];
-        $playDelay = 240;
-        $meta = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $activeGroup, false, stream_context_create(['http' => ['timeout' => 6]]));
-        if ($meta !== false) { $j = json_decode($meta, true); if (is_array($j) && isset($j['play_delay'])) $playDelay = (int)$j['play_delay']; }
-        fwrite(STDERR, 'flymaster group ' . $activeGroup . ' (delay ' . $playDelay . "s)\n");
-        fmHealthSet($db, ['state' => 'connecting', 'group_id' => $activeGroup, 'config_seen_at' => time(), 'last_error' => '']);
-    }
-    $ws = null;
-    $reconfigure = false;
-    $nextCfgCheck = microtime(true) + 10;
-    try {
-        $ws = new WsClient('lb.flymaster.net', 8081);
-        $ws->connect();
-        $ws->sendText(json_encode(['group_id' => $activeGroup, 'd' => 0]));
-        $attempt = 0;
-        fmHealthSet($db, ['state' => 'connected', 'connected_at' => time(), 'last_error' => '']);
-        fwrite(STDERR, 'connected to flymaster group ' . $activeGroup . "\n");
-        $fragment = '';
-        while (!$stop && !$reconfigure) {
-            $frame = $ws->nextFrame(300000);
-            if ($frame === null) {
-                if (microtime(true) >= $nextCfgCheck) {
-                    $nextCfgCheck = microtime(true) + 10;
-                    fmHealthSet($db, ['config_seen_at' => time()]);
-                    $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
-                    if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
-                }
-                continue;
+    $now = microtime(true);
+    if ($now >= $nextCfgCheck) {
+        $nextCfgCheck = $now + 10;
+        $cfg = fmEffectiveConfig($cfgDb, $cliGroup);
+        $desired = $cfg['enabled'] ? ($cfg['groups'] ?? [$cfg['group']]) : [];
+        $desired = array_values(array_filter(array_map('intval', $desired), static fn($g) => $g > 0));
+        if (!$desired) {
+            foreach ($conns as $st) { if ($st['ws']) $st['ws']->close(); }
+            $conns = [];
+            if (!$cleared) {
+                // Clear only the live snapshot. flymaster_tracks is the historical
+                // replay/results source; wiping it here lost whole tasks whenever
+                // the config expired or was toggled off.
+                $db->exec('DELETE FROM flymaster_positions');
+                fmPruneTracks($db);
+                $cleared = true;
+                fwrite(STDERR, "flymaster feed disabled; live rows cleared, history kept\n");
             }
-            [$op, $payload] = $frame;
-            if ($op === 0x0) { $fragment .= $payload; $payload = $fragment; }
-            elseif ($op !== 0x0 && $fragment !== '') { $payload = $fragment . $payload; $fragment = ''; }
-            $pilotsBefore = count($pilots);
-            foreach (fmUnpack($payload) as $msg) {
-                if (is_array($msg)) {
+            fmHealthSet($db, [
+                'state' => 'disabled', 'config_seen_at' => time(), 'groups' => '',
+                'last_error' => ($cfg['group'] ?? 0) > 0 ? 'config disabled or expired' : 'no config row',
+            ]);
+        } else {
+            $cleared = false;
+            foreach (array_keys($conns) as $gid) {
+                if (!in_array($gid, $desired, true)) {
+                    if ($conns[$gid]['ws']) $conns[$gid]['ws']->close();
+                    unset($conns[$gid]);
+                    fwrite(STDERR, "flymaster group $gid removed from config\n");
+                }
+            }
+            foreach ($desired as $gid) {
+                if (!isset($conns[$gid])) {
+                    $delay = 240;
+                    $meta = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $gid, false, stream_context_create(['http' => ['timeout' => 6]]));
+                    if ($meta !== false) { $j = json_decode($meta, true); if (is_array($j) && isset($j['play_delay'])) $delay = (int)$j['play_delay']; }
+                    $conns[$gid] = ['ws' => null, 'pilots' => [], 'fragment' => '', 'attempt' => 0, 'nextRetry' => 0.0, 'playDelay' => $delay];
+                    fwrite(STDERR, "flymaster group $gid added to config (delay {$delay}s)\n");
+                }
+            }
+            fmHealthSet($db, ['config_seen_at' => time(), 'groups' => implode(',', $desired), 'group_id' => $desired[0]]);
+        }
+    }
+    // (Re)connect due groups without blocking the others.
+    $anyUp = false;
+    foreach ($conns as $gid => &$st) {
+        if ($st['ws'] !== null) { $anyUp = true; continue; }
+        if (microtime(true) < $st['nextRetry']) continue;
+        try {
+            $ws = new WsClient('lb.flymaster.net', 8081);
+            $ws->connect();
+            $ws->sendText(json_encode(['group_id' => $gid, 'd' => 0]));
+            $st['ws'] = $ws; $st['attempt'] = 0; $anyUp = true;
+            fmHealthSet($db, ['state' => 'connected', 'connected_at' => time(), 'groups' => implode(',', array_keys($conns)), 'last_error' => '']);
+            fwrite(STDERR, "connected to flymaster group $gid\n");
+        } catch (Throwable $e) {
+            $st['attempt']++;
+            $st['nextRetry'] = microtime(true) + min(30, max(1, 2 ** $st['attempt']));
+            fwrite(STDERR, "flymaster group $gid connect error: " . $e->getMessage() . "\n");
+            fmHealthSet($db, ['state' => $anyUp ? 'connected' : 'error', 'last_error' => $e->getMessage()]);
+        }
+    }
+    unset($st);
+    if (!$conns) { usleep(200000); continue; }
+    $socks = []; $byFd = [];
+    foreach ($conns as $gid => $st) {
+        if ($st['ws'] !== null && $st['ws']->socket()) {
+            $socks[] = $st['ws']->socket();
+            $byFd[(int)$st['ws']->socket()] = $gid;
+        }
+    }
+    if (!$socks) { usleep(100000); continue; }
+    $r = $socks; $w = null; $e = null;
+    $n = @stream_select($r, $w, $e, 0, 300000);
+    if ($n === false || $n === 0) continue;
+    foreach ($r as $sock) {
+        $gid = $byFd[(int)$sock] ?? 0;
+        if (!isset($conns[$gid])) continue;
+        $st =& $conns[$gid];
+        try {
+            $st['ws']->fillOnce(0);
+            while (!$stop) {
+                $frame = $st['ws']->frameIfReady();
+                if ($frame === null) break;
+                [$op, $payload] = $frame;
+                if ($op === 0x0) { $st['fragment'] .= $payload; $payload = $st['fragment']; }
+                elseif ($st['fragment'] !== '') { $payload = $st['fragment'] . $payload; $st['fragment'] = ''; }
+                $pilotsBefore = count($st['pilots']);
+                foreach (fmUnpack($payload) as $msg) {
+                    if (!is_array($msg)) continue;
                     if (getenv('OGN_FLYMASTER_DEBUG')) fwrite(STDERR, 'msg ' . (string)($msg['type'] ?? '?') . ' bytes=' . strlen($payload) . "\n");
-                    fmStore($db, $msg, $pilots, $activeGroup, $playDelay);
+                    fmStore($db, $msg, $st['pilots'], $gid, $st['playDelay']);
                     if (($msg['type'] ?? '') === 'tick' && is_array($msg['markers'] ?? null)) {
-                        fmHealthTick($db, (int)($msg['tstamp'] ?? 0), count($msg['markers']), $playDelay);
+                        fmHealthTick($db, (int)($msg['tstamp'] ?? 0), count($msg['markers']), $st['playDelay']);
                     }
                 }
+                if (count($st['pilots']) !== $pilotsBefore) fwrite(STDERR, "pilots group $gid: " . count($st['pilots']) . "\n");
             }
-            if (count($pilots) !== $pilotsBefore) fwrite(STDERR, 'pilots: ' . count($pilots) . "\n");
-            if (microtime(true) >= $nextCfgCheck) {
-                $nextCfgCheck = microtime(true) + 10;
-                $checkCode();
-                fmHealthSet($db, ['config_seen_at' => time()]);
-                $nowCfg = fmEffectiveConfig($cfgDb, $cliGroup);
-                if (!$nowCfg['enabled'] || $nowCfg['group'] !== $activeGroup) $reconfigure = true;
-            }
+        } catch (Throwable $e) {
+            fwrite(STDERR, "feed error group $gid: " . $e->getMessage() . "\n");
+            if ($st['ws']) $st['ws']->close();
+            $st['ws'] = null;
+            $st['attempt']++;
+            $st['nextRetry'] = microtime(true) + min(30, max(1, 2 ** $st['attempt']));
+            fmHealthSet($db, ['state' => 'error', 'last_error' => $e->getMessage()]);
         }
-    } catch (Throwable $e) {
-        fwrite(STDERR, 'feed error: ' . $e->getMessage() . "\n");
-        fmHealthSet($db, ['state' => 'error', 'last_error' => $e->getMessage()]);
-        $attempt++;
-        $sleep = min(30, max(1, 2 ** $attempt));
-        for ($i = 0; $i < $sleep && !$stop; $i++) sleep(1);
-    } finally {
-        if ($ws) $ws->close();
+        unset($st);
     }
 }
 fmCheckpoint($db);

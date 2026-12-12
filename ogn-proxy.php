@@ -775,44 +775,69 @@ if (isset($_GET['flymaster_config'])) {
     }
     $group = isset($body['group']) ? (int)$body['group'] : 0;
     if ($group < 1 || $group > 99999999) $group = 0;
+    // Multi-group (MT-4a): `groups` (array or comma string) wins over the
+    // legacy single `group`; the panel currently sends one group.
+    $groups = fmCfgGroups($body);
+    if (!$groups && $group > 0) $groups = [$group];
+    $group = $groups[0] ?? 0;
     $endsAt = isset($body['ends_at']) ? (int)$body['ends_at'] : 0;
     if ($endsAt < 0) $endsAt = 0;
     $startsAt = isset($body['starts_at']) ? (int)$body['starts_at'] : 0;
     if ($startsAt < 0) $startsAt = 0;
-    $enabled = !empty($body['enabled']) && $group > 0;
+    $enabled = !empty($body['enabled']) && $groups !== [];
     try {
         // open_db() is query_only; config writes need a read-write connection.
         $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
         $wdb->exec('PRAGMA busy_timeout=10000');
         $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
         $st->execute([':k' => 'flymaster_config', ':v' => json_encode([
-            'enabled' => $enabled, 'group' => $group,
+            'enabled' => $enabled, 'group' => $group, 'groups' => $groups,
             'saved_at' => $enabled ? time() : 0, 'ends_at' => $enabled ? $endsAt : 0,
             'starts_at' => $enabled ? $startsAt : 0,
         ])]);
-        // One-shot history replay in its own process: never block the request
-        // or the live daemon. The backfill is idempotent (group + start) and
-        // has its own flock, so repeated config writes are harmless.
+        // One-shot history replay in its own process per group: never block
+        // the request or the live daemon. The backfill is idempotent
+        // (group + start) with a per-group flock, so repeated config writes
+        // (and multi-group spawns) are harmless.
         if ($enabled) {
             $php = PHP_BINARY ?: 'php';
             $backfill = __DIR__ . '/tools/flymaster-daemon.php';
             $log = rtrim(sys_get_temp_dir(), '/\\') . '/flymaster-backfill.log';
-            $args = escapeshellarg($php) . ' ' . escapeshellarg($backfill)
-                . ' --backfill ' . (int)$group;
-            if ($startsAt > 0) $args .= ' ' . escapeshellarg((string)($startsAt - 1800))
-                . ' ' . escapeshellarg((string)($endsAt > 0 ? $endsAt : time()));
-            $cmd = $args . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
-            if (function_exists('proc_open')) {
-                $pipes = [];
-                $proc = @proc_open($cmd, [], $pipes);
-                if (is_resource($proc)) proc_close($proc);
-            } elseif (function_exists('exec')) {
-                @exec($cmd);
+            foreach ($groups as $bfGroup) {
+                $args = escapeshellarg($php) . ' ' . escapeshellarg($backfill)
+                    . ' --backfill ' . (int)$bfGroup;
+                if ($startsAt > 0) $args .= ' ' . escapeshellarg((string)($startsAt - 1800))
+                    . ' ' . escapeshellarg((string)($endsAt > 0 ? $endsAt : time()));
+                $cmd = $args . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
+                if (function_exists('proc_open')) {
+                    $pipes = [];
+                    $proc = @proc_open($cmd, [], $pipes);
+                    if (is_resource($proc)) proc_close($proc);
+                } elseif (function_exists('exec')) {
+                    @exec($cmd);
+                }
             }
         }
-        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group, 'backfill' => $enabled]);
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group, 'groups' => $groups, 'backfill' => $enabled]);
     } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'config_write_failed']); }
     exit;
+}
+
+/** Group list from a decoded flymaster config row: `groups` (array or comma
+ *  string) wins, falling back to the legacy single `group`. */
+function fmCfgGroups(array $j): array {
+    $out = [];
+    $raw = $j['groups'] ?? null;
+    if (is_string($raw)) $raw = explode(',', $raw);
+    if (is_array($raw)) {
+        foreach ($raw as $v) {
+            $g = is_numeric($v) ? (int)$v : 0;
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $out, true)) $out[] = $g;
+            if (count($out) >= 20) break;
+        }
+    }
+    if (!$out && (int)($j['group'] ?? 0) > 0) $out = [(int)$j['group']];
+    return $out;
 }
 
 /** Per-task Flymaster config written by the competitions panel. */
@@ -821,15 +846,17 @@ function flymasterConfig(PDO $pdo): array {
     if ($admin !== null) return $admin;
     try {
         $row = $pdo->query("SELECT value FROM meta WHERE key='flymaster_config'")->fetch(PDO::FETCH_ASSOC);
-        if (!$row) return ['enabled' => false, 'group' => 0];
+        if (!$row) return ['enabled' => false, 'group' => 0, 'groups' => []];
         $j = json_decode((string)$row['value'], true);
-        $group = (int)($j['group'] ?? 0);
+        if (!is_array($j)) return ['enabled' => false, 'group' => 0, 'groups' => []];
+        $groups = fmCfgGroups($j);
         $savedAt = (int)($j['saved_at'] ?? 0);
         $endsAt = (int)($j['ends_at'] ?? 0);
         $fresh = $savedAt > 0 && time() - $savedAt <= 86400;
         $open = $endsAt <= 0 || time() <= $endsAt;
-        return ['enabled' => !empty($j['enabled']) && $group > 0 && $fresh && $open, 'group' => $group];
-    } catch (Throwable $e) { return ['enabled' => false, 'group' => 0]; }
+        return ['enabled' => !empty($j['enabled']) && $groups && $fresh && $open,
+            'group' => $groups[0] ?? 0, 'groups' => $groups];
+    } catch (Throwable $e) { return ['enabled' => false, 'group' => 0, 'groups' => []]; }
 }
 
 /** Serial -> marker icon from the daemon's cached pilot_list (fourbyfour.svg = vehicle). */
@@ -2429,12 +2456,27 @@ if (isset($_GET['flymaster_admin'])) {
     if ($adminToken === '' || $given === '' || !hash_equals($adminToken, $given)) {
         http_response_code(403); echo json_encode(['error' => 'forbidden']); exit;
     }
-    // Accept a bare group id or the full bs.php?grp=NN URL.
+    // Accept a bare group id or the full bs.php?grp=NN URL, singly or as a
+    // `groups` array / comma string for the multi-group feed (MT-4a).
     $rawGroup = trim((string)($body['group'] ?? ''));
     if ($rawGroup !== '' && preg_match('/[?&]grp=(\d+)/', $rawGroup, $gm)) $rawGroup = $gm[1];
     $group = ctype_digit($rawGroup) ? (int)$rawGroup : 0;
+    $groups = [];
+    $rawGroups = $body['groups'] ?? null;
+    if (is_string($rawGroups)) $rawGroups = explode(',', $rawGroups);
+    if (is_array($rawGroups)) {
+        foreach ($rawGroups as $v) {
+            $s = trim((string)$v);
+            if ($s !== '' && preg_match('/[?&]grp=(\d+)/', $s, $gm)) $s = $gm[1];
+            $g = ctype_digit($s) ? (int)$s : 0;
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $groups, true)) $groups[] = $g;
+            if (count($groups) >= 20) break;
+        }
+    }
+    if (!$groups && $group >= 1 && $group <= 99999999) $groups = [$group];
+    $group = $groups[0] ?? 0;
     $clear = !empty($body['clear']);
-    if (!$clear && ($group < 1 || $group > 99999999)) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
+    if (!$clear && !$groups) { http_response_code(400); echo json_encode(['error' => 'invalid_group']); exit; }
     $hours = isset($body['hours']) ? (float)$body['hours'] : 24.0;
     if ($hours <= 0 || $hours > 168) $hours = 24.0;
     $enabled = !empty($body['enabled']);
@@ -2449,12 +2491,12 @@ if (isset($_GET['flymaster_admin'])) {
         }
         $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
         $st->execute([':k' => 'flymaster_admin_config', ':v' => json_encode([
-            'enabled' => $enabled, 'group' => $group,
+            'enabled' => $enabled, 'group' => $group, 'groups' => $groups,
             // saved_at always records the intent: a stop is authoritative too.
             'saved_at' => time(),
             'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0,
         ])]);
-        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group,
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'group' => $group, 'groups' => $groups,
             'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0]);
     } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'admin_config_write_failed']); }
     exit;
@@ -2469,12 +2511,12 @@ function flymasterAdminConfig(PDO $pdo): ?array {
         if (!is_array($j)) return null;
         // A stop is authoritative: it never falls back to the task config or
         // env (clear the row to hand control back).
-        if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0];
+        if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0, 'groups' => []];
         $savedAt = (int)($j['saved_at'] ?? 0);
         $endsAt = (int)($j['ends_at'] ?? 0);
         if ($savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
-        $group = (int)($j['group'] ?? 0);
-        return $group > 0 ? ['enabled' => true, 'group' => $group] : null;
+        $groups = fmCfgGroups($j);
+        return $groups ? ['enabled' => true, 'group' => $groups[0], 'groups' => $groups] : null;
     } catch (Throwable $e) { return null; }
 }
 
@@ -2629,30 +2671,164 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 for ($k=0; $k<40; $k++) { $m1=$a+($b-$a)/3; $m2=$b-($b-$a)/3; if ($f($m1)<=$f($m2)) $b=$m2; else $a=$m1; }
                 return $optCircle($B, $aX+$d*(($a+$b)/2), $rKm);
             };
-            $optRoute = [$tps[0]];
-            $prevPt = $tps[0];
+            // WGS84 geodesic helpers (ellipsoidal radii locally, Vincenty
+            // inverse at >=100 km), ported from the XCstats route optimizer —
+            // the same computation FSComp uses for its optimized route/total
+            // distances. Mirrors comp-scoring.js geoDistM/geoBearingDeg/
+            // geoDestM/geoLineCircle. Route leg lengths use $geoKm (spherical
+            // haversine inflated the Thailand total by ~0.09 km).
+            // Earth model: FAI_SPHERE tasks use the sphere metric
+            // (R=6371.0088 km, like FSComp's "FAI Sphere" setting); anything
+            // else (WGS-84 Ellipsoid / unspecified) uses WGS84 geodesic.
+            $geoA = 6378137.0; $geoF = 1.0/298.257223563; $geoB = $geoA*(1.0-$geoF);
+            $geoE2 = 1.0 - ($geoB*$geoB)/($geoA*$geoA);
+            $geoSphereR = strtoupper((string)($task['earthModel'] ?? '')) === 'FAI_SPHERE' ? 6371008.8 : 0.0;
+            $geoRadii = static function(float $latRad) use ($geoA, $geoE2, $geoSphereR): array {
+                if ($geoSphereR) return [$geoSphereR, $geoSphereR];
+                $s = sin($latRad); $n = sqrt(1.0 - $geoE2*$s*$s);
+                return [$geoA*(1.0-$geoE2)/($n*$n*$n), $geoA/$n];
+            };
+            $geoVincenty = static function(array $p, array $q) use ($geoA, $geoB, $geoF): float {
+                [$e, $t] = $p; [$n, $s] = $q;
+                $a = deg2rad($s-$t);
+                $r = atan((1.0-$geoF)*tan(deg2rad($e)));
+                $i = atan((1.0-$geoF)*tan(deg2rad($n)));
+                $c = sin($r); $l = cos($r); $d = sin($i); $u = cos($i);
+                $h = $a; $pp = 0.0; $g = 0.0; $x = 0.0; $y = 0.0; $w = 0.0;
+                for ($iter=0; $iter<200; $iter++) {
+                    $I = sin($h); $qq = cos($h);
+                    $pp = sqrt(($u*$I)**2 + ($l*$d - $c*$u*$qq)**2);
+                    if ($pp === 0.0) return 0.0;
+                    $g = $c*$d + $l*$u*$qq; $x = atan2($pp, $g); $y = $l*$u*$I/$pp;
+                    $B = 1.0 - $y*$y;
+                    $w = $B === 0.0 ? 0.0 : $g - 2.0*$c*$d/$B;
+                    $k = $geoF/16.0*$B*(4.0 + $geoF*(4.0-3.0*$B));
+                    $f = $h; $h = $a + (1.0-$k)*$geoF*$y*($x + $k*$pp*($w + $k*$g*(-1.0+2.0*$w*$w)));
+                    if (abs($h-$f) <= 1e-12) break;
+                }
+                $v = 1.0 - $y*$y;
+                $A = $v*($geoA*$geoA - $geoB*$geoB)/($geoB*$geoB);
+                $S = 1.0 + $A/16384.0*(4096.0 + $A*(-768.0 + $A*(320.0-175.0*$A)));
+                $M = $A/1024.0*(256.0 + $A*(-128.0 + $A*(74.0-47.0*$A)));
+                $T = $M*$pp*($w + $M/4.0*($g*(-1.0+2.0*$w*$w) - $M/6.0*$w*(-3.0+4.0*$pp*$pp)*(-3.0+4.0*$w*$w)));
+                return $geoB*$S*($x-$T);
+            };
+            $geoDist = static function(array $p, array $q) use ($geoRadii, $geoVincenty, $geoSphereR): float {
+                $a = deg2rad(($p[0]+$q[0])/2.0); [$M, $N] = $geoRadii($a);
+                $c = hypot($M*deg2rad($q[0]-$p[0]), $N*cos($a)*deg2rad($q[1]-$p[1]));
+                if ($c < 1e5) return $c;
+                if ($geoSphereR) {
+                    $dLat = deg2rad($q[0]-$p[0]); $dLon = deg2rad($q[1]-$p[1]);
+                    $h = sin($dLat/2.0)**2 + cos(deg2rad($p[0]))*cos(deg2rad($q[0]))*sin($dLon/2.0)**2;
+                    return $geoSphereR*2.0*asin(min(1.0, sqrt($h)));
+                }
+                return $geoVincenty($p, $q);
+            };
+            $geoBrg = static function(array $p, array $q) use ($geoRadii): float {
+                $a = deg2rad(($p[0]+$q[0])/2.0); [$M, $N] = $geoRadii($a);
+                $c = $N*cos($a)*deg2rad($q[1]-$p[1]); $l = $M*deg2rad($q[0]-$p[0]);
+                return (rad2deg(atan2($c, $l)) + 360.0) % 360.0;
+            };
+            $geoDest = static function(array $p, float $rM, float $brgDeg) use ($geoRadii): array {
+                $a = deg2rad($brgDeg); $east = $rM*sin($a); $north = $rM*cos($a);
+                $c = deg2rad($p[0]) + $north/$geoRadii(deg2rad($p[0]))[0]/2.0;
+                [$M2, $N2] = $geoRadii($c);
+                return [$p[0] + rad2deg($north/$M2), $p[1] + rad2deg($east/($N2*cos($c)))];
+            };
+            $geoKm = static function(array $a, array $b) use ($geoDist): float {
+                return $geoDist([(float)$a['lat'], (float)$a['lon']], [(float)$b['lat'], (float)$b['lon']]) / 1000.0;
+            };
+            $geoLineCircle = static function(array $prevLL, array $nextLL, array $cenLL, float $rM) use ($geoRadii): ?array {
+                $n = deg2rad($cenLL[0]); [$M, $N] = $geoRadii($n);
+                $rx = deg2rad($N*cos($n)); $ry = deg2rad($M);
+                $x1 = ($prevLL[1]-$cenLL[1])*$rx; $y1 = ($prevLL[0]-$cenLL[0])*$ry;
+                $x2 = ($nextLL[1]-$cenLL[1])*$rx; $y2 = ($nextLL[0]-$cenLL[0])*$ry;
+                $dx = $x2-$x1; $dy = $y2-$y1; $f = $dx*$dx + $dy*$dy;
+                if (!$f) return null;
+                $pp = $x1*$dx + $y1*$dy;
+                $g = $pp*$pp - $f*($x1*$x1 + $y1*$y1 - $rM*$rM);
+                if ($g < 0) return null;
+                $sq = sqrt($g);
+                $w = (hypot($x1, $y1) < $rM ? -$pp+$sq : -$pp-$sq) / $f;
+                if ($w < 0 || $w > 1) return null;
+                return [$cenLL[0] + ($y1+$dy*$w)/$ry, $cenLL[1] + ($x1+$dx*$w)/$rx];
+            };
+            // XCstats/FSComp-style optimizer (xd): initialize each touch on
+            // the rim facing the first centre >1 m away, then iterate up to
+            // 200 passes — snap each touch to the prev->next line's circle
+            // intersection when it exists, else a shrinking +/-deg (initially
+            // 45 deg) local search; endpoints take the nearest rim point
+            // toward their only neighbor. Variables run only up to ESS; the
+            // takeoff is a fixed centre (radius 0), and turnpoints after ESS
+            // get nearest-rim touches appended.
             $nTps = count($tps);
-            for ($ti=1; $ti<$nTps; $ti++) {
-                $B = $tps[$ti]; $rKm = max(1.0, (float)($B['radiusM'] ?? 0))/1000.0;
-                $last = ($ti === $nTps-1); $C = $last ? null : $tps[$ti+1];
-                if ($optHav($prevPt,$B) < $rKm) continue;
-                if ($C && $optHav($C,$B) < $rKm) continue;
-                $P = $last ? $optCircle($B, $optBrg($B,$prevPt), $rKm) : $optTouch($prevPt,$B,$C);
+            $optNodes = [];
+            for ($i=0; $i<=$essIndex; $i++) {
+                $cen = [(float)$tps[$i]['lat'], (float)$tps[$i]['lon']];
+                $optNodes[] = ['c'=>$cen, 'r'=> $i===0 ? 0.0 : max(0.0, (float)($tps[$i]['radiusM'] ?? 0)), 'at'=>$cen, 'deg'=>45.0];
+            }
+            for ($i=1; $i<count($optNodes); $i++) {
+                $nd = $optNodes[$i];
+                if (!$nd['r']) continue;
+                $seq = [];
+                if (isset($optNodes[$i-1])) $seq[] = $optNodes[$i-1]['c'];
+                if (isset($optNodes[$i+1])) $seq[] = $optNodes[$i+1]['c'];
+                foreach ($optNodes as $l) $seq[] = $l['c'];
+                $cand = null;
+                foreach ($seq as $l) { if ($l && $geoDist($l, $nd['c']) > 1) { $cand = $l; break; } }
+                $nd['at'] = $cand ? $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $cand)) : $geoDest($nd['c'], $nd['r'], 0.0);
+                $optNodes[$i] = $nd;
+            }
+            for ($pass=0; $pass<200; $pass++) {
+                $changed = false;
+                for ($i=1; $i<count($optNodes); $i++) {
+                    $nd = $optNodes[$i];
+                    if (!$nd['r']) continue;
+                    $prev = $optNodes[$i-1]['at'];
+                    $next = $i < count($optNodes)-1 ? $optNodes[$i+1]['at'] : null;
+                    $oldAt = $nd['at'];
+                    if ($next === null) {
+                        $nd['at'] = $geoDist($nd['c'], $prev) < 1 ? $nd['at'] : $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $prev));
+                    } else {
+                        $f = $geoLineCircle($prev, $next, $nd['c'], $nd['r']);
+                        if ($f !== null) {
+                            $nd['at'] = $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $f));
+                        } else {
+                            $p = $geoBrg($nd['c'], $nd['at']);
+                            $g = $nd['at']; $moved = false; $x = $geoDist($prev, $nd['at']) + $geoDist($nd['at'], $next);
+                            foreach ([$nd['deg'], -$nd['deg']] as $dy) {
+                                $w = $geoDest($nd['c'], $nd['r'], $p+$dy);
+                                $k = $geoDist($prev, $w) + $geoDist($w, $next);
+                                if ($k < $x - 1e-6) { $x = $k; $g = $w; $moved = true; }
+                            }
+                            if (!$moved) $nd['deg'] /= 2; else $nd['at'] = $g;
+                            if (M_PI*$nd['r']*$nd['deg']/180.0 > 10) $changed = true;
+                        }
+                    }
+                    $optNodes[$i] = $nd;
+                    if ($geoDist($oldAt, $nd['at']) > 0.5) $changed = true;
+                }
+                if (!$changed) break;
+            }
+            $optRoute = [$tps[0]];
+            for ($i=1; $i<=$essIndex; $i++) {
+                $optRoute[] = ['lat'=>$optNodes[$i]['at'][0], 'lon'=>$optNodes[$i]['at'][1]];
+            }
+            $prevPt = $optRoute[count($optRoute)-1];
+            for ($i=$essIndex+1; $i<$nTps; $i++) {
+                $cen = [(float)$tps[$i]['lat'], (float)$tps[$i]['lon']];
+                $rPost = max(0.0, (float)($tps[$i]['radiusM'] ?? 0));
+                $prevLL = [(float)$prevPt['lat'], (float)$prevPt['lon']];
+                $at = $geoDist($cen, $prevLL) < 1 ? $prevLL : $geoDest($cen, $rPost, $geoBrg($cen, $prevLL));
+                $P = ['lat'=>$at[0], 'lon'=>$at[1]];
                 $optRoute[] = $P; $prevPt = $P;
             }
             $routeTotal = 0.0;
-            for ($ri = 1; $ri < count($optRoute); $ri++) $routeTotal += $optHav($optRoute[$ri-1], $optRoute[$ri]);
-            $preStart = count($optRoute) > 1 ? $optHav($optRoute[0], $optRoute[1]) : 0.0;
-            // An SSS cylinder overlapping takeoff is skipped by the route
-            // builder, so route[1] is the next TP — not the start edge.
-            if ($sssIndex > 0 && isset($tps[$sssIndex])) {
-                $sssTp = $tps[$sssIndex];
-                $sssRkm = max(1.0, (float)($sssTp['radiusM'] ?? 0)) / 1000.0;
-                if ($optHav($tps[0], $sssTp) < $sssRkm) {
-                    $sssExit = $optCircle($sssTp, $optBrg($sssTp, $tps[0]), $sssRkm);
-                    $preStart = $optHav($tps[0], $sssExit);
-                }
-            }
+            for ($ri = 1; $ri < count($optRoute); $ri++) $routeTotal += $geoKm($optRoute[$ri-1], $optRoute[$ri]);
+            // Speed section starts at the SSS touch point (route aligns 1:1
+            // with turnpoints): pre-start is route distance before it.
+            $preStart = 0.0;
+            for ($i=0; $i<min($sssIndex, count($optRoute)-1); $i++) $preStart += $geoKm($optRoute[$i], $optRoute[$i+1]);
             $eIdx = (isset($task['essIndex']) && (int)$task['essIndex'] > $sssIndex && (int)$task['essIndex'] < $goalIndex)
                 ? (int)$task['essIndex'] : $goalIndex;
             // ESS and goal sharing a centre: the radius difference between
@@ -2668,13 +2844,35 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $scoringFromRoute = $sssIndex > 0 && $routeTotal > $preStart ? $routeTotal - $preStart : $routeTotal;
             $total = $scoringFromRoute > 0 ? $scoringFromRoute : (float)($task['scoringKm'] ?? 0);
             if (!($total > 0)) $total = (float)($task['distanceKm'] ?? 0);
+            // Legs are the optimized route segments (touch point to touch
+            // point), rebuilt here so completed-leg totals match the client
+            // renormalize regardless of stored leg proportions.
+            $legs = [];
+            for ($i=1; $i<count($optRoute); $i++) {
+                $legs[] = ['from'=>$i-1, 'to'=>$i, 'distKm'=>$geoKm($optRoute[$i-1], $optRoute[$i]),
+                    'start'=>[$optRoute[$i-1]['lon'], $optRoute[$i-1]['lat']], 'end'=>[$optRoute[$i]['lon'], $optRoute[$i]['lat']]];
+            }
             $legTotal = 0.0;
-            foreach (($task['legs'] ?? []) as $lg) {
-                $lf = (int)($lg['from'] ?? -1); $lt = (int)($lg['to'] ?? -1);
-                if ($lf >= $sssIndex && $lt <= $goalIndex) $legTotal += (float)($lg['distKm'] ?? 0);
+            foreach ($legs as $lg) {
+                if ((int)$lg['from'] >= $sssIndex && (int)$lg['to'] <= $goalIndex) $legTotal += (float)($lg['distKm'] ?? 0);
             }
             $legScale = ($total > 0 && $legTotal > 0) ? $total / $legTotal : 1.0;
-            $legs = is_array($task['legs'] ?? null) ? $task['legs'] : [];
+            // Published FSComp leg lengths, when present (task.fsLegsKm),
+            // override computed segment lengths so completed-leg totals and
+            // the goal total match FSComp exactly (mirrors renormalize).
+            if (isset($task['fsLegsKm']) && is_array($task['fsLegsKm']) && count($task['fsLegsKm']) === count($legs)) {
+                $fsOk = true; $fsTotal = 0.0; $fsPre = $essGoalSliceKm;
+                foreach ($task['fsLegsKm'] as $fi => $fv) {
+                    if (!is_numeric($fv) || (float)$fv < 0) { $fsOk = false; break; }
+                    $fsTotal += (float)$fv;
+                    if ($fi < $sssIndex) $fsPre += (float)$fv;
+                }
+                if ($fsOk && $fsTotal > 0) {
+                    foreach ($legs as $li => $lg) $legs[$li]['distKm'] = (float)$task['fsLegsKm'][$li];
+                    $total = $sssIndex > 0 ? max(0.0, $fsTotal - $fsPre) : $fsTotal;
+                    $legScale = 1.0;
+                }
+            }
             $startMode = strtolower((string)($task['startMode'] ?? 'regatta'));
             $beforeMin = isset($task['windowBeforeMin']) ? max(0, (int)$task['windowBeforeMin']) : 90;
             $afterH = isset($task['windowHoursAfter']) ? max(0.5, (float)$task['windowHoursAfter']) : 6;
@@ -2762,39 +2960,50 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             if (!empty($task['flymaster']['rosterOnly'])) {
                 $rosterGroup = (int)($task['flymaster']['group'] ?? 0);
                 $rosterSet = [];
-                if ($rosterGroup > 0 && fm_has_table_3($fmDb3, 'flymaster_names')) {
+                if ($rosterGroup > 0) {
                     try {
-                        $hasIcon = false; $hasCompNo = false;
-                        $cres = $fmDb3->query('PRAGMA table_info(flymaster_names)');
-                        if ($cres) {
-                            while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
-                                if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
-                                if (($crow['name'] ?? '') === 'comp_no') $hasCompNo = true;
+                        // MT-4a: the per-group flymaster_roster table is
+                        // authoritative (a serial in two groups keeps both
+                        // rows); flymaster_names is the transition fallback
+                        // until the daemon has populated the roster table.
+                        $scanRoster = static function (string $table) use ($fmDb3, $rosterGroup): array {
+                            $set = [];
+                            if (!fm_has_table_3($fmDb3, $table)) return $set;
+                            $hasIcon = false; $hasCompNo = false;
+                            $cres = $fmDb3->query('PRAGMA table_info(' . $table . ')');
+                            if ($cres) {
+                                while ($crow = $cres->fetchArray(SQLITE3_ASSOC)) {
+                                    if (($crow['name'] ?? '') === 'icon') $hasIcon = true;
+                                    if (($crow['name'] ?? '') === 'comp_no') $hasCompNo = true;
+                                }
                             }
-                        }
-                        $rq = $fmDb3->prepare('SELECT sn, name'
-                            . ($hasIcon ? ', icon' : '')
-                            . ($hasCompNo ? ', comp_no' : '')
-                            . ' FROM flymaster_names WHERE group_id = :g');
-                        if ($rq) {
-                            $rq->bindValue(':g', $rosterGroup, SQLITE3_INTEGER);
-                            $rr = $rq->execute();
-                            while ($rw = $rr->fetchArray(SQLITE3_ASSOC)) {
-                                $rsn = trim((string)($rw['sn'] ?? ''));
-                                if ($rsn === '') continue;
-                                if ($hasIcon && strpos(strtolower((string)($rw['icon'] ?? '')), 'fourbyfour') !== false) continue;
-                                // Entered pilots only: a profile name OR a
-                                // race-assigned competition number (ci). Stray
-                                // anonymous devices in the group feed (empty
-                                // nm, ci=0) are not competitors — exclude them
-                                // even if their tracks cross the start.
-                                $entered = trim((string)($rw['name'] ?? '')) !== ''
-                                    || ($hasCompNo && (int)($rw['comp_no'] ?? 0) > 0);
-                                if (!$entered) continue;
-                                $rosterSet[strtolower('fly' . $rosterGroup . '_' . $rsn . 'X')] = true;
+                            $rq = $fmDb3->prepare('SELECT sn, name'
+                                . ($hasIcon ? ', icon' : '')
+                                . ($hasCompNo ? ', comp_no' : '')
+                                . ' FROM ' . $table . ' WHERE group_id = :g');
+                            if ($rq) {
+                                $rq->bindValue(':g', $rosterGroup, SQLITE3_INTEGER);
+                                $rr = $rq->execute();
+                                while ($rw = $rr->fetchArray(SQLITE3_ASSOC)) {
+                                    $rsn = trim((string)($rw['sn'] ?? ''));
+                                    if ($rsn === '') continue;
+                                    if ($hasIcon && strpos(strtolower((string)($rw['icon'] ?? '')), 'fourbyfour') !== false) continue;
+                                    // Entered pilots only: a profile name OR a
+                                    // race-assigned competition number (ci). Stray
+                                    // anonymous devices in the group feed (empty
+                                    // nm, ci=0) are not competitors — exclude them
+                                    // even if their tracks cross the start.
+                                    $entered = trim((string)($rw['name'] ?? '')) !== ''
+                                        || ($hasCompNo && (int)($rw['comp_no'] ?? 0) > 0);
+                                    if (!$entered) continue;
+                                    $set[strtolower('fly' . $rosterGroup . '_' . $rsn . 'X')] = true;
+                                }
                             }
-                        }
-                    } catch (Throwable $e) {}
+                            return $set;
+                        };
+                        $rosterSet = $scanRoster('flymaster_roster');
+                        if (!$rosterSet) $rosterSet = $scanRoster('flymaster_names');
+                    } catch (Throwable $e) { $rosterSet = []; }
                 }
                 if (!$rosterSet) throw new RuntimeException('roster_empty');
                 $ids = array_values(array_filter(array_unique($ids),
@@ -2933,7 +3142,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 }
                 if (count($pts) < 5) continue;
-                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $tpHits=[]; $lastPt=null;
+                $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $lastSeqMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
                 $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
                 $gateAfterMs = max(0.5,$afterH)*3600;
@@ -3085,38 +3294,48 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($tagged) { $reached=$i; if (!isset($tpHits[$i])) $tpHits[$i]=$ts; } else break;
                         }
                         if ($reached > $bestReached) $bestReached = $reached;
-                        // Distance-to-goal high-water, mirroring the client's
-                        // computeTaskProgress(): total - (distance to the next
-                        // TP edge + remaining edge-to-edge legs), max per fix.
+                        // FSComp-style sequential progress, mirroring the
+                        // client's computeTaskProgress(): completed scaled
+                        // legs to the last rounded TP plus the clamped
+                        // projection onto the current leg, max per fix.
                         if ($reached >= $goalIndex) {
                             $bestMade = $total + $essGoalSliceKm;
+                            $lastSeqMade = $total;
                         } else {
-                            $nextIdx = min($goalIndex, max($sssIndex, $reached) + 1);
-                            $nextTp = $tps[$nextIdx] ?? null;
-                            if ($nextTp) {
-                                $nextLine = (strtoupper((string)($nextTp['shape'] ?? '')) === 'LINE');
-                                $remM = $remainingToTpM($p, $nextTp, ($nextIdx > 0 ? $tps[$nextIdx-1] : null), $nextLine);
-                                $rem = max(0.0, $remM) / 1000.0;
-                                foreach ($legs as $leg) {
-                                    if ((int)$leg['from'] >= $nextIdx && (int)$leg['to'] <= $goalIndex) $rem += (float)($leg['distKm'] ?? 0) * $legScale;
+                            $seqKm = 0.0; $partialKm = 0.0;
+                            foreach ($legs as $leg) {
+                                $lf = (int)($leg['from'] ?? -1); $lt = (int)($leg['to'] ?? -1);
+                                if ($lf >= $sssIndex && $lt <= $reached) {
+                                    $seqKm += (float)($leg['distKm'] ?? 0) * $legScale;
+                                } elseif ($lf === $reached && $lt === $reached + 1 && isset($leg['start'][0], $leg['start'][1], $leg['end'][0], $leg['end'][1])) {
+                                    $slat = (float)$leg['start'][1]; $slon = (float)$leg['start'][0];
+                                    $elat = (float)$leg['end'][1]; $elon = (float)$leg['end'][0];
+                                    $u = $tpUnit(['lat'=>$slat,'lon'=>$slon], ['lat'=>$elat,'lon'=>$elon]);
+                                    $lenM = $distKm($slat,$slon,$elat,$elon) * 1000.0;
+                                    if ($lenM > 0 && ($u[0] != 0.0 || $u[1] != 0.0)) {
+                                        $mPerDegLon = 111320.0 * cos(deg2rad($slat));
+                                        $px = ((float)$p['lon'] - $slon) * $mPerDegLon;
+                                        $py = ((float)$p['lat'] - $slat) * 111320.0;
+                                        $frac = max(0.0, min(1.0, ($px*$u[0] + $py*$u[1]) / $lenM));
+                                        $partialKm = $frac * (float)($leg['distKm'] ?? 0) * $legScale;
+                                    }
                                 }
-                                $madeNow = max(0.0, min($total, $total - $rem));
-                                if ($madeNow > $bestMade) $bestMade = $madeNow;
                             }
+                            $seqMadeNow = max(0.0, min($total, $seqKm + $partialKm));
+                            $lastSeqMade = $seqMadeNow;
+                            if ($seqMadeNow > $bestMade) $bestMade = $seqMadeNow;
                         }
                     }
                     $insidePrev = $inside; $lastPt=$p;
                 }
                 if ($landedTs !== null && $landedReached !== null) $reached = $landedReached;
                 if ($startedAt === null && $reached <= $sssIndex) continue;
-                // made km: legs fully between SSS and the furthest reached TP
-                $made=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $reached) $made += (float)($leg['distKm'] ?? 0) * $legScale; }
-                // Leg-credit floor for sparse/old tracks; the per-fix
-                // distance-to-goal maximum is accumulated in $bestMade above.
-                $bestLeg=0.0; foreach($legs as $leg){ if ((int)$leg['from'] >= $sssIndex && (int)$leg['to'] <= $bestReached) $bestLeg += (float)($leg['distKm'] ?? 0) * $legScale; }
+                // made km: FSComp-style sequential progress at the last
+                // pre-landing fix (tracked per-fix in $lastSeqMade above).
+                $made = $lastSeqMade;
                 if ($reached >= $goalIndex) $made = $total;
-                if ($bestReached >= $goalIndex) $bestLeg = $total + $essGoalSliceKm;
-                $bestMade = max($bestMade, $bestLeg, $made);
+                if ($bestReached >= $goalIndex) $bestMade = $total + $essGoalSliceKm;
+                $bestMade = max($bestMade, $made);
                 $status = ($reached >= $goalIndex) ? 'goal' : ($landedTs !== null ? 'landed' : ($startedAt ? 'started' : 'armed'));
                 $essAt = $tpHits[$essIndex] ?? null;
                 // The scoring clock stops at ESS. Goal shares that centre but
@@ -3636,7 +3855,14 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     $adminCfg = null;
     $fm = open_fm_db3($dbFile);
     if ($fm) {
-        $row = $fm->querySingle('SELECT group_id,state,config_seen_at,connected_at,last_tick_fm,
+        $hGrpExpr = ',NULL AS groups';
+        $hres = $fm->query('PRAGMA table_info(flymaster_health)');
+        if ($hres) {
+            while ($hrow = $hres->fetchArray(SQLITE3_ASSOC)) {
+                if (($hrow['name'] ?? '') === 'groups') $hGrpExpr = ',groups';
+            }
+        }
+        $row = $fm->querySingle('SELECT group_id' . $hGrpExpr . ',state,config_seen_at,connected_at,last_tick_fm,
             last_write_ms,ticks_total,rows_written,last_error,updated_at FROM flymaster_health WHERE id=1', true);
         if (is_array($row)) $health = $row;
         $res = $fm->query('SELECT minute,ticks,markers FROM flymaster_tick_minute ORDER BY minute DESC LIMIT 60');
@@ -3658,12 +3884,18 @@ if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
             if (is_array($jA)) $adminCfg = [
                 'enabled' => !empty($jA['enabled']),
                 'group' => (int)($jA['group'] ?? 0),
+                'groups' => fmCfgGroups($jA),
                 'saved_at' => (int)($jA['saved_at'] ?? 0),
                 'ends_at' => (int)($jA['ends_at'] ?? 0),
             ];
         }
     } catch (Throwable $e) {}
-    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'backfills' => $backfills, 'admin' => $adminCfg]);
+    $cfgGroups = [];
+    try {
+        $cfgNow = flymasterConfig(open_db($dbFile));
+        $cfgGroups = $cfgNow['groups'] ?? (((int)($cfgNow['group'] ?? 0)) > 0 ? [(int)$cfgNow['group']] : []);
+    } catch (Throwable $e) {}
+    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'backfills' => $backfills, 'admin' => $adminCfg, 'groups' => $cfgGroups]);
     exit;
 }
 
@@ -3675,10 +3907,46 @@ if (isset($_GET['flymaster_roster'])) {
     header('Content-Type: application/json');
     header('Cache-Control: no-store');
     $pilots = [];
+    // Optional ?groups=7197,7198 filter (MT-4a); validated ints only, so the
+    // IN list below can be interpolated safely. No param = every group.
+    $wantGroups = [];
+    $rawGroups = trim((string)($_GET['groups'] ?? ''));
+    if ($rawGroups !== '') {
+        foreach (explode(',', $rawGroups) as $v) {
+            $g = is_numeric(trim($v)) ? (int)trim($v) : 0;
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $wantGroups, true)) $wantGroups[] = $g;
+            if (count($wantGroups) >= 20) break;
+        }
+    }
+    $groupClause = $wantGroups ? ' WHERE group_id IN (' . implode(',', $wantGroups) . ')' : '';
     $fm = open_fm_db3($dbFile);
     if ($fm) {
         try {
-            if (fm_has_table_3($fm, 'flymaster_names')) {
+            $emitRosterRow = static function (array $r) use (&$pilots): void {
+                $sn = trim((string)($r['sn'] ?? ''));
+                $gid = (int)($r['group_id'] ?? 0);
+                if ($sn === '' || $gid <= 0) return;
+                $icon = strtolower((string)($r['icon'] ?? ''));
+                if (strpos($icon, 'fourbyfour') !== false) return; // vehicles excluded
+                $pilots[] = [
+                    'address' => 'fly' . $gid . '_' . $sn . 'X',
+                    'sn' => $sn,
+                    'name' => trim((string)($r['name'] ?? '')),
+                    'group_id' => $gid,
+                    'comp_no' => (int)($r['comp_no'] ?? 0),
+                    'icon' => (string)($r['icon'] ?? ''),
+                    'type' => strpos($icon, 'hang') !== false ? 6 : 7,
+                ];
+            };
+            if (fm_has_table_3($fm, 'flymaster_roster')) {
+                // MT-4a per-group roster table (group_id, sn) is authoritative
+                // when present; rows accumulate from live + backfill pilot_list.
+                $res = $fm->query('SELECT sn, name, group_id, icon, comp_no FROM flymaster_roster' . $groupClause);
+                if ($res) {
+                    while ($r = $res->fetchArray(SQLITE3_ASSOC)) $emitRosterRow($r);
+                }
+            } elseif (fm_has_table_3($fm, 'flymaster_names')) {
+                // Legacy fallback (pre-MT-4a daemon): sn-keyed names table.
                 $hasIcon = false; $hasCompNo = false;
                 $cres = $fm->query('PRAGMA table_info(flymaster_names)');
                 if ($cres) {
@@ -3690,30 +3958,16 @@ if (isset($_GET['flymaster_roster'])) {
                 $sql = 'SELECT sn, name, group_id'
                     . ($hasIcon ? ', icon' : '')
                     . ($hasCompNo ? ', comp_no' : '')
-                    . ' FROM flymaster_names';
+                    . ' FROM flymaster_names' . $groupClause;
                 $res = $fm->query($sql);
                 if ($res) {
-                    while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
-                        $sn = trim((string)($r['sn'] ?? ''));
-                        $gid = (int)($r['group_id'] ?? 0);
-                        if ($sn === '' || $gid <= 0) continue;
-                        if ($hasIcon && strpos(strtolower((string)($r['icon'] ?? '')), 'fourbyfour') !== false) continue;
-                        $pilots[] = [
-                            'address' => 'fly' . $gid . '_' . $sn . 'X',
-                            'sn' => $sn,
-                            'name' => trim((string)($r['name'] ?? '')),
-                            'group_id' => $gid,
-                            'comp_no' => $hasCompNo ? (int)($r['comp_no'] ?? 0) : 0,
-                            'icon' => $hasIcon ? (string)($r['icon'] ?? '') : '',
-                            'type' => strpos(strtolower((string)($r['icon'] ?? '')), 'hang') !== false ? 6 : 7,
-                        ];
-                    }
+                    while ($r = $res->fetchArray(SQLITE3_ASSOC)) $emitRosterRow($r);
                 }
             }
         } catch (Throwable $e) {}
         $fm->close();
     }
-    echo json_encode(['ok' => true, 'pilots' => $pilots]);
+    echo json_encode(['ok' => true, 'pilots' => $pilots, 'groups' => $wantGroups]);
     exit;
 }
 
@@ -3990,9 +4244,13 @@ try {
         if ($fmStamp > ($now - 300) * 1000 && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
             $fmCols = $fmPdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
             $statusExpr = in_array('status', $fmCols, true) ? 'status' : 'NULL AS status';
-            $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id = :gid ORDER BY ts_ms DESC LIMIT 200");
+            $fmGroups = array_values(array_filter(array_map('intval', $fmCfg['groups'] ?? []), static fn($g) => $g > 0));
+            if (!$fmGroups && (int)($fmCfg['group'] ?? 0) > 0) $fmGroups = [(int)$fmCfg['group']];
+            $fmPlaceholders = implode(',', array_map(static fn($i) => ':gid' . $i, array_keys($fmGroups)));
+            $fmLimit = count($fmGroups) > 1 ? 400 : 200;
+            $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id IN ($fmPlaceholders) ORDER BY ts_ms DESC LIMIT $fmLimit");
             $fmSt->bindValue(':cut', ($now - 300) * 1000, PDO::PARAM_INT);
-            $fmSt->bindValue(':gid', $fmCfg['group'], PDO::PARAM_INT);
+            foreach ($fmGroups as $gi => $gv) $fmSt->bindValue(':gid' . $gi, $gv, PDO::PARAM_INT);
             $fmSt->execute();
             $fmRows = $fmSt->fetchAll(PDO::FETCH_ASSOC);
             $fmIcons = flymaster_pilot_icons($fmPdo);
