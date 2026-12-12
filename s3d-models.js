@@ -884,7 +884,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const harnessStripe = new THREE.Color('#47586b');
   const helmetColor = new THREE.Color('#e2e8f0');
   const visorColor = new THREE.Color('#0f172a');
-  const gloveColor = new THREE.Color('#111827');
+  const gloveColor = new THREE.Color('#334155');
 
   const group = new THREE.Group();
   group.rotation.order = 'ZYX';
@@ -1110,90 +1110,133 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const harnessHangPt = [0, 0.72, 0.52];
   riggingSegs.push([hangStrapTop, harnessHangPt]);
 
-  const pChestFwd = [0, 1.38, 0.44];
-  const pBackTop = [0, 0.65, 0.58];
-  const pHipTop = [0, -0.35, 0.52];
-  const pFeet = [0, -1.65, 0.42];
-  const pBellyFwd = [0, 1.25, 0.14];
-  const pBellyMid = [0, 0.10, 0.10];
-  const pSideL = [-0.34, 0.55, 0.34];
-  const pSideR = [0.34, 0.55, 0.34];
-  const pHipL = [-0.26, -0.45, 0.34];
-  const pHipR = [0.26, -0.45, 0.34];
+  // Tapered prism between two points (limbs, straps), as on the paraglider.
+  const limbPrism = (p0, p1, r0, r1, color) => {
+    const d = [p1[0] - p0[0], p1[1] - p0[1], p1[2] - p0[2]];
+    const dl = Math.hypot(d[0], d[1], d[2]) || 1;
+    d[0] /= dl; d[1] /= dl; d[2] /= dl;
+    const ref = Math.abs(d[2]) < 0.9 ? [0, 0, 1] : [1, 0, 0];
+    let u = [d[1] * ref[2] - d[2] * ref[1], d[2] * ref[0] - d[0] * ref[2], d[0] * ref[1] - d[1] * ref[0]];
+    const ul = Math.hypot(u[0], u[1], u[2]) || 1;
+    u = u.map(v => v / ul);
+    const v = [d[1] * u[2] - d[2] * u[1], d[2] * u[0] - d[0] * u[2], d[0] * u[1] - d[1] * u[0]];
+    const SIDES = 6;
+    const ringAt = (p, r) => {
+      const pts = [];
+      for (let i = 0; i < SIDES; i++) {
+        const a = (i / SIDES) * Math.PI * 2;
+        pts.push([p[0] + (u[0] * Math.cos(a) + v[0] * Math.sin(a)) * r,
+                  p[1] + (u[1] * Math.cos(a) + v[1] * Math.sin(a)) * r,
+                  p[2] + (u[2] * Math.cos(a) + v[2] * Math.sin(a)) * r]);
+      }
+      return pts;
+    };
+    const ra = ringAt(p0, r0), rb = ringAt(p1, r1);
+    for (let i = 0; i < SIDES; i++) {
+      const j = (i + 1) % SIDES;
+      faces.push(
+        { points: [ra[i], ra[j], rb[j]], color },
+        { points: [ra[i], rb[j], rb[i]], color }
+      );
+    }
+  };
 
-  faces.push(
-    { points: [pChestFwd, pSideR, pBackTop], color: harnessBody },
-    { points: [pChestFwd, pBackTop, pSideL], color: harnessBody },
-    { points: [pBackTop, pSideR, pHipR], color: harnessStripe },
-    { points: [pBackTop, pHipR, pHipTop], color: harnessStripe },
-    { points: [pBackTop, pHipL, pSideL], color: harnessStripe },
-    { points: [pBackTop, pHipTop, pHipL], color: harnessStripe },
-    { points: [pChestFwd, pBellyFwd, pSideR], color: harnessBody },
-    { points: [pChestFwd, pSideL, pBellyFwd], color: harnessBody },
-    { points: [pBellyFwd, pBellyMid, pSideR], color: harnessBody },
-    { points: [pSideR, pBellyMid, pHipR], color: harnessBody },
-    { points: [pBellyFwd, pSideL, pBellyMid], color: harnessBody },
-    { points: [pSideL, pHipL, pBellyMid], color: harnessBody },
-    { points: [pHipTop, pHipR, pFeet], color: harnessBody },
-    { points: [pHipTop, pFeet, pHipL], color: harnessBody },
-    { points: [pBellyMid, pFeet, pHipR], color: harnessBody },
-    { points: [pBellyMid, pHipL, pFeet], color: harnessBody }
-  );
+  // Prone torso: elliptical rings hips->neck (paraglider-style construction
+  // rotated prone), shoulder ring widest, stripe band across the back.
+  const skinColor = new THREE.Color('#c9976f');
+  const torsoStations = [
+    { y: -0.35, rx: 0.20, rz: 0.24, zc: 0.38 },
+    { y: 0.10, rx: 0.30, rz: 0.28, zc: 0.42 },
+    { y: 0.65, rx: 0.33, rz: 0.30, zc: 0.46 },
+    { y: 1.05, rx: 0.35, rz: 0.30, zc: 0.50 },
+    { y: 1.28, rx: 0.32, rz: 0.27, zc: 0.52 },
+    { y: 1.45, rx: 0.16, rz: 0.18, zc: 0.54 }
+  ];
+  const TORSO_SEGS = 12;
+  const torsoRing = (st) => {
+    const pts = [];
+    for (let i = 0; i < TORSO_SEGS; i++) {
+      const a = (i / TORSO_SEGS) * Math.PI * 2;
+      pts.push([Math.cos(a) * st.rx, st.y, st.zc + Math.sin(a) * st.rz]);
+    }
+    return pts;
+  };
+  const torsoRings = torsoStations.map(torsoRing);
+  for (let s = 0; s < torsoRings.length - 1; s++) {
+    for (let i = 0; i < TORSO_SEGS; i++) {
+      const j = (i + 1) % TORSO_SEGS;
+      const midA = ((i + 0.5) / TORSO_SEGS) * Math.PI * 2;
+      const col = s === torsoStations.length - 2 ? skinColor : (s === 3 && Math.sin(midA) > 0.35 ? harnessStripe : harnessBody);
+      faces.push(
+        { points: [torsoRings[s][i], torsoRings[s][j], torsoRings[s + 1][j]], color: col },
+        { points: [torsoRings[s][i], torsoRings[s + 1][j], torsoRings[s + 1][i]], color: col }
+      );
+    }
+  }
+  const neckTop = [0, 1.52, 0.56];
+  const neckRing = torsoRings[torsoRings.length - 1];
+  for (let i = 0; i < TORSO_SEGS; i++) {
+    const j = (i + 1) % TORSO_SEGS;
+    faces.push({ points: [neckRing[i], neckRing[j], neckTop], color: skinColor });
+  }
+  // Shoulder straps over the back, joined across the chest.
+  const strapColor = new THREE.Color('#1f2937');
+  limbPrism([-0.30, 0.05, 0.62], [-0.24, 0.85, 0.80], 0.05, 0.05, strapColor);
+  limbPrism([-0.24, 0.85, 0.80], [-0.15, 1.35, 0.82], 0.05, 0.048, strapColor);
+  limbPrism([0.30, 0.05, 0.62], [0.24, 0.85, 0.80], 0.05, 0.05, strapColor);
+  limbPrism([0.24, 0.85, 0.80], [0.15, 1.35, 0.82], 0.05, 0.048, strapColor);
+  limbPrism([-0.24, 0.95, 0.80], [0.24, 0.95, 0.80], 0.045, 0.045, strapColor);
   // Boot fairings at the pod tail.
   faces.push(
     { points: [[-0.16, -1.52, 0.40], [-0.04, -1.58, 0.42], [-0.10, -1.86, 0.30]], color: harnessBody },
     { points: [[0.16, -1.52, 0.40], [0.04, -1.58, 0.42], [0.10, -1.86, 0.30]], color: harnessBody }
   );
-  lineSegs.push(
-    [pChestFwd, pBackTop],
-    [pBackTop, pHipTop],
-    [pHipTop, pFeet],
-    [pBellyFwd, pBellyMid],
-    [pBellyMid, pFeet]
-  );
-
-  const hNose = [0, 1.92, 0.42];
-  const hCrown = [0, 1.58, 0.68];
-  const hNape = [0, 1.32, 0.56];
-  const hChin = [0, 1.62, 0.24];
-  const hL = [-0.22, 1.60, 0.44];
-  const hR = [0.22, 1.60, 0.44];
-
-  faces.push(
-    { points: [hNose, hR, hCrown], color: visorColor },
-    { points: [hNose, hCrown, hL], color: visorColor },
-    { points: [hNose, hChin, hR], color: visorColor },
-    { points: [hNose, hL, hChin], color: visorColor },
-    { points: [hCrown, hR, hNape], color: helmetColor },
-    { points: [hCrown, hNape, hL], color: helmetColor },
-    { points: [hChin, hNape, hR], color: helmetColor },
-    { points: [hChin, hL, hNape], color: helmetColor }
-  );
-
-  const shL = [-0.32, 1.18, 0.42];
-  const shR = [0.32, 1.18, 0.42];
-  const handL = [-0.48, 1.32, 0.14];
-  const handR = [0.48, 1.32, 0.14];
-
-  for (const [sh, hand, side] of [[shL, handL, -1], [shR, handR, 1]]) {
-    const off = side * 0.06;
-    addQuad(
-      [sh[0] - off, sh[1], sh[2]],
-      [sh[0] + off, sh[1], sh[2]],
-      [hand[0] + off, hand[1], hand[2]],
-      [hand[0] - off, hand[1], hand[2]],
-      harnessBody
-    );
-    faces.push({
-      points: [
-        [hand[0] - 0.08, hand[1] + 0.06, hand[2]],
-        [hand[0] + 0.08, hand[1] + 0.06, hand[2]],
-        [hand[0], hand[1] - 0.07, hand[2]]
-      ],
-      color: gloveColor
-    });
-    lineSegs.push([sh, hand]);
+  // Ring-dome helmet (paraglider-style), axis tilted prone: rings along Y
+  // from neck to face, dark visor band on the lower-front segments.
+  const helmetStations = [
+    { y: 1.42, r: 0.14, zc: 0.62 },
+    { y: 1.58, r: 0.23, zc: 0.64 },
+    { y: 1.74, r: 0.26, zc: 0.66 },
+    { y: 1.88, r: 0.22, zc: 0.62 },
+    { y: 1.96, r: 0.13, zc: 0.56 }
+  ];
+  const HELM_SEGS = 12;
+  const helmPt = (st, i) => {
+    const a = (i / HELM_SEGS) * Math.PI * 2;
+    return [Math.cos(a) * st.r, st.y, st.zc + Math.sin(a) * st.r * 0.9];
+  };
+  for (let r = 0; r < helmetStations.length - 1; r++) {
+    for (let i = 0; i < HELM_SEGS; i++) {
+      const j = (i + 1) % HELM_SEGS;
+      const midA = ((i + 0.5) / HELM_SEGS) * Math.PI * 2;
+      const col = (r === 2 && Math.sin(midA) < -0.3) || (r === 3 && Math.sin(midA) < 0.2) ? visorColor : helmetColor;
+      faces.push(
+        { points: [helmPt(helmetStations[r], i), helmPt(helmetStations[r + 1], i), helmPt(helmetStations[r + 1], j)], color: col },
+        { points: [helmPt(helmetStations[r], i), helmPt(helmetStations[r + 1], j), helmPt(helmetStations[r], j)], color: col }
+      );
+    }
   }
+  const helmFaceC = [0, 2.02, 0.52];
+  const helmLast = helmetStations[helmetStations.length - 1];
+  for (let i = 0; i < HELM_SEGS; i++) {
+    const j = (i + 1) % HELM_SEGS;
+    faces.push({ points: [helmPt(helmLast, i), helmPt(helmLast, j), helmFaceC], color: visorColor });
+  }
+
+  // Arms: deltoid-capped tapered prisms to gloved hands gripping the base bar.
+  const shL = [-0.32, 1.28, 0.52], shR = [0.32, 1.28, 0.52];
+  const elbowL = [-0.68, 1.02, 0.26], elbowR = [0.68, 1.02, 0.26];
+  const handL = [-0.95, 1.32, 0.12], handR = [0.95, 1.32, 0.12];
+  const addArmAndHand = (sh, elbow, hand) => {
+    limbPrism(sh, elbow, 0.135, 0.11, harnessBody);
+    limbPrism(elbow, hand, 0.11, 0.085, harnessBody);
+    const gDir = [hand[0] - elbow[0], hand[1] - elbow[1], hand[2] - elbow[2]];
+    const gl = Math.hypot(gDir[0], gDir[1], gDir[2]) || 1;
+    const gEnd = [hand[0] + gDir[0] / gl * 0.24, hand[1] + gDir[1] / gl * 0.24, hand[2] + gDir[2] / gl * 0.24];
+    limbPrism(hand, gEnd, 0.088, 0.068, gloveColor);
+  };
+  addArmAndHand(shL, elbowL, handL);
+  addArmAndHand(shR, elbowR, handR);
 
   if (hi) {
     group.add(s3dMeshFromFaces(faces, 1, { pbr: true, material: 'fabric' }));

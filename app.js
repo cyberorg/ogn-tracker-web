@@ -8385,6 +8385,7 @@ function s3dStepLiveExtrapolation(item, nowMs) {
 
 function ensureMarkerSmoothRaf() {
   if (markerSmoothRaf != null) return;
+  let lastMarkerRepaintMs = 0;
   const step = () => {
     markerSmoothRaf = null;
     let any = false;
@@ -8571,7 +8572,11 @@ function ensureMarkerSmoothRaf() {
         if (item && typeof item.key === 'string' && item.key.startsWith('live:')) smooth3dOne(item);
       }
     }
-    if (needRepaint && map3dActive) {
+    // Throttle marker-driven repaints to ~30 fps: continuously gliding
+    // markers otherwise force full-scene repaints at display rate forever.
+    // Camera-driven renders (pan/zoom/follow) use MapLibre's own loop.
+    if (needRepaint && map3dActive && now - lastMarkerRepaintMs >= 33) {
+      lastMarkerRepaintMs = now;
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
     if (any) markerSmoothRaf = requestAnimationFrame(step);
