@@ -892,6 +892,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const faces = [];
   const lineSegs = [];
   const riggingSegs = [];
+  const wingLineSegs = [];
 
   const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
     // Centroid split avoids warped quad diagonals.
@@ -952,7 +953,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     { points: [noseTip, st1R, [0, st0.leY, st0.zBase - 0.12]], color: leadingEdgeDark },
     { points: [noseTip, [0, st0.leY, st0.zBase - 0.12], st1L], color: leadingEdgeDark }
   );
-  lineSegs.push([noseTip, st1L], [noseTip, st1R]);
+  wingLineSegs.push([noseTip, st1L], [noseTip, st1R]);
 
   for (const side of [-1, 1]) {
     for (let i = 0; i < wingStations.length - 1; i++) {
@@ -1012,9 +1013,9 @@ function s3dHangGliderModel(colorHex, quality = 1) {
         addQuad(rdgBotA, rdgBotB, teB, teA, sailUnder, sailUnder, rearColB, rearColA);
       }
 
-      lineSegs.push([leA, leB], [teA, teB], [slvTopA, slvTopB]);
+      wingLineSegs.push([leA, leB], [teA, teB], [slvTopA, slvTopB]);
       if (i > 0) {
-        lineSegs.push([slvTopA, rdgTopA], [rdgTopA, teA]);
+        wingLineSegs.push([slvTopA, rdgTopA], [rdgTopA, teA]);
       }
     }
   }
@@ -1189,6 +1190,9 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     group.add(s3dMeshFromFaces(faces));
   }
   group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.5 : 0.72));
+  // On-wing seam/batten lines softened so they read as stitching, not wireframe.
+  const wingLines = s3dLinesFromSegments(wingLineSegs, 0x0b121a, hi ? 0.18 : 0.28);
+  if (wingLines) group.add(wingLines);
   const rigging = s3dLinesFromSegments(riggingSegs, 0x0b121a, hi ? 0.5 : 0.72);
   if (rigging) {
     rigging.userData.s3dSuspensionLines = true;
