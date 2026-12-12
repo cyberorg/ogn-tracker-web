@@ -2630,6 +2630,21 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             if ($sssIndex < 0 || $sssIndex >= count($tps)) $sssIndex = 0;
             if ($essIndex < 0 || $essIndex >= count($tps)) $essIndex = count($tps)-1;
             if ($goalIndex < 0 || $goalIndex >= count($tps)) $goalIndex = $essIndex;
+            // Stored tasks from older builds may carry the Volandoo "GO" goal
+            // spelling with goalIndex fallen back to the ESS index: normalize
+            // kinds and re-derive ESS/GOAL indices from them (mirrors the
+            // client renormalizeTaskDistances repair).
+            foreach ($tps as $ti => $tp) {
+                if (strtoupper((string)($tp['kind'] ?? '')) === 'GO') $tps[$ti]['kind'] = 'GOAL';
+            }
+            $kindEss = null; $kindGoal = null;
+            foreach ($tps as $ti => $tp) {
+                $k = strtoupper((string)($tp['kind'] ?? ''));
+                if ($kindEss === null && ($k === 'ESS' || $k === 'FINISH')) $kindEss = $ti;
+                if ($kindGoal === null && $k === 'GOAL') $kindGoal = $ti;
+            }
+            if ($kindEss !== null) $essIndex = $kindEss;
+            if ($kindGoal !== null) $goalIndex = $kindGoal;
             $sss = $tps[$sssIndex];
             $sssLat = (float)($sss['lat'] ?? 0); $sssLon = (float)($sss['lon'] ?? 0); $sssR = max(1.0, (float)($sss['radiusM'] ?? 400));
             $sssLine = (strtoupper((string)($sss['shape'] ?? '')) === 'LINE') || (strtoupper((string)($task['sss']['type'] ?? '')) === 'LINE');

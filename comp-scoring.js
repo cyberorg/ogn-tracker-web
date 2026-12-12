@@ -315,6 +315,15 @@ export function taskRoutePoints(task) {
 // once for tasks saved by older builds, so scoring no longer uses the
 // underestimate from centre-distance minus both radii.
 export function renormalizeTaskDistances(task) {
+  // Stored tasks from older builds may carry the Volandoo "GO" goal spelling
+  // with goalIndex fallen back to the ESS index: normalize the kind and
+  // re-derive ESS/GOAL indices from kinds (mirrors computeTaskMeta + the
+  // server builder's kind derivation).
+  for (const tp of (task?.turnpoints || [])) if (String(tp?.kind || '').toUpperCase() === 'GO') tp.kind = 'GOAL';
+  const goalKindIdx = (task?.turnpoints || []).findIndex(tp => tp.kind === 'GOAL');
+  if (goalKindIdx >= 0) task.goalIndex = goalKindIdx;
+  const essKindIdx = (task?.turnpoints || []).findIndex(tp => tp.kind === 'ESS' || tp.kind === 'FINISH');
+  if (essKindIdx >= 0) task.essIndex = essKindIdx;
   // Repair regatta windows stored by the pre-fix parser: when sss.timeClose
   // was absent it derived windowHoursAfter from the bare gate spread,
   // clobbering the deadline-derived/default value (e.g. Volandoo exports:

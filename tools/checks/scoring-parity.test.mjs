@@ -262,6 +262,9 @@ const INVARIANTS = {
   thailand: {
     clean:        { status: 'goal', tp: 8 },
   },
+  gokind: {
+    clean:        { status: 'goal', tp: 4 },
+  },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },
     'fly7198_222x': null,

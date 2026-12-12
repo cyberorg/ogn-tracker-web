@@ -107,7 +107,7 @@ let pendingTaskImport = null; // { task, nameMissing, timeMissing }
 function taskColor(kind) {
   if (kind === 'SSS' || kind === 'START') return '#4ade80';
   if (kind === 'ESS') return '#fb923c';
-  if (kind === 'GOAL' || kind === 'FINISH') return '#ef4444';
+  if (kind === 'GOAL' || kind === 'FINISH' || kind === 'GO') return '#ef4444';
   if (kind === 'TAKEOFF' || kind === 'LAUNCH') return '#4ade80';
   return '#f5c451';
 }
@@ -127,36 +127,61 @@ function taskTpKindLabel(kind, tpNum) {
 }
 // Turnpoint numbering for markers (user decision Dec 12 2026): numbers match
 // the TP sequence (TP1, TP2, …); takeoff shows "TO", SSS shows 0, ESS/GOAL
-// show "ES"/"GO". Consecutive points sharing (nearly) the same location
-// collapse into one marker labelled e.g. "TO-0" or "7-8".
-function taskTpNumberLabels(task) {
+// show "ES"/"GO". All turnpoints sharing (nearly) the same location —
+// consecutive or repeated later in the task — collapse into ONE marker
+// labelled with every member, e.g. "TO-0", "1-3" or "ES-GO".
+function taskTpGroups(task) {
   const tps = task?.turnpoints || [];
-  const labels = new Array(tps.length);
+  const base = [];
   let tpN = 0;
-  for (let i = 0; i < tps.length; i++) {
-    const tp = tps[i];
-    if (!Number.isFinite(tp?.lat) || !Number.isFinite(tp?.lon)) { labels[i] = '?'; continue; }
+  for (const tp of tps) {
+    if (!Number.isFinite(tp?.lat) || !Number.isFinite(tp?.lon)) { base.push('?'); continue; }
     const kind = String(tp?.kind || 'TP').toUpperCase();
-    let label;
-    if (kind === 'TAKEOFF' || kind === 'LAUNCH') label = 'TO';
-    else if (kind === 'SSS' || kind === 'START') label = '0';
-    else if (kind === 'ESS') label = 'ES';
-    else if (kind === 'GOAL' || kind === 'FINISH') label = 'GO';
-    else label = String(++tpN);
-    const prev = tps[i - 1];
-    if (i > 0 && Number.isFinite(prev?.lat) && ctx.haversineKm(prev.lat, prev.lon, tp.lat, tp.lon) < 0.05) {
-      labels[i] = `${String(labels[i - 1]).split('-')[0]}-${label}`;
-    } else {
-      labels[i] = label;
-    }
+    if (kind === 'TAKEOFF' || kind === 'LAUNCH') base.push('TO');
+    else if (kind === 'SSS' || kind === 'START') base.push('0');
+    else if (kind === 'ESS') base.push('ES');
+    else if (kind === 'GOAL' || kind === 'FINISH' || kind === 'GO') base.push('GO');
+    else base.push(String(++tpN));
   }
+  const groups = [];
+  tps.forEach((tp, i) => {
+    if (!Number.isFinite(tp?.lat) || !Number.isFinite(tp?.lon)) return;
+    let g = groups.find(gr => ctx.haversineKm(gr.lat, gr.lon, tp.lat, tp.lon) < 0.05);
+    if (!g) { g = { indices: [], lat: tp.lat, lon: tp.lon, label: '', baseLabels: [] }; groups.push(g); }
+    g.indices.push(i);
+  });
+  for (const g of groups) {
+    g.baseLabels = g.indices.map(i => base[i]);
+    g.label = g.baseLabels.join('-');
+  }
+  return groups;
+}
+function taskTpNumberLabels(task) {
+  const labels = new Array(task?.turnpoints?.length || 0).fill('?');
+  for (const g of taskTpGroups(task)) for (const i of g.indices) labels[i] = g.label;
   return labels;
 }
-// Numbered diamond waypoint marker — clearly reads as a turnpoint/waypoint.
+// Popup rows for every turnpoint sharing one marker point.
+function taskTpGroupMembers(task, group) {
+  const seq = taskTpSequence(task);
+  return group.indices.map((mi, pos) => {
+    const tp = task.turnpoints[mi];
+    const kind = String(tp?.kind || 'TP').toUpperCase();
+    return { kind, tpIndex: mi, num: group.baseLabels[pos], tpNum: seq.get(mi) ?? null, name: tp?.name || kind, radiusM: tp?.radiusM || 0, altM: Number.isFinite(tp?.altM) ? tp.altM : null };
+  });
+}
+// Numbered diamond waypoint marker — sized to its label so grouped labels
+// ("1-3", "ES-GO", …) fit inside the diamond.
+function taskTpMarkerSize(label) {
+  const len = String(label ?? '').length;
+  return { w: Math.min(68, 30 + Math.max(0, len - 1) * 10), h: 30 };
+}
 function taskTpMarkerSvg(num, color) {
   const label = ctx.esc(String(num ?? ''));
-  const fs = label.length > 2 ? 9 : (label.length > 1 ? 10 : 11);
-  return `<svg width="26" height="26" viewBox="0 0 26 26" xmlns="http://www.w3.org/2000/svg"><rect x="5.9" y="5.9" width="14.2" height="14.2" rx="3" transform="rotate(45 13 13)" fill="rgba(13,20,28,.92)" stroke="${color}" stroke-width="2.6"/><text x="13" y="13.5" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="${fs}" font-weight="800" fill="#fff">${label}</text></svg>`;
+  const { w, h } = taskTpMarkerSize(num);
+  const cx = w / 2, cy = h / 2;
+  const fs = label.length > 4 ? 9 : (label.length > 2 ? 10 : 11);
+  return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><path d="M ${cx} 1.5 L ${w - 1.5} ${cy} L ${cx} ${h - 1.5} L 1.5 ${cy} Z" fill="rgba(13,20,28,.92)" stroke="${color}" stroke-width="2.6" stroke-linejoin="round"/><text x="${cx}" y="${cy + 0.5}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="${fs}" font-weight="800" fill="#fff">${label}</text></svg>`;
 }
 function taskPointFeature(tp, index, num, tpNum) {
   const kind = String(tp.kind || 'TP').toUpperCase();
@@ -189,6 +214,9 @@ function taskCourseFeature(task, color) {
 }
 // Shared TP details popup (2D layer click + 3D marker click)
 export function taskTpPopupHtml(p) {
+  if (Array.isArray(p?.__group) && p.__group.length > 1) {
+    return p.__group.map(m => taskTpPopupHtml({ ...m, __group: null })).join('<div style="border-top:1px solid rgba(255,255,255,.18);margin:6px 0"></div>');
+  }
   const kindRaw = String(p.kind || 'Task').toUpperCase();
   const isTp = kindRaw === 'TP' && p.tpNum != null;
   const kind = ctx.esc(isTp ? `TP${p.tpNum}` : kindRaw);
@@ -224,8 +252,15 @@ function taskToGeoJSON(task, opts = {}) {
   task.turnpoints.forEach((tp, i) => {
     if (!Number.isFinite(tp.lat) || !Number.isFinite(tp.lon)) return;
     features.push(taskCylinderFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
-    if (showPoints) features.push(taskPointFeature(tp, i, numLabels[i], tpSeq.get(i) ?? null));
   });
+  // One point marker per shared location (group representative carries the
+  // whole group for its popup), even when a point repeats later in the task.
+  if (showPoints) for (const g of taskTpGroups(task)) {
+    const i = g.indices[0];
+    const f = taskPointFeature(task.turnpoints[i], i, g.label, tpSeq.get(i) ?? null);
+    if (g.indices.length > 1) f.properties.__group = taskTpGroupMembers(task, g);
+    features.push(f);
+  }
   if (opts.taskId != null) for (const f of features) f.properties.__taskId = opts.taskId;
   return { type:'FeatureCollection', features };
 }
@@ -249,6 +284,7 @@ function normalizeTaskTurnpoint(raw, index) {
   const radiusM = Math.max(1, Number(raw?.radius ?? raw?.radiusM ?? wp.radius ?? 400) || 400);
   const altM = Number(wp.altSmoothed ?? wp.alt ?? wp.elevation ?? wp.altitude);
   let kind = String(raw?.type || raw?.kind || wp.type || '').trim().toUpperCase();
+  if (kind === 'GO') kind = 'GOAL'; // Volandoo XCTSK exports spell the goal type "GO"
   if (!kind) kind = 'TP';
   const name = String(wp.name || wp.description || raw?.name || kind || ('TP' + (index+1))).trim().slice(0, 60);
   return { kind, name, lat, lon, radiusM, altM: Number.isFinite(altM) ? altM : null };
@@ -260,10 +296,10 @@ function deriveTaskKind(tps) {
   // Tag the final TP as GOAL unless the final TP itself is already a terminal kind
   // (ESS/GOAL/FINISH on the same TP) or an explicit GOAL/FINISH exists earlier.
   const lastKind = String(tps[tps.length - 1]?.kind || '').toUpperCase();
-  const lastIsEnd = lastKind === 'ESS' || lastKind === 'GOAL' || lastKind === 'FINISH';
-  const hasExplicitGoal = tps.some(tp => tp.kind === 'GOAL' || tp.kind === 'FINISH');
+  const lastIsEnd = lastKind === 'ESS' || lastKind === 'GOAL' || lastKind === 'FINISH' || lastKind === 'GO';
+  const hasExplicitGoal = tps.some(tp => tp.kind === 'GOAL' || tp.kind === 'FINISH' || tp.kind === 'GO');
   return tps.map((tp, i) => {
-    let kind = tp.kind;
+    let kind = tp.kind === 'GO' ? 'GOAL' : tp.kind;
     if (kind === 'TP' || !kind) {
       if (i === 0) kind = 'TAKEOFF';
       else if (i === tps.length - 1 && !lastIsEnd && !hasExplicitGoal) kind = 'GOAL';
@@ -284,6 +320,8 @@ function movePointAlongBearing(lat, lon, bearingDegVal, distM) {
 }
 function computeTaskMeta(task) {
   const tps = task.turnpoints || [];
+  // Stored tasks from older builds may carry the Volandoo "GO" goal spelling.
+  for (const tp of tps) if (String(tp?.kind || '').toUpperCase() === 'GO') tp.kind = 'GOAL';
   const legs = [];
   let distKm = 0;
   for (let i = 0; i < tps.length - 1; i++) {
@@ -1725,8 +1763,9 @@ const taskLayer = L.geoJSON(null, {
     if (p.__featureType === 'point') {
       // numbered diamond waypoint marker (launch = 0); click opens the TP popup
       if (!taskPrefs.showLabels) return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1 });
+      const msz = taskTpMarkerSize(p.num);
       return L.marker(latlng, {
-        icon: L.divIcon({ className: 'task-tp-marker', html: taskTpMarkerSvg(p.num, p.__color || '#f5c451'), iconSize: [26, 26], iconAnchor: [13, 13] }),
+        icon: L.divIcon({ className: 'task-tp-marker', html: taskTpMarkerSvg(p.num, p.__color || '#f5c451'), iconSize: [msz.w, msz.h], iconAnchor: [msz.w / 2, msz.h / 2] }),
         keyboard: false
       });
     }
@@ -1995,11 +2034,10 @@ function s3dUpdateTaskLabels() {
   if (!active) { s3dTaskClearLabels(); s3dCloseTaskPopup(); return; }
   const pane = s3dTaskLabelPane();
   if (!pane) return;
-  const numLabels = taskTpNumberLabels(task);
-  const entries = [];
-  (task.turnpoints || []).forEach((tp, i) => {
-    if (Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon)) entries.push({ tp, label: numLabels[i] });
-  });
+  // One diamond per shared location; the representative turnpoint anchors
+  // its position/popup and the group label carries every member ("1-3").
+  const entries = taskTpGroups(task).map(g => ({ tp: task.turnpoints[g.indices[0]], label: g.label }))
+    .filter(e => Number.isFinite(e.tp?.lat) && Number.isFinite(e.tp?.lon));
   const w = ctx.map3d.getCanvas().clientWidth, h = ctx.map3d.getCanvas().clientHeight;
   for (let i = 0; i < entries.length; i++) {
     const { tp, label } = entries[i];
@@ -2057,6 +2095,8 @@ function s3dOpenTaskPopup(tpIndex) {
   if (!task || !tp || !pane) return;
   const el = s3dTaskPopupEl(pane);
   const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
+  const grp = taskTpGroups(task).find(g => g.indices.includes(tpIndex));
+  if (grp && grp.indices.length > 1) p.__group = taskTpGroupMembers(task, grp);
   el.innerHTML = `<button type="button" class="icon-close tp-popup-close" title="Close" aria-label="Close">✕</button>${taskTpPopupHtml(p)}`;
   el.hidden = false;
   s3dTaskPopupTpIndex = tpIndex;
