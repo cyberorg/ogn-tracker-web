@@ -2672,7 +2672,7 @@ let _s3dModelsPromise = null;
 async function ensureS3DModels() {
   if (_s3dModels) return _s3dModels;
   if (!_s3dModelsPromise) {
-    _s3dModelsPromise = import('./s3d-models.js?v=20261207aft1').then(m => {
+    _s3dModelsPromise = import('./s3d-models.js?v=20261212aft2').then(m => {
       m.initS3DModels({ three: s3dThree, resolveColor: s3dResolveColor, theme: () => THEME });
       _s3dModels = m;
       return m;

@@ -875,7 +875,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const sailWhite = accent.clone();
   const sailMid = accent.clone().multiplyScalar(0.88);
   const sailUnder = accent.clone().multiplyScalar(0.72);
-  const leadingEdgeDark = new THREE.Color('#1e293b');
+  const leadingEdgeDark = accent.clone().multiplyScalar(0.55);
   const aluminumTube = accent.clone().multiplyScalar(0.55);
   const harnessBody = new THREE.Color('#18202a');
   // The pilot's gear and the wingtip decoration keep natural colours — only
@@ -1096,6 +1096,15 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     [[-tipSt.x, tipSt.leY, tipSt.zBase], [-tipSt.x - 0.22, tipSt.leY - 0.68, tipSt.zBase - 0.10]]
   );
 
+  // Reflex bridles: tip leading edge down to the trailing-edge undersurface.
+  riggingSegs.push(
+    [[tipSt.x, tipSt.leY, tipSt.zBase], [tipSt.x * 0.96, tipSt.teY + 0.35, tipSt.zBase - 0.20]],
+    [[-tipSt.x, tipSt.leY, tipSt.zBase], [-tipSt.x * 0.96, tipSt.teY + 0.35, tipSt.zBase - 0.20]]
+  );
+  // Speedbar hanging below the front of the control frame.
+  const speedL = [-0.85, 1.55, -0.30], speedR = [0.85, 1.55, -0.30];
+  lineSegs.push([baseBarL, speedL], [baseBarR, speedR], [speedL, speedR]);
+
   // 3. Prone Pilot in Streamlined Cocoon/Pod Harness Suspended Beneath Keel
   const hangStrapTop = [0, 0.95, 1.84];
   const harnessHangPt = [0, 0.72, 0.52];
@@ -1129,6 +1138,11 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     { points: [pHipTop, pFeet, pHipL], color: harnessBody },
     { points: [pBellyMid, pFeet, pHipR], color: harnessBody },
     { points: [pBellyMid, pHipL, pFeet], color: harnessBody }
+  );
+  // Boot fairings at the pod tail.
+  faces.push(
+    { points: [[-0.16, -1.52, 0.40], [-0.04, -1.58, 0.42], [-0.10, -1.86, 0.30]], color: harnessBody },
+    { points: [[0.16, -1.52, 0.40], [0.04, -1.58, 0.42], [0.10, -1.86, 0.30]], color: harnessBody }
   );
   lineSegs.push(
     [pChestFwd, pBackTop],
@@ -1186,11 +1200,13 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   } else {
     group.add(s3dMeshFromFaces(faces));
   }
-  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.5 : 0.72));
+  group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.4 : 0.45));
   // On-wing seam/batten lines softened so they read as stitching, not wireframe.
   const wingLines = s3dLinesFromSegments(wingLineSegs, 0x0b121a, hi ? 0.18 : 0.28);
   if (wingLines) group.add(wingLines);
-  const rigging = s3dLinesFromSegments(riggingSegs, 0x0b121a, hi ? 0.5 : 0.72);
+  // Pale, thin rigging wires at low alpha like paraglider suspension lines:
+  // dark ones read as heavy cables at marker scale.
+  const rigging = s3dLinesFromSegments(riggingSegs, 0xdbe4ec, hi ? 0.25 : 0.38);
   if (rigging) {
     rigging.userData.s3dSuspensionLines = true;
     group.add(rigging);
