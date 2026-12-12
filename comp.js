@@ -622,14 +622,21 @@ try {
 } catch (_) {}
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
+const flyKeyByHex = new Map();
 function compAddr(value) {
   const direct = ctx?.canonicalAddress ? ctx.canonicalAddress(value) : String(value || '').trim().toLowerCase();
   // Flymaster live aircraft are addressed by CRC hex while roster/server
   // participant keys use fly<group>_<sn>x (and vice versa): resolve hex back
-  // to the fly key via the live aircraft's callsign when known.
-  if (direct && ctx?.findAircraftByAddress) {
-    const ll = ctx.findAircraftByAddress(direct)?.liveLabel || '';
-    if (/^fly\d+_\d+x$/i.test(ll)) return ctx.canonicalAddress(ll);
+  // to the fly key via the live aircraft's callsign when known. Cached after
+  // the first resolution — compAddr runs in hot loops, so no per-call scans.
+  if (!direct || /^fly\d+_\d+x$/i.test(direct)) return direct;
+  const cachedFly = flyKeyByHex.get(direct);
+  if (cachedFly) return cachedFly;
+  const ll = ctx?.findAircraftByAddress?.(direct)?.liveLabel || '';
+  if (/^fly\d+_\d+x$/i.test(ll)) {
+    const fk = ctx.canonicalAddress(ll);
+    flyKeyByHex.set(direct, fk);
+    return fk;
   }
   return direct;
 }

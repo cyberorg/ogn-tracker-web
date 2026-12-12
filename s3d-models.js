@@ -1206,7 +1206,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   if (wingLines) group.add(wingLines);
   // Pale, thin rigging wires at low alpha like paraglider suspension lines:
   // dark ones read as heavy cables at marker scale.
-  const rigging = s3dLinesFromSegments(riggingSegs, 0xdbe4ec, hi ? 0.25 : 0.38);
+  const rigging = s3dLinesFromSegments(riggingSegs, 0xdbe4ec, hi ? 0.12 : 0.16);
   if (rigging) {
     rigging.userData.s3dSuspensionLines = true;
     group.add(rigging);
