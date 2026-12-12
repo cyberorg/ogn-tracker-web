@@ -3299,8 +3299,18 @@ function s3dCreateArrowLayer() {
         const dimModel = staleModel ? 0.78 : 1;
         // Both branches share the fleet zoomScale; emphasized keeps a constant
         // 1.34x ratio vs unselected (1.206 vs 0.9 eased scales) at every zoom.
+        // Emphasized sizing uses the type base px (the selectedHi template's
+        // hardcoded 72 would shrink sailplanes); stations keep template sizing.
+        const emphBasePx = type === S3D_STATION_TYPE ? baseMarkerPx
+          : type === 1 ? S3D_GLIDER_PX
+          : type === 6 ? S3D_HANG_GLIDER_PX
+          : (type === 7 || type === 20) ? S3D_PARAGLIDER_PX
+          : type === 3 ? S3D_HELICOPTER_PX
+          : type === 9 ? S3D_JET_PX
+          : (type === 2 || type === 5 || type === 8) ? S3D_POWERED_PX
+          : type === 13 ? S3D_DRONE_PX : S3D_ARROW_PX;
         const markerPx = emphasized
-          ? baseMarkerPx * zoomScale * item._sizeScale * landedScale
+          ? emphBasePx * zoomScale * item._sizeScale * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
         // The DOM halo/label follow the same half-size state and scale ratio.
         // CSS scales from --marker-scale so a routine style refresh cannot undo it.

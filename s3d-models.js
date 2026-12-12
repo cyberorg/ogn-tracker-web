@@ -891,6 +891,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
 
   const faces = [];
   const lineSegs = [];
+  const riggingSegs = [];
 
   const addQuad = (p0, p1, p2, p3, c0, c1 = c0, c2 = c0, c3 = c0) => {
     // Centroid split avoids warped quad diagonals.
@@ -1061,7 +1062,9 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   const outerWingL = [-7.75, -1.00, 1.62];
   const outerWingR = [7.75, -1.00, 1.62];
 
-  lineSegs.push(
+  // Rigging wires (kingpost cables + side wires): flagged like paraglider
+  // suspension lines so they hide below 60 px marker size.
+  riggingSegs.push(
     [kingpostTop, keelFwd],
     [kingpostTop, keelAft],
     [kingpostTop, midWingL],
@@ -1081,7 +1084,7 @@ function s3dHangGliderModel(colorHex, quality = 1) {
   // 3. Prone Pilot in Streamlined Cocoon/Pod Harness Suspended Beneath Keel
   const hangStrapTop = [0, 0.95, 1.84];
   const harnessHangPt = [0, 0.72, 0.52];
-  lineSegs.push([hangStrapTop, harnessHangPt]);
+  riggingSegs.push([hangStrapTop, harnessHangPt]);
 
   const pChestFwd = [0, 1.38, 0.44];
   const pBackTop = [0, 0.65, 0.58];
@@ -1169,6 +1172,11 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     group.add(s3dMeshFromFaces(faces));
   }
   group.add(s3dLinesFromSegments(lineSegs, 0x0b121a, hi ? 0.5 : 0.72));
+  const rigging = s3dLinesFromSegments(riggingSegs, 0x0b121a, hi ? 0.5 : 0.72);
+  if (rigging) {
+    rigging.userData.s3dSuspensionLines = true;
+    group.add(rigging);
+  }
   return group;
 }
 
