@@ -108,8 +108,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-header-copy{display:flex;flex-direction:column;gap:2px}
 .comp-header-copy .comp-chip{align-self:flex-start}
 .comp-header-sub{font-size:11px;margin-top:2px}
-.comp-qr-box{text-align:center;padding:8px 0}
-.comp-qr-link{margin-top:6px;word-break:break-all;font-size:11px}
+
 .comp-center-actions{justify-content:center}
 .comp-pilot-details{margin-top:4px;white-space:pre-wrap}
 #taskActionStatus{min-height:1.2em}

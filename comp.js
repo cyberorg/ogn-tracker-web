@@ -2615,18 +2615,9 @@ $('btnTaskCopyLink')?.addEventListener('click', async () => {
   if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
   try { await navigator.clipboard.writeText(url); ctx.showToast('Task link copied.', 2200); } catch (_) { prompt('Copy task link:', url); }
 });
-$('btnTaskQr')?.addEventListener('click', () => {
+$('btnTaskQr')?.addEventListener('click', async () => {
   const url = activeTaskShareUrl();
-  const box = $('taskQrBox');
-  const link = $('taskQrLink');
   if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
-  if (box && !box.hidden && link?.dataset.url === url) { box.hidden = true; return; }
-  if (link) { link.textContent = url; link.dataset.url = url; }
-  if (box) box.hidden = false;
-});
-$('btnTaskOpenLink')?.addEventListener('click', () => { const url = $('taskQrLink')?.dataset.url; if (url) window.open(url, '_blank', 'noopener'); });
-$('btnTaskNativeShare')?.addEventListener('click', async () => {
-  const url = $('taskQrLink')?.dataset.url; if (!url) return;
   if (navigator.share) { try { await navigator.share({ title: activeTask()?.name || 'Competition task', url }); } catch (_) {} }
   else { try { await navigator.clipboard.writeText(url); ctx.showToast('Task link copied.', 2000); } catch (_) { prompt('Copy task link:', url); } }
 });
