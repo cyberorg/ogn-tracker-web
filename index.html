@@ -212,18 +212,27 @@
 
         <div id="competitionsModal" class="shortcuts-modal competitions-modal" role="dialog" aria-label="Competitions" aria-modal="false" hidden>
           <div class="shortcuts-head comp-sticky-header">
-            <div class="comp-header-copy"><strong>Competitions</strong> <span id="compStatusChip" class="comp-chip">No task</span></div>
+            <div class="comp-header-copy"><strong>Competitions</strong></div>
             <button type="button" id="competitionsClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close competitions">×</button>
           </div>
           <div class="competitions-body">
-            <div class="comp-section comp-section-primary">
+            <details class="comp-section" open>
+              <summary class="comp-section-title">Shared (24h)</summary>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="comp-btn comp-refresh-btn" id="btnTaskRefreshShared" title="Refresh shared competitions" aria-label="Refresh shared competitions">↻</button>
+              </div>
+              <div id="sharedTaskList" class="bookmark-list saved-airspace-list" aria-label="Shared competitions"></div>
+            </details>
+
+            <details class="comp-section comp-section-primary">
+              <summary class="comp-section-title">Task</summary>
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
                 <button type="button" class="comp-btn" id="btnFlymasterImport" title="Fetch a task from a Flymaster group">+ From Flymaster</button>
                 <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
               </div>
               <div id="taskSummary" class="comp-muted">No task loaded. Import an XCTrack .xctsk file to get started.</div>
-              <div class="comp-row comp-row-actions">
+              <div class="comp-row comp-row-actions comp-task-actions">
                 <button type="button" class="comp-btn" id="btnTaskZoom" title="Zoom to active task" disabled>Zoom</button>
                 <button type="button" class="comp-btn" id="btnTaskPublish" title="Publish active task to server (24h)" disabled>Publish</button>
                 <button type="button" class="comp-btn" id="btnTaskQr" title="Share task link" disabled>Share</button>
@@ -231,12 +240,11 @@
               <div id="taskTpList" class="comp-tp-list" aria-label="Task turnpoints"></div>
               <div class="comp-muted comp-help">Tip: Participants are auto detected at start time, tap 🏁 on aircraft to add/remove them.</div>
               <div id="taskActionStatus" class="comp-muted" aria-live="polite"></div>
-            </div>
+            </details>
             <details class="comp-section">
               <summary class="comp-section-title">More actions</summary>
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
-                <button type="button" class="comp-btn" id="btnTaskCopyLink" title="Copy task share link" disabled>Copy link</button>
                 <button type="button" class="comp-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
                 <button type="button" class="comp-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear task</button>
               </div>
@@ -325,14 +333,6 @@
               <div id="savedTaskList" class="bookmark-list saved-airspace-list" aria-label="Saved tasks"></div>
             </details>
 
-            <details class="comp-section">
-              <summary class="comp-section-title">Shared (24h)</summary>
-              <div class="comp-row comp-row-actions">
-                <button type="button" class="comp-btn" id="btnTaskRefreshShared" title="Refresh shared competitions">Refresh</button>
-              </div>
-              <div id="sharedTaskList" class="bookmark-list saved-airspace-list" aria-label="Shared competitions"></div>
-            </details>
-
             <details class="comp-section comp-danger-zone">
               <summary class="comp-section-title">Admin</summary>
               <div class="comp-row comp-row-actions">
@@ -360,7 +360,10 @@
 
     <div id="windAloftChip" class="wind-aloft-chip" role="group" aria-label="Wind aloft readings and region links" aria-live="polite" hidden></div>
     <div id="compTaskTimer" class="comp-task-timer" aria-live="off" hidden><span id="compTaskTimerLabel" class="comp-task-timer-label">T−</span><span id="compTaskTimerValue">--:--:--</span></div>
-    <div id="compReplayTop10" class="comp-replay-top10" aria-live="off" hidden></div>
+    <div id="compReplayTop10" class="comp-replay-top10" aria-live="off" hidden>
+      <div class="comp-top10-head" id="compTop10Head"><span>Top 10</span><span class="comp-top10-unit" id="compTop10Unit">km</span><button type="button" class="comp-top10-share" id="compTop10Share" title="Share comp replay" aria-label="Share comp replay"><svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 15V4"/><path d="M8 8l4-4 4 4"/><path d="M5 13v6a1.5 1.5 0 0 0 1.5 1.5h11A1.5 1.5 0 0 0 19 19v-6"/></svg></button><button type="button" class="comp-top10-toggle" id="compTop10Toggle" aria-label="Collapse top-10 panel" aria-expanded="true">▾</button></div>
+      <div class="comp-top10-list" id="compTop10List"></div>
+    </div>
     <div id="map" aria-label="Map showing live OGN aircraft"></div>
     <div id="map3d" aria-label="3D map showing live OGN aircraft" hidden></div>
     <div id="measureReadout" class="measure-readout" role="status" aria-live="polite" hidden></div>

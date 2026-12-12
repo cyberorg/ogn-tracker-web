@@ -337,6 +337,9 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .comp-replay-btn{flex:none;color:var(--muted)}
 .comp-replay-btn:hover{color:var(--accent)}
 .comp-replay-bar{width:calc(100% - 16px);margin:8px 8px 2px;justify-content:center}
+.comp-refresh-btn{width:26px;height:26px;min-width:26px;min-height:26px;padding:0;font-size:14px;line-height:1}
+.comp-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#4ade80;margin-right:5px;vertical-align:1px}
+.comp-live-dot[hidden]{display:none}
 .comp-group-replay-btn{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;margin-left:auto;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer;flex:none}
 .comp-group-replay-btn:hover{background:var(--line);color:var(--accent);border-color:var(--line)}
 .pin-btn{background:transparent;border:1px solid transparent;padding:2px 6px;border-radius:5px;font-size:12px;line-height:1;color:var(--muted);opacity:.7;cursor:pointer;flex:none;min-width:24px;min-height:24px;filter:grayscale(1)}
@@ -651,9 +654,16 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .comp-task-timer{position:absolute;top:calc(var(--edge-gutter) + 94px);left:var(--edge-gutter);z-index:var(--overlay-z);display:flex;align-items:center;gap:5px;padding:3px 7px;border-radius:7px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.55);color:#e2e8f0;font:700 12px/1.2 ui-monospace,SFMono-Regular,Menlo,monospace;white-space:nowrap;pointer-events:none;backdrop-filter:blur(2px)}
 .comp-task-timer[hidden]{display:none}
 .comp-task-timer-label{color:var(--yellow);font-size:10px}
-.comp-replay-top10{position:absolute;top:calc(var(--edge-gutter) + 132px);left:var(--edge-gutter);z-index:var(--overlay-z);width:min(228px,46vw);padding:6px 8px;border-radius:9px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.62);color:#e2e8f0;font-size:11px;line-height:1.35;pointer-events:none;backdrop-filter:blur(2px)}
+.comp-replay-top10{position:absolute;top:calc(var(--edge-gutter) + 132px);left:var(--edge-gutter);z-index:var(--overlay-z);width:min(190px,42vw);border-radius:9px;border:1px solid rgba(148,163,184,.35);background:rgba(15,23,42,.62);color:#e2e8f0;font-size:11px;line-height:1.35;backdrop-filter:blur(2px)}
 .comp-replay-top10[hidden]{display:none}
-.comp-top10-head{font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--yellow);margin-bottom:3px}
+.comp-top10-head{display:flex;align-items:center;gap:6px;padding:6px 8px 3px;font-size:10px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--yellow);cursor:grab;touch-action:none;user-select:none;-webkit-user-select:none}
+.comp-top10-head:active{cursor:grabbing}
+.comp-top10-unit{margin-left:auto;font-weight:700;letter-spacing:0;text-transform:none;color:#cbd5e1}
+.comp-top10-toggle{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;font-size:11px;line-height:1;cursor:pointer}
+.comp-top10-share{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;line-height:1}
+.comp-top10-share svg{display:block}
+.comp-top10-list{max-height:min(46vh,320px);overflow-y:auto;overscroll-behavior:contain;padding:0 8px 6px;touch-action:pan-y}
+
 .comp-top10-row{display:flex;gap:6px;align-items:baseline}
 .comp-top10-rank{width:16px;text-align:right;font-weight:800;color:var(--accent)}
 .comp-top10-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1087,6 +1097,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats .comp-gap{flex:0 0 auto;white-space:nowrap;color:var(--muted)}
 .comp-card-stats .comp-avg{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
 .comp-section-primary .comp-row-actions{margin-top:0;}
+.comp-section-primary .comp-task-actions{margin-bottom:8px}
 #taskTpList .comp-tp{cursor:pointer;}
 #taskTpList .comp-tp:hover{border-color:var(--focus);background:var(--panel);}
 

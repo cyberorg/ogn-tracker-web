@@ -227,8 +227,8 @@ export function taskTpPopupHtml(p) {
   const num = (!isTp && p.num && /^\d+(-\d+)?$/.test(String(p.num))) ? `#${ctx.esc(String(p.num))} ` : '';
   const showName = nameRaw && nameRaw !== kindRaw && !(isTp && nameRaw === `TP${p.tpNum}`);
   return `<b>${num}${kind}${showName ? `: ${name}` : ''}</b>`
-    + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(String(Math.round(radius)))} m` : '')
-    + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(String(Math.round(alt)))} m` : '');
+    + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(fmtM(radius))}` : '')
+    + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(fmtM(alt))}` : '');
 }
 function taskToGeoJSON(task, opts = {}) {
   if (!task || !Array.isArray(task.turnpoints)) return { type:'FeatureCollection', features: [] };
@@ -623,6 +623,9 @@ try {
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
 const flyKeyByHex = new Map();
+// Units-preference formatters via ctx (metric fallback for older app.js).
+const fmtKm = km => ctx.fmtDistanceKm ? ctx.fmtDistanceKm(km) : `${Number(km).toFixed(1)} km`;
+const fmtM = m => ctx.fmtAlt ? ctx.fmtAlt(m) : `${Math.round(Number(m) || 0)}m`;
 function compAddr(value) {
   const direct = ctx?.canonicalAddress ? ctx.canonicalAddress(value) : String(value || '').trim().toLowerCase();
   // Flymaster live aircraft are addressed by CRC hex while roster/server
@@ -1580,10 +1583,12 @@ export function compReplayRosterIds() {
 export function compReplayClear() { compReplayTaskId = null; }
 // Start a server replay anchored at the task's SSS, showing only that
 // task's roster. The task becomes primary first so scoring, labels and the
-// task timer all refer to the replayed task.
-export function startCompReplay(taskId) {
-  const entry = (taskId ? savedTasks.find(t => t.id === taskId) : null) || getActiveTaskEntry();
-  if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return; }
+// task timer all refer to the replayed task. opts.tsMs restores a shared
+// scrub moment (shared comp-replay links); without it the replay always
+// starts at the SSS anchor. Returns true when replay started.
+export function startCompReplay(taskId, opts = {}) {
+  const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
+  if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
   if (activeTaskId !== entry.id) {
     activeTaskId = entry.id;
     saveActiveTaskId();
@@ -1601,25 +1606,52 @@ export function startCompReplay(taskId) {
   const ranges = (typeof G !== 'undefined' && Array.isArray(G.REPLAY_RANGE_MINUTES)) ? G.REPLAY_RANGE_MINUTES : [15, 60, 360, 720, 1440];
   let rangeIdx = ranges.findIndex(m => m * 60000 >= durMs);
   if (rangeIdx < 0) rangeIdx = ranges.length - 1;
-  if (typeof G === 'undefined' || !G.setReplayMode) { ctx.showToast('Replay unavailable.', 2200); return; }
+  if (Number.isInteger(opts.rangeIndex)) rangeIdx = Math.max(0, Math.min(ranges.length - 1, opts.rangeIndex));
+  const explicitTs = Number.isFinite(Number(opts.tsMs)) && Number(opts.tsMs) > 0 ? Number(opts.tsMs) : null;
+  if (typeof G === 'undefined' || !G.setReplayMode) { ctx.showToast('Replay unavailable.', 2200); return false; }
   if (G.replayActive) G.setReplayMode(false);
   G.replaySource = 'server';
-  G.replayWindowStartMs = anchorMs;
+  const winStartMs = explicitTs && typeof G.replayWindowStartForAnchor === 'function'
+    ? G.replayWindowStartForAnchor(explicitTs, ranges[rangeIdx] * 60000, ctx.serverNow())
+    : anchorMs;
   G.setReplayMode(true);
   compReplayTaskId = entry.id;
+  G.replayWindowStartMs = winStartMs;
   G.replayRangeIndex = rangeIdx;
   G.syncReplayRangeButton?.();
-  G.replayTsMs = anchorMs;
+  G.replayTsMs = explicitTs || anchorMs;
   G.updateReplaySliderFromTs?.();
   G.syncReplayTrackUi?.();
   G.lastReplaySliceMinute = null;
   G.loadReplaySlice?.();
-  G.startReplayPlayback?.();
-  const b = taskBounds(task);
-  if (b?.isValid()) ctx.map.fitBounds(b.pad(0.12), { maxZoom: 13 });
+  if (opts.autoplay !== false) G.startReplayPlayback?.();
+  // A shared moment keeps the link's framing; a fresh SSS start frames the task.
+  if (!explicitTs) {
+    const b = taskBounds(task);
+    if (b?.isValid()) ctx.map.fitBounds(b.pad(0.12), { maxZoom: 13 });
+  }
   if (entry.serverId) refreshSharedTaskState(entry);
   const n = compReplayRosterIds()?.size || 0;
   ctx.showToast(`Replaying ${entry.name} — participants only (${n})`, 2800);
+  return true;
+}
+// Server id of the task whose roster replay is active ('' when none/local).
+// app.js writes it as the comp token in shared replay URLs.
+export function compReplayShareServerId() {
+  if (!compReplayTaskId) return '';
+  return savedTasks.find(t => t.id === compReplayTaskId)?.serverId || '';
+}
+// Open a shared comp-replay link: load the published task by server id when
+// needed, then start its roster replay. Without opts.tsMs it starts at SSS.
+export async function openCompReplayByServerId(serverId, opts = {}) {
+  if (!serverId) return false;
+  let entry = savedTasks.find(t => t.serverId === serverId || t.id === serverId);
+  if (!entry) {
+    await loadSharedCompetitionById(serverId);
+    entry = savedTasks.find(t => t.serverId === serverId || t.id === serverId);
+  }
+  if (!entry?.task) { ctx.showToast('Shared competition not found (may have expired).', 3200); return false; }
+  return startCompReplay(entry.id, opts);
 }
 function setTaskActionStatus(msg) { const el=$('taskActionStatus'); if (el) el.textContent = msg || ''; }
 function renderCachedCompetitionResults(results) {
@@ -1914,7 +1946,6 @@ function renderTaskSummary() {
   const clearBtn = $('btnTaskClear');
   const publishBtn = $('btnTaskPublish');
   const buildBtn = $('btnTaskBuildResults');
-  const copyBtn = $('btnTaskCopyLink');
   const qrBtn = $('btnTaskQr');
   const dlBtn = $('btnTaskDownload');
   const task = activeTask();
@@ -1922,13 +1953,11 @@ function renderTaskSummary() {
   if (clearBtn) clearBtn.disabled = !task;
   if (publishBtn) publishBtn.disabled = !task;
   if (buildBtn) buildBtn.disabled = !task || !getActiveTaskEntry()?.serverId;
-  if (copyBtn) copyBtn.disabled = !task;
   if (qrBtn) qrBtn.disabled = !task;
   if (dlBtn) dlBtn.disabled = !task;
   if (!task) {
     if (el) el.textContent = 'No task loaded. Import an XCTrack .xctsk file to get started.';
     if (tpList) tpList.innerHTML = '';
-    const chip = $('compStatusChip'); if (chip) { chip.textContent = 'No task'; chip.className = 'comp-chip'; }
     const st = $('taskActionStatus'); if (st) st.textContent = '';
     syncTaskRulesUI();
     if (!pendingTaskImport?.task) syncActiveTaskDetails(null);
@@ -1948,27 +1977,16 @@ function renderTaskSummary() {
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
   if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}` : ''}<br>${ctx.esc(rules)}</span>`;
-  const chip = $('compStatusChip');
-  if (chip) {
-    const now = Date.now();
-    const win = taskStartWindowMs(task);
-    let st = 'Ready', cls = 'comp-chip';
-    if (win && now < win.start) { st = 'Upcoming'; cls += ' is-upcoming'; }
-    else if (win && now >= win.start && now <= win.end) { st = 'Live'; cls += ' is-live'; }
-    else if (win && now > win.end) { st = 'Ended'; cls += ' is-ended'; }
-    else if (!win && String(task.startMode) === 'elapsed') { st = 'Elapsed'; cls += ' is-live'; }
-    chip.textContent = st;
-    chip.className = cls;
-  }
   if (tpList) {
     const tpSeq = taskTpSequence(task);
     tpList.innerHTML = (task.turnpoints || []).map((tp, i) => {
       const kind = taskTpKindLabel(tp.kind, tpSeq.get(i));
       const cls = kind === 'SSS' ? 'is-sss' : (kind === 'ESS' || kind === 'FINISH' ? 'is-ess' : (kind === 'GOAL' ? 'is-goal' : ''));
+
       const cum = (task.legs || []).slice(0, i).reduce((s, l) => s + (Number(l.distKm)||0), 0);
       const leg = (task.legs || []).find(l => l.from === i);
-      const legTxt = leg ? ` · next ${leg.distKm.toFixed(1)}km` : '';
-      const meta = `${Math.round(Number(tp.radiusM)||0)}m${Number.isFinite(tp.altM) ? ` · ${Math.round(tp.altM)}m` : ''}${i>0 ? ` · cum ${cum.toFixed(1)}km` : ''}${legTxt}`;
+      const legTxt = leg ? ` · next ${fmtKm(leg.distKm)}` : '';
+      const meta = `${fmtM(Number(tp.radiusM)||0)}${Number.isFinite(tp.altM) ? ` · ${fmtM(tp.altM)}` : ''}${i>0 ? ` · ${fmtKm(cum)}` : ''}${legTxt}`;
       const label = tp.name || kind;
       return `<div class="comp-tp ${cls}" data-task-tp="${i}" title="Zoom to ${ctx.esc(label)}"><span class="tp-kind">${ctx.esc(kind)}</span><span class="tp-name" title="${ctx.esc(label)}">${ctx.esc(label)}</span><span class="tp-meta">${ctx.esc(meta)}</span></div>`;
     }).join('');
@@ -2610,11 +2628,6 @@ $('btnTaskClear')?.addEventListener('click', () => {
   syncFlymasterConfig();
 });
 $('btnTaskDownload')?.addEventListener('click', downloadActiveTask);
-$('btnTaskCopyLink')?.addEventListener('click', async () => {
-  const url = activeTaskShareUrl();
-  if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
-  try { await navigator.clipboard.writeText(url); ctx.showToast('Task link copied.', 2200); } catch (_) { prompt('Copy task link:', url); }
-});
 $('btnTaskQr')?.addEventListener('click', async () => {
   const url = activeTaskShareUrl();
   if (!url) { ctx.showToast('Publish the task first to get a share link.', 2600); return; }
@@ -3003,27 +3016,147 @@ function fmtCompClock(ms) {
 // order (participants are rescored per replay tick, reset on backward scrub).
 let compTop10LastMs = 0;
 let compTop10Sig = '';
+let compTop10Bound = false;
+let compTop10Collapsed = false;
+try { compTop10Collapsed = localStorage.getItem('ogn_competition_top10_collapsed') === '1'; } catch (_) {}
+let compTop10LauncherControl = null;
+function expandCompTop10() {
+  compTop10Collapsed = false;
+  try { localStorage.setItem('ogn_competition_top10_collapsed', '0'); } catch (_) {}
+  const toggle = $('compTop10Toggle');
+  if (toggle) { toggle.textContent = '▾'; toggle.setAttribute('aria-expanded', 'true'); toggle.setAttribute('aria-label', 'Collapse top-10 panel'); }
+  compTop10Sig = '';
+  updateCompReplayTop10();
+}
+// Collapsed launcher: a Leaflet corner button (bottom-right stack, like the
+// wind-aloft/HUD restore buttons), shown only while the panel is collapsed
+// during replay. Fixed placement — no drag needed.
+function syncCompTop10Launcher(show) {
+  if (show && !compTop10LauncherControl && ctx.map) {
+    const Ctl = L.Control.extend({
+      options: { position: 'bottomright' },
+      onAdd: function () {
+        const container = L.DomUtil.create('div', 'leaflet-control-watch-hud');
+        const button = L.DomUtil.create('button', 'leaflet-control-watch-hud-btn', container);
+        button.type = 'button';
+        button.id = 'compReplayTop10Launcher';
+        button.innerHTML = '<svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M8 6h13M8 12h13M8 18h13"/><circle cx="4" cy="6" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="4" cy="18" r="1" fill="currentColor" stroke="none"/></svg>';
+        button.setAttribute('aria-label', 'Show top-10 panel');
+        button.title = 'Show top-10 panel';
+        container.hidden = true;
+        L.DomEvent.disableClickPropagation(container);
+        L.DomEvent.on(button, 'click', event => {
+          L.DomEvent.preventDefault(event);
+          expandCompTop10();
+        });
+        this._container = container;
+        return container;
+      }
+    });
+    compTop10LauncherControl = new Ctl();
+    compTop10LauncherControl.addTo(ctx.map);
+  }
+  const c = compTop10LauncherControl?.getContainer?.();
+  if (c) c.hidden = !show;
+}
+// Share the current comp-replay moment: force the URL hash (carries ts /
+// range / cam / comp serverId while a roster replay is active), pin
+// ?task=<serverId>, then native-share with clipboard fallback.
+async function shareCompReplayLink() {
+  const entry = savedTasks.find(t => t.id === compReplayTaskId);
+  if (!entry?.serverId) { ctx.showToast('Publish the task first to share its replay.', 2600); return; }
+  try { G.updateUrlHash?.(true); } catch (_) {}
+  const url = new URL(location.href);
+  url.searchParams.set('task', entry.serverId);
+  const link = url.toString();
+  if (navigator.share) { try { await navigator.share({ title: entry.name || 'Competition replay', url: link }); } catch (_) {} return; }
+  try { await navigator.clipboard.writeText(link); ctx.showToast('Comp replay link copied.', 2200); } catch (_) { prompt('Copy comp replay link:', link); }
+}
+function bindCompTop10Panel(el) {
+  if (compTop10Bound) return;
+  compTop10Bound = true;
+  const head = $('compTop10Head'), toggle = $('compTop10Toggle');
+  try {
+    const pos = JSON.parse(localStorage.getItem('ogn_competition_top10_pos') || 'null');
+    if (pos && Number.isFinite(Number(pos.left)) && Number.isFinite(Number(pos.top))) {
+      el.style.left = `${Number(pos.left)}px`; el.style.top = `${Number(pos.top)}px`;
+      el.style.right = 'auto'; el.style.bottom = 'auto';
+    }
+  } catch (_) {}
+  const applyCollapsed = () => {
+    if (toggle) { toggle.textContent = compTop10Collapsed ? '▸' : '▾'; toggle.setAttribute('aria-expanded', String(!compTop10Collapsed)); toggle.setAttribute('aria-label', compTop10Collapsed ? 'Expand top-10 panel' : 'Collapse top-10 panel'); }
+    if (compTop10Collapsed) el.hidden = true;
+    syncCompTop10Launcher(compTop10Collapsed && typeof G !== 'undefined' && G.replayActive && !!activeTask());
+  };
+  applyCollapsed();
+  toggle?.addEventListener('click', e => {
+    e.stopPropagation();
+    if (!compTop10Collapsed) {
+      compTop10Collapsed = true;
+      try { localStorage.setItem('ogn_competition_top10_collapsed', '1'); } catch (_) {}
+      applyCollapsed();
+    } else {
+      expandCompTop10();
+    }
+  });
+  $('compTop10Share')?.addEventListener('click', e => {
+    e.stopPropagation();
+    shareCompReplayLink();
+  });
+  $('compTop10List')?.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
+  head?.addEventListener('pointerdown', e => {
+    if (e.target.closest('button')) return;
+    const wrap = el.offsetParent;
+    if (!wrap) return;
+    const wr = wrap.getBoundingClientRect(), r = el.getBoundingClientRect();
+    const startX = e.clientX, startY = e.clientY, startL = r.left - wr.left, startT = r.top - wr.top;
+    try { head.setPointerCapture?.(e.pointerId); } catch (_) {}
+    const move = ev => {
+      const nl = Math.min(Math.max(4, startL + ev.clientX - startX), Math.max(4, wr.width - r.width - 4));
+      const nt = Math.min(Math.max(4, startT + ev.clientY - startY), Math.max(4, wr.height - r.height - 4));
+      el.style.left = `${nl}px`; el.style.top = `${nt}px`; el.style.right = 'auto'; el.style.bottom = 'auto';
+    };
+    const up = () => {
+      head.removeEventListener('pointermove', move);
+      head.removeEventListener('pointerup', up);
+      head.removeEventListener('pointercancel', up);
+      try { localStorage.setItem('ogn_competition_top10_pos', JSON.stringify({ left: parseFloat(el.style.left) || startL, top: parseFloat(el.style.top) || startT })); } catch (_) {}
+    };
+    head.addEventListener('pointermove', move);
+    head.addEventListener('pointerup', up);
+    head.addEventListener('pointercancel', up);
+    e.preventDefault();
+  });
+}
 function updateCompReplayTop10() {
   const el = $('compReplayTop10');
   if (!el) return;
+  bindCompTop10Panel(el);
   if (typeof G === 'undefined' || !G.replayActive || !activeTask()) {
     if (!el.hidden) { el.hidden = true; compTop10Sig = ''; }
+    syncCompTop10Launcher(false);
     return;
   }
-  const members = competitionListMembers().slice(0, 10);
+  el.hidden = compTop10Collapsed;
+  syncCompTop10Launcher(compTop10Collapsed);
+  const members = competitionListMembers();
   const sig = members.map(m => `${m.address}|${(Number(m.participant?.bestMadeKm) || 0).toFixed(1)}|${m.participant?.status || ''}`).join(';');
   const nowMs = performance.now();
   if (!el.hidden && sig === compTop10Sig && nowMs - compTop10LastMs < 1000) return;
   if (!el.hidden && sig !== compTop10Sig && nowMs - compTop10LastMs < 250) return;
   compTop10Sig = sig; compTop10LastMs = nowMs;
+  if (compTop10Collapsed) return;
+  const unitEl = $('compTop10Unit');
+  if (unitEl) unitEl.textContent = fmtKm(1).split(' ').pop() || 'km';
+  const listEl = $('compTop10List');
+  if (!listEl) return;
   const task = activeTask();
-  el.innerHTML = `<div class="comp-top10-head">Top 10</div>` + (members.map((m, i) => {
+  listEl.innerHTML = members.map((m, i) => {
     const p = m.participant || {};
-    const km = Number.isFinite(Number(p.bestMadeKm)) ? `${Number(p.bestMadeKm).toFixed(1)} km` : '—';
+    const km = Number.isFinite(Number(p.bestMadeKm)) ? Number(p.bestMadeKm).toFixed(1) : '—';
     const goal = compGoalReached(p, task) ? ' GOAL' : '';
     return `<div class="comp-top10-row"><span class="comp-top10-rank">${i + 1}</span><span class="comp-top10-name">${ctx.esc(compDisplayName(m))}${goal}</span><span class="comp-top10-km">${km}</span></div>`;
-  }).join('') || '<div class="comp-top10-row"><span class="comp-top10-name">No pilots yet</span></div>');
-  el.hidden = false;
+  }).join('') || '<div class="comp-top10-row"><span class="comp-top10-name">No pilots yet</span></div>';
 }
 function syncCompTaskTimer() {
   const el = $('compTaskTimer');
@@ -3694,6 +3827,29 @@ async function deleteSharedCompetition(id) {
   } catch (_) { ctx.showToast('Delete failed.', 2400); }
 }
 
+function fmtSharedTimer(startsSec, nowSec) {
+  const d = Math.round((Number(startsSec) || 0) - nowSec);
+  const s = Math.abs(d);
+  const pad = n => String(n).padStart(2, '0');
+  return `${d >= 0 ? 'T−' : 'T+'}${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+function sharedTaskIsLive(startsSec, endsSec, expiresSec, nowSec) {
+  if (!startsSec || nowSec < startsSec) return false;
+  return endsSec ? nowSec <= endsSec : (expiresSec ? nowSec < expiresSec : false);
+}
+function tickSharedTimers() {
+  const nowSec = Math.floor(Date.now() / 1000);
+  document.querySelectorAll('#sharedTaskList [data-starts]').forEach(btn => {
+    const starts = Number(btn.dataset.starts) || 0;
+    const timerEl = btn.querySelector('.comp-shared-timer');
+    if (timerEl) {
+      const txt = fmtSharedTimer(starts, nowSec);
+      if (timerEl.textContent !== txt) timerEl.textContent = txt;
+    }
+    const dot = btn.querySelector('.comp-live-dot');
+    if (dot) dot.hidden = !sharedTaskIsLive(starts, Number(btn.dataset.ends) || 0, Number(btn.dataset.expires) || 0, nowSec);
+  });
+}
 async function loadSharedCompetitions() {
   const list = $('sharedTaskList');
   if (list) list.innerHTML = '<span class="airspace-empty">Loading…</span>';
@@ -3703,11 +3859,15 @@ async function loadSharedCompetitions() {
     const rows = Array.isArray(data?.competitions) ? data.competitions : [];
     if (!list) return;
     if (!rows.length) { list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>'; return; }
+    const nowSec = Math.floor(Date.now() / 1000);
     list.innerHTML = rows.map(r => {
-      const when = r.starts_at ? new Date(r.starts_at*1000).toLocaleString([], {month:'short',day:'numeric',hour:'2-digit',minute:'2-digit'}) : '';
-      const meta = [when, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
+      const starts = Number(r.starts_at) || 0;
+      const ends = Number(r.ends_at) || 0;
+      const timer = starts ? `<span class="comp-shared-timer" data-starts="${starts}">${fmtSharedTimer(starts, nowSec)}</span>` : '';
+      const meta = [timer, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
       const canDelete = !!getTaskPublishToken(r.id) || !!String($('compAdminToken')?.value||'').trim();
-      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" title="Load ${ctx.esc(r.name||'Task')}">${ctx.esc(r.name||'Task')}${meta?` <span style=\"color:var(--muted)\">· ${ctx.esc(meta)}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
+      const live = sharedTaskIsLive(starts, ends, Number(r.expires_at) || 0, nowSec);
+      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"><span class="comp-live-dot" ${live ? '' : 'hidden'}></span>${ctx.esc(r.name||'Task')}${meta?` <span style=\"color:var(--muted)\">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
     }).join('');
   } catch (err) {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
@@ -4115,6 +4275,7 @@ export function initCompetitions(context) {
   setInterval(checkFlymasterExpiry, 60000);
   syncFlymasterStatus();
   setInterval(syncFlymasterStatus, 30000);
+  setInterval(tickSharedTimers, 1000);
   // Overrides are now pushed with the standings snapshot; poll them so other
   // viewers see flag/vehicle changes without reloading the task.
   setInterval(pollSharedCompOverrides, 15000);

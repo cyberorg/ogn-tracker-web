@@ -19,7 +19,7 @@ const {
   sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor,
-  compReplayRosterIds, compReplayClear, suppressAutoTopSync
+  compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync
 } = __compModule;
 
 // Wire G for cross-module access
@@ -773,20 +773,24 @@ if (location.hash.length > 1) {
       }
     }
     pendingHashView = parseHashViewToken(viewToken);
-    // F1 shareable replay links: #lat,lon,zoom,addr,view,ts,range,cam —
+    // F1 shareable replay links: #lat,lon,zoom,addr,view,ts,range,cam,comp —
     // written by updateUrlHash during server replay. Older parsers (and
     // corner-chip coordinate hashes) ignore the extras, so plain links stay
-    // fully compatible.
+    // fully compatible. Token 8 is the comp-replay task serverId; a comp
+    // token without a ts starts the roster replay at SSS (apply-time rule).
     const rpTs = parseInt(parts[5] ?? '', 10);
     const rpRange = parseInt(parts[6] ?? '', 10);
     const rpCam = String(parts[7] ?? '').toLowerCase();
-    if (Number.isFinite(rpTs) && rpTs > 0) {
+    let rpComp = String(parts[8] ?? '').trim();
+    try { rpComp = decodeURIComponent(rpComp).trim(); } catch (_) {}
+    if ((Number.isFinite(rpTs) && rpTs > 0) || rpComp) {
       // Store the range raw — REPLAY_RANGE_MINUTES is declared later in the
       // module (TDZ here); the apply-time hook clamps it.
       pendingHashReplay = {
-        tsMs: rpTs * 1000,
+        tsMs: Number.isFinite(rpTs) && rpTs > 0 ? rpTs * 1000 : null,
         range: Number.isFinite(rpRange) ? rpRange : null,
-        cam: (rpCam === 'cc' || rpCam === 'fpv') ? rpCam : ''
+        cam: (rpCam === 'cc' || rpCam === 'fpv') ? rpCam : '',
+        comp: rpComp
       };
     }
   }
@@ -8624,6 +8628,7 @@ initCompetitions({
   get typeName() { return typeName; },
   get typeStripeColor() { return typeStripeColor; },
   get fmtAlt() { return fmtAlt; },
+  get fmtDistanceKm() { return fmtDistanceKm; },
   get renderAircraftList() { return renderAircraftList; },
   get buildRowHtml() { return buildRowHtml; },
   get render() { return render; },
@@ -9213,14 +9218,25 @@ function updateUrlHash(force = false) {
     // aircraft, playhead ts, range and camera mode — so a shared URL reopens
     // the exact sky. IGC replay is browser-local and is never linkable.
     const serverReplay = replayActive && replaySource === 'server' && replayFollowAddress;
+    // Comp roster replay: carry the task serverId even when no aircraft is
+    // focused, so a copied link reopens the roster replay. Without a ts
+    // token the recipient starts at SSS (see the hash-replay apply path).
+    const compServerId = (replayActive && replaySource === 'server' && typeof compReplayShareServerId === 'function')
+      ? String(compReplayShareServerId() || '')
+      : '';
     const aircraft = serverReplay
       ? encodeURIComponent(replayFollowAddress)
-      : (activeTrackAddress ? encodeURIComponent(activeTrackAddress) : '');
+      : (compServerId ? '' : (activeTrackAddress ? encodeURIComponent(activeTrackAddress) : ''));
     const view = typeof getCurrentViewToken === 'function' ? getCurrentViewToken() : '';
     let replaySuffix = '';
-    if (serverReplay && Number.isFinite(replayTsMs) && replayTsMs > 0) {
+    if ((serverReplay || compServerId) && Number.isFinite(replayTsMs) && replayTsMs > 0) {
       const cam = replayCameraModeName();
       replaySuffix = `,${Math.floor(replayTsMs / 1000)},${replayRangeIndex},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
+    }
+    if (compServerId) {
+      replaySuffix = replaySuffix
+        ? `${replaySuffix},${encodeURIComponent(compServerId)}`
+        : `,,,,${encodeURIComponent(compServerId)}`;
     }
     const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}${replaySuffix}`;
     // Preserve any list-mode history marker when the map hash changes.
@@ -19122,7 +19138,7 @@ document.addEventListener('touchstart', (e) => {
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
       el.closest('#shortcutsModal') || el.closest('#competitionsModal') || el.closest('#searchPanel') ||
-      el.closest('#windAloftChip') || el.closest('#profilePanel') || el.closest('#profileLauncher') ||
+      el.closest('#windAloftChip') || el.closest('#profilePanel') || el.closest('#profileLauncher') || el.closest('#compReplayTop10') ||
       el.closest('#watchHud') || el.closest('.leaflet-control-watch-hud') ||
       el.closest('#replayBar')) return;
   // In list mode the document is locked and only the list scrolls. Before
@@ -20512,18 +20528,31 @@ updateSearchUi();
 renderBookmarks();
 renderFeedStatusBanner();
 $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
-if (hashSelectAddress) {
-  const hashAircraftLoad = loadHashAircraft(hashSelectAddress);
-  // F1: a replay link reopens the shared moment once the aircraft selection
-  // has landed — enter replay at the linked time; the B2 preserve fix keeps
-  // the moment through the focus switch when the track covers it, and the
-  // camera token engages after the track settles.
-  if (pendingHashReplay) {
-    const rp = pendingHashReplay;
-    pendingHashReplay = null;
-    const rpAddr = canonicalAddress(hashSelectAddress);
-    Promise.resolve(hashAircraftLoad).finally(() => {
-      try {
+{
+  const rp = pendingHashReplay;
+  pendingHashReplay = null;
+  if (hashSelectAddress || rp) {
+    const hashAircraftLoad = hashSelectAddress ? loadHashAircraft(hashSelectAddress) : Promise.resolve();
+    // F1: a replay link reopens the shared moment once the aircraft selection
+    // has landed — enter replay at the linked time; the B2 preserve fix keeps
+    // the moment through the focus switch when the track covers it, and the
+    // camera token engages after the track settles. A comp token restores
+    // the roster replay instead; with no ts token it always starts at SSS.
+    if (rp) {
+      const rpAddr = hashSelectAddress ? canonicalAddress(hashSelectAddress) : '';
+      const engageCam = () => {
+        if (!rp.cam || !rpAddr) return;
+        let tries = 0;
+        const attempt = () => {
+          if (!replayActive || tries >= 20) return;
+          tries++;
+          let okCam = false;
+          try { okCam = setReplayCameraMode(rp.cam); } catch (e) {}
+          if (!okCam) setTimeout(attempt, 1500);
+        };
+        setTimeout(attempt, 1500);
+      };
+      const plainMoment = () => {
         setReplayMode(true);
         if (rp.range != null) { replayRangeIndex = Math.max(0, Math.min(REPLAY_RANGE_MINUTES.length - 1, rp.range)); syncReplayRangeButton(); }
         replayWindowStartMs = replayWindowStartForAnchor(rp.tsMs, replaySpanMs(), serverNow());
@@ -20531,22 +20560,28 @@ if (hashSelectAddress) {
         updateReplaySliderFromTs();
         lastReplaySliceMinute = null;
         loadReplaySlice();
-        focusReplayAircraft(rpAddr);
-        // The camera engage needs the 3D map ready, which can take ~10 s on a
-        // cold load — retry until it sticks or a 30 s budget runs out.
-        if (rp.cam) {
-          let tries = 0;
-          const engageCam = () => {
-            if (!replayActive || tries >= 20) return;
-            tries++;
-            let okCam = false;
-            try { okCam = setReplayCameraMode(rp.cam); } catch (e) {}
-            if (!okCam) setTimeout(engageCam, 1500);
-          };
-          setTimeout(engageCam, 1500);
-        }
-      } catch (e) { console.warn('hash replay link failed', e); }
-    });
+        if (rpAddr) focusReplayAircraft(rpAddr);
+        engageCam();
+      };
+      Promise.resolve(hashAircraftLoad).finally(async () => {
+        try {
+          if (rp.comp && typeof openCompReplayByServerId === 'function') {
+            const ok = await openCompReplayByServerId(rp.comp, { tsMs: rp.tsMs, rangeIndex: rp.tsMs ? rp.range : null });
+            if (ok) {
+              if (rpAddr) focusReplayAircraft(rpAddr);
+              engageCam();
+              return;
+            }
+            // Task gone/expired: fall back to the plain moment when there is one.
+            if (!rp.tsMs) return;
+            plainMoment();
+            return;
+          }
+          if (!rp.tsMs) return;
+          plainMoment();
+        } catch (e) { console.warn('hash replay link failed', e); }
+      });
+    }
   }
 }
 fetchBircomNodes(true);
