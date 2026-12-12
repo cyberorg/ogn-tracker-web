@@ -884,37 +884,26 @@ function refreshClouds() {
 setInterval(refreshClouds, 60000);
 probeCloudTileChange();
 
-// Imagery timestamps for the Wind Aloft chip (location-local there; the
+// Chip timestamps — weather table times and the Radar/Clouds imagery line —
+// use the viewer's browser-local timezone (user decision Dec 12 2026; the
 // layers labels stay plain by user decision). Radar: exact frame time from
 // the RainViewer manifest. (OpenWeatherMap tiles expose no frame timestamp,
-// so the chip shows radar time only.)
-function fmtImageryTime(ms) {
+// so the clouds time is last-change detection.)
+function fmtBrowserLocalTime(ms) {
   if (!Number.isFinite(ms)) return '';
-  const d = new Date(ms);
-  return String(d.getUTCHours()).padStart(2, '0') + ':' + String(d.getUTCMinutes()).padStart(2, '0') + 'Z';
-}
-function fmtImageryTimeAt(ms, lat, lon) {
-  if (!Number.isFinite(ms)) return '';
-  let la = lat, lo = lon;
-  if (!Number.isFinite(la) || !Number.isFinite(lo)) {
-    try { const c = map.getCenter(); la = c?.lat; lo = c?.lng; } catch (_) {}
+  try {
+    return new Intl.DateTimeFormat('en-GB', { hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
+  } catch (_) {
+    const d = new Date(ms);
+    return String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0');
   }
-  let tz = '';
-  try { tz = (typeof tzlookup === 'function' && Number.isFinite(la) && Number.isFinite(lo)) ? tzlookup(la, lo) : ''; } catch (_) {}
-  if (tz && tz !== 'UTC') {
-    try {
-      const t = new Intl.DateTimeFormat('en-GB', { timeZone: tz, hour: '2-digit', minute: '2-digit', hour12: false }).format(new Date(ms));
-      if (t) return t;
-    } catch (_) {}
-  }
-  return fmtImageryTime(ms);
 }
-// Location-local imagery times in the Wind Aloft chip (anchored at the map
-// centre, like its readings): the layers labels stay plain by user decision.
+// Radar/Clouds imagery times in the Wind Aloft chip (browser-local; rendered
+// under the Weather section / forecast table in the readings state).
 function windAloftImageryHtml() {
   const bits = [];
-  if (radarFrameTimeMs) bits.push('Radar: ' + fmtImageryTimeAt(radarFrameTimeMs));
-  if (cloudFrameTimeMs) bits.push('Clouds: ' + fmtImageryTimeAt(cloudFrameTimeMs));
+  if (radarFrameTimeMs) bits.push('Radar: ' + fmtBrowserLocalTime(radarFrameTimeMs));
+  if (cloudFrameTimeMs) bits.push('Clouds: ' + fmtBrowserLocalTime(cloudFrameTimeMs));
   return bits.length ? `<div class="wind-aloft-chip-meta">${esc(bits.join(' · '))}</div>` : '';
 }
 function refreshWindAloftChipImagery() {
@@ -1019,7 +1008,7 @@ function windAloftOwmHtml() {
   if (list.length) {
     const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Wind</span><span>Rain</span></div>`;
     const rows = list.map(e => {
-      const time = fmtImageryTimeAt(e.dt * 1000);
+      const time = fmtBrowserLocalTime(e.dt * 1000);
       const temp = fmtTemp(e.main?.temp);
       const spread = (Number.isFinite(e.main?.temp) && Number.isFinite(e.main?.dew_point)) ? e.main.temp - e.main.dew_point : NaN;
       const base = Number.isFinite(spread) ? fmtAltValue(Math.max(0, Math.round(125 * spread))) : '—';
@@ -17189,7 +17178,7 @@ function windAloftBuildReadingsHtml(data, reason) {
   const info = windAloftBuildInfoHtml(data, surface, false);
   if (!hasSounding || !layers.length) {
     const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `${shell}${windAloftImageryHtml()}${windAloftOwmHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
+    return `${shell}${windAloftOwmHtml()}${windAloftImageryHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
   }
   const rows = layers.map(l => {
     const low = l.confidence === 'low' || l.single_aircraft === true;
@@ -17209,7 +17198,7 @@ function windAloftBuildReadingsHtml(data, reason) {
       `<span class="wind-aloft-spd">${esc(spd)}</span>` +
       `<span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `${shell}${windAloftImageryHtml()}${windAloftOwmHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
+  return `${shell}${windAloftOwmHtml()}${windAloftImageryHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
 }
 
 function windAloftRegionCenter(region) {
