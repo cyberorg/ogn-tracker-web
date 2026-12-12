@@ -191,13 +191,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 #replayReverse.active{background:#5c3a23;border-color:#f59e0b;color:#fff}
 #replayChase{width:30px;height:30px;min-width:30px;padding:0;line-height:1;text-align:center;white-space:nowrap}
 #replayChase[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
-#replayLabels{width:30px;height:30px;min-width:30px;padding:0;display:inline-flex;align-items:center;justify-content:center}
-#replayLabels svg{display:block;width:14px;height:14px}
-#replayLabels[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
-/* Labels toggle: only selected aircraft keep their label and HUD line. */
-body.replay-labels-hidden .ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .glider-label,
+/* Aircraft labels toggle (Preferences): only selected/focused aircraft keep
+   their label (and replay HUD line) — live and replay, 2D and 3D. */
+body.replay-labels-hidden .ogn-3d-dom-marker:not(.selected):not(.focused) .glider-label,
 body.replay-labels-hidden .ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .focus-hud,
-body.replay-labels-hidden .glider-icon.replay-icon:not(.selected):not(.focused) .glider-label{display:none!important}
+body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-label{display:none!important}
 .replay-bar .replay-collapse{position:absolute;right:0;top:24px;display:grid;place-items:center;width:24px;height:24px;min-width:24px;min-height:24px;padding:0;border:0;border-radius:5px;background:transparent;font-size:13px;font-weight:700;line-height:1}
 .replay-bar .replay-collapse:hover,.replay-bar .replay-collapse:focus-visible{background:transparent;color:#fff}
 .replay-bar .replay-collapse svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
@@ -799,7 +797,7 @@ html.list-mode .list-back-to-map{display:grid}
 .map-filter-panel .unit-btn,
 .map-filter-panel .menu-compact-btn,
 .map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:24px;min-height:24px;padding:0 8px;font-size:11px;line-height:1}
-.map-filter-panel #btnTrackVisible,.map-filter-panel #btnBaro,.map-filter-panel #btnHalo,.map-filter-panel #s3dAltitudeLine,.map-filter-panel #s3dHighContrast{min-width:38px}
+.map-filter-panel #btnTrackVisible,.map-filter-panel #btnBaro,.map-filter-panel #btnHalo,.map-filter-panel #s3dAltitudeLine,.map-filter-panel #s3dHighContrast,.map-filter-panel #btnReplayLabels{min-width:38px}
 .wind-aloft-rows{display:grid;gap:3px}
 .wind-aloft-row{display:grid;grid-template-columns:34px 14px 48px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}

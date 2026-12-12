@@ -20170,8 +20170,8 @@ $('replayPlay').addEventListener('click', () => {
   // the URL immediately so the copied link carries this exact time.
   updateUrlHash(true);
 });
-// Aircraft labels in replay: hide every marker label (and per-marker HUD
-// line) except for selected aircraft. Toggle lives in Preferences
+// Aircraft labels: hide every marker label (live and replay; replay HUD
+// lines too) except for selected/focused aircraft. Toggle in Preferences
 // (btnReplayLabels); migrated from the legacy replay-bar storage key.
 if (savedReplayLabelsHidden === null) {
   try { replayLabelsHidden = localStorage.getItem('ogn_replay_labels_hidden') === '1'; } catch (_) {}
