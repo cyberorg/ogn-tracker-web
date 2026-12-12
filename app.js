@@ -1344,6 +1344,12 @@ const FullscreenControl = L.Control.extend({
       L.DomEvent.preventDefault(event);
       toggleMapFullscreen();
     });
+    // Fallback for iOS fullscreen/PWA taps where click may not synthesize;
+    // toggleMapFullscreen de-dupes pointerup+click pairs.
+    L.DomEvent.on(button, 'pointerup', event => {
+      L.DomEvent.preventDefault(event);
+      toggleMapFullscreen();
+    });
     L.DomEvent.on(clearTracksButton, 'click', event => {
       L.DomEvent.preventDefault(event);
       toggleTrackVisibility();
@@ -1372,7 +1378,14 @@ function exitMapFullscreen() {
   return Promise.resolve();
 }
 
+let lastFsToggleMs = 0;
 function toggleMapFullscreen() {
+  // The exit button also listens on pointerup (see FullscreenControl) as a
+  // fallback for iOS fullscreen, where click synthesis from touch can fail;
+  // de-dupe the pair so one tap toggles exactly once.
+  const nowMs = performance.now();
+  if (nowMs - lastFsToggleMs < 400) return;
+  lastFsToggleMs = nowMs;
   const wrap = $('mapWrap');
   if (mapIsFullscreen()) {
     exitMapFullscreen();
@@ -1414,7 +1427,7 @@ function syncMapFullscreenUi() {
   button.title = active ? 'Restore map' : 'Maximize map';
   button.setAttribute('aria-pressed', String(active));
   syncFullscreenControlsButton();
-  requestAnimationFrame(() => { map.invalidateSize(); resize3D(); });
+  requestAnimationFrame(() => { map.invalidateSize(); resize3D(); applyReplayBarPosition(); });
 }
 
 function syncClearTracksButton() {
