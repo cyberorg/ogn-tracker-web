@@ -1650,6 +1650,7 @@ function maybeRestoreCompetitionMembers() {
 
 function renderCompetitionParticipants() {
   renderCompLiveSummary();
+  updateCompReplayTop10();
   syncCompTaskTimer();
   scheduleAutoTopSync();
   maybeRestoreCompetitionMembers();
@@ -2857,7 +2858,7 @@ let autoTopSeenSeedEpoch = -1;
 let autoTopPendingKey = '';
 let autoTopPendingSinceMs = 0;
 let autoTopTaskKey = '';
-let autoTopSuppressedKey = '';
+let autoTopSuppressed = false;
 
 function stabilizedAutoTopAddresses(n = 3) {
   // Only live pilots can be auto-selected (armed flagged pilots may not be
@@ -2886,10 +2887,10 @@ function autoTopTaskEnded(task) {
   return end > 0 && Date.now() > end;
 }
 
-// Called on explicit unselect-all: suppress re-adding the current top-3
-// until the desired set changes (see scheduleAutoTopSync).
+// Called on explicit unselect-all: suppress auto-selection until the task
+// changes or the page reloads (see scheduleAutoTopSync).
 export function suppressAutoTopSync() {
-  autoTopSuppressedKey = [...stabilizedAutoTopAddresses(3)].sort().join('|');
+  autoTopSuppressed = true;
 }
 function scheduleAutoTopSync() {
   if (typeof ctx.syncAutoTracks !== 'function' || autoTopScheduled) return;
@@ -2909,7 +2910,7 @@ function scheduleAutoTopSync() {
       const taskKey = task ? [task.name, task.sssEpochMs, task.scoringKm].join('|') : '';
       if (taskKey !== autoTopTaskKey) {
         autoTopTaskKey = taskKey;
-        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0; autoTopSuppressedKey = '';
+        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0; autoTopSuppressed = false;
       }
       if (autoTopTaskEnded(task)) {
         autoTopStable = []; autoTopPendingKey = '';
@@ -2918,10 +2919,10 @@ function scheduleAutoTopSync() {
       }
       const desired = stabilizedAutoTopAddresses(3);
       const key = [...desired].sort().join('|');
-      // User cleared all selections: don't re-add this same top-3 until the
-      // desired set changes (new leaders resume auto-selection).
-      if (key && key === autoTopSuppressedKey) { ctx.syncAutoTracks([]); return; }
-      if (key !== autoTopSuppressedKey) autoTopSuppressedKey = '';
+      // User cleared all selections: keep auto-selection off until the task
+      // changes or the page reloads (exact-set suppression was defeated by
+      // standings churn within a tick or two during racing).
+      if (autoTopSuppressed) { ctx.syncAutoTracks([]); return; }
       // syncAutoTracks stays idempotent and runs every tick: it re-adds a
       // top-3 pilot the user manually unselected (existing behaviour).
       if (key === [...autoTopStable].sort().join('|')) {
@@ -3006,6 +3007,32 @@ function fmtCompClock(ms) {
   const s = Math.max(0, Math.floor(ms / 1000));
   const pad = n => String(n).padStart(2, '0');
   return `${pad(Math.floor(s / 3600))}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+}
+// Compact top-10 standings panel during replay: reuses the live standings
+// order (participants are rescored per replay tick, reset on backward scrub).
+let compTop10LastMs = 0;
+let compTop10Sig = '';
+function updateCompReplayTop10() {
+  const el = $('compReplayTop10');
+  if (!el) return;
+  if (typeof G === 'undefined' || !G.replayActive || !activeTask()) {
+    if (!el.hidden) { el.hidden = true; compTop10Sig = ''; }
+    return;
+  }
+  const members = competitionListMembers().slice(0, 10);
+  const sig = members.map(m => `${m.address}|${(Number(m.participant?.bestMadeKm) || 0).toFixed(1)}|${m.participant?.status || ''}`).join(';');
+  const nowMs = performance.now();
+  if (!el.hidden && sig === compTop10Sig && nowMs - compTop10LastMs < 1000) return;
+  if (!el.hidden && sig !== compTop10Sig && nowMs - compTop10LastMs < 250) return;
+  compTop10Sig = sig; compTop10LastMs = nowMs;
+  const task = activeTask();
+  el.innerHTML = `<div class="comp-top10-head">Top 10</div>` + (members.map((m, i) => {
+    const p = m.participant || {};
+    const km = Number.isFinite(Number(p.bestMadeKm)) ? `${Number(p.bestMadeKm).toFixed(1)} km` : '—';
+    const goal = compGoalReached(p, task) ? ' GOAL' : '';
+    return `<div class="comp-top10-row"><span class="comp-top10-rank">${i + 1}</span><span class="comp-top10-name">${ctx.esc(compDisplayName(m))}${goal}</span><span class="comp-top10-km">${km}</span></div>`;
+  }).join('') || '<div class="comp-top10-row"><span class="comp-top10-name">No pilots yet</span></div>');
+  el.hidden = false;
 }
 function syncCompTaskTimer() {
   const el = $('compTaskTimer');

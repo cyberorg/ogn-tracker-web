@@ -6746,7 +6746,7 @@ function sync3DReplayPoints() {
     const key = `rpts:${p.id}`;
     seen.add(key);
     const addr = String(p.id).toLowerCase();
-    const selAddr = canonicalAddress(addr);
+    const selAddr = findAircraftByAddress(addr)?.address || canonicalAddress(addr);
     const baseAc = findAircraftByAddress(addr);
     const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
     const selectedColor = igcTrack ? igcTrack.color : (aircraftColorOverride(selAddr) || selectedTracks.get(selAddr)?.color || replayColorFor(addr));
@@ -13384,12 +13384,21 @@ function syncAutoTracks(addresses) {
 }
 
 function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
-  address = canonicalAddress(address);
-  if (!address) return;
+  const inputKey = canonicalAddress(address);
+  if (!inputKey) return;
+  address = inputKey;
   // Flymaster/comp callers pass fly<group>_<sn>x keys while live aircraft
   // are addressed by CRC hex: resolve so selectedTracks keys match a.address.
   const resolvedAddr = findAircraftByAddress(address)?.address;
   if (resolvedAddr) address = resolvedAddr;
+  // Merge any legacy fly-keyed entry into the resolved hex key: mixed-key
+  // entries from before fly->hex resolution made toggling appear stuck
+  // (one key flipped while the other stayed selected).
+  if (address !== inputKey && selectedTracks.has(inputKey)) {
+    if (selectedTracks.has(address)) removeTrack(inputKey);
+    else { selectedTracks.set(address, selectedTracks.get(inputKey)); selectedTracks.delete(inputKey); }
+    if (autoSelectedTracks.has(inputKey)) { autoSelectedTracks.delete(inputKey); autoSelectedTracks.add(address); }
+  }
   if (!autoSelectionInProgress) autoSelectedTracks.delete(address);
   const target = findAircraftByAddress(address);
   // A searched aircraft gets one render free of the type preference filters.
@@ -13786,13 +13795,21 @@ function renderProfile(force = false) {
   // Replay plots the field at the current replay moment (G.replayPoints is
   // interpolated every frame); live plots the aircraft array.
   const source = replayActive
-    ? (replayPoints || []).map(p => ({
-        address: p.id,
-        lat: p.lat,
-        lon: p.lon,
-        altitude: Number.isFinite(p.alt) ? p.alt : null,
-        type: Number(p.type) || 0
-      }))
+    ? (replayPoints || []).map(p => {
+        const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
+        const selAddr = canonicalAddress(String(p.id).toLowerCase());
+        const color = igcTrack ? igcTrack.color : (aircraftColorOverride(selAddr) || selectedTracks.get(selAddr)?.color || replayColorFor(p.id));
+        return {
+          address: p.id,
+          liveLabel: p.label || p.id,
+          streamName: p.label || undefined,
+          lat: p.lat,
+          lon: p.lon,
+          altitude: Number.isFinite(p.alt) ? p.alt : null,
+          type: Number(p.type) || 0,
+          color
+        };
+      })
     : aircraft;
   for (const a of source) {
     if (!a || a.type === 15 || !Number.isFinite(a.lat) || !Number.isFinite(a.lon) || !Number.isFinite(a.altitude)) continue;
@@ -13800,7 +13817,7 @@ function renderProfile(force = false) {
     const pr = profileProject(a.lat, a.lon, transect);
     if (!pr || pr.lateralKm > PROFILE_CORRIDOR_KM) continue;
     const ground = aglGroundElevation(a.lon, a.lat);
-    plotted.push({ a, f: pr.f, alt: a.altitude, agl: Number.isFinite(ground) ? a.altitude - ground : null });
+    plotted.push({ a, f: pr.f, alt: a.altitude, agl: Number.isFinite(ground) ? a.altitude - ground : null, color: replayActive ? (a.color || typeStripeColor(a)) : typeStripeColor(a) });
   }
 
   // Draw in real pixel units: a fixed 600-unit viewBox stretched to 100%
@@ -13815,8 +13832,8 @@ function renderProfile(force = false) {
   // Signature: rebuild only when the view, size or plotted set changes.
   const sig = [W, H, west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
     plotted.map(p => {
-      const track = selectedTracks.get(p.a.address);
-      return `${p.a.address}:${p.alt.toFixed(0)}:${track?.color || ''}`;
+      const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
+      return `${p.a.address}:${p.alt.toFixed(0)}:${p.color || ''}:${track?.color || ''}`;
     }).join('|')].join('~');
   if (!force && sig === profileSig) return;
   profileSig = sig;
@@ -13838,10 +13855,10 @@ function renderProfile(force = false) {
 
   let dots = '';
   for (const p of plotted) {
-    const color = typeStripeColor(p.a);
+    const color = p.color || typeStripeColor(p.a);
     const xx = xOf(p.f).toFixed(1), yy = yOf(p.alt).toFixed(1);
     const agl = p.agl != null ? ` AGL ${fmtAltCompact(p.agl)}` : '';
-    const track = selectedTracks.get(p.a.address);
+    const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
     const selected = !!track;
     const haloColor = selected ? s3dResolveColor(track.color || color, color) : color;
     dots += `<g class="profile-dot${selected ? ' selected' : ''}" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +

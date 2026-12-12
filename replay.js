@@ -2051,7 +2051,7 @@ export async function loadReplaySlice() {
       if (hasFocus && p.id === G.replayFollowAddress) return;
       seenIds.add(p.id);
       const name = G.esc(p.label);
-      const dotColor = G.selectedTracks.get(G.canonicalAddress?.(p.id) || p.id)?.color || G.replayColorFor(p.id);
+      const dotColor = G.selectedTracks.get(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id)?.color || G.replayColorFor(p.id);
       const tooltip = `${G.esc(p.label)}${p.alt != null ? ' · ' + G.fmtAlt(p.alt) : ''}${p.ts ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
       let marker = existingById.get(p.id);
       if (marker) {
@@ -2071,13 +2071,13 @@ export async function loadReplaySlice() {
         // controlled separately by the replay bar's Only/All scope button.
         marker.on('click', () => {
           G.toggleSelection(p.id, false);
-          marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.canonicalAddress?.(p.id) || p.id));
+          marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id));
           G.sync3DReplayPoints();
         });
         marker.addTo(G.replayGroup);
       }
       // The labels toggle keeps labels only for selected aircraft.
-      marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.canonicalAddress?.(p.id) || p.id));
+      marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id));
     });
     G.replayGroup.eachLayer(l => { if (l._replayId && !seenIds.has(l._replayId)) G.replayGroup.removeLayer(l); });
     G.scheduleMarkerLabelUpdate(true);
