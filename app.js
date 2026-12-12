@@ -8248,6 +8248,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lon: poseLon,
     alt: poseAlt,
     lastPacketMs: pktMs,
+    recvWallMs: serverNow(),
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
     pktAgeMs: ageSec * 1000,
@@ -8291,7 +8292,12 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
   if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
 
-  const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  const eventAgeMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  // Delayed feeds (Flymaster play_delay) carry a constant ~240 s event age
+  // while packets keep arriving: freshness is the receipt cadence since the
+  // last seed, not the event age — else every pose freezes (motionScale 0).
+  const recvAgeMs = Number.isFinite(s.recvWallMs) ? Math.max(0, serverNow() - s.recvWallMs) : eventAgeMs;
+  const ageMs = Math.min(eventAgeMs, recvAgeMs);
   // Stay at full confidence until close to the stale limit, then fade — a
   // fresh packet used to restore confidence from ~0.3 to 1 in one frame.
   const fadeMs = Math.min(1500, S3D_LIVE_EXTRAP_MAX_AGE_MS / 2);
@@ -10613,6 +10619,7 @@ function resetLiveFollowSmooth(addr) {
     climbMps: Number.isFinite(a.climb) ? a.climb : 0,
     turnRateDps: 0, tTurnRateDps: 0,
     lastPacketMs: pktMs,
+    recvWallMs: serverNow(),
     lastPacketLat: a.lat, lastPacketLon: a.lon,
     lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
     lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
@@ -10672,6 +10679,7 @@ function stepLiveFollowSmooth(nowMs) {
       s.tFeedTurnDps = 0;
     }
     s.lastPacketMs = pktMs;
+    s.recvWallMs = serverNow();
     s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
     s.lastPacketCourse = pktCourse;
     s.packetCount = (s.packetCount || 0) + 1;
@@ -10742,7 +10750,11 @@ function stepLiveFollowSmooth(nowMs) {
   if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
   if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
 
-  const ageMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  const eventAgeMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
+  // Delayed-feed packets (Flymaster play_delay) have a constant large event
+  // age while arriving regularly: gate motion on receipt cadence instead.
+  const recvAgeMs = Number.isFinite(s.recvWallMs) ? Math.max(0, serverNow() - s.recvWallMs) : eventAgeMs;
+  const ageMs = Math.min(eventAgeMs, recvAgeMs);
   const maxAge = liveFollowExtrapMaxAgeMs(a);
   const fadeMs = Math.min(1500, maxAge / 2);
   const targetConfidence = ageMs <= maxAge - fadeMs
@@ -14635,8 +14647,12 @@ function readCachedWeather(keys, nowMs, ttlMs) {
 }
 
 function applyCachedAircraftMeta(a) {
-  if (nameCache.has(a.address)) a.streamName = nameCache.get(a.address);
-  else if (nameCache.has(a.ddbId)) a.streamName = nameCache.get(a.ddbId);
+  // nameCache is keyed by payload id (e.g. fly7197_746823X); rebuild has
+  // already canonicalized a.address/a.ddbId to the device hex, so fall back
+  // to the original liveLabel or Flymaster marker labels stay synthetic.
+  for (const k of [a.address, a.ddbId, a.liveLabel, a.liveLabel?.toLowerCase(), a.id]) {
+    if (k && nameCache.has(k)) { a.streamName = nameCache.get(k); break; }
+  }
 
   const details = ddbCache.get(a.ddbId);
   if (details) {
