@@ -939,6 +939,8 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     return out;
   };
   const wingStations = hi ? densifyStations(wingStationsBase, 3) : wingStationsBase;
+  // Static cloth ripple between battens (hi only; endpoints stay smooth).
+  if (hi) for (const st of wingStations) st.zBase += Math.sin(st.s * Math.PI * 14) * 0.015;
 
   const noseTip = [0, 3.35, 1.92];
   const st0 = wingStations[0];
@@ -1056,6 +1058,14 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     [baseBarL[0], baseBarL[1] + tubeHalf, baseBarL[2]],
     aluminumTube
   );
+  // Kingpost mast ribbon (the mast line in lineSegs stays as its edge pair).
+  addQuad(
+    [-tubeHalf, keelHang[1], keelHang[2]],
+    [tubeHalf, keelHang[1], keelHang[2]],
+    [tubeHalf, kingpostTop[1], kingpostTop[2]],
+    [-tubeHalf, kingpostTop[1], kingpostTop[2]],
+    aluminumTube
+  );
 
   const midWingL = [-4.90, 0.52, 1.76];
   const midWingR = [4.90, 0.52, 1.76];
@@ -1079,6 +1089,13 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     [baseBarR, midWingR],
     [baseBarL, outerWingL],
     [baseBarR, outerWingR]
+  );
+
+  // Wingtip wands extending aft from the sail tips.
+  const tipSt = wingStations[wingStations.length - 1];
+  lineSegs.push(
+    [[tipSt.x, tipSt.leY, tipSt.zBase], [tipSt.x + 0.22, tipSt.leY - 0.68, tipSt.zBase - 0.10]],
+    [[-tipSt.x, tipSt.leY, tipSt.zBase], [-tipSt.x - 0.22, tipSt.leY - 0.68, tipSt.zBase - 0.10]]
   );
 
   // 3. Prone Pilot in Streamlined Cocoon/Pod Harness Suspended Beneath Keel
