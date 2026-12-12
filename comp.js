@@ -3184,6 +3184,9 @@ function compRowSig(a, member, offline, task, leader = null) {
     leader?.finishedAtMs || 0,
     leader?.essAtMs || 0,
     Number(leader?.bestMadeKm) || 0,
+    // Selected-track state (dot + colour): without it the incremental path
+    // keeps stale dots when only the selection changes (3D rebuilds live).
+    ctx.selectedTracks?.get(a.address)?.color || ctx.selectedTracks?.get(compAddr(a.address))?.color || (a.liveLabel ? ctx.selectedTracks?.get(compAddr(a.liveLabel))?.color : '') || '',
   ].join('|');
 }
 

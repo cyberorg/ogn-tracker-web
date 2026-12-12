@@ -15962,7 +15962,9 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const { compactAge = false, afterAgeHtml = '' } = rowOpts || {};
   const ageSec = Math.max(0, Math.floor((now - a.receivedAtMs) / 1000));
   const f = aircraftRowFacts(a);
-  const trackEntry = selectedTracks.get(a.address);
+  const trackEntryKey = selectedTracks.has(a.address) ? a.address
+    : (a.liveLabel && selectedTracks.has(canonicalAddress(a.liveLabel)) ? canonicalAddress(a.liveLabel) : a.address);
+  const trackEntry = selectedTracks.get(trackEntryKey);
   const isSelected = trackEntry ? ' selected' : '';
   const focusedClass = isLiveHudActive(a.address) ? ' focused' : '';
   const isPinned = pinnedAircraft.has(a.address);
@@ -15988,7 +15990,7 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const statusHtml = statusText ? `<br><span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
   const trackDotHtml = trackEntry
-    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(a.address)}" value="${esc(trackEntry.color)}" title="Change aircraft and track colour" aria-label="Change colour for ${nameText}">`
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(trackEntryKey)}" value="${esc(trackEntry.color)}" title="Change aircraft and track colour" aria-label="Change colour for ${nameText}">`
     : '';
   const inCompArea = !!activeTask() && aircraftInActiveTaskArea(a);
   const inCompList = compPilotIsInList(a.address);
