@@ -613,6 +613,18 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .map-wrap:fullscreen,.map-wrap.map-fullscreen{position:fixed;inset:0;width:100vw;height:100vh;height:100dvh;z-index:2000;background:var(--bg)}
 .map-wrap:fullscreen #map,.map-wrap.map-fullscreen #map{width:100%;height:100%}
 .map-wrap:fullscreen #map3d,.map-wrap.map-fullscreen #map3d{width:100%;height:100%}
+/* iOS safe areas in fullscreen: pad the wrap (Leaflet corners incl. the exit
+   button ride the shrunken #map) and offset edge-anchored overlays. The
+   pseudo-fullscreen fallback uses svh so bottom-anchored controls stay above
+   Safari toolbars instead of under them (100dvh can overflow there). */
+.map-wrap:is(:fullscreen,.map-fullscreen){padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
+.map-wrap:is(:fullscreen,.map-fullscreen) #map3d{inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);width:auto;height:auto}
+.map-wrap.map-fullscreen{height:100vh;height:100svh}
+.map-wrap:is(:fullscreen,.map-fullscreen) .map-filter-control{top:calc(var(--edge-gutter) + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
+.map-wrap:is(:fullscreen,.map-fullscreen) .map-top-stack{top:calc(var(--edge-gutter) + env(safe-area-inset-top,0px))}
+.map-wrap:is(:fullscreen,.map-fullscreen) .comp-task-timer{top:calc(var(--edge-gutter) + 94px + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
+.map-wrap:is(:fullscreen,.map-fullscreen) .comp-replay-top10{top:calc(var(--edge-gutter) + 132px + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
+.map-wrap:is(:fullscreen,.map-fullscreen) .wind-aloft-chip{top:calc(52px + env(safe-area-inset-top,0px))}
 /* Clean fullscreen: map chrome hides until the fullscreen controls-toggle is
    pressed. Panels that are already open keep their own content/buttons. */
 .map-wrap:is(:fullscreen,.map-fullscreen):not(.fs-controls-shown) :is(
@@ -736,7 +748,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .sort-control:hover{border-color:var(--accent);color:var(--accent)}
 .sort-icon{display:block;width:14px;height:14px;pointer-events:none}
 .sort-control select{position:absolute;inset:0;width:100%;height:100%;margin:0;padding:0;appearance:none;border:0;background:transparent;opacity:0;cursor:pointer}
-.scroll-to-list-btn{display:none;position:absolute;bottom:calc(var(--edge-gutter) + var(--bottom-bar-space,0px));left:50%;transform:translateX(-50%);z-index:900;width:44px;height:32px;padding:0;place-items:center;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--accent);font-size:22px;line-height:1;box-shadow:0 1px 5px #0009}
+.scroll-to-list-btn{display:none;position:absolute;bottom:calc(var(--edge-gutter) + var(--bottom-bar-space,0px) + var(--list-btn-lift,0px) + env(safe-area-inset-bottom,0px));left:50%;transform:translateX(-50%);z-index:900;width:44px;height:32px;padding:0;place-items:center;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--accent);font-size:22px;line-height:1;box-shadow:0 1px 5px #0009}
 .scroll-to-list-btn:hover{background:var(--hover);border-color:var(--line)}
 /* Return arrow sits at the end of the status line, top right of the list chrome. */
 .list-back-to-map{display:none;margin-left:auto;width:24px;height:24px;padding:0;place-items:center;border:1px solid var(--line);border-radius:6px;background:var(--control-bg);color:var(--accent);font-size:18px;line-height:1;box-shadow:0 1px 5px #0009}

@@ -3143,8 +3143,38 @@ function updateCompReplayTop10() {
   }
   el.hidden = compTop10Collapsed;
   syncCompTop10Launcher(compTop10Collapsed);
-  const members = competitionListMembers();
-  const sig = members.map(m => `${m.address}|${(Number(m.participant?.bestMadeKm) || 0).toFixed(1)}|${m.participant?.status || ''}`).join(';');
+  // Ranking at the replay moment: current madeKm at the playhead (not the
+  // best-ever high-water), with goal/ESS tiers by their moment times. Seed
+  // fields dated after the playhead (final standings loaded before the
+  // backward-reset rebuild) do not count yet.
+  const task = activeTask();
+  const playhead = Number(G.replayTsMs) || 0;
+  const momentOf = m => {
+    const p = m.participant || {};
+    const startedOk = !p.startedAtMs || !playhead || p.startedAtMs <= playhead;
+    const rawKm = Number(p.madeKm);
+    return {
+      p,
+      goal: startedOk && compGoalReached(p, task) && (!p.finishedAtMs || !playhead || p.finishedAtMs <= playhead),
+      ess: startedOk && compEssReached(p) && (!p.essAtMs || !playhead || p.essAtMs <= playhead),
+      starter: startedOk && (p.status === 'goal' || p.status === 'landed' || !!p.startedAtMs),
+      km: startedOk && Number.isFinite(rawKm) ? Math.max(0, rawKm) : 0,
+    };
+  };
+  const members = competitionListMembers().map(m => ({ m, ...momentOf(m) }));
+  members.sort((a, b) => {
+    if (a.goal !== b.goal) return a.goal ? -1 : 1;
+    if (a.goal && b.goal) { const d = (a.p.finishedAtMs || 0) - (b.p.finishedAtMs || 0); if (d) return d; }
+    if (a.ess !== b.ess) return a.ess ? -1 : 1;
+    if (a.ess && b.ess) { const d = (a.p.essAtMs || 0) - (b.p.essAtMs || 0); if (d) return d; }
+    if (a.starter !== b.starter) return a.starter ? -1 : 1;
+    const dm = b.km - a.km;
+    if (Math.abs(dm) > 0.01) return dm;
+    const dt = (a.p.startedAtMs || a.p.armedAtMs || 0) - (b.p.startedAtMs || b.p.armedAtMs || 0);
+    if (dt) return dt;
+    return compDisplayName(a.m).localeCompare(compDisplayName(b.m), undefined, { sensitivity: 'base', numeric: true });
+  });
+  const sig = members.map(x => `${x.m.address}|${x.km.toFixed(1)}|${x.p.status || ''}|${x.p.finishedAtMs || 0}|${x.p.essAtMs || 0}`).join(';');
   const nowMs = performance.now();
   if (!el.hidden && sig === compTop10Sig && nowMs - compTop10LastMs < 1000) return;
   if (!el.hidden && sig !== compTop10Sig && nowMs - compTop10LastMs < 250) return;
@@ -3154,12 +3184,12 @@ function updateCompReplayTop10() {
   if (unitEl) unitEl.textContent = fmtKm(1).split(' ').pop() || 'km';
   const listEl = $('compTop10List');
   if (!listEl) return;
-  const task = activeTask();
-  listEl.innerHTML = members.map((m, i) => {
-    const p = m.participant || {};
-    const km = Number.isFinite(Number(p.bestMadeKm)) ? Number(p.bestMadeKm).toFixed(1) : '—';
-    const goal = compGoalReached(p, task) ? ' GOAL' : '';
-    return `<div class="comp-top10-row"><span class="comp-top10-rank">${i + 1}</span><span class="comp-top10-name">${ctx.esc(compDisplayName(m))}${goal}</span><span class="comp-top10-km">${km}</span></div>`;
+  listEl.innerHTML = members.map((x, i) => {
+    const p = x.p;
+    const bestKm = Number(p.bestMadeKm);
+    const km = x.goal && Number.isFinite(bestKm) ? bestKm.toFixed(1) : (x.m.participant ? x.km.toFixed(1) : '—');
+    const goal = x.goal ? ' GOAL' : '';
+    return `<div class="comp-top10-row"><span class="comp-top10-rank">${i + 1}</span><span class="comp-top10-name">${ctx.esc(compDisplayName(x.m))}${goal}</span><span class="comp-top10-km">${km}</span></div>`;
   }).join('') || '<div class="comp-top10-row"><span class="comp-top10-name">No pilots yet</span></div>';
 }
 function syncCompTaskTimer() {

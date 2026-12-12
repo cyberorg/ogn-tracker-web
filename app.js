@@ -7413,6 +7413,7 @@ function toggle3DView() {
 window.addEventListener('resize', resize3D);
 
 let lastBottomBarSpace = -1;
+let lastListBtnLift = -1;
 let lastPopupMaxH = null;
 let emergencyBannerDismissedSig = null;
 // Debounce view mode switches to avoid excessive data re-sync
@@ -7427,18 +7428,27 @@ function syncBottomBarOffset() {
 
   // On mobile the replay bar floats over the map; shrinking the map would leave a dark
   // empty band between the map and the aircraft sidebar. Only shrink on desktop.
+  // Mobile instead lifts the scroll-to-list button above the bar (--list-btn-lift)
+  // so the expanded bar cannot cover it (in fullscreen there is no swipe escape).
   const overlayBar = window.matchMedia('(max-width:800px)').matches;
   let space = 0;
-  if (hasBar && !overlayBar) {
+  let lift = 0;
+  if (hasBar) {
     const wrapRect = wrap.getBoundingClientRect();
     const barRect = bar.getBoundingClientRect();
-    space = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
+    if (!overlayBar) space = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
+    else lift = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
   }
 
   const spaceChanged = space !== lastBottomBarSpace;
   if (spaceChanged) {
     wrap.style.setProperty('--bottom-bar-space', `${space}px`);
     lastBottomBarSpace = space;
+  }
+  if (lift !== lastListBtnLift) {
+    if (lift) wrap.style.setProperty('--list-btn-lift', `${lift}px`);
+    else wrap.style.removeProperty('--list-btn-lift');
+    lastListBtnLift = lift;
   }
 
   const mapRect = $('map').getBoundingClientRect();
