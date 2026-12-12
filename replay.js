@@ -2031,7 +2031,18 @@ export async function loadReplaySlice() {
     // must not make every aircraft blink out until the response lands.
     const existingById = new Map();
     G.replayGroup.eachLayer(l => { if (l._replayId) existingById.set(l._replayId, l); });
-    const points = data.aircraft || [];
+    const allPoints = data.aircraft || [];
+    G.replayAllPoints = allPoints;
+    // Roster-only competition replay: display/field/3D use the filtered set
+    // (G.replayPoints); scoring keeps the full slice (G.replayAllPoints) so
+    // pilots can still join the roster mid-replay by crossing the SSS.
+    let points = allPoints;
+    try {
+      const roster = G.compReplayRosterIds?.();
+      if (roster && roster.size) {
+        points = allPoints.filter(p => roster.has(G.canonicalAddress?.(p.id) || String(p.id || '').toLowerCase()));
+      }
+    } catch (_) {}
     G.replayPoints = points;
     const seenIds = new Set();
     points.forEach(p => {
@@ -2460,6 +2471,8 @@ export function setReplayMode(on, opts = {}) {
     G.clearReplayFollowOffset();
     G.syncReplayChaseButton(); G.syncFollowChaseButton();
     G.replayPoints = [];
+    G.replayAllPoints = [];
+    try { G.compReplayClear?.(); } catch (_) {}
     G.replayOnlyFocus = false;
     G.replayDirection = 1;
     G.followCenteringPaused = false;

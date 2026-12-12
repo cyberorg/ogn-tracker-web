@@ -188,6 +188,39 @@ function geoLineCircle(prevLL, nextLL, centreLL, rM, sphereR = 0) {
   if (w < 0 || w > 1) return null;
   return fromXY([x1 + dx * w, y1 + dy * w]);
 }
+// LINE gates: the segment is centred on the turnpoint, half-width =
+// radiusM, running perpendicular to the inbound leg (prev centre ->
+// centre). The optimal touch is where the prev->next straight crosses the
+// segment (else the nearer endpoint; for a route endpoint, the closest
+// point on the segment to the previous touch).
+function geoSegEndpoints(cenLL, rM, inBrgDeg, sphereR) {
+  const perp = inBrgDeg + 90;
+  return [geoDestM(cenLL, rM, perp, sphereR), geoDestM(cenLL, rM, perp + 180, sphereR)];
+}
+function geoTouchOnSegment(prevLL, nextLL, cenLL, segA, segB, sphereR) {
+  const { toXY, fromXY } = geoFrame(cenLL, sphereR);
+  const [px, py] = toXY(prevLL), [ax, ay] = toXY(segA), [bx, by] = toXY(segB);
+  const dx = bx - ax, dy = by - ay;
+  const len2 = dx * dx + dy * dy;
+  if (!nextLL) {
+    const t = len2 > 0 ? Math.max(0, Math.min(1, ((px - ax) * dx + (py - ay) * dy) / len2)) : 0;
+    return fromXY([ax + dx * t, ay + dy * t]);
+  }
+  const [qx, qy] = toXY(nextLL);
+  const dx1 = qx - px, dy1 = qy - py;
+  const den = dx1 * dy - dy1 * dx;
+  if (Math.abs(den) > 1e-9) {
+    const u = ((ax - px) * dy - (ay - py) * dx) / den;
+    const t = ((ax - px) * dy1 - (ay - py) * dx1) / den;
+    if (u >= -0.001 && u <= 1.001 && t >= -0.001 && t <= 1.001) {
+      const tc = Math.max(0, Math.min(1, t));
+      return fromXY([ax + dx * tc, ay + dy * tc]);
+    }
+  }
+  const da = Math.hypot(px - ax, py - ay) + Math.hypot(qx - ax, qy - ay);
+  const db = Math.hypot(px - bx, py - by) + Math.hypot(qx - bx, qy - by);
+  return da <= db ? segA : segB;
+}
 export function taskRoutePoints(task) {
   const tps = (task?.turnpoints || []).filter(tp => Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon));
   if (tps.length < 2) return null;
@@ -202,24 +235,40 @@ export function taskRoutePoints(task) {
   // ogn-proxy.php. Points align 1:1 with turnpoints.
   const essIdx = (Number.isInteger(task?.essIndex) && task.essIndex > 0 && task.essIndex < tps.length) ? task.essIndex : tps.length - 1;
   const sphereR = geoSphereR(task);
-  const nodes = tps.slice(0, essIdx + 1).map((tp, i) => ({
-    c: [tp.lat, tp.lon], r: i === 0 ? 0 : Math.max(0, Number(tp.radiusM) || 0), at: [tp.lat, tp.lon], deg: 45,
-  }));
+  const nodes = tps.slice(0, essIdx + 1).map((tp, i) => {
+    const c = [tp.lat, tp.lon];
+    const line = i > 0 && taskTpIsLine(tp);
+    const rRaw = i === 0 ? 0 : Math.max(0, Number(tp.radiusM) || 0);
+    let segA = null, segB = null;
+    if (line) {
+      if (rRaw > 0) {
+        const prevC = [tps[i - 1].lat, tps[i - 1].lon];
+        [segA, segB] = geoSegEndpoints(c, rRaw, geoBearingDeg(prevC, c, sphereR), sphereR);
+      } else { segA = c; segB = c; }
+    }
+    return { c, r: line ? 0 : rRaw, line, segA, segB, at: c, deg: 45 };
+  });
   for (let i = 1; i < nodes.length; i++) {
     const nd = nodes[i];
-    if (!nd.r) continue;
+    if (!nd.r && !nd.line) continue;
     const cand = [nodes[i - 1]?.c, nodes[i + 1]?.c, ...nodes.map(l => l.c)].find(l => l && geoDistM(l, nd.c, sphereR) > 1);
-    nd.at = cand ? geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, cand, sphereR), sphereR) : geoDestM(nd.c, nd.r, 0, sphereR);
+    if (nd.line) {
+      nd.at = geoTouchOnSegment(cand || nodes[i - 1].c, null, nd.c, nd.segA, nd.segB, sphereR);
+    } else {
+      nd.at = cand ? geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, cand, sphereR), sphereR) : geoDestM(nd.c, nd.r, 0, sphereR);
+    }
   }
   for (let pass = 0; pass < 200; pass++) {
     let changed = false;
     for (let i = 1; i < nodes.length; i++) {
       const nd = nodes[i];
-      if (!nd.r) continue;
+      if (!nd.r && !nd.line) continue;
       const prev = nodes[i - 1].at;
       const next = i < nodes.length - 1 ? nodes[i + 1].at : null;
       const oldAt = nd.at;
-      if (!next) {
+      if (nd.line) {
+        nd.at = geoTouchOnSegment(prev, next, nd.c, nd.segA, nd.segB, sphereR);
+      } else if (!next) {
         nd.at = geoDistM(nd.c, prev, sphereR) < 1 ? nd.at : geoDestM(nd.c, nd.r, geoBearingDeg(nd.c, prev, sphereR), sphereR);
       } else {
         const f = geoLineCircle(prev, next, nd.c, nd.r, sphereR);
@@ -250,7 +299,13 @@ export function taskRoutePoints(task) {
     const cen = [tps[i].lat, tps[i].lon];
     const r = Math.max(0, Number(tps[i].radiusM) || 0);
     const prevLL = [prevPt.lat, prevPt.lon];
-    const at = geoDistM(cen, prevLL, sphereR) < 1 ? prevLL : geoDestM(cen, r, geoBearingDeg(cen, prevLL, sphereR), sphereR);
+    let at;
+    if (taskTpIsLine(tps[i]) && r > 0) {
+      const [segA, segB] = geoSegEndpoints(cen, r, geoBearingDeg(prevLL, cen, sphereR), sphereR);
+      at = geoTouchOnSegment(prevLL, null, cen, segA, segB, sphereR);
+    } else {
+      at = geoDistM(cen, prevLL, sphereR) < 1 ? prevLL : geoDestM(cen, r, geoBearingDeg(cen, prevLL, sphereR), sphereR);
+    }
     pts.push({ lon: at[1], lat: at[0], altM: Number.isFinite(tps[i].altM) ? tps[i].altM : 0 });
   }
   return pts.length >= 2 ? pts : null;

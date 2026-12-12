@@ -549,6 +549,10 @@ function withCompTask(taskId, fn) {
 // ENTER crossing (outside -> inside) is undetectable in the live engine.
 const compPrevSightingsByTask = new Map();
 const compEvalLastByTask = new Map();
+// Roster-only replay (section banner button): entry id whose participants
+// the replay slice is filtered to. Cleared on replay exit (compReplayClear,
+// called from replay.js setReplayMode(false)).
+let compReplayTaskId = null;
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
 function overridesFor(taskId) {
   const id = taskId ?? compTaskCtx ?? activeTaskId;
@@ -1475,7 +1479,7 @@ function evaluateCompetitionReplay() {
 
   const list = [];
   // IGC / replay points (all visible replay aircraft)
-  for (const p of (G.replayPoints || [])) {
+  for (const p of (G.replayAllPoints || G.replayPoints || [])) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     list.push({
       address: p.id, displayName: p.label || p.id, lat: p.lat, lon: p.lon,
@@ -1503,6 +1507,62 @@ function evaluateCompetitionReplay() {
     }
   }
   evaluateCompetitionStarts(list, ts, { replay: true });
+}
+// Canonical member addresses of the roster-replay task (participants ∪
+// flagged), or null when no roster replay is active. replay.js filters the
+// displayed slice with this set; scoring keeps the full slice.
+export function compReplayRosterIds() {
+  if (!compReplayTaskId || typeof G === 'undefined' || !G.replayActive) return null;
+  const entry = savedTasks.find(t => t.id === compReplayTaskId);
+  if (!entry) return null;
+  const set = new Set();
+  for (const a of participantsFor(entry.id).keys()) { const k = compAddr(a); if (k) set.add(k); }
+  for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
+  return set;
+}
+export function compReplayClear() { compReplayTaskId = null; }
+// Start a server replay anchored at the task's SSS, showing only that
+// task's roster. The task becomes primary first so scoring, labels and the
+// task timer all refer to the replayed task.
+export function startCompReplay(taskId) {
+  const entry = (taskId ? savedTasks.find(t => t.id === taskId) : null) || getActiveTaskEntry();
+  if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return; }
+  if (activeTaskId !== entry.id) {
+    activeTaskId = entry.id;
+    saveActiveTaskId();
+    competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+    entry._ov = competitionPilotOverrides;
+    resetCompetitionParticipants(entry.id);
+    syncTaskLayer();
+  }
+  const task = entry.task;
+  repairTaskStartFromGate(task);
+  // Anchor at the SSS window start (when the start gate opens), so the
+  // replay slider/thumb starts at the beginning of the SSS period.
+  const anchorMs = taskStartWindowMs(task)?.start || Number(task.sssEpochMs) || ctx.serverNow();
+  const durMs = Math.max(3600000, taskEndMs(task) - anchorMs);
+  const ranges = (typeof G !== 'undefined' && Array.isArray(G.REPLAY_RANGE_MINUTES)) ? G.REPLAY_RANGE_MINUTES : [15, 60, 360, 720, 1440];
+  let rangeIdx = ranges.findIndex(m => m * 60000 >= durMs);
+  if (rangeIdx < 0) rangeIdx = ranges.length - 1;
+  if (typeof G === 'undefined' || !G.setReplayMode) { ctx.showToast('Replay unavailable.', 2200); return; }
+  if (G.replayActive) G.setReplayMode(false);
+  G.replaySource = 'server';
+  G.replayWindowStartMs = anchorMs;
+  G.setReplayMode(true);
+  compReplayTaskId = entry.id;
+  G.replayRangeIndex = rangeIdx;
+  G.syncReplayRangeButton?.();
+  G.replayTsMs = anchorMs;
+  G.updateReplaySliderFromTs?.();
+  G.syncReplayTrackUi?.();
+  G.lastReplaySliceMinute = null;
+  G.loadReplaySlice?.();
+  G.startReplayPlayback?.();
+  const b = taskBounds(task);
+  if (b?.isValid()) ctx.map.fitBounds(b.pad(0.12), { maxZoom: 13 });
+  if (entry.serverId) refreshSharedTaskState(entry);
+  const n = compReplayRosterIds()?.size || 0;
+  ctx.showToast(`Replaying ${entry.name} — participants only (${n})`, 2800);
 }
 function setTaskActionStatus(msg) { const el=$('taskActionStatus'); if (el) el.textContent = msg || ''; }
 function renderCachedCompetitionResults(results) {
@@ -3154,6 +3214,14 @@ function renderCompLiveSummary() {
       dot.style.background = entryCourseColor(group.entry, isPrimary, dotIdx++);
       gh.appendChild(dot);
       gh.appendChild(document.createTextNode(`${group.entry.name} · ${group.rows.length}`));
+      const rb = document.createElement('button');
+      rb.type = 'button';
+      rb.className = 'comp-group-replay-btn';
+      rb.dataset.compReplay = group.entry.id;
+      rb.title = 'Replay this task (participants only)';
+      rb.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
+      rb.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
+      gh.appendChild(rb);
       body.appendChild(gh);
       const wrap = document.createElement('div');
       wrap.className = 'aircraft-list competition-list';
@@ -3199,6 +3267,11 @@ function renderCompLiveSummary() {
   if (scroller) scroller.scrollTop = scrollTop;
 }
 
+$('btnCompReplay')?.addEventListener('click', e => { e.stopPropagation(); startCompReplay(); });
+$('compLiveSummary')?.addEventListener('click', e => {
+  const btn = e.target.closest?.('[data-comp-replay]');
+  if (btn) { e.stopPropagation(); startCompReplay(btn.dataset.compReplay); }
+});
 $('compListToggle')?.addEventListener('click', () => {
   compListCollapsed = !compListCollapsed;
   try { localStorage.setItem('ogn_competition_list_collapsed', compListCollapsed ? '1' : '0'); } catch (_) {}

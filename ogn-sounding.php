@@ -325,6 +325,7 @@ function device_group_key(string $ddbId, string $raw, string $fallbackId): strin
 
 /** Resolved type: packet-derived type first, DDB only when the packet has none. */
 function packet_aircraft_type(string $raw, $ddbType): int {
+    if (preg_match('/\bFNT72\b/i', $raw)) return 21; // FANET vehicle (internal type, mirrors client)
     if (preg_match('/\bid([0-9a-fA-F]{2})[0-9a-fA-F]{6,8}\b/', $raw, $m)) {
         $parsed = (hexdec($m[1]) >> 2) & 0x0F;
         if ($parsed > 0) return $parsed;

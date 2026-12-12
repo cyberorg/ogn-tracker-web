@@ -2305,8 +2305,9 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                         'alt' => $fr['alt'] !== null ? round((float)$fr['alt']) : null,
                         'ts' => intdiv((int)$fr['ts_ms'], 1000),
                         // Aircraft type from the pilot_list icon, mirroring
-                        // the live merge (hang glider -> 6, else paraglider).
-                        'type' => ($serial !== '' && strpos($fmIcons[$serial] ?? '', 'hang') !== false) ? 6 : 7,
+                        // the live merge (vehicle -> 21, hang -> 6, else 7).
+                        'type' => ($serial !== '' && strpos($fmIcons[$serial] ?? '', 'fourbyfour') !== false) ? 21
+                            : (($serial !== '' && strpos($fmIcons[$serial] ?? '', 'hang') !== false) ? 6 : 7),
                         'merged_ids' => [$faddr],
                     ];
                 }
@@ -2757,6 +2758,38 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($w < 0 || $w > 1) return null;
                 return [$cenLL[0] + ($y1+$dy*$w)/$ry, $cenLL[1] + ($x1+$dx*$w)/$rx];
             };
+            // LINE gates (mirrors comp-scoring.js geoTouchOnSegment): the
+            // touch is where prev->next crosses the gate segment (half-width
+            // = radiusM, perpendicular to the inbound leg), else the nearer
+            // endpoint; route endpoints take the closest point on the segment.
+            $optIsLine = static fn($tp): bool => stripos((string)(($tp['shape'] ?? null) ?: ($tp['type'] ?? null) ?: ($tp['kind'] ?? '')), 'LINE') !== false;
+            $geoSegTouch = static function(array $prevLL, ?array $nextLL, array $cenLL, array $segA, array $segB) use ($geoRadii): array {
+                $n = deg2rad($cenLL[0]); [$M, $N] = $geoRadii($n);
+                $rx = deg2rad($N*cos($n)); $ry = deg2rad($M);
+                $toXY = static fn(array $p): array => [($p[1]-$cenLL[1])*$rx, ($p[0]-$cenLL[0])*$ry];
+                [$px, $py] = $toXY($prevLL); [$ax, $ay] = $toXY($segA); [$bx, $by] = $toXY($segB);
+                $dx = $bx-$ax; $dy = $by-$ay;
+                $fromXY = static fn(float $x, float $y): array => [$cenLL[0] + $y/$ry, $cenLL[1] + $x/$rx];
+                if ($nextLL === null) {
+                    $len2 = $dx*$dx + $dy*$dy;
+                    $t = $len2 > 0 ? max(0.0, min(1.0, (($px-$ax)*$dx + ($py-$ay)*$dy) / $len2)) : 0.0;
+                    return $fromXY($ax + $dx*$t, $ay + $dy*$t);
+                }
+                [$qx, $qy] = $toXY($nextLL);
+                $dx1 = $qx-$px; $dy1 = $qy-$py;
+                $den = $dx1*$dy - $dy1*$dx;
+                if (abs($den) > 1e-9) {
+                    $u = (($ax-$px)*$dy - ($ay-$py)*$dx) / $den;
+                    $t = (($ax-$px)*$dy1 - ($ay-$py)*$dx1) / $den;
+                    if ($u >= -0.001 && $u <= 1.001 && $t >= -0.001 && $t <= 1.001) {
+                        $tc = max(0.0, min(1.0, $t));
+                        return $fromXY($ax + $dx*$tc, $ay + $dy*$tc);
+                    }
+                }
+                $da = hypot($px-$ax, $py-$ay) + hypot($qx-$ax, $qy-$ay);
+                $db = hypot($px-$bx, $py-$by) + hypot($qx-$bx, $qy-$by);
+                return $da <= $db ? $segA : $segB;
+            };
             // XCstats/FSComp-style optimizer (xd): initialize each touch on
             // the rim facing the first centre >1 m away, then iterate up to
             // 200 passes — snap each touch to the prev->next line's circle
@@ -2769,29 +2802,46 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $optNodes = [];
             for ($i=0; $i<=$essIndex; $i++) {
                 $cen = [(float)$tps[$i]['lat'], (float)$tps[$i]['lon']];
-                $optNodes[] = ['c'=>$cen, 'r'=> $i===0 ? 0.0 : max(0.0, (float)($tps[$i]['radiusM'] ?? 0)), 'at'=>$cen, 'deg'=>45.0];
+                $isLine = $i > 0 && $optIsLine($tps[$i]);
+                $rRaw = $i===0 ? 0.0 : max(0.0, (float)($tps[$i]['radiusM'] ?? 0));
+                $segA = null; $segB = null;
+                if ($isLine) {
+                    if ($rRaw > 0) {
+                        $prevC = [(float)$tps[$i-1]['lat'], (float)$tps[$i-1]['lon']];
+                        $perp = $geoBrg($prevC, $cen) + 90.0;
+                        $segA = $geoDest($cen, $rRaw, $perp);
+                        $segB = $geoDest($cen, $rRaw, $perp + 180.0);
+                    } else { $segA = $cen; $segB = $cen; }
+                }
+                $optNodes[] = ['c'=>$cen, 'r'=> $isLine ? 0.0 : $rRaw, 'line'=>$isLine, 'segA'=>$segA, 'segB'=>$segB, 'at'=>$cen, 'deg'=>45.0];
             }
             for ($i=1; $i<count($optNodes); $i++) {
                 $nd = $optNodes[$i];
-                if (!$nd['r']) continue;
+                if (!$nd['r'] && !$nd['line']) continue;
                 $seq = [];
                 if (isset($optNodes[$i-1])) $seq[] = $optNodes[$i-1]['c'];
                 if (isset($optNodes[$i+1])) $seq[] = $optNodes[$i+1]['c'];
                 foreach ($optNodes as $l) $seq[] = $l['c'];
                 $cand = null;
                 foreach ($seq as $l) { if ($l && $geoDist($l, $nd['c']) > 1) { $cand = $l; break; } }
-                $nd['at'] = $cand ? $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $cand)) : $geoDest($nd['c'], $nd['r'], 0.0);
+                if ($nd['line']) {
+                    $nd['at'] = $geoSegTouch($cand ?? $optNodes[$i-1]['c'], null, $nd['c'], $nd['segA'], $nd['segB']);
+                } else {
+                    $nd['at'] = $cand ? $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $cand)) : $geoDest($nd['c'], $nd['r'], 0.0);
+                }
                 $optNodes[$i] = $nd;
             }
             for ($pass=0; $pass<200; $pass++) {
                 $changed = false;
                 for ($i=1; $i<count($optNodes); $i++) {
                     $nd = $optNodes[$i];
-                    if (!$nd['r']) continue;
+                    if (!$nd['r'] && !$nd['line']) continue;
                     $prev = $optNodes[$i-1]['at'];
                     $next = $i < count($optNodes)-1 ? $optNodes[$i+1]['at'] : null;
                     $oldAt = $nd['at'];
-                    if ($next === null) {
+                    if ($nd['line']) {
+                        $nd['at'] = $geoSegTouch($prev, $next, $nd['c'], $nd['segA'], $nd['segB']);
+                    } elseif ($next === null) {
                         $nd['at'] = $geoDist($nd['c'], $prev) < 1 ? $nd['at'] : $geoDest($nd['c'], $nd['r'], $geoBrg($nd['c'], $prev));
                     } else {
                         $f = $geoLineCircle($prev, $next, $nd['c'], $nd['r']);
@@ -2823,7 +2873,14 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $cen = [(float)$tps[$i]['lat'], (float)$tps[$i]['lon']];
                 $rPost = max(0.0, (float)($tps[$i]['radiusM'] ?? 0));
                 $prevLL = [(float)$prevPt['lat'], (float)$prevPt['lon']];
-                $at = $geoDist($cen, $prevLL) < 1 ? $prevLL : $geoDest($cen, $rPost, $geoBrg($cen, $prevLL));
+                if ($optIsLine($tps[$i]) && $rPost > 0) {
+                    $perp = $geoBrg($prevLL, $cen) + 90.0;
+                    $segA = $geoDest($cen, $rPost, $perp);
+                    $segB = $geoDest($cen, $rPost, $perp + 180.0);
+                    $at = $geoSegTouch($prevLL, null, $cen, $segA, $segB);
+                } else {
+                    $at = $geoDist($cen, $prevLL) < 1 ? $prevLL : $geoDest($cen, $rPost, $geoBrg($cen, $prevLL));
+                }
                 $P = ['lat'=>$at[0], 'lon'=>$at[1]];
                 $optRoute[] = $P; $prevPt = $P;
             }
@@ -3402,7 +3459,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // back to DDB/7).
                 $rowType = $snapType[$aid] ?? null;
                 if ($rowType === null && isset($fmIcons[$aid])) {
-                    $rowType = strpos($fmIcons[$aid], 'hang') !== false ? 6 : 7;
+                    $rowType = strpos($fmIcons[$aid], 'fourbyfour') !== false ? 21
+                        : (strpos($fmIcons[$aid], 'hang') !== false ? 6 : 7);
                 }
                 $results[] = [
                     'address'=>$aid,'name'=>$name,'status'=>$status,'type'=>$rowType,'startedAtMs'=>$startedAt?($startedAt*1000):null,
