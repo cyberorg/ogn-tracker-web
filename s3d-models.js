@@ -1017,30 +1017,6 @@ function s3dHangGliderModel(colorHex, quality = 1) {
     }
   }
 
-  // Batten chord lines: 8 per side (16 total), evenly spaced along the span
-  // (s = 1/9..8/9, clear of nose and tip), interpolated between wing stations
-  // so low and hi LODs share the same realistic layout.
-  const stationAt = (s) => {
-    const w = wingStations;
-    if (s <= w[0].s) return w[0];
-    for (let i = 1; i < w.length; i++) {
-      if (s <= w[i].s) {
-        const a = w[i - 1], b = w[i], f = (s - a.s) / Math.max(1e-6, b.s - a.s);
-        const L = (u, v) => u + (v - u) * f;
-        return { s, x: L(a.x, b.x), leY: L(a.leY, b.leY), teY: L(a.teY, b.teY), zBase: L(a.zBase, b.zBase), camber: L(a.camber, b.camber), billow: L(a.billow, b.billow) };
-      }
-    }
-    return w[w.length - 1];
-  };
-  for (const side of [-1, 1]) for (let k = 0; k < 8; k++) {
-    const st = stationAt((k + 1) / 9);
-    const x = side * st.x;
-    const slv = [x, st.teY + (st.leY - st.teY) * 0.82, st.zBase + st.camber * 0.72];
-    const rdg = [x, st.teY + (st.leY - st.teY) * 0.58, st.zBase + st.camber];
-    const te = [x, st.teY, st.zBase + st.billow];
-    wingLineSegs.push([slv, rdg], [rdg, te]);
-  }
-
   // 2. Keel Tube, Kingpost Mast, A-Frame Control Bar & Rigging Wires
   const keelFwd = [0, 3.05, 1.86];
   const keelHang = [0, 1.05, 1.84];
