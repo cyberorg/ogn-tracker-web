@@ -2129,6 +2129,9 @@ function aglEnsureStationary(a) {
   if (isBircomAddress(a.address)) return false;
   const speed = a.speed;
   if (Number.isFinite(speed) && speed > AGL_STATIONARY_MAX_SPEED_KMH) return false;
+  // Device AGL present (Flymaster/OGN mAGL packets): live-sample evidence in
+  // rebuild already classified it — fetching the track only adds load bursts.
+  if (a.agl != null && Number.isFinite(Number(a.agl))) return a.__aglStationaryLive === true;
   const now = serverNow();
   const cached = aglStationaryCache.get(a.address);
   if (cached && now - cached.at < AGL_STATIONARY_CACHE_TTL_MS) {

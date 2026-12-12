@@ -221,9 +221,16 @@ function geoTouchOnSegment(prevLL, nextLL, cenLL, segA, segB, sphereR) {
   const db = Math.hypot(px - bx, py - by) + Math.hypot(qx - bx, qy - by);
   return da <= db ? segA : segB;
 }
+const _routeCache = new WeakMap();
 export function taskRoutePoints(task) {
   const tps = (task?.turnpoints || []).filter(tp => Number.isFinite(tp?.lat) && Number.isFinite(tp?.lon));
   if (tps.length < 2) return null;
+  // The optimizer is deterministic per turnpoint set: cache per task object
+  // (signature-guarded) instead of rerunning up to 200 passes on every call.
+  const routeSig = tps.map(tp => [tp.lat, tp.lon, tp.radiusM || 0, tp.kind || '', tp.shape || ''].join(',')).join('|')
+    + `|${task.essIndex}|${task.earthModel || ''}`;
+  const cachedRoute = _routeCache.get(task);
+  if (cachedRoute && cachedRoute.sig === routeSig) return cachedRoute.pts;
   // XCstats/FSComp-style optimizer (xd): initialize each touch on the rim
   // facing the first centre >1 m away, then iterate up to 200 passes — snap
   // each touch to the prev->next line's circle intersection when it exists,
@@ -308,7 +315,9 @@ export function taskRoutePoints(task) {
     }
     pts.push({ lon: at[1], lat: at[0], altM: Number.isFinite(tps[i].altM) ? tps[i].altM : 0 });
   }
-  return pts.length >= 2 ? pts : null;
+  const routeResult = pts.length >= 2 ? pts : null;
+  _routeCache.set(task, { sig: routeSig, pts: routeResult });
+  return routeResult;
 }
 // Rebuild leg distances along the FAI-style tangent route (same geometry as
 // the drawn course) from the turnpoint/radius data itself. Used on import and
