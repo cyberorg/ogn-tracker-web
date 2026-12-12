@@ -2699,13 +2699,18 @@ function competitionListMembers(entry) {
       const de = (Number(pa.essAtMs) || 0) - (Number(pb.essAtMs) || 0);
       if (de) return de;
     }
+    // Flagged-but-not-started pilots rank below every valid starter.
+    const va = validStarter(a), vb = validStarter(b);
+    if (va !== vb) return va ? -1 : 1;
     const dm = (Number(pb.bestMadeKm) || 0) - (Number(pa.bestMadeKm) || 0);
     if (Math.abs(dm) > 0.01) return dm;
     const dt = (pa.startedAtMs || pa.armedAtMs || 0) - (pb.startedAtMs || pb.armedAtMs || 0);
     if (dt) return dt;
     return nameOf(a).localeCompare(nameOf(b), undefined, { sensitivity: 'base', numeric: true });
   });
-  return out.filter(validStarter);
+  // Starters always list; flagged (🏁/roster-added) pilots list even while
+  // armed so the added list is visible before their start is credited.
+  return out.filter(m => validStarter(m) || m.flagged);
 }
 
 // Rank + distance-to-goal progress for the Competition sidebar cards. The bar
