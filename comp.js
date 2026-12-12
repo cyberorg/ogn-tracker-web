@@ -2852,6 +2852,8 @@ const AUTO_TOP_MARGIN_KM = 0.15;
 const AUTO_TOP_HOLD_MS = 20000;
 let autoTopScheduled = false;
 let autoTopStable = [];
+let autoTopSeedEpoch = 0;
+let autoTopSeenSeedEpoch = -1;
 let autoTopPendingKey = '';
 let autoTopPendingSinceMs = 0;
 let autoTopTaskKey = '';
@@ -2898,6 +2900,12 @@ function scheduleAutoTopSync() {
     autoTopScheduled = false;
     try {
       const task = activeTask();
+      // Fresh seed landed: adopt its standings immediately instead of
+      // holding the pre-seed (armed/arbitrary) selection for AUTO_TOP_HOLD_MS.
+      if (autoTopSeedEpoch !== autoTopSeenSeedEpoch) {
+        autoTopSeenSeedEpoch = autoTopSeedEpoch;
+        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0;
+      }
       const taskKey = task ? [task.name, task.sssEpochMs, task.scoringKm].join('|') : '';
       if (taskKey !== autoTopTaskKey) {
         autoTopTaskKey = taskKey;
@@ -3763,7 +3771,7 @@ function seedCompetitionFromResults(rows, force = false, entryId = null) {
     });
     n++;
   }
-  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  if (n) { autoTopSeedEpoch++; applyCompetitionOverrides(); renderCompetitionParticipants(); }
   return n;
 }
 // Re-score a seeded participant from its last known position using the current
@@ -3828,7 +3836,7 @@ function seedCompetitionParticipants(list, entryId = null) {
     participantsFor().set(addr, row);
     n++;
   }
-  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  if (n) { autoTopSeedEpoch++; applyCompetitionOverrides(); renderCompetitionParticipants(); }
   return n;
 }
 // Push the live standings snapshot to the shared store so refreshes and other
@@ -3948,7 +3956,7 @@ function applyCompetitionSeed(seed, entryId = null) {
     participantsFor().set(addr, patch);
     n++;
   }
-  if (n) { applyCompetitionOverrides(); renderCompetitionParticipants(); }
+  if (n) { autoTopSeedEpoch++; applyCompetitionOverrides(); renderCompetitionParticipants(); }
   return n;
 }
 // Shared tasks expire server-side after 24h; a stale serverId would
