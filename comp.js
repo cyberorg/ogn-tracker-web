@@ -632,12 +632,16 @@ function compAddr(value) {
   if (!direct || /^fly\d+_\d+x$/i.test(direct)) return direct;
   const cachedFly = flyKeyByHex.get(direct);
   if (cachedFly) return cachedFly;
-  const ll = ctx?.findAircraftByAddress?.(direct)?.liveLabel || '';
+  const foundAircraft = ctx?.findAircraftByAddress?.(direct);
+  const ll = foundAircraft?.liveLabel || '';
   if (/^fly\d+_\d+x$/i.test(ll)) {
     const fk = ctx.canonicalAddress(ll);
     flyKeyByHex.set(direct, fk);
     return fk;
   }
+  // Definitive non-fly resolution: cache the identity so hot loops do not
+  // rescan the aircraft list for ordinary OGN hex addresses on every call.
+  if (foundAircraft) flyKeyByHex.set(direct, direct);
   return direct;
 }
 function normalizeCompOverrides(o) {

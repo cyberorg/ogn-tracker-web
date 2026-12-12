@@ -15866,9 +15866,13 @@ function findAircraftByAddress(address) {
   // original callsign/packet so comp (fly-keyed) lookups find live aircraft.
   const byLabel = x => x.liveLabel && canonicalAddress(x.liveLabel) === key;
   const byPacket = x => String(x.aprsPacket || '').toLowerCase().startsWith(key + '>');
+  const inAircraft = aircraft.find(direct) || aircraft.find(byGroup) || aircraft.find(byLabel) || aircraft.find(byPacket);
+  if (inAircraft) return inAircraft;
+  // Only pay for the 24h-search merge when the live list misses (it scans
+  // every aircraft); with no active search results it is always empty.
+  if (!search24hResults.length) return null;
   const searchResults = effectiveSearch24hResults();
-  return aircraft.find(direct) || aircraft.find(byGroup) || aircraft.find(byLabel) || aircraft.find(byPacket) ||
-    searchResults.find(direct) || searchResults.find(byGroup) || searchResults.find(byLabel) || searchResults.find(byPacket) || null;
+  return searchResults.find(direct) || searchResults.find(byGroup) || searchResults.find(byLabel) || searchResults.find(byPacket) || null;
 }
 
 function ensureSearchResultMarker(a) {
