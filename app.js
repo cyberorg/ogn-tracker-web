@@ -287,7 +287,7 @@ let windAloftChipPos = null;
 let windAloftChipDrag = null;
 let savedTypes = ['para', 'wx', 'bircom'];
 let savedMarkerWindow = '900';
-let savedTrackWindow = '900';
+let savedTrackWindow = '43200';
 let savedVarioTrackMode = false;
 let savedBaroEnabled = false;
 let savedViewMode = '2d'; // '2d' | '3d' | 'globe'
@@ -322,6 +322,7 @@ let profileDragMoved = false;
 const PROFILE_SAMPLES = 64;
 const PROFILE_CORRIDOR_KM = 8;
 let tracksVisible = true;
+let savedTracksVisible = true;
 let measurePoints = [];
 let selectedMeasureIndex = -1;
 let measureLine = null;
@@ -334,6 +335,10 @@ let replayTimeMode = 'browser'; // 'browser' clock or time at the current trackp
 let varioSoundOn = false;
 let s3dAltitudeLine = false;
 let s3dHighContrast = false;
+let s3dHaloEnabled = true;
+let savedS3dHaloEnabled = true;
+let savedReplayLabelsHidden = null;
+let replayLabelsHidden = false;
 const locationTzCache = new Map();
 
 try {
@@ -359,6 +364,10 @@ try {
     savedBaroEnabled = prefs.baroEnabled;
     baroEnabled = prefs.baroEnabled;
   }
+  if (typeof prefs.tracksVisible === 'boolean') {
+    savedTracksVisible = prefs.tracksVisible;
+    tracksVisible = prefs.tracksVisible;
+  }
   if (typeof prefs.baseLayer === 'string' && prefs.baseLayer) savedBaseLayer = prefs.baseLayer;
   if (prefs.viewMode === '3d' || prefs.viewMode === 'globe' || prefs.viewMode === '2d') savedViewMode = prefs.viewMode;
   else if (typeof prefs.view3d === 'boolean') savedViewMode = prefs.view3d ? '3d' : '2d';
@@ -371,6 +380,14 @@ try {
   if (prefs.varioSound === true) varioSoundOn = true;
   if (prefs.s3dAltitudeLine === true) s3dAltitudeLine = true;
   if (prefs.s3dHighContrast === true) s3dHighContrast = true;
+  if (typeof prefs.s3dHaloEnabled === 'boolean') {
+    savedS3dHaloEnabled = prefs.s3dHaloEnabled;
+    s3dHaloEnabled = prefs.s3dHaloEnabled;
+  }
+  if (typeof prefs.replayLabelsHidden === 'boolean') {
+    savedReplayLabelsHidden = prefs.replayLabelsHidden;
+    replayLabelsHidden = prefs.replayLabelsHidden;
+  }
 } catch (e) {}
 
 try {
@@ -446,9 +463,12 @@ function isDefaultPrefsState() {
   // Type filters and search live outside the Preferences menu now, so they
   // must not light the gear badge. Only in-menu preferences count.
   return $('markerWindow').value === '900' &&
-    $('trackWindow').value === '900' &&
+    $('trackWindow').value === '43200' &&
     !varioTrackMode &&
     !baroEnabled &&
+    s3dHaloEnabled &&
+    tracksVisible &&
+    !replayLabelsHidden &&
     isMetricPreset();
 }
 
@@ -502,6 +522,8 @@ function saveMenuPrefs() {
       trackWindow: savedTrackWindow,
       varioTrackMode,
       baroEnabled,
+      tracksVisible,
+      replayLabelsHidden,
       viewMode: viewMode3D,
       view3d: map3dActive,
       baseLayer: savedBaseLayer,
@@ -511,7 +533,8 @@ function saveMenuPrefs() {
       replayTimeMode,
       varioSound: varioSoundOn,
       s3dAltitudeLine,
-      s3dHighContrast
+      s3dHighContrast,
+      s3dHaloEnabled
     }));
   } catch (e) {}
   updateFilterBadge();
@@ -543,6 +566,13 @@ function applySavedMenuPrefs() {
   syncTrackModeButtons();
   baroEnabled = savedBaroEnabled;
   syncBaroButton();
+  s3dHaloEnabled = savedS3dHaloEnabled;
+  syncS3dMarkerPrefs();
+  tracksVisible = savedTracksVisible;
+  syncTrackLayersOnMap();
+  syncTrackModeButtons();
+  replayLabelsHidden = savedReplayLabelsHidden ?? replayLabelsHidden;
+  syncReplayLabelsToggle();
   updateSearchUi();
   updateFilterBadge();
   // Restore the view mode on load and on reconnect (feed recovery, tab focus,
@@ -567,11 +597,17 @@ function resetFilters(restoreDefaults = false) {
   clearSearch24h();
   savedTypes = ['para', 'wx', 'bircom'];
   savedMarkerWindow = '900';
-  savedTrackWindow = '900';
+  savedTrackWindow = '43200';
   listSort = 'name';
   savedVarioTrackMode = false;
   savedBaroEnabled = false;
   baroEnabled = false;
+  savedS3dHaloEnabled = true;
+  s3dHaloEnabled = true;
+  savedTracksVisible = true;
+  tracksVisible = true;
+  savedReplayLabelsHidden = false;
+  replayLabelsHidden = false;
   altUnit = 'm'; speedUnit = 'kmh'; tempUnit = 'c'; climbUnit = 'mps';
   applySavedMenuPrefs();
   if (restoreDefaults) {
@@ -1422,13 +1458,20 @@ function syncTrackLayersOnMap() {
   }
 }
 
-function toggleTrackVisibility() {
-  tracksVisible = !tracksVisible;
+function setTracksVisible(on) {
+  tracksVisible = on;
+  savedTracksVisible = on;
+  saveMenuPrefs();
   syncTrackLayersOnMap();
   syncClearTracksButton();
   sync3DTracks();
   if (replayActive) updateReplayTrackLine();
   syncVarioLegend();
+  syncTrackModeButtons();
+}
+
+function toggleTrackVisibility() {
+  setTracksVisible(!tracksVisible);
 }
 
 const mapFullscreenControl = new FullscreenControl().addTo(map);
@@ -2762,11 +2805,18 @@ function s3dCurveFromPoints(points) {
   if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
   const valid = s3dSimplifyPoints(fillTrackAltitudes(points), 600);
   if (valid.length < 2) return null;
-  const vecs = valid.map(p => {
+  const rawVecs = valid.map(p => {
     const elevation = s3dRenderAltitude(p[1], p[0], p[2]);
     const mc = maplibregl.MercatorCoordinate.fromLngLat([p[1], p[0]], elevation);
     return new THREE.Vector3(mc.x, mc.y, mc.z);
   });
+  // Drop exact consecutive duplicates (stationary ground fixes render to the
+  // same lat/lon + ground+clearance altitude). A zero-length first segment
+  // gives TubeGeometry a zero first tangent, and three's Frenet propagation
+  // then keeps every frame zero — the tube collapses onto its centreline and
+  // rasterises nothing, even though the geometry is finite and in-scene.
+  const vecs = rawVecs.filter((v, i) => i === 0 || v.distanceToSquared(rawVecs[i - 1]) > 0);
+  if (vecs.length < 2) return null;
   const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   const ref = maplibregl.MercatorCoordinate.fromLngLat([valid[0][1], valid[0][0]]);
   const unitsPerMeter = ref.meterInMercatorCoordinateUnits?.();
@@ -3499,7 +3549,11 @@ function s3dThreeSegmentSignature(seg) {
   for (let i = 0; i < key.length; i++) {
     hash = Math.imul(hash ^ key.charCodeAt(i), 16777619) >>> 0;
   }
-  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${s3dTerrainVersion}|${varioTrackMode ? 1 : 0}`;
+  // s3dTerrainVersion deliberately excluded (Dec 12 2026): including it made
+  // every DEM burst during zoom/rotate dispose+rebuild every tube, so tracks
+  // flickered/vanished while tiles streamed at the new angle. DEM lift
+  // refreshes on the next points/style rebuild (live appends rebuild often).
+  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${varioTrackMode ? 1 : 0}`;
   for (let i = 0; i < styleKey.length; i++) {
     hash = Math.imul(hash ^ styleKey.charCodeAt(i), 16777619) >>> 0;
   }
@@ -9480,6 +9534,12 @@ function syncVarioLegend() {
 
 function syncTrackModeButtons() {
   syncVarioLegend();
+  const visBtn = $('btnTrackVisible');
+  if (visBtn) {
+    visBtn.classList.toggle('active', tracksVisible);
+    visBtn.setAttribute('aria-pressed', String(tracksVisible));
+    visBtn.textContent = tracksVisible ? 'ON' : 'OFF';
+  }
   const flatBtn = $('btnTrackFlat');
   const varioBtn = $('btnTrackVario');
   if (!flatBtn || !varioBtn) return;
@@ -11765,14 +11825,51 @@ function stopVarioAudio() {
 
 function syncS3dMarkerPrefs() {
   const line = $('s3dAltitudeLine');
+  if (line) {
+    line.classList.toggle('active', s3dAltitudeLine);
+    line.setAttribute('aria-pressed', String(s3dAltitudeLine));
+    line.textContent = s3dAltitudeLine ? 'ON' : 'OFF';
+  }
   const contrast = $('s3dHighContrast');
-  if (line) line.checked = s3dAltitudeLine;
-  if (contrast) contrast.checked = s3dHighContrast;
+  if (contrast) {
+    contrast.classList.toggle('active', s3dHighContrast);
+    contrast.setAttribute('aria-pressed', String(s3dHighContrast));
+    contrast.textContent = s3dHighContrast ? 'ON' : 'OFF';
+  }
   document.body.classList.toggle('s3d-high-contrast', s3dHighContrast);
+  const haloBtn = $('btnHalo');
+  if (haloBtn) {
+    haloBtn.classList.toggle('active', s3dHaloEnabled);
+    haloBtn.setAttribute('aria-pressed', String(s3dHaloEnabled));
+    haloBtn.textContent = s3dHaloEnabled ? 'ON' : 'OFF';
+  }
+  document.body.classList.toggle('s3d-halo-off', !s3dHaloEnabled);
   if (map3dActive && map3dReady) {
     s3dUpdateDomMarkerPositions();
     try { map3d?.triggerRepaint?.(); } catch (_) {}
   }
+}
+
+function setS3dAltitudeLine(on) {
+  if (s3dAltitudeLine === on) return;
+  s3dAltitudeLine = on;
+  saveMenuPrefs();
+  syncS3dMarkerPrefs();
+}
+
+function setS3dHighContrast(on) {
+  if (s3dHighContrast === on) return;
+  s3dHighContrast = on;
+  saveMenuPrefs();
+  syncS3dMarkerPrefs();
+}
+
+function setS3dHaloEnabled(on) {
+  if (s3dHaloEnabled === on) return;
+  s3dHaloEnabled = on;
+  savedS3dHaloEnabled = on;
+  saveMenuPrefs();
+  syncS3dMarkerPrefs();
 }
 
 function syncVarioSoundState() {
@@ -12429,8 +12526,8 @@ function compTrackSinceSec(address) {
 function trackWindowCutoffSec(nowMs = serverNow(), address = null) {
   const sinceSec = address ? compTrackSinceSec(address) : null;
   if (sinceSec) return sinceSec;
-  const seconds = Number($('trackWindow')?.value || 900);
-  return Math.floor(nowMs / 1000) - (Number.isFinite(seconds) && seconds > 0 ? seconds : 900);
+  const seconds = Number($('trackWindow')?.value || 43200);
+  return Math.floor(nowMs / 1000) - (Number.isFinite(seconds) && seconds > 0 ? seconds : 43200);
 }
 
 function isBircomAddress(address) {
@@ -15411,7 +15508,6 @@ function popup(a) {
     }
   }
 
-  const isTracked = selectedTracks.has(a.address);
   const baro = (!isStation && baroEnabled) ? barogramChart(a.address) : null;
   const baroVisible = !!baro;
   const detailRows = [
@@ -15430,13 +15526,11 @@ function popup(a) {
   const actionButtons = isStation
     ? `<button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
     : isBircom
-      ? `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
-      <button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      ? `<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
-      : `<button type="button" data-act="track" data-addr="${esc(a.address)}" class="${isTracked ? 'active' : ''}" aria-pressed="${isTracked}">Track</button>
-      <button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      : `<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>
       <button type="button" data-act="igc" data-addr="${esc(a.address)}">⬇ IGC</button>`;
@@ -17201,7 +17295,7 @@ function windAloftBuildReadingsHtml(data, reason) {
       `<span class="wind-aloft-spd">${esc(spd)}</span>` +
       `<span class="wind-aloft-q">${q}</span></div>`;
   }).join('');
-  return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-rows">${rows}</div>${info}`;
+  return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-chip-meta">Wind sounding:</div><div class="wind-aloft-rows">${rows}</div>${info}`;
 }
 
 function windAloftRegionCenter(region) {
@@ -18536,9 +18630,12 @@ syncUnitButtons();
 $('presetMetricBtn').addEventListener('click', () => applyUnitPreset('metric'));
 $('presetAviationBtn').addEventListener('click', () => applyUnitPreset('aviation'));
 $('presetUsBtn').addEventListener('click', () => applyUnitPreset('us'));
+$('btnTrackVisible')?.addEventListener('click', () => setTracksVisible(!tracksVisible));
 $('btnTrackFlat').addEventListener('click', () => setTrackColorMode(false));
 $('btnTrackVario').addEventListener('click', () => setTrackColorMode(true));
 $('btnBaro').addEventListener('click', () => setBaroEnabled(!baroEnabled));
+$('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled));
+$('btnReplayLabels')?.addEventListener('click', () => setReplayLabelsHidden(!replayLabelsHidden));
 $('unitAltBtn').addEventListener('click', () => {
   altUnit = altUnit === 'm' ? 'ft' : 'm';
   saveMenuPrefs();
@@ -20073,24 +20170,32 @@ $('replayPlay').addEventListener('click', () => {
   // the URL immediately so the copied link carries this exact time.
   updateUrlHash(true);
 });
-// Replay labels toggle: hide every marker label (and per-marker HUD line)
-// except for selected aircraft. Persisted like the other replay prefs.
-let replayLabelsHidden = false;
-try { replayLabelsHidden = localStorage.getItem('ogn_replay_labels_hidden') === '1'; } catch (_) {}
+// Aircraft labels in replay: hide every marker label (and per-marker HUD
+// line) except for selected aircraft. Toggle lives in Preferences
+// (btnReplayLabels); migrated from the legacy replay-bar storage key.
+if (savedReplayLabelsHidden === null) {
+  try { replayLabelsHidden = localStorage.getItem('ogn_replay_labels_hidden') === '1'; } catch (_) {}
+} else if (savedReplayLabelsHidden !== true) {
+  try { if (localStorage.getItem('ogn_replay_labels_hidden') === '1') replayLabelsHidden = true; } catch (_) {}
+}
+savedReplayLabelsHidden = replayLabelsHidden;
 function syncReplayLabelsToggle() {
   document.body.classList.toggle('replay-labels-hidden', replayLabelsHidden);
-  const btn = $('replayLabels');
+  const btn = $('btnReplayLabels');
   if (!btn) return;
-  btn.setAttribute('aria-pressed', String(replayLabelsHidden));
-  const text = replayLabelsHidden ? 'Show marker labels' : 'Hide marker labels';
-  btn.title = text;
-  btn.setAttribute('aria-label', text);
+  const shown = !replayLabelsHidden;
+  btn.classList.toggle('active', shown);
+  btn.setAttribute('aria-pressed', String(shown));
+  btn.textContent = shown ? 'ON' : 'OFF';
 }
-$('replayLabels')?.addEventListener('click', () => {
-  replayLabelsHidden = !replayLabelsHidden;
-  try { localStorage.setItem('ogn_replay_labels_hidden', replayLabelsHidden ? '1' : '0'); } catch (_) {}
+function setReplayLabelsHidden(on) {
+  if (replayLabelsHidden === on) return;
+  replayLabelsHidden = on;
+  savedReplayLabelsHidden = on;
+  saveMenuPrefs();
+  try { localStorage.removeItem('ogn_replay_labels_hidden'); } catch (_) {}
   syncReplayLabelsToggle();
-});
+}
 syncReplayLabelsToggle();
 // F6: keyboard scrub takes control like a slider drag — playback stops, the
 // clock moves ±60 s clamped to the window, every dependent view follows.
@@ -20198,16 +20303,8 @@ syncReplayChaseButton(); syncFollowChaseButton();
 syncReplayCollapseButton();
 syncVarioSoundState();
 syncS3dMarkerPrefs();
-$('s3dAltitudeLine')?.addEventListener('change', e => {
-  s3dAltitudeLine = !!e.target.checked;
-  saveMenuPrefs();
-  syncS3dMarkerPrefs();
-});
-$('s3dHighContrast')?.addEventListener('change', e => {
-  s3dHighContrast = !!e.target.checked;
-  saveMenuPrefs();
-  syncS3dMarkerPrefs();
-});
+$('s3dAltitudeLine')?.addEventListener('click', () => setS3dAltitudeLine(!s3dAltitudeLine));
+$('s3dHighContrast')?.addEventListener('click', () => setS3dHighContrast(!s3dHighContrast));
 document.addEventListener('pointerdown', () => {
   if (varioSoundOn) ensureVarioAudio();
 }, { passive: true });

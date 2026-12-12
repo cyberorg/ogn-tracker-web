@@ -52,8 +52,9 @@
 
         <div class="menu-section">
           <div class="menu-inline-head">
-            <span class="group-label"><span class="track-colours-icon" aria-hidden="true">🎨</span> Track colours</span>
-            <div class="preset-row" role="group" aria-label="Track colour mode">
+            <span class="group-label"><span class="track-colours-icon" aria-hidden="true">🎨</span> Track</span>
+            <div class="preset-row" role="group" aria-label="Track display">
+              <button type="button" class="unit-btn active" id="btnTrackVisible" aria-pressed="true" title="Show or hide all tracks">ON</button>
               <button type="button" class="unit-btn" id="btnTrackFlat" aria-pressed="true">Flat</button>
               <button type="button" class="unit-btn" id="btnTrackVario" aria-pressed="false">Vario</button>
             </div>
@@ -61,6 +62,22 @@
           <div class="menu-inline-head">
             <span class="group-label"><span class="baro-icon" aria-hidden="true">📈</span> Popup baro</span>
             <button type="button" class="menu-compact-btn" id="btnBaro" title="Toggle altitude profile in aircraft popups" aria-pressed="false">OFF</button>
+          </div>
+          <div class="menu-inline-head">
+            <span class="group-label"><span class="halo-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2.4"/><circle cx="12" cy="12" r="11" fill="none" stroke="currentColor" stroke-width="1" opacity=".4"/></svg></span> Halo</span>
+            <button type="button" class="menu-compact-btn" id="btnHalo" title="Toggle marker halo rings in 3D" aria-pressed="true">ON</button>
+          </div>
+          <div class="menu-inline-head">
+            <span class="group-label"><span class="altitude-line-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v18M6 8l6-5 6 5M6 16l6 5 6-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> Altitude line</span>
+            <button type="button" class="menu-compact-btn" id="s3dAltitudeLine" title="Toggle altitude line on 3D markers" aria-pressed="false">OFF</button>
+          </div>
+          <div class="menu-inline-head">
+            <span class="group-label"><span class="contrast-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><circle cx="12" cy="12" r="8.5" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 3.5a8.5 8.5 0 0 1 0 17z" fill="currentColor"/></svg></span> High contrast</span>
+            <button type="button" class="menu-compact-btn" id="s3dHighContrast" title="Toggle high-contrast 3D markers" aria-pressed="false">OFF</button>
+          </div>
+          <div class="menu-inline-head">
+            <span class="group-label"><span class="replay-labels-icon" aria-hidden="true"><svg viewBox="0 0 16 16" focusable="false"><path d="M2 2h5.5L14 8.5 8.5 14 2 7.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="5" cy="5" r="1.1" fill="currentColor"/></svg></span> Aircraft labels</span>
+            <button type="button" class="menu-compact-btn active" id="btnReplayLabels" title="Toggle aircraft labels in replay" aria-pressed="true">ON</button>
           </div>
         </div>
 
@@ -78,10 +95,10 @@
           <div class="window-inline">
             <label class="group-label" for="trackWindow"><span class="label-with-icon"><span class="track-icon" aria-hidden="true">🛤️</span> Track</span></label>
             <select id="trackWindow" aria-label="Track duration">
-              <option value="900" selected>15m</option>
+              <option value="900">15m</option>
               <option value="3600">1h</option>
               <option value="21600">6h</option>
-              <option value="43200">12h</option>
+              <option value="43200" selected>12h</option>
               <option value="86400">24h</option>
             </select>
           </div>
@@ -134,11 +151,6 @@
           </div>
         </details>
 
-        <details class="menu-section collapsible-section">
-          <summary class="group-label"><span>3D markers</span></summary>
-          <label class="menu-check"><input type="checkbox" id="s3dAltitudeLine"> Altitude line</label>
-          <label class="menu-check"><input type="checkbox" id="s3dHighContrast"> High contrast</label>
-        </details>
         <div class="menu-section">
           <div class="menu-inline-head">
             <span class="group-label"><span class="notify-bell" aria-hidden="true">🔔</span> Notify</span>
@@ -427,7 +439,6 @@
         </div>
       </div>
       <button id="replayTime" class="replay-time-toggle" type="button" aria-label="Replay time in browser local time. Click to show time at the trackpoint location." title="Replay time: browser local. Click to show time at the trackpoint location."><span id="replayTimeValue" aria-live="polite">--:--</span><span id="replayTimeTag" class="replay-tz-tag">Local</span></button>
-      <button id="replayLabels" type="button" aria-pressed="false" title="Hide marker labels" aria-label="Hide marker labels"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M2 2h5.5L14 8.5 8.5 14 2 7.5z" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linejoin="round"/><circle cx="5" cy="5" r="1.1" fill="currentColor"/></svg></button>
       <button id="replayClearFollow" type="button" title="Show all aircraft in replay" aria-label="Show all aircraft in replay" hidden>👁 All</button>
       <button id="replayExit" type="button" class="icon-close icon-close--corner" aria-label="Exit replay">×</button>
       <button id="replayCollapse" class="replay-collapse" type="button" aria-expanded="true" aria-label="Collapse replay bar" title="Collapse replay bar"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg></button>
