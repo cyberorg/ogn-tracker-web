@@ -1627,12 +1627,34 @@ export function startCompReplay(taskId, opts = {}) {
   if (opts.autoplay !== false) G.startReplayPlayback?.();
   // Leave any list/panel overlay so the replay is actually visible (mobile
   // list mode especially); a shared moment keeps the link's framing, a fresh
-  // SSS start frames the task.
+  // SSS start zooms in on the start cylinder.
   closeCompetitions(false);
   ctx.revealMapForListAction?.();
   if (!explicitTs) {
-    const b = taskBounds(task);
-    if (b?.isValid()) ctx.map.fitBounds(b.pad(0.12), { maxZoom: 13 });
+    const sssTp = taskSssTurnpoint(task)?.tp;
+    let bounds = null, maxZoom = 13;
+    if (sssTp && Number.isFinite(sssTp.lat) && Number.isFinite(sssTp.lon)) {
+      const rKm = Math.max(0.2, (Number(sssTp.radiusM) || 400) / 1000);
+      const dLat = rKm / 111.32;
+      const dLon = rKm / (111.32 * Math.max(0.05, Math.cos(sssTp.lat * Math.PI / 180)));
+      const sb = L.latLngBounds([sssTp.lat - dLat, sssTp.lon - dLon], [sssTp.lat + dLat, sssTp.lon + dLon]);
+      if (sb.isValid()) { bounds = sb.pad(0.35); maxZoom = 14; }
+    }
+    if (!bounds) {
+      const b = taskBounds(task);
+      if (b?.isValid()) bounds = b.pad(0.12);
+    }
+    if (bounds?.isValid()) {
+      const frame = () => ctx.map.fitBounds(bounds, { maxZoom });
+      frame();
+      // Started from list mode in 3D view: the 3D map stays paused until the
+      // list-exit animation ends and Leaflet->3D camera sync is skipped while
+      // paused, so the visible 3D camera would never move. Re-frame after
+      // unpause (list-exit is ~240 ms), mirroring follow-from-list.
+      if (ctx.map3dActive && ctx.map3dPaused) {
+        setTimeout(() => { if (typeof G !== 'undefined' && G.replayActive && compReplayTaskId === entry.id) frame(); }, 320);
+      }
+    }
   }
   if (entry.serverId) refreshSharedTaskState(entry);
   const n = compReplayRosterIds()?.size || 0;
@@ -2618,6 +2640,10 @@ $('btnTaskZoom')?.addEventListener('click', () => {
   closeCompetitions(false);
   ctx.revealMapForListAction?.();
   ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+  // Same paused-3D re-frame as startCompReplay (list-mode start in 3D view).
+  if (ctx.map3dActive && ctx.map3dPaused) {
+    setTimeout(() => ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 }), 320);
+  }
 });
 $('btnTaskClear')?.addEventListener('click', () => {
   if (!confirm('Clear the active task from the map? Saved tasks are kept.')) return;
