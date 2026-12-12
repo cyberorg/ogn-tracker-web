@@ -974,7 +974,7 @@ function windAloftOwmHtml() {
     const rainMm = cur.rain?.['1h'];
     if (Number.isFinite(rainMm) && rainMm > 0) clauses.push(useImperialDistanceUnits() ? `${(rainMm / 25.4).toFixed(rainMm >= 25.4 ? 1 : 2)} in of rain in the last hour` : `${rainMm >= 10 ? Math.round(rainMm) : Math.round(rainMm * 10) / 10} mm of rain in the last hour`);
     if (clauses.length) sentences.push(cap(clauses.join('; ')));
-    if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${esc(sentences.join('. ') + '.')}</div>`);
+    if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${esc('Current: ' + sentences.join('. ') + '.')}</div>`);
   }
   const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 5) : [];
   if (list.length) {
@@ -1019,7 +1019,7 @@ function windAloftOwmHtml() {
       const rain = Math.round((e.pop || 0) * 100) + '%';
       return `<div class="wind-aloft-wx-row"><span>${esc(time)}</span><span>${esc(temp)}</span><span>${esc(base)}</span><span>${esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${esc(rain)}</span></div>`;
     }).join('');
-    parts.push(`<div class="wind-aloft-wx">${head}${rows}</div>`);
+    parts.push(`<div class="wind-aloft-chip-meta">Forecast:</div><div class="wind-aloft-wx">${head}${rows}</div>`);
   }
   const inner = parts.join('');
   if (!inner) return '';
