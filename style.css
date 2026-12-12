@@ -662,7 +662,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .comp-top10-toggle{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;font-size:11px;line-height:1;cursor:pointer}
 .comp-top10-share{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;line-height:1}
 .comp-top10-share svg{display:block}
-.comp-top10-list{max-height:min(46vh,320px);overflow-y:auto;overscroll-behavior:contain;padding:0 8px 6px;touch-action:pan-y}
+.comp-top10-list{max-height:calc(10 * 1.35em + 6px);overflow-y:auto;overscroll-behavior:contain;padding:0 8px 6px;touch-action:pan-y}
 
 .comp-top10-row{display:flex;gap:6px;align-items:baseline}
 .comp-top10-rank{width:16px;text-align:right;font-weight:800;color:var(--accent)}

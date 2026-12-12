@@ -1625,7 +1625,11 @@ export function startCompReplay(taskId, opts = {}) {
   G.lastReplaySliceMinute = null;
   G.loadReplaySlice?.();
   if (opts.autoplay !== false) G.startReplayPlayback?.();
-  // A shared moment keeps the link's framing; a fresh SSS start frames the task.
+  // Leave any list/panel overlay so the replay is actually visible (mobile
+  // list mode especially); a shared moment keeps the link's framing, a fresh
+  // SSS start frames the task.
+  closeCompetitions(false);
+  ctx.revealMapForListAction?.();
   if (!explicitTs) {
     const b = taskBounds(task);
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.12), { maxZoom: 13 });
