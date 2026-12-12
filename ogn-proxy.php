@@ -3447,7 +3447,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 // of the task time (and must not set finishedAtMs).
                 $finishedAt = ($status === 'goal' && $essAt !== null)
                     ? $essAt : ($tpHits[$goalIndex] ?? null);
-                $endTs = $finishedAt ?: $landedTs;
+                $endTs = $finishedAt ?: $landedTs ?: (isset($lastPt['ts']) ? (int)$lastPt['ts'] : null);
                 $elapsedHrVal = $elapsedHr($startedAt, $endTs);
                 $avg = ($elapsedHrVal && $made>0) ? $plausibleKmh($made / $elapsedHrVal) : null;
                 // A landed client snapshot refines the time/distance, but the

@@ -623,7 +623,15 @@ try {
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
 function compAddr(value) {
-  return ctx?.canonicalAddress ? ctx.canonicalAddress(value) : String(value || '').trim().toLowerCase();
+  const direct = ctx?.canonicalAddress ? ctx.canonicalAddress(value) : String(value || '').trim().toLowerCase();
+  // Flymaster live aircraft are addressed by CRC hex while roster/server
+  // participant keys use fly<group>_<sn>x (and vice versa): resolve hex back
+  // to the fly key via the live aircraft's callsign when known.
+  if (direct && ctx?.findAircraftByAddress) {
+    const ll = ctx.findAircraftByAddress(direct)?.liveLabel || '';
+    if (/^fly\d+_\d+x$/i.test(ll)) return ctx.canonicalAddress(ll);
+  }
+  return direct;
 }
 function normalizeCompOverrides(o) {
   const obj = (o && typeof o === 'object') ? o : {};
@@ -1185,7 +1193,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     const frozenStart = !!prev && (prev.status === 'goal' || prev.status === 'landed' || !!prev.frozen);
     // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
     // Normalise here so crossing interpolation and lastSeenMs stay consistent.
-    const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp) || now;
+    const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp || a.receivedAtMs) || now;
     sightingsNow.set(compAddr(a.address), { inside, tsMs: seenMs, distM });
     const name = aircraftNameForComp(a);
     // Carry the latest raw packet + resolved type on the participant record
