@@ -526,7 +526,7 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
    colours): name reads bottom-to-top, accent tick on top, pointer triangle
    down at the aircraft. The metric HUD stays below the marker. */
 .ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.selected .glider-label{
-  top:auto;bottom:calc(100% + 10px);writing-mode:vertical-rl;padding:9px 4px;max-width:none;max-height:190px;
+  top:auto;bottom:calc(50% + var(--halo-px, calc(var(--marker-px, 72px) * 1.45 * var(--marker-scale, 1))) / 2 + 12px);writing-mode:vertical-rl;padding:9px 4px;max-width:none;max-height:190px;
 }
 .ogn-3d-dom-marker.focused .glider-label .label-name,.ogn-3d-dom-marker.selected .glider-label .label-name{max-height:170px;overflow:hidden;text-overflow:ellipsis}
 .ogn-3d-dom-marker.focused .glider-label::before,.ogn-3d-dom-marker.selected .glider-label::before{
