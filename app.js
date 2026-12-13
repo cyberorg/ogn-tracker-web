@@ -2646,7 +2646,7 @@ const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 1.5;                    // slim continuous track line
 const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant width
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
-const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 40; // reject smooth curves that knot back through themselves
+const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot back through themselves
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
 const S3D_TRACK_CORNER_TRIM_MIN_M = 5;
 const S3D_TRACK_CORNER_TRIM_MAX_M = 400;
@@ -2878,27 +2878,6 @@ function s3dCurveFromPoints(points) {
     return new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   }
   const mPerUnit = 1 / unitsPerMeter;
-  // Densify the polyline (~15 m spacing, capped) before splining: a spline
-  // through sparse fixes overshoots in tight turns and trips the deviation
-  // guard into straight-line fallback; resampled legs keep it honest.
-  {
-    const cum = [0];
-    for (let i = 1; i < vecs.length; i++) cum.push(cum[i - 1] + vecs[i].distanceTo(vecs[i - 1]) * mPerUnit);
-    const totalM = cum[cum.length - 1];
-    if (totalM > 45) {
-      const spacing = Math.max(15, totalM / 6000);
-      const dense = [vecs[0].clone()];
-      let si = 1;
-      for (let d = spacing; d < totalM; d += spacing) {
-        while (si < cum.length - 1 && cum[si] < d) si++;
-        const a = vecs[si - 1], b = vecs[si];
-        const segLenM = Math.max(1e-6, cum[si] - cum[si - 1]);
-        dense.push(new THREE.Vector3().lerpVectors(a, b, (d - cum[si - 1]) / segLenM));
-      }
-      dense.push(vecs[vecs.length - 1].clone());
-      vecs = dense;
-    }
-  }
   const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
   if (deviationM <= S3D_TRACK_SPLINE_MAX_DEVIATION_M) return smooth;
@@ -3703,17 +3682,7 @@ function s3dReplaceThreeLines(group, segments) {
     const valid = s3dSimplifyPoints(seg.points, 600);
     const fallback = s3dResolveColor(seg.color, THEME.accent);
     const pointColors = s3dVarioTrackColors(valid, fallback);
-    // Tubular segments scaled by track length (~15 m/segment, capped): a flat
-    // 1200 cap faceted long tracks into chords across thermal turns.
-    let approxLenM = 0;
-    for (let i = 1; i < seg.points.length; i++) {
-      const lat0 = Number(seg.points[i - 1][0]) || 0, lon0 = Number(seg.points[i - 1][1]) || 0;
-      const lat1 = Number(seg.points[i][0]) || 0, lon1 = Number(seg.points[i][1]) || 0;
-      const dx = (lon1 - lon0) * 111320 * Math.cos(lat1 * Math.PI / 180);
-      const dy = (lat1 - lat0) * 111320;
-      approxLenM += Math.hypot(dx, dy);
-    }
-    const steps = Math.max(2, Math.min(5000, Math.ceil(approxLenM / 15)));
+    const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
     const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
     const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
     // Honour per-segment opacity (replay base underlays are intentionally
@@ -8869,7 +8838,7 @@ const compactReplayUi = () => window.matchMedia('(max-width:800px)').matches;
 let replayOnlyFocus = false;
 let replayDirection = 1;
 let replaySpeedValue = 1;
-const REPLAY_SPEED_STEPS = [1, 10, 20, 30, 50];
+const REPLAY_SPEED_STEPS = [1, 2, 5, 10, 20, 30, 50];
 const REPLAY_RANGE_LABELS = ['15m', '1h', '6h', '12h', '24h'];
 const REPLAY_RANGE_TITLES = ['15 minutes from slider', '1 hour from slider', '6 hours from slider', '12 hours from slider', '24 hours from slider'];
 const REPLAY_RANGE_MINUTES = [15, 60, 360, 720, 1440];
@@ -18610,7 +18579,7 @@ function replaySpeed() {
 }
 
 function adjustReplaySpeed(delta) {
-  // +/- step through the same presets as the speed button (1, 10, 20, 30, 50).
+  // +/- step through the same presets as the speed button (1, 2, 5, 10, 20, 30, 50).
   const cur = replaySpeed();
   const next = delta > 0
     ? (REPLAY_SPEED_STEPS.find(s => s > cur) ?? REPLAY_SPEED_STEPS[REPLAY_SPEED_STEPS.length - 1])
@@ -18624,7 +18593,7 @@ function syncReplaySpeedUi() {
   const out = $('replaySpeedValue');
   if (out) {
     out.textContent = `${speed}×`;
-    out.title = `Replay speed: ${speed}× — tap to cycle 1× / 10× / 20× / 30× / 50×`;
+    out.title = `Replay speed: ${speed}× — tap to cycle 1× / 2× / 5× / 10× / 20× / 30× / 50×`;
     out.setAttribute('aria-label', `Replay speed: ${speed}×, tap to cycle speeds`);
   }
   for (const id of ['replaySpeedDown', 'replaySpeedUp']) {
