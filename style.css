@@ -169,6 +169,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .replay-bar{position:absolute;bottom:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) + 1);background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;padding:9px 24px 9px 12px;width:min(720px,calc(100% - 110px));box-shadow:0 3px 12px #0009;color:var(--text);backdrop-filter:blur(2px);display:none;align-items:center;gap:6px;font-size:11px;font-weight:700;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
 .replay-bar{cursor:grab}
 .replay-bar button,.replay-bar input{touch-action:manipulation}
+.replay-export-btn.recording{color:#ef4444}
 .replay-bar.dragging{cursor:grabbing}
 .replay-bar button,.replay-bar input,.replay-bar a,.replay-bar label{cursor:pointer}
 .replay-bar:not(.dragging) .replay-timeline,.replay-bar:not(.dragging) .replay-slider-wrap{cursor:default}
@@ -519,6 +520,36 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 #map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after{opacity:1}
 .ogn-3d-dom-marker .glider-label{top:calc(100% + 4px);transform:translateX(-50%);opacity:0;visibility:hidden}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
+/* Focused/selected 3D labels become vertical tags above the marker (our chip
+   colours): name reads bottom-to-top, accent tick on top, pointer triangle
+   down at the aircraft. The metric HUD stays below the marker. */
+.ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.selected .glider-label{
+  top:auto;bottom:calc(100% + 10px);writing-mode:vertical-rl;padding:9px 4px;max-width:none;max-height:190px;
+}
+.ogn-3d-dom-marker.focused .glider-label .label-name,.ogn-3d-dom-marker.selected .glider-label .label-name{max-height:170px;overflow:hidden;text-overflow:ellipsis}
+.ogn-3d-dom-marker.focused .glider-label::before,.ogn-3d-dom-marker.selected .glider-label::before{
+  top:100%;bottom:auto;width:0;height:0;background:transparent;
+  border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--accent);opacity:.9;
+}
+.ogn-3d-dom-marker.focused .glider-label::after,.ogn-3d-dom-marker.selected .glider-label::after{
+  content:'';position:absolute;top:0;left:0;right:0;height:3px;background:var(--accent);border-radius:5px 5px 0 0;
+}
+/* Same vertical tag above 2D markers (Leaflet icons + replay focus). */
+.glider-icon.focused .glider-label,.glider-icon.selected .glider-label,
+.replay-icon.focused .glider-label{
+  top:auto;bottom:calc(100% + 10px);writing-mode:vertical-rl;padding:9px 4px;max-width:none;max-height:190px;
+}
+.glider-icon.focused .glider-label .label-name,.glider-icon.selected .glider-label .label-name,
+.replay-icon.focused .glider-label .label-name{max-height:170px;overflow:hidden;text-overflow:ellipsis}
+.glider-icon.focused .glider-label::before,.glider-icon.selected .glider-label::before,
+.replay-icon.focused .glider-label::before{
+  content:'';position:absolute;left:50%;top:100%;width:0;height:0;
+  border-left:5px solid transparent;border-right:5px solid transparent;border-top:7px solid var(--accent);opacity:.9;
+}
+.glider-icon.focused .glider-label::after,.glider-icon.selected .glider-label::after,
+.replay-icon.focused .glider-label::after{
+  content:'';position:absolute;top:0;left:0;right:0;height:3px;background:var(--accent);border-radius:5px 5px 0 0;
+}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
 .ogn-3d-bulk-label-pane{position:absolute;inset:0;z-index:4;overflow:hidden;background:transparent!important;pointer-events:none}
 .ogn-3d-bulk-label{position:absolute;left:0;top:0;min-width:12px;height:14px;padding:0 3px;border-radius:7px;color:var(--bg);font:700 10px/14px system-ui,-apple-system,Segoe UI,Roboto,sans-serif;text-align:center;white-space:nowrap;pointer-events:none;user-select:none;text-shadow:0 1px 0 rgba(255,255,255,.25)}

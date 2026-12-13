@@ -20255,6 +20255,384 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
   }, true);
   window.addEventListener('resize', () => { if (replayActive) applyReplayBarPosition(); });
 })();
+// Replay video export: stepped capture from the MapLibre canvas. The playhead
+// advances by a fixed replay-time step per output frame (no realtime playback);
+// each frame waits for the 3D map to finish loading tiles (terrain fully
+// extruded) before requestFrame(), so export pace is tile-bound, not realtime.
+// Runs in the foreground (background tabs throttle rAF/paints); a Wake Lock
+// keeps the screen on. Click again while exporting to cancel.
+(() => {
+  const btn = $('replayExport');
+  if (!btn) return;
+  let exporting = false;
+  let exportCancel = false;
+  const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
+  const waitMapLoaded = async (timeoutMs = 1500) => {
+    const t0 = performance.now();
+    while (!exportCancel && performance.now() - t0 < timeoutMs) {
+      let loaded = true;
+      try { loaded = typeof map3d.loaded === 'function' ? map3d.loaded() : true; } catch (_) {}
+      if (loaded) return true;
+      await new Promise(r => setTimeout(r, 60));
+    }
+    return false;
+  };
+  // Minimal buffered WebM muxer for VP8 VideoEncoder output. Timestamps are
+  // synthetic (frameIndex/fps), so playback duration is true realtime
+  // regardless of capture pace. Clusters are ~1 s; sizes are real (buffered).
+  const ebmlBytes = hex => Uint8Array.from(hex.match(/../g).map(b => parseInt(b, 16)));
+  const ebmlSize = n => {
+    if (n < 127) return Uint8Array.of(0x80 | n);
+    if (n < 16383) return Uint8Array.of(0x40 | (n >> 8), n & 0xff);
+    if (n < 2097151) return Uint8Array.of(0x20 | (n >> 16), (n >> 8) & 0xff, n & 0xff);
+    return Uint8Array.of(0x10 | ((n >>> 24) & 0x0f), (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
+  };
+  const ebmlEl = (idHex, payload) => {
+    const id = ebmlBytes(idHex), sz = ebmlSize(payload.length);
+    const out = new Uint8Array(id.length + sz.length + payload.length);
+    out.set(id, 0); out.set(sz, id.length); out.set(payload, id.length + sz.length);
+    return out;
+  };
+  const ebmlUint = (idHex, val) => {
+    let v = Math.max(0, Math.floor(val));
+    const bytes = [];
+    if (v === 0) bytes.push(0);
+    while (v > 0) { bytes.unshift(v & 0xff); v = Math.floor(v / 256); }
+    return ebmlEl(idHex, Uint8Array.from(bytes));
+  };
+  const ebmlStr = (idHex, s) => ebmlEl(idHex, new TextEncoder().encode(s));
+  const concatBytes = parts => {
+    let len = 0; for (const p of parts) len += p.length;
+    const out = new Uint8Array(len); let off = 0;
+    for (const p of parts) { out.set(p, off); off += p.length; }
+    return out;
+  };
+  const muxWebm = (samples, w, h, fps) => {
+    const clusters = [];
+    let cur = null;
+    for (const s of samples) {
+      const tsMs = Math.round(s.tsUs / 1000);
+      if (!cur || tsMs - cur.tsMs >= 1000) { cur = { tsMs, blocks: [] }; clusters.push(cur); }
+      const rel = tsMs - cur.tsMs;
+      const hdr = new Uint8Array([0x81, (rel >> 8) & 0xff, rel & 0xff, s.key ? 0x80 : 0x00]);
+      cur.blocks.push(concatBytes([hdr, s.data]));
+    }
+    const durMs = samples.length ? Math.round(samples[samples.length - 1].tsUs / 1000) : 0;
+    const durBuf = new ArrayBuffer(8);
+    new DataView(durBuf).setFloat64(0, durMs);
+    const info = ebmlEl('1549A966', concatBytes([
+      ebmlUint('2AD7B1', 1000000), ebmlStr('4D80', 'replay-export'), ebmlStr('5741', 'replay-export'),
+      ebmlEl('4489', new Uint8Array(durBuf)),
+    ]));
+    const videoEl = ebmlEl('E0', concatBytes([ebmlUint('B0', w), ebmlUint('BA', h)]));
+    const track = ebmlEl('AE', concatBytes([
+      ebmlUint('D7', 1), ebmlUint('73C5', 1), ebmlUint('83', 1), ebmlStr('86', 'V_VP8'),
+      ebmlUint('23E383', Math.round(1e9 / fps)), videoEl,
+    ]));
+    const tracks = ebmlEl('1654AE6B', track);
+    const clusterEls = clusters.map(c => ebmlEl('1F43B675', concatBytes([ebmlUint('E7', c.tsMs), ...c.blocks])));
+    const segment = ebmlEl('18538067', concatBytes([info, tracks, ...clusterEls]));
+    const header = ebmlEl('1A45DFA3', concatBytes([
+      ebmlUint('4286', 1), ebmlUint('42F7', 1), ebmlUint('42F2', 4), ebmlUint('42F3', 8),
+      ebmlStr('4282', 'webm'), ebmlUint('4287', 2), ebmlUint('4285', 2),
+    ]));
+    return new Blob([header, segment], { type: 'video/webm' });
+  };
+  const pickMime = () => ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4']
+    .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (_) { return false; } });
+  // Wake Lock must never block export start (it can hang in headless/denied
+  // contexts): race it with a short timeout; a late lock is released if the
+  // recording has already ended by then.
+  const requestWakeLock = async () => {
+    try {
+      const p = navigator.wakeLock?.request('screen');
+      if (!p) return null;
+      const lock = await Promise.race([p, new Promise(res => setTimeout(() => res(null), 1200))]);
+      if (lock) return lock;
+      p.then(l => {
+        if (!exporting && !manualRec) { try { l.release(); } catch (_) {} }
+        else if (manualRec) manualWakeLock = l;
+      }).catch(() => {});
+      return null;
+    } catch (_) { return null; }
+  };
+  const downloadChunks = (chunks, mime, startTs) => {
+    const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+    const blob = new Blob(chunks, { type: mime.split(';')[0] });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.${ext}`;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+  };
+  // Manual interactive capture: realtime canvas recording while the user
+  // drives playback and camera freely (any 3D camera). Clicking the button
+  // again stops and saves; replay exit or leaving 3D view auto-stops+saves.
+  let manualRec = null, manualTimer = null, manualWakeLock = null, manualChunks = null,
+    manualStopped = null, manualMime = null, manualStartedAt = 0, manualStartTs = 0, manualPrevRatio = null,
+    manualStarting = false, manualStartCancel = false;
+  const stopManual = async (save) => {
+    manualStarting = false; manualStartCancel = false;
+    if (!manualRec) return;
+    const rec = manualRec; manualRec = null;
+    if (manualTimer) { clearInterval(manualTimer); manualTimer = null; }
+    const chunks = manualChunks || [], mimeUsed = manualMime, startedAt = manualStartedAt, startTs = manualStartTs;
+    try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
+    try { await manualStopped; } catch (_) {}
+    btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '⏺';
+    try { manualWakeLock?.release?.(); } catch (_) {}
+    manualWakeLock = null;
+    if (manualPrevRatio > 1) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
+    manualPrevRatio = null;
+    if (save && chunks.length) {
+      downloadChunks(chunks, mimeUsed, startTs);
+      const secs = Math.round((Date.now() - startedAt) / 1000);
+      showToast(`Replay video exported (manual, ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}).`, 3200);
+    } else if (save) {
+      showToast('Video export failed in this browser.', 3200);
+    }
+  };
+  const startManual = async (canvas, mime) => {
+    manualStarting = true; manualStartCancel = false;
+    manualChunks = []; manualMime = mime; manualStartTs = replayTsMs; manualStartedAt = Date.now();
+    try { manualPrevRatio = map3d.getPixelRatio?.(); } catch (_) { manualPrevRatio = null; }
+    if (manualPrevRatio > 1) { try { map3d.setPixelRatio(1); } catch (_) {} }
+    manualWakeLock = await requestWakeLock();
+    if (manualStartCancel) {
+      manualStarting = false;
+      try { manualWakeLock?.release?.(); } catch (_) {}
+      manualWakeLock = null;
+      if (manualPrevRatio > 1) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
+      manualPrevRatio = null;
+      return;
+    }
+    const stream = canvas.captureStream(30);
+    manualRec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5000000 });
+    manualRec.ondataavailable = e => { if (e?.data?.size) manualChunks.push(e.data); };
+    manualStopped = new Promise(res => { manualRec.onstop = res; });
+    manualRec.start(1000);
+    manualStarting = false;
+    btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true'); btn.textContent = '⏹ 0:00';
+    showToast('Manual video capture started — drive playback/camera freely, click ⏹ to stop.', 3000);
+    manualTimer = setInterval(() => {
+      if (!replayActive || !map3dActive || !map3dReady) { stopManual(true); return; }
+      const secs = Math.floor((Date.now() - manualStartedAt) / 1000);
+      btn.textContent = `⏹ ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
+    }, 500);
+  };
+  btn.addEventListener('click', async () => {
+    if (exporting) { exportCancel = true; return; }
+    if (manualRec || manualStarting) { manualStartCancel = true; await stopManual(true); return; }
+    if (!replayActive) { showToast('Start a replay first, then export its video.', 2600); return; }
+    const camMode = replayCameraModeName();
+    const stepped = camMode === 'cc' || camMode === 'fpv';
+    if (!map3dActive || !map3dReady) {
+      showToast('Video export needs the 3D view (Sat3D/Liberty/Topo) — switch views first, then click Export again.', 3400);
+      return;
+    }
+    const canvas = map3d.getCanvas?.();
+    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+      showToast('Video export is not supported in this browser.', 3200);
+      return;
+    }
+    const mime = pickMime();
+    if (!mime) { showToast('No supported video format (WebM/MP4) in this browser.', 3200); return; }
+    if (!stepped) { await startManual(canvas, mime); return; }
+    const endTs = replayWindowStartMs + replaySpanMs();
+    const startTs = replayTsMs;
+    if (!(endTs > startTs + 5000)) { showToast('Nothing to export: playhead is already at the end of the replay window.', 3200); return; }
+    exporting = true; exportCancel = false;
+    btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true');
+    const wasPlaying = G.replayRafId !== null;
+    let prevRatio = null;
+    try { prevRatio = map3d.getPixelRatio?.(); } catch (_) {}
+    let wakeLock = null;
+    wakeLock = await requestWakeLock();
+    const chunks = [];
+    let rec = null;
+    try {
+      stopReplayPlayback();
+      if (prevRatio > 1) { try { map3d.setPixelRatio(1); } catch (_) {} }
+      const durMs0 = endTs - startTs;
+      const FPS = 24;
+      const MAX_FRAMES = 10800; // ~7.5 min of realtime output; longer flights step up (sped up)
+      let stepMs = 1000 / FPS;
+      if (durMs0 / stepMs > MAX_FRAMES) stepMs = durMs0 / MAX_FRAMES;
+      const totalFrames = Math.ceil(durMs0 / stepMs);
+      const speedupWc = Math.max(1, Math.round(stepMs / 1000 * FPS));
+      const fmtDur = secs => secs >= 60 ? `${Math.floor(secs / 60)}m${String(Math.round(secs % 60)).padStart(2, '0')}s` : `${Math.round(secs)}s`;
+      const outScale = Math.min(1, 1280 / (canvas.width || 1280));
+      const outW = Math.max(2, Math.round((canvas.width || 1280) * outScale / 2) * 2);
+      const outH = Math.max(2, Math.round((canvas.height || 720) * outScale / 2) * 2);
+      let wcOk = false;
+      if (typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
+        try { wcOk = !!(await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported; } catch (_) {}
+      }
+      if (wcOk) {
+        // WebCodecs path: synthetic frame timestamps -> true realtime-duration
+        // playback no matter how fast capture runs. Frames are drawn inside
+        // the render event (drawing buffer still valid pre-compositing).
+        const off = new OffscreenCanvas(outW, outH);
+        const offCtx = off.getContext('2d');
+        const samples = [];
+        let encErr = null;
+        const encoder = new VideoEncoder({
+          output: (chunk) => {
+            const data = new Uint8Array(chunk.byteLength);
+            chunk.copyTo(data);
+            samples.push({ data, tsUs: chunk.timestamp, key: chunk.type === 'key' });
+          },
+          error: e => { encErr = e; }
+        });
+        encoder.configure({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS });
+        // Burn the focused aircraft's vertical name tag into the capture
+        // (DOM labels are not part of the WebGL canvas): dark tag above the
+        // projected marker, accent tick + pointer, name reading bottom-to-top,
+        // altitude under the pointer. Mirrors the focused 3D DOM label.
+        const drawExportTag = () => {
+          try {
+            if (!replayFollowAddress) return;
+            const pos = interpolateReplayFocusPosition(replayTsMs);
+            if (!pos || pos.noFix || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return;
+            const pt = s3dProject3DPoint(pos.lon, pos.lat, Number.isFinite(pos.alt) ? pos.alt : null);
+            if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+            const name = replayFocusLabel() || replayFollowAddress;
+            const sx = pt.x * (outW / Math.max(1, canvas.clientWidth || canvas.width));
+            const sy = pt.y * (outH / Math.max(1, canvas.clientHeight || canvas.height));
+            offCtx.font = '600 13px system-ui, sans-serif';
+            const tagW = 21;
+            const tagH = Math.min(190, offCtx.measureText(name).width + 18);
+            const cx = sx, bottomY = sy - 14, topY = bottomY - tagH;
+            if (cx < -tagW || cx > outW + tagW || bottomY < -20) return;
+            offCtx.save();
+            offCtx.fillStyle = 'rgba(12,22,32,.92)';
+            offCtx.beginPath();
+            if (offCtx.roundRect) offCtx.roundRect(cx - tagW / 2, topY, tagW, tagH, 5);
+            else offCtx.rect(cx - tagW / 2, topY, tagW, tagH);
+            offCtx.fill();
+            offCtx.fillStyle = THEME.accent;
+            offCtx.fillRect(cx - tagW / 2 + 2, topY + 1, tagW - 4, 3);
+            offCtx.beginPath();
+            offCtx.moveTo(cx - 5, bottomY); offCtx.lineTo(cx + 5, bottomY); offCtx.lineTo(cx, bottomY + 7); offCtx.closePath();
+            offCtx.fill();
+            offCtx.fillStyle = '#e2e8f0';
+            offCtx.textAlign = 'center'; offCtx.textBaseline = 'middle';
+            offCtx.save();
+            offCtx.translate(cx, topY + tagH / 2); offCtx.rotate(-Math.PI / 2);
+            offCtx.fillText(name, 0, 0, Math.max(10, tagH - 18));
+            offCtx.restore();
+            if (Number.isFinite(pos.alt)) {
+              offCtx.font = '600 11px system-ui, sans-serif';
+              offCtx.shadowColor = 'rgba(0,0,0,.7)'; offCtx.shadowBlur = 3;
+              offCtx.fillText(String(Math.round(pos.alt)), cx, bottomY + 17);
+            }
+            offCtx.restore();
+          } catch (_) {}
+        };
+        let ts = startTs, frame = 0, lastSliceMinute = -1;
+        while (ts < endTs && !exportCancel && !encErr) {
+          replayTsMs = ts;
+          updateReplaySliderFromTs();
+          const minute = Math.floor(ts / 60000);
+          if (minute !== lastSliceMinute) { lastSliceMinute = minute; try { loadReplaySlice(); } catch (_) {} }
+          updateReplayFocusMarker();
+          centerOnFollowed(false, false);
+          await waitMapLoaded(1200);
+          if (exportCancel) break;
+          await new Promise(res => {
+            let done = false;
+            const capture = () => {
+              if (done) return; done = true;
+              try { offCtx.drawImage(canvas, 0, 0, outW, outH); } catch (_) {}
+              drawExportTag();
+              res();
+            };
+            try { map3d.once('render', capture); } catch (_) {}
+            try { map3d.triggerRepaint?.(); } catch (_) {}
+            setTimeout(capture, 300);
+          });
+          if (exportCancel) break;
+          const vf = new VideoFrame(off, { timestamp: Math.round(frame * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
+          try { encoder.encode(vf, { keyFrame: frame % (FPS * 5) === 0 }); } catch (e) { encErr = e; }
+          vf.close();
+          frame++;
+          if (encoder.encodeQueueSize > 8) {
+            await Promise.race([
+              new Promise(res => encoder.addEventListener('dequeue', res, { once: true })),
+              new Promise(res => setTimeout(res, 2000)),
+            ]);
+          }
+          if (frame % 30 === 0) btn.textContent = `⏹ ${Math.min(100, Math.round(frame / totalFrames * 100))}%`;
+          ts += stepMs;
+        }
+        if (!encErr) { try { await encoder.flush(); } catch (e) { encErr = e; } }
+        try { encoder.close(); } catch (_) {}
+        if (encErr) throw encErr;
+        if (!exportCancel && samples.length) {
+          const blob = muxWebm(samples, outW, outH, FPS);
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.webm`;
+          document.body.appendChild(a); a.click(); a.remove();
+          setTimeout(() => URL.revokeObjectURL(url), 30000);
+          showToast(`Replay video exported (${fmtDur(totalFrames / FPS)} at ${speedupWc}x).`, 3200);
+        } else if (exportCancel) {
+          showToast('Video export cancelled.', 2200);
+        }
+      } else {
+        // MediaRecorder fallback: wall-clock timestamps, so effective speedup
+        // varies with capture pace. ~2700 frames max, step 1-10 s per frame.
+        const stream = canvas.captureStream(0);
+        const track = stream.getVideoTracks()[0];
+        rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5000000 });
+        rec.ondataavailable = e => { if (e?.data?.size) chunks.push(e.data); };
+        const stopped = new Promise(res => { rec.onstop = res; });
+        rec.start(2000);
+        const fbStepMs = Math.max(1000, Math.min(10000, Math.round(durMs0 / 2700)));
+        const fbTotal = Math.ceil(durMs0 / fbStepMs);
+        let ts = startTs, frame = 0, lastSliceMinute = -1;
+        while (ts < endTs && !exportCancel) {
+          replayTsMs = ts;
+          updateReplaySliderFromTs();
+          const minute = Math.floor(ts / 60000);
+          if (minute !== lastSliceMinute) { lastSliceMinute = minute; try { loadReplaySlice(); } catch (_) {} }
+          updateReplayFocusMarker();
+          centerOnFollowed(false, false);
+          try { map3d.triggerRepaint?.(); } catch (_) {}
+          await nextFrame();
+          await waitMapLoaded(1500);
+          if (exportCancel) break;
+          try { track?.requestFrame?.(); } catch (_) {}
+          frame++;
+          if (frame % 30 === 0) btn.textContent = `⏹ ${Math.min(100, Math.round(frame / fbTotal * 100))}%`;
+          ts += fbStepMs;
+        }
+        try { rec.stop(); } catch (_) {}
+        await stopped;
+        if (!exportCancel && chunks.length) {
+          downloadChunks(chunks, mime, startTs);
+          showToast(`Replay video exported (${Math.round(frame / 30)}s at ${Math.round(fbStepMs / 1000 * 30)}x).`, 3200);
+        } else if (exportCancel) {
+          showToast('Video export cancelled.', 2200);
+        }
+      }
+    } catch (err) {
+      try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (_) {}
+      showToast('Video export failed in this browser.', 3200);
+    } finally {
+      exporting = false;
+      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '⏺';
+      try { wakeLock?.release?.(); } catch (_) {}
+      if (prevRatio > 1) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
+      replayTsMs = startTs;
+      updateReplaySliderFromTs();
+      updateReplayFocusMarker();
+      if (wasPlaying && replayActive) startReplayPlayback();
+    }
+  });
+})();
 $('replayExit').addEventListener('click', () => setReplayMode(false));
 $('replayIgcImport').addEventListener('click', () => $('replayIgcInput').click());
 $('replayIgcInput').addEventListener('change', async (e) => {
