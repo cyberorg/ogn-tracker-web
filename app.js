@@ -1473,18 +1473,22 @@ function addTrackLayerIfVisible(address, entry) {
 }
 
 function syncTrackLayersOnMap() {
+  // While 3D is active the three.js tubes draw the tracks; keep the Leaflet
+  // layers off the map so their straight polylines cannot show through
+  // not-yet-loaded satellite tiles as angular chords.
+  const hideFor3d = !!map3dActive;
   for (const [address, entry] of selectedTracks.entries()) {
     if (!entry.layer) continue;
     const hideForReplay = replayActive && address === replayFollowAddress;
-    if (!hideForReplay && tracksVisible) {
+    if (!hideForReplay && !hideFor3d && tracksVisible) {
       if (!map.hasLayer(entry.layer)) entry.layer.addTo(map);
     } else if (map.hasLayer(entry.layer)) {
       map.removeLayer(entry.layer);
     }
   }
   if (replayActive) {
-    if (tracksVisible && !map.hasLayer(replayTrackGroup)) replayTrackGroup.addTo(map);
-    if (!tracksVisible && map.hasLayer(replayTrackGroup)) map.removeLayer(replayTrackGroup);
+    if (tracksVisible && !hideFor3d && !map.hasLayer(replayTrackGroup)) replayTrackGroup.addTo(map);
+    if ((!tracksVisible || hideFor3d) && map.hasLayer(replayTrackGroup)) map.removeLayer(replayTrackGroup);
   }
 }
 
@@ -2627,7 +2631,7 @@ const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 1.5;                    // slim continuous track line
 const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant width
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
-const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot back through themselves
+const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 40; // reject smooth curves that knot back through themselves
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
 const S3D_TRACK_CORNER_TRIM_MIN_M = 5;
 const S3D_TRACK_CORNER_TRIM_MAX_M = 400;
@@ -2799,7 +2803,7 @@ function s3dPolylineCurve(vecs) {
 // Straight legs are untouched; each usable corner is replaced by a short
 // quadratic Bézier clipped to trimMeters and at most a quarter of either leg,
 // so the rounded path stays near the original polyline and cannot knot back on
-// itself. The default keeps older callers at the conservative 20 m cap.
+// itself. The default keeps older callers at the relaxed deviation cap.
 function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = S3D_TRACK_SPLINE_MAX_DEVIATION_M) {
   const THREE = s3dThree();
   if (!THREE || !vecs || vecs.length < 2) return null;
@@ -2851,13 +2855,37 @@ function s3dCurveFromPoints(points) {
   // gives TubeGeometry a zero first tangent, and three's Frenet propagation
   // then keeps every frame zero — the tube collapses onto its centreline and
   // rasterises nothing, even though the geometry is finite and in-scene.
-  const vecs = rawVecs.filter((v, i) => i === 0 || v.distanceToSquared(rawVecs[i - 1]) > 0);
+  let vecs = rawVecs.filter((v, i) => i === 0 || v.distanceToSquared(rawVecs[i - 1]) > 0);
   if (vecs.length < 2) return null;
-  const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   const ref = maplibregl.MercatorCoordinate.fromLngLat([valid[0][1], valid[0][0]]);
   const unitsPerMeter = ref.meterInMercatorCoordinateUnits?.();
-  if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) return smooth;
-  const deviationM = s3dCurveDeviationM(smooth, vecs, 1 / unitsPerMeter);
+  if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
+    return new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
+  }
+  const mPerUnit = 1 / unitsPerMeter;
+  // Densify the polyline (~15 m spacing, capped) before splining: a spline
+  // through sparse fixes overshoots in tight turns and trips the deviation
+  // guard into straight-line fallback; resampled legs keep it honest.
+  {
+    const cum = [0];
+    for (let i = 1; i < vecs.length; i++) cum.push(cum[i - 1] + vecs[i].distanceTo(vecs[i - 1]) * mPerUnit);
+    const totalM = cum[cum.length - 1];
+    if (totalM > 45) {
+      const spacing = Math.max(15, totalM / 6000);
+      const dense = [vecs[0].clone()];
+      let si = 1;
+      for (let d = spacing; d < totalM; d += spacing) {
+        while (si < cum.length - 1 && cum[si] < d) si++;
+        const a = vecs[si - 1], b = vecs[si];
+        const segLenM = Math.max(1e-6, cum[si] - cum[si - 1]);
+        dense.push(new THREE.Vector3().lerpVectors(a, b, (d - cum[si - 1]) / segLenM));
+      }
+      dense.push(vecs[vecs.length - 1].clone());
+      vecs = dense;
+    }
+  }
+  const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
+  const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
   if (deviationM <= S3D_TRACK_SPLINE_MAX_DEVIATION_M) return smooth;
   const trimMeters = trackCornerTrimMeters(valid[0][0], map3d?.getZoom?.());
   const rounded = s3dRoundedCornerCurve(vecs, 1 / unitsPerMeter, trimMeters);
@@ -3641,7 +3669,17 @@ function s3dReplaceThreeLines(group, segments) {
     const valid = s3dSimplifyPoints(seg.points, 600);
     const fallback = s3dResolveColor(seg.color, THEME.accent);
     const pointColors = s3dVarioTrackColors(valid, fallback);
-    const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
+    // Tubular segments scaled by track length (~15 m/segment, capped): a flat
+    // 1200 cap faceted long tracks into chords across thermal turns.
+    let approxLenM = 0;
+    for (let i = 1; i < seg.points.length; i++) {
+      const lat0 = Number(seg.points[i - 1][0]) || 0, lon0 = Number(seg.points[i - 1][1]) || 0;
+      const lat1 = Number(seg.points[i][0]) || 0, lon1 = Number(seg.points[i][1]) || 0;
+      const dx = (lon1 - lon0) * 111320 * Math.cos(lat1 * Math.PI / 180);
+      const dy = (lat1 - lat0) * 111320;
+      approxLenM += Math.hypot(dx, dy);
+    }
+    const steps = Math.max(2, Math.min(5000, Math.ceil(approxLenM / 15)));
     const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
     const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
     // Honour per-segment opacity (replay base underlays are intentionally
@@ -7388,6 +7426,7 @@ async function setViewMode(nextMode) {
 
   el3d.hidden = !map3dActive;
   $('mapWrap').classList.toggle('view3d', map3dActive);
+  syncTrackLayersOnMap();
   sync3DMapVisibility();
   syncReplayChaseButton(); syncFollowChaseButton();
   syncMeasureCursor();
@@ -20260,16 +20299,17 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
 // each frame waits for the 3D map to finish loading tiles (terrain fully
 // extruded) before requestFrame(), so export pace is tile-bound, not realtime.
 // Runs in the foreground (background tabs throttle rAF/paints); a Wake Lock
-// keeps the screen on. Click again while exporting to cancel.
+// keeps the screen on. Click again while exporting to stop and save the
+// partial video captured so far.
 (() => {
   const btn = $('replayExport');
   if (!btn) return;
   let exporting = false;
-  let exportCancel = false;
+  let exportStop = false;
   const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
   const waitMapLoaded = async (timeoutMs = 1500) => {
     const t0 = performance.now();
-    while (!exportCancel && performance.now() - t0 < timeoutMs) {
+    while (!exportStop && performance.now() - t0 < timeoutMs) {
       let loaded = true;
       try { loaded = typeof map3d.loaded === 'function' ? map3d.loaded() : true; } catch (_) {}
       if (loaded) return true;
@@ -20380,7 +20420,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     const chunks = manualChunks || [], mimeUsed = manualMime, startedAt = manualStartedAt, startTs = manualStartTs;
     try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
     try { await manualStopped; } catch (_) {}
-    btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '⏺';
+    btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
     try { manualWakeLock?.release?.(); } catch (_) {}
     manualWakeLock = null;
     if (manualPrevRatio > 1) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
@@ -20422,7 +20462,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     }, 500);
   };
   btn.addEventListener('click', async () => {
-    if (exporting) { exportCancel = true; return; }
+    if (exporting) { exportStop = true; return; }
     if (manualRec || manualStarting) { manualStartCancel = true; await stopManual(true); return; }
     if (!replayActive) { showToast('Start a replay first, then export its video.', 2600); return; }
     const camMode = replayCameraModeName();
@@ -20442,7 +20482,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     const endTs = replayWindowStartMs + replaySpanMs();
     const startTs = replayTsMs;
     if (!(endTs > startTs + 5000)) { showToast('Nothing to export: playhead is already at the end of the replay window.', 3200); return; }
-    exporting = true; exportCancel = false;
+    exporting = true; exportStop = false;
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true');
     const wasPlaying = G.replayRafId !== null;
     let prevRatio = null;
@@ -20531,7 +20571,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           } catch (_) {}
         };
         let ts = startTs, frame = 0, lastSliceMinute = -1;
-        while (ts < endTs && !exportCancel && !encErr) {
+        while (ts < endTs && !exportStop && !encErr) {
           replayTsMs = ts;
           updateReplaySliderFromTs();
           const minute = Math.floor(ts / 60000);
@@ -20539,7 +20579,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           updateReplayFocusMarker();
           centerOnFollowed(false, false);
           await waitMapLoaded(1200);
-          if (exportCancel) break;
+          if (exportStop) break;
           await new Promise(res => {
             let done = false;
             const capture = () => {
@@ -20552,7 +20592,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
             try { map3d.triggerRepaint?.(); } catch (_) {}
             setTimeout(capture, 300);
           });
-          if (exportCancel) break;
+          if (exportStop) break;
           const vf = new VideoFrame(off, { timestamp: Math.round(frame * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
           try { encoder.encode(vf, { keyFrame: frame % (FPS * 5) === 0 }); } catch (e) { encErr = e; }
           vf.close();
@@ -20569,7 +20609,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         if (!encErr) { try { await encoder.flush(); } catch (e) { encErr = e; } }
         try { encoder.close(); } catch (_) {}
         if (encErr) throw encErr;
-        if (!exportCancel && samples.length) {
+        if (samples.length) {
           const blob = muxWebm(samples, outW, outH, FPS);
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
@@ -20577,8 +20617,8 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.webm`;
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 30000);
-          showToast(`Replay video exported (${fmtDur(totalFrames / FPS)} at ${speedupWc}x).`, 3200);
-        } else if (exportCancel) {
+          showToast(`Replay video exported (${fmtDur(frame / FPS)} at ${speedupWc}x${frame < totalFrames ? ', partial' : ''}).`, 3200);
+        } else if (exportStop) {
           showToast('Video export cancelled.', 2200);
         }
       } else {
@@ -20593,7 +20633,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         const fbStepMs = Math.max(1000, Math.min(10000, Math.round(durMs0 / 2700)));
         const fbTotal = Math.ceil(durMs0 / fbStepMs);
         let ts = startTs, frame = 0, lastSliceMinute = -1;
-        while (ts < endTs && !exportCancel) {
+        while (ts < endTs && !exportStop) {
           replayTsMs = ts;
           updateReplaySliderFromTs();
           const minute = Math.floor(ts / 60000);
@@ -20603,7 +20643,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           try { map3d.triggerRepaint?.(); } catch (_) {}
           await nextFrame();
           await waitMapLoaded(1500);
-          if (exportCancel) break;
+          if (exportStop) break;
           try { track?.requestFrame?.(); } catch (_) {}
           frame++;
           if (frame % 30 === 0) btn.textContent = `⏹ ${Math.min(100, Math.round(frame / fbTotal * 100))}%`;
@@ -20611,10 +20651,10 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         }
         try { rec.stop(); } catch (_) {}
         await stopped;
-        if (!exportCancel && chunks.length) {
+        if (chunks.length) {
           downloadChunks(chunks, mime, startTs);
-          showToast(`Replay video exported (${Math.round(frame / 30)}s at ${Math.round(fbStepMs / 1000 * 30)}x).`, 3200);
-        } else if (exportCancel) {
+          showToast(`Replay video exported (${Math.round(frame / 30)}s at ${Math.round(fbStepMs / 1000 * 30)}x${frame < fbTotal ? ', partial' : ''}).`, 3200);
+        } else if (exportStop) {
           showToast('Video export cancelled.', 2200);
         }
       }
@@ -20623,7 +20663,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       showToast('Video export failed in this browser.', 3200);
     } finally {
       exporting = false;
-      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '⏺';
+      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
       try { wakeLock?.release?.(); } catch (_) {}
       if (prevRatio > 1) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
       replayTsMs = startTs;
