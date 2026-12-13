@@ -736,6 +736,22 @@ function taskFlymasterConfig(task) {
   // a multi-task union push lands with MT-2.
   return { enabled: !!f.enabled && valid, group: valid ? group : null, groups: valid ? [group] : [] };
 }
+// Marker-source filter for the PRIMARY task (user decision Dec 13 2026):
+// plain task (no feeder race/group) -> OGN-network markers only; Airtribune
+// task -> only that race's air… markers; Flymaster task -> only its fly…
+// markers. Null with no active task (show everything). App.js applies it to
+// live + replay marker sync only (list/scoring unchanged).
+export function compMarkerFeederMode() {
+  const task = activeTask();
+  if (!task) return null;
+  const sources = [];
+  const at = taskAirtribuneConfig(task);
+  if (at.group != null) sources.push(`air:${at.group}`);
+  const fm = taskFlymasterConfig(task);
+  for (const g of (fm.groups?.length ? fm.groups : (fm.group != null ? [fm.group] : []))) sources.push(`fly:${g}`);
+  if (!sources.length) sources.push('ogn');
+  return { sources };
+}
 // Task end: uploaded deadline first, then the Rules field, else 6 h after SSS.
 function taskEndMs(task) {
   const explicit = Number(task?.endEpochMs);

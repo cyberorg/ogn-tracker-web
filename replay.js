@@ -2039,8 +2039,17 @@ export async function loadReplaySlice() {
     let points = allPoints;
     try {
       const roster = G.compReplayRosterIds?.();
+      let rosterApplied = false;
       if (roster && roster.size) {
         points = allPoints.filter(p => roster.has(G.canonicalAddress?.(p.id) || String(p.id || '').toLowerCase()));
+        rosterApplied = true;
+      }
+      // Feeder-source display filter (primary task): generic replay shows
+      // only markers matching the active task's source (focused exempt).
+      // Roster comp replay is already slice-filtered above. Scoring uses
+      // the full slice (G.replayAllPoints) either way.
+      if (!rosterApplied && G.markerSourceAllowed) {
+        points = points.filter(p => p.id === G.replayFollowAddress || G.markerSourceAllowed({ address: p.id, liveLabel: p.label }));
       }
     } catch (_) {}
     G.replayPoints = points;
