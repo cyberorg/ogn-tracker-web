@@ -102,6 +102,14 @@ function setEntryVisible(id, on) {
   saveSavedTasks();
   syncTaskLayer();
 }
+// Panel selection (saved/shared pill): the picked competition becomes the
+// sole visible task; every other entry is deactivated (visible=false) until
+// re-checked in Display. ?task= link loads, replay links and .xctsk imports
+// do NOT call this (keep-both-visible behaviour).
+function deactivateOtherEntries(selectedId) {
+  for (const t of savedTasks) t.visible = (t.id === selectedId);
+  saveSavedTasks();
+}
 let pendingTaskImport = null; // { task, nameMissing, timeMissing }
 
 function taskColor(kind) {
@@ -3610,21 +3618,58 @@ function compRowSig(a, member, offline, task, leader = null) {
   ].join('|');
 }
 
-// In-list replay affordance (single-task): lives inside the expanded list
-// instead of the section head, where it was easily confused with the
-// collapse toggle. Multi-task mode uses the per-group replay buttons.
-function ensureCompReplayBar(body, taskId) {
-  let bar = body.querySelector('.comp-replay-bar');
-  if (!bar) {
-    bar = document.createElement('button');
-    bar.type = 'button';
-    bar.className = 'comp-btn comp-replay-bar';
-    bar.title = 'Replay competition participants only';
-    bar.setAttribute('aria-label', 'Replay competition participants only');
-    bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
-    body.prepend(bar);
+// Per-group replay affordance (user decision Dec 13 2026): every competition
+// group — single or multi saved task — gets the same group head (colour
+// dot, `Name · count`, icon-only replay button), so the button looks the
+// same on every device regardless of how many competitions are saved there.
+// (The old single-task full-width labelled bar is gone.) Both paths share
+// the [data-comp-replay] click handler -> startCompReplay(taskId).
+function makeCompGroupHead(group, isPrimary, dotIdx) {
+  const gh = document.createElement('div');
+  gh.className = 'comp-group-head';
+  gh.dataset.compGroupTask = group.entry.id;
+  const dot = document.createElement('span');
+  dot.className = 'comp-visible-dot';
+  dot.style.background = entryCourseColor(group.entry, isPrimary, dotIdx);
+  gh.appendChild(dot);
+  gh.appendChild(document.createTextNode(`${group.entry.name} · ${group.rows.length}`));
+  const rb = document.createElement('button');
+  rb.type = 'button';
+  rb.className = 'comp-group-replay-btn';
+  rb.dataset.compReplay = group.entry.id;
+  rb.title = 'Replay this task (participants only)';
+  rb.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
+  rb.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
+  gh.appendChild(rb);
+  return gh;
+}
+function makeCompEmptyPlaceholder() {
+  const empty = document.createElement('span');
+  empty.className = 'airspace-empty';
+  empty.style.cssText = 'padding:6px 14px;display:block';
+  empty.textContent = 'No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.';
+  return empty;
+}
+// Single-task incremental path: keep/create the group head in place so the
+// unchanged-row fast path never has to rebuild the list DOM.
+function syncCompGroupHead(body, group, isPrimary) {
+  const staleBar = body.querySelector(':scope > .comp-replay-bar');
+  if (staleBar) staleBar.remove();
+  let gh = body.querySelector(':scope > .comp-group-head');
+  if (gh && gh.dataset.compGroupTask !== group.entry.id) gh = null;
+  if (!gh) {
+    gh = makeCompGroupHead(group, isPrimary, 0);
+    body.prepend(gh);
+    return gh;
   }
-  if (taskId) bar.dataset.compReplay = String(taskId);
+  const dot = gh.querySelector('.comp-visible-dot');
+  if (dot) dot.style.background = entryCourseColor(group.entry, isPrimary, 0);
+  const label = `${group.entry.name} · ${group.rows.length}`;
+  const textNode = [...gh.childNodes].find(n => n.nodeType === Node.TEXT_NODE);
+  if (textNode) textNode.textContent = label;
+  const rb = gh.querySelector('[data-comp-replay]');
+  if (rb) rb.dataset.compReplay = group.entry.id;
+  return gh;
 }
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
@@ -3633,12 +3678,14 @@ function renderCompLiveSummary() {
   const count = $('compListCount');
   const primaryEntry = getActiveTaskEntry();
   const task = primaryEntry?.task || null;
-  // MT-2: one standings group per visible task (primary first, then the
-  // other variants in saved order). Single visible task keeps the existing
-  // incremental path below.
-  const visEntries = visibleTaskEntries().filter(e => e?.task);
-  const sidebarEntries = visEntries.length
-    ? [primaryEntry, ...visEntries.filter(e => e.id !== primaryEntry?.id)].filter(Boolean)
+  // MT-2 + inactive sections (user decision Dec 13 2026): one standings
+  // group per SAVED competition — primary first, then every other saved
+  // task in saved order. Display-visible variants score live (the evaluate
+  // loop still keys on visibleTaskEntries); panel-deactivated tasks
+  // (visible=false) keep their section frozen at last status. Single saved
+  // task keeps the existing incremental path below.
+  const sidebarEntries = primaryEntry
+    ? [primaryEntry, ...savedTasks.filter(e => e?.task && e.id !== primaryEntry.id)]
     : [];
   // Every competition member in the database gets a card: live aircraft use
   // their live object, offline members fall back to their last known position
@@ -3668,15 +3715,8 @@ function renderCompLiveSummary() {
   const btn = $('compListToggle');
   if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
   if (!body || !task) return;
-  // Multi-task: every visible competition renders its own group header (with
-  // its replay button) even while empty (pre-start), so fall through to the
-  // group rendering below instead of one generic placeholder.
-  if (!totalRows && groups.length <= 1) {
-    body.innerHTML = '<span class="airspace-empty" style="padding:6px 14px;display:block">No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.</span>';
-    lastCompOrderSig = '';
-    lastCompRowSigs.clear();
-    return;
-  }
+  // Empty groups render header + placeholder in both paths below (no generic
+  // early return): every competition section exists even pre-start.
   // The three sidebar sections share one scroll container; keep its position
   // stable across the 5-second rebuilds.
   const scroller = body.closest('.sidebar-sections');
@@ -3705,28 +3745,9 @@ function renderCompLiveSummary() {
     let dotIdx = 0;
     for (const group of groups) {
       const isPrimary = group.entry.id === primaryEntry?.id;
-      const gh = document.createElement('div');
-      gh.className = 'comp-group-head';
-      const dot = document.createElement('span');
-      dot.className = 'comp-visible-dot';
-      dot.style.background = entryCourseColor(group.entry, isPrimary, dotIdx++);
-      gh.appendChild(dot);
-      gh.appendChild(document.createTextNode(`${group.entry.name} · ${group.rows.length}`));
-      const rb = document.createElement('button');
-      rb.type = 'button';
-      rb.className = 'comp-group-replay-btn';
-      rb.dataset.compReplay = group.entry.id;
-      rb.title = 'Replay this task (participants only)';
-      rb.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
-      rb.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
-      gh.appendChild(rb);
-      body.appendChild(gh);
+      body.appendChild(makeCompGroupHead(group, isPrimary, dotIdx++));
       if (!group.rows.length) {
-        const empty = document.createElement('span');
-        empty.className = 'airspace-empty';
-        empty.style.cssText = 'padding:6px 14px;display:block';
-        empty.textContent = 'No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.';
-        body.appendChild(empty);
+        body.appendChild(makeCompEmptyPlaceholder());
         continue;
       }
       const wrap = document.createElement('div');
@@ -3747,8 +3768,14 @@ function renderCompLiveSummary() {
   const leader = rows[0]?.member?.participant || null;
   const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
   const buildRow = (r, i) => makeRow(groups[0], r, i, leader);
-  if (orderSig === lastCompOrderSig) {
-    ensureCompReplayBar(body, groups[0]?.entry?.id);
+  // Fast path only when the DOM is really this single group's (header for
+  // this entry, exactly one group head) — otherwise fall through to rebuild
+  // (covers multi->single transitions and first render).
+  const singleHeadOk = !!groups[0]
+    && body.querySelectorAll(':scope > .comp-group-head').length === 1
+    && body.querySelector(':scope > .comp-group-head')?.dataset.compGroupTask === groups[0].entry.id;
+  if (orderSig === lastCompOrderSig && singleHeadOk) {
+    syncCompGroupHead(body, groups[0], true);
     // Same order: only rows whose signature changed are touched.
     let changed = 0;
     for (let i = 0; i < rows.length; i++) {
@@ -3762,13 +3789,19 @@ function renderCompLiveSummary() {
     if (!changed) { lastCompRowSigs = rowSigs; return; }
   } else {
     body.innerHTML = '';
-    ensureCompReplayBar(body, groups[0]?.entry?.id);
-    const wrap = document.createElement('div');
-    wrap.className = 'aircraft-list competition-list';
-    wrap.setAttribute('role', 'listbox');
-    wrap.setAttribute('aria-label', 'Competition');
-    rows.forEach((r, i) => wrap.appendChild(buildRow(r, i)));
-    body.appendChild(wrap);
+    if (groups[0]) {
+      body.appendChild(makeCompGroupHead(groups[0], true, 0));
+      if (!rows.length) {
+        body.appendChild(makeCompEmptyPlaceholder());
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'aircraft-list competition-list';
+        wrap.setAttribute('role', 'listbox');
+        wrap.setAttribute('aria-label', groups[0].entry.name);
+        rows.forEach((r, i) => wrap.appendChild(buildRow(r, i)));
+        body.appendChild(wrap);
+      }
+    }
   }
   lastCompOrderSig = orderSig;
   lastCompRowSigs = rowSigs;
@@ -3811,7 +3844,7 @@ $('sharedTaskList')?.addEventListener('click', e => {
   const pill = e.target.closest('[data-shared-task]');
   if (!pill) return;
   e.stopPropagation();
-  loadSharedCompetitionById(pill.dataset.sharedTask);
+  loadSharedCompetitionById(pill.dataset.sharedTask, { sole: true });
 });
 
 function compPilotAddrInput() { return String($('compPilotAddr')?.value || '').trim(); }
@@ -3940,6 +3973,7 @@ $('savedTaskList')?.addEventListener('click', e => {
   if (!entry) return;
   activeTaskId = id;
   saveActiveTaskId();
+  deactivateOtherEntries(id);
   competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
   resetCompetitionParticipants();
   syncTaskLayer();
@@ -4125,7 +4159,7 @@ async function loadSharedCompetitions() {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
   }
 }
-async function loadSharedCompetitionById(id) {
+async function loadSharedCompetitionById(id, opts = {}) {
   if (!id) return;
   try {
     const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(id), { cache: 'no-store' });
@@ -4152,6 +4186,8 @@ async function loadSharedCompetitionById(id) {
     saveActiveTaskId();
     competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
     saveSavedTasks();
+    // Panel pill selection only (opts.sole): deactivate every other task.
+    if (opts.sole) deactivateOtherEntries(entry.id);
     resetCompetitionParticipants();
     seedCompetitionParticipants(comp.participants, entry.id);
     // The pushed snapshot can be hours/days old (e.g. no GOAL rows at all).
@@ -4485,8 +4521,10 @@ export function refreshCompetitionOnReconnect() {
   const now = Date.now();
   if (now - _lastReconnectRefreshMs < 20000) return;
   _lastReconnectRefreshMs = now;
-  for (const entry of visibleTaskEntries()) {
-    if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: false });
+  // All saved tasks, not just visible: inactive sections re-seed their last
+  // status from the server (merge-only, no client scoring runs for them).
+  for (const entry of savedTasks) {
+    if (entry?.task && entry?.serverId) refreshSharedTaskState(entry, { forceResults: false });
   }
 }
 
@@ -4519,7 +4557,14 @@ export function initCompetitions(context) {
       // fires overlayadd → saveMenuPrefs, which reads UI state declared later in
       // app.js (e.g. varioTrackMode). The task layer itself exists at import.
       setTimeout(syncTaskLayer, 0);
-      setTimeout(() => { checkFlymasterExpiry(); syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry); }, 2500);
+      setTimeout(() => {
+        checkFlymasterExpiry(); syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry);
+        // Seed inactive sections at their last server status (boot survival
+        // for visible=false tasks; scoring remains visible-only).
+        for (const e of savedTasks) {
+          if (e?.task && e.serverId && e.id !== autoloadEntry.id) refreshSharedTaskState(e, { forceResults: false });
+        }
+      }, 2500);
     } else {
       activeTaskId = null;
       saveActiveTaskId();
