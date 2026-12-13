@@ -526,6 +526,7 @@ function s3dFlattenModel(group) {
   out.userData.mesh = mesh;
   out.userData.lines = lines;
   out.userData.modelSize = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || S3D_ARROW_LEN;
+  out.userData.spanX = (maxX - minX) || out.userData.modelSize;
   return out;
 }
 
@@ -2937,6 +2938,7 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
     const box = new THREE.Box3().setFromObject(built);
     const size = box.getSize(new THREE.Vector3());
     built.userData.modelSize = Math.max(size.x, size.y, size.z) || S3D_ARROW_LEN;
+    built.userData.spanX = size.x || built.userData.modelSize;
     // Brighten pass is sailplane-only: the focused glider reads brighter at
     // every sun angle. The boost is vertex-coloured (each face's own paint
     // added as a small emissive term via the shader) — a flat white emissive
@@ -3007,6 +3009,8 @@ function s3dCreateMarkerInstance(type, colorHex, lod = 'low') {
   }
   group.userData.templateKey = template.userData.key;
   group.userData.modelSize = template.userData.modelSize;
+  group.userData.spanX = template.userData.spanX;
+  group.userData.modelId = template.userData.modelId;
   group.userData.markerPx = template.userData.markerPx;
   return group;
 }

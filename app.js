@@ -338,6 +338,8 @@ let s3dAltitudeLine = false;
 let s3dHighContrast = false;
 let s3dHaloEnabled = true;
 let savedS3dHaloEnabled = true;
+let s3dTrueScaleEnabled = false;
+let savedS3dTrueScaleEnabled = false;
 let savedReplayLabelsHidden = null;
 let replayLabelsHidden = false;
 const locationTzCache = new Map();
@@ -384,6 +386,10 @@ try {
   if (typeof prefs.s3dHaloEnabled === 'boolean') {
     savedS3dHaloEnabled = prefs.s3dHaloEnabled;
     s3dHaloEnabled = prefs.s3dHaloEnabled;
+  }
+  if (typeof prefs.s3dTrueScaleEnabled === 'boolean') {
+    savedS3dTrueScaleEnabled = prefs.s3dTrueScaleEnabled;
+    s3dTrueScaleEnabled = prefs.s3dTrueScaleEnabled;
   }
   if (typeof prefs.replayLabelsHidden === 'boolean') {
     savedReplayLabelsHidden = prefs.replayLabelsHidden;
@@ -468,6 +474,7 @@ function isDefaultPrefsState() {
     !varioTrackMode &&
     !baroEnabled &&
     s3dHaloEnabled &&
+    !s3dTrueScaleEnabled &&
     tracksVisible &&
     !replayLabelsHidden &&
     isMetricPreset();
@@ -535,7 +542,8 @@ function saveMenuPrefs() {
       varioSound: varioSoundOn,
       s3dAltitudeLine,
       s3dHighContrast,
-      s3dHaloEnabled
+      s3dHaloEnabled,
+      s3dTrueScaleEnabled
     }));
   } catch (e) {}
   updateFilterBadge();
@@ -568,6 +576,7 @@ function applySavedMenuPrefs() {
   baroEnabled = savedBaroEnabled;
   syncBaroButton();
   s3dHaloEnabled = savedS3dHaloEnabled;
+  s3dTrueScaleEnabled = savedS3dTrueScaleEnabled;
   syncS3dMarkerPrefs();
   tracksVisible = savedTracksVisible;
   syncTrackLayersOnMap();
@@ -605,6 +614,8 @@ function resetFilters(restoreDefaults = false) {
   baroEnabled = false;
   savedS3dHaloEnabled = true;
   s3dHaloEnabled = true;
+  savedS3dTrueScaleEnabled = false;
+  s3dTrueScaleEnabled = false;
   savedTracksVisible = true;
   tracksVisible = true;
   savedReplayLabelsHidden = false;
@@ -1622,6 +1633,10 @@ const S3D_ARROWHEADS = 'ogn-3d-arrowheads';
 // At wide zooms the bulk of the fleet is drawn as native clustered circles;
 // only priority aircraft keep the full 3D DOM/WebGL marker treatment.
 const S3D_BULK_MAX_ZOOM = 5;
+// True-scale mode: typical real spans (m) per template modelId. Templates are
+// authored oversized for screen-size readability, so true scale divides by
+// each template's measured span (userData.spanX) instead of its bbox size.
+const S3D_TRUE_SPAN_M = { paraglider: 11, glider: 18, hangglider: 10, helicopter: 11, jet: 16, powered: 11, drone: 1.2 };
 // Clear clustered bulk at zoom 5 (no hysteresis past the entry threshold).
 const S3D_BULK_EXIT_ZOOM = 5;
 // Full 3D markers are guaranteed at zoom 10+; bulk clustering never replaces them there.
@@ -3369,9 +3384,19 @@ function s3dCreateArrowLayer() {
           : type === 9 ? S3D_JET_PX
           : (type === 2 || type === 5 || type === 8) ? S3D_POWERED_PX
           : type === 13 ? S3D_DRONE_PX : S3D_ARROW_PX;
-        const markerPx = emphasized
+        let markerPx = emphasized
           ? emphBasePx * zoomScale * item._sizeScale * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
+        // True scale: physical size only (template span -> typical real span),
+        // bypassing emphasis/landed/stale size modifiers. Stations exempt;
+        // bulk-clustered aircraft use native dots, not models, so exempt too.
+        if (s3dTrueScaleEnabled && type !== S3D_STATION_TYPE) {
+          const spanX = Number(model.userData.spanX);
+          const realSpan = S3D_TRUE_SPAN_M[model.userData.modelId];
+          if (Number.isFinite(spanX) && spanX > 0 && Number.isFinite(realSpan) && metersPerPixel > 0) {
+            markerPx = realSpan / metersPerPixel;
+          }
+        }
         // The DOM halo/label follow the same half-size state and scale ratio.
         // CSS scales from --marker-scale so a routine style refresh cannot undo it.
         const domScale = landedScale * (emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale);
@@ -12032,6 +12057,12 @@ function syncS3dMarkerPrefs() {
     haloBtn.textContent = s3dHaloEnabled ? 'ON' : 'OFF';
   }
   document.body.classList.toggle('s3d-halo-off', !s3dHaloEnabled);
+  const trueScaleBtn = $('btnTrueScale');
+  if (trueScaleBtn) {
+    trueScaleBtn.classList.toggle('active', s3dTrueScaleEnabled);
+    trueScaleBtn.setAttribute('aria-pressed', String(s3dTrueScaleEnabled));
+    trueScaleBtn.textContent = s3dTrueScaleEnabled ? 'ON' : 'OFF';
+  }
   if (map3dActive && map3dReady) {
     s3dUpdateDomMarkerPositions();
     try { map3d?.triggerRepaint?.(); } catch (_) {}
@@ -12058,6 +12089,15 @@ function setS3dHaloEnabled(on) {
   savedS3dHaloEnabled = on;
   saveMenuPrefs();
   syncS3dMarkerPrefs();
+}
+
+function setS3dTrueScaleEnabled(on) {
+  if (s3dTrueScaleEnabled === on) return;
+  s3dTrueScaleEnabled = on;
+  savedS3dTrueScaleEnabled = on;
+  saveMenuPrefs();
+  syncS3dMarkerPrefs();
+  if (on && (!map || map.getZoom() < 15)) showToast('True scale on: aircraft are real-size — zoom in to 16+ to see them.', 3600);
 }
 
 function syncVarioSoundState() {
@@ -18913,6 +18953,7 @@ $('btnTrackFlat').addEventListener('click', () => setTrackColorMode(false));
 $('btnTrackVario').addEventListener('click', () => setTrackColorMode(true));
 $('btnBaro').addEventListener('click', () => setBaroEnabled(!baroEnabled));
 $('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled));
+$('btnTrueScale')?.addEventListener('click', () => setS3dTrueScaleEnabled(!s3dTrueScaleEnabled));
 $('btnReplayLabels')?.addEventListener('click', () => setReplayLabelsHidden(!replayLabelsHidden));
 $('unitAltBtn').addEventListener('click', () => {
   altUnit = altUnit === 'm' ? 'ft' : 'm';
