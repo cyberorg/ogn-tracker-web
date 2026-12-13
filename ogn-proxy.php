@@ -3633,11 +3633,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if ($saddr !== '' && (int)($sr['type'] ?? 0) > 0) $snapType[$saddr] = (int)$sr['type'];
                 }
             } catch (Throwable $e) {}
+            $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
             foreach ($devices as $dev) {
                 $aid = $dev['address'];
                 $pts = [];
                 foreach ($dev['ids'] as $pid) {
-                    $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
                     $stt->bindValue(':id', $pid, SQLITE3_TEXT);
                     $stt->bindValue(':fromTs', $fromTs, SQLITE3_INTEGER);
                     $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
@@ -4027,7 +4027,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // shared standings moving when the uploading client goes offline,
             // without trusting any client to push new data. Best-effort: a
             // failed scan simply returns the cached results.
-            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 60) {
+            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 600) {
                 try {
                     // Atomic claim: only one reader rebuilds. The claim stamps
                     // built_at 5 min ahead (expiry) because a prod build can
@@ -4035,10 +4035,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     // poll launch an overlapping build, whose read snapshots
                     // starved the WAL writer (collector "database is locked").
                     // The builder's final UPDATE restamps built_at to its start
-                    // time on completion, reopening the window 60 s after that.
+                    // time on completion; the 600 s window then spaces rebuilds
+                    // ~10 min apart per task so a few tasks' builds cannot keep
+                    // the host saturated back-to-back (loadavg ~9 incident).
                     $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
                     $claim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
-                    $claim->bindValue(':cutoff', $compNow - 60, SQLITE3_INTEGER);
+                    $claim->bindValue(':cutoff', $compNow - 600, SQLITE3_INTEGER);
                     $claim->bindValue(':id', $id, SQLITE3_TEXT);
                     $claim->execute();
                     if ($db->changes() > 0) {
