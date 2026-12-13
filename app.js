@@ -3391,8 +3391,15 @@ function s3dCreateArrowLayer() {
         // bypassing emphasis/landed/stale size modifiers. Stations exempt;
         // bulk-clustered aircraft use native dots, not models, so exempt too.
         if (s3dTrueScaleEnabled && type !== S3D_STATION_TYPE) {
-          const spanX = Number(model.userData.spanX);
-          const realSpan = S3D_TRUE_SPAN_M[model.userData.modelId];
+          // Fall back to type-derived span/modelId if the cached s3d-models
+          // module predates spanX/modelId (stale SW pair) so true scale
+          // still applies instead of silently skipping.
+          const spanX = Number(model.userData.spanX) || Number(model.userData.modelSize);
+          const fallbackId = type === 1 ? 'glider' : type === 6 ? 'hangglider'
+            : (type === 7 || type === 20) ? 'paraglider' : type === 3 ? 'helicopter'
+            : type === 9 ? 'jet' : (type === 2 || type === 5 || type === 8) ? 'powered'
+            : type === 13 ? 'drone' : null;
+          const realSpan = S3D_TRUE_SPAN_M[model.userData.modelId || fallbackId];
           if (Number.isFinite(spanX) && spanX > 0 && Number.isFinite(realSpan) && metersPerPixel > 0) {
             markerPx = realSpan / metersPerPixel;
           }
