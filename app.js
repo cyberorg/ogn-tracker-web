@@ -2582,7 +2582,7 @@ function fillTrackAltitudes(points) {
 // it runs straight. maxPoints stays a hard cap: tolerance doubles until the
 // kept set fits, with stride sampling as the last resort.
 const S3D_SIMPLIFY_TOLERANCE_M = 10;
-function s3dSimplifyPoints(points, maxPoints, toleranceM = S3D_SIMPLIFY_TOLERANCE_M) {
+function s3dSimplifyPoints(points, maxPoints) {
   const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   const cap = Math.max(2, maxPoints || valid.length);
   if (valid.length <= cap) return valid;
@@ -2615,8 +2615,8 @@ function s3dSimplifyPoints(points, maxPoints, toleranceM = S3D_SIMPLIFY_TOLERANC
     for (let i = 0; i < valid.length; i++) if (keep[i]) out.push(valid[i]);
     return out;
   };
-  let kept = dp(toleranceM);
-  let tol = toleranceM;
+  let kept = dp(S3D_SIMPLIFY_TOLERANCE_M);
+  let tol = S3D_SIMPLIFY_TOLERANCE_M;
   while (kept.length > cap && tol < 4096) { tol *= 2; kept = dp(tol); }
   if (kept.length > cap) {
     const out = [];
@@ -2644,29 +2644,6 @@ const S3D_JET_PX = 72;           // jet/passenger aircraft marker size at every 
 const S3D_POWERED_PX = 72;       // powered/propeller aircraft marker size at every zoom
 const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 1.5;                    // slim continuous track line
-// Constant-screen-width tube shader: per-vertex ring offset is rescaled so
-// the tube's world radius at each ring yields exactly uTargetPx on screen
-// (desiredR = targetPx/2 * clipW / focalPx, focalPx from VP[5] updated per
-// frame by the arrow-layer render loop). uTargetPx is per material.
-const s3dTubeFocalUniform = { value: 0 };
-function s3dPatchTubeMaterial(mat, targetPx) {
-  mat.onBeforeCompile = (shader) => {
-    shader.uniforms.uTubeFocalPx = s3dTubeFocalUniform;
-    shader.uniforms.uTubeTargetPx = { value: targetPx };
-    shader.vertexShader = 'attribute vec3 aCenter;\nuniform float uTubeFocalPx;\nuniform float uTubeTargetPx;\n' +
-      shader.vertexShader.replace('#include <begin_vertex>', `#include <begin_vertex>
-        vec3 tubeOff = transformed - aCenter;
-        float tubeOffLen = length(tubeOff);
-        if (tubeOffLen > 1e-12 && uTubeFocalPx > 0.0) {
-          vec4 tubeClipCenter = projectionMatrix * modelViewMatrix * vec4(aCenter, 1.0);
-          float tubeDesired = uTubeTargetPx * 0.5 * max(tubeClipCenter.w, 0.0) / uTubeFocalPx;
-          float tubeScale = clamp(tubeDesired / tubeOffLen, 0.02, 30.0);
-          transformed = aCenter + tubeOff * tubeScale;
-        }`);
-  };
-  mat.customProgramCacheKey = () => 's3d-tube-constpx-v2';
-  return mat;
-}
 const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant width
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
 const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 40; // reject smooth curves that knot back through themselves
@@ -2878,10 +2855,10 @@ function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = S3D_TRACK_SPLIN
   return curve;
 }
 
-function s3dCurveFromPoints(points, maxPoints = 600, toleranceM) {
+function s3dCurveFromPoints(points) {
   const THREE = s3dThree();
   if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
-  const valid = s3dSimplifyPoints(fillTrackAltitudes(points), maxPoints, toleranceM);
+  const valid = s3dSimplifyPoints(fillTrackAltitudes(points), 600);
   if (valid.length < 2) return null;
   const rawVecs = valid.map(p => {
     const elevation = s3dRenderAltitude(p[1], p[0], p[2]);
@@ -2901,6 +2878,27 @@ function s3dCurveFromPoints(points, maxPoints = 600, toleranceM) {
     return new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   }
   const mPerUnit = 1 / unitsPerMeter;
+  // Densify the polyline (~15 m spacing, capped) before splining: a spline
+  // through sparse fixes overshoots in tight turns and trips the deviation
+  // guard into straight-line fallback; resampled legs keep it honest.
+  {
+    const cum = [0];
+    for (let i = 1; i < vecs.length; i++) cum.push(cum[i - 1] + vecs[i].distanceTo(vecs[i - 1]) * mPerUnit);
+    const totalM = cum[cum.length - 1];
+    if (totalM > 45) {
+      const spacing = Math.max(15, totalM / 6000);
+      const dense = [vecs[0].clone()];
+      let si = 1;
+      for (let d = spacing; d < totalM; d += spacing) {
+        while (si < cum.length - 1 && cum[si] < d) si++;
+        const a = vecs[si - 1], b = vecs[si];
+        const segLenM = Math.max(1e-6, cum[si] - cum[si - 1]);
+        dense.push(new THREE.Vector3().lerpVectors(a, b, (d - cum[si - 1]) / segLenM));
+      }
+      dense.push(vecs[vecs.length - 1].clone());
+      vecs = dense;
+    }
+  }
   const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
   if (deviationM <= S3D_TRACK_SPLINE_MAX_DEVIATION_M) return smooth;
@@ -3209,14 +3207,6 @@ function s3dCreateArrowLayer() {
       s3dViewportSize();
       s3dLastMainMatrix = matrix;
       const Mc = window.maplibregl?.MercatorCoordinate;
-      // Focal length in CSS px for the constant-width tube shader: VP[5] is
-      // the projection y-scale; px per world unit at clip-w depth w is
-      // (height/2)*VP[5]/w for the centre ring.
-      try {
-        const vh = s3dViewportSize().height;
-        const focalPx = matrix[5] * (vh / 2);
-        if (Number.isFinite(focalPx) && focalPx > 0) s3dTubeFocalUniform.value = focalPx;
-      } catch (_) {}
 
       // Render identical 3D WebGL models in both 3D terrain and globe modes.
       for (const [key, item] of map3dDomMarkers.entries()) {
@@ -3706,8 +3696,7 @@ function s3dReplaceThreeLines(group, segments) {
   }
   for (const { seg, sig } of desired) {
     if (cache.has(sig)) continue;
-    const isReplayTube = group === s3dArrowLayer?.lines?.replay || group === s3dArrowLayer?.lines?.progress;
-    const curve = s3dCurveFromPoints(seg.points, isReplayTube ? 9000 : 600, isReplayTube ? 0.7 : undefined);
+    const curve = s3dCurveFromPoints(seg.points);
     if (!curve) continue;
     const radius = s3dLineRadius(seg.points, seg.widthPx ?? S3D_TRACK_PX);
     if (!(radius > 0)) continue;
@@ -3717,22 +3706,15 @@ function s3dReplaceThreeLines(group, segments) {
     // Tubular segments scaled by track length (~15 m/segment, capped): a flat
     // 1200 cap faceted long tracks into chords across thermal turns.
     let approxLenM = 0;
-    const segCumLenM = new Float64Array(seg.points.length);
-    const segTsSec = new Float64Array(seg.points.length);
-    for (let i = 0; i < seg.points.length; i++) {
-      segTsSec[i] = Number(seg.points[i][3]) || NaN;
-      if (i === 0) continue;
+    for (let i = 1; i < seg.points.length; i++) {
       const lat0 = Number(seg.points[i - 1][0]) || 0, lon0 = Number(seg.points[i - 1][1]) || 0;
       const lat1 = Number(seg.points[i][0]) || 0, lon1 = Number(seg.points[i][1]) || 0;
       const dx = (lon1 - lon0) * 111320 * Math.cos(lat1 * Math.PI / 180);
       const dy = (lat1 - lat0) * 111320;
       approxLenM += Math.hypot(dx, dy);
-      segCumLenM[i] = approxLenM;
     }
     const steps = Math.max(2, Math.min(5000, Math.ceil(approxLenM / 15)));
-    // 12 radial sides: a pentagon cross-section's projected width oscillates
-    // as Frenet frames twist along the curve (uneven thickness in close-ups).
-    const geom = new THREE.TubeGeometry(curve, steps, radius, 12, false);
+    const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
     const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
     // Honour per-segment opacity (replay base underlays are intentionally
     // faint). Opaque underlays used to peek around the brighter progress tube
@@ -3743,14 +3725,14 @@ function s3dReplaceThreeLines(group, segments) {
     // behind it (and behind hills). Only near-opaque tubes write depth, so
     // faint underlays along the same path cannot cut harsh holes into the
     // brighter progress tube drawn after them.
-    const mat = s3dPatchTubeMaterial(new THREE.MeshBasicMaterial({
+    const mat = new THREE.MeshBasicMaterial({
       color: hasVario ? 0xffffff : new THREE.Color(fallback),
       vertexColors: hasVario,
       transparent: opacity < 1,
       opacity,
       depthTest: true,
       depthWrite: opacity >= 0.9
-    }), (seg.widthPx ?? S3D_TRACK_PX) * 3);
+    });
     const tube = new THREE.Mesh(geom, mat);
     tube.renderOrder = lineOrder;
     const centers = new Float32Array((steps + 1) * 3);
@@ -3760,65 +3742,14 @@ function s3dReplaceThreeLines(group, segments) {
       centers[i * 3 + 1] = c.y;
       centers[i * 3 + 2] = c.z;
     }
-    // Per-vertex ring centre for the constant-screen-width shader scale.
-    {
-      const ringVerts = (geom.parameters.radialSegments + 1);
-      const centerAttr = new Float32Array((steps + 1) * ringVerts * 3);
-      for (let i = 0; i <= steps; i++) {
-        for (let j = 0; j < ringVerts; j++) {
-          const vi = (i * ringVerts + j) * 3;
-          centerAttr[vi] = centers[i * 3];
-          centerAttr[vi + 1] = centers[i * 3 + 1];
-          centerAttr[vi + 2] = centers[i * 3 + 2];
-        }
-      }
-      geom.setAttribute('aCenter', new THREE.BufferAttribute(centerAttr, 3));
-    }
-    // Per-step timestamps along the actual curve (centres are arc-length
-    // samples), so drawRange playhead mapping aligns with the marker instead
-    // of drifting with raw-vs-curve length differences over the full track.
-    let stepTsSec = null, curveTotalM = 0;
-    try {
-      const refMc = maplibregl.MercatorCoordinate.fromLngLat([Number(seg.points[0][1]) || 0, Number(seg.points[0][0]) || 0]);
-      const mPerUnit = 1 / (refMc.meterInMercatorCoordinateUnits?.() || 0);
-      if (Number.isFinite(mPerUnit) && mPerUnit > 0 && approxLenM > 0 && segCumLenM.length >= 2) {
-        const curveCumM = new Float64Array(steps + 1);
-        for (let i = 1; i <= steps; i++) {
-          curveCumM[i] = curveCumM[i - 1] + Math.hypot(
-            centers[i * 3] - centers[(i - 1) * 3],
-            centers[i * 3 + 1] - centers[(i - 1) * 3 + 1],
-            centers[i * 3 + 2] - centers[(i - 1) * 3 + 2]) * mPerUnit;
-        }
-        curveTotalM = curveCumM[steps];
-        if (curveTotalM > 0) {
-          stepTsSec = new Float64Array(steps + 1);
-          let j = 0;
-          for (let i = 0; i <= steps; i++) {
-            const rawTarget = (curveCumM[i] / curveTotalM) * approxLenM;
-            while (j < segCumLenM.length - 2 && segCumLenM[j + 1] < rawTarget) j++;
-            const span = segCumLenM[j + 1] - segCumLenM[j];
-            const f = span > 0 ? Math.max(0, Math.min(1, (rawTarget - segCumLenM[j]) / span)) : 0;
-            stepTsSec[i] = segTsSec[j] + (segTsSec[j + 1] - segTsSec[j]) * f;
-          }
-        }
-      }
-    } catch (_) {}
     tube.userData.lineGeom = {
       centers,
       basePositions: Float32Array.from(geom.attributes.position.array),
       baseRadius: radius,
       currentRadius: radius,
       baseZoom: map3d?.getZoom() ?? 14,
-      ringStride: (geom.parameters.radialSegments + 1) * 3,
-      steps,
-      radialSegments: geom.parameters.radialSegments,
-      segCumLenM,
-      segTsSec,
-      segTotalLenM: approxLenM,
-      stepTsSec,
-      curveTotalM
+      ringStride: (geom.parameters.radialSegments + 1) * 3
     };
-    tube.userData.segKey = seg.key || '';
     tube.userData.tubeSig = sig;
     tube.frustumCulled = false;
     group.add(tube);
@@ -3949,7 +3880,7 @@ function s3dSyncThreeLines() {
       for (const t of igcTracks.values()) {
         if (!t.visible) continue;
         const isFocus = t.id === replayFollowAddress;
-        const basePts = t.points.map(p => [p[0], p[1], p[2], p[3]]);
+        const basePts = thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
         // First-person view: the IGC base track ahead of the playhead is the
         // "rushing track" — drop it to a whisper so terrain dominates.
         const baseOpacity = isFocus ? (replayFpvActive ? 0.08 : 0.25) : 0.18;
@@ -7184,7 +7115,7 @@ function sync3DReplayProgress(perSegment) {
 // short head tube per update; one prefix tube + one head tube per track.
 const s3dProgressFreeze = new Map();
 const S3D_PROGRESS_HEAD_POINTS = 12;
-const S3D_PROGRESS_HEAD_STEP = 48;
+const S3D_PROGRESS_HEAD_STEP = 16;
 
 function s3dFreezeProgressSegments(segs) {
   const seen = new Set();
@@ -7215,34 +7146,6 @@ function s3dFreezeProgressSegments(segs) {
   return out;
 }
 
-// Playhead reveal for full-length IGC tubes: the progress tube shows
-// [0, frac] and the faint base tube shows [frac, 1] of the same stable
-// geometry — no per-tick rebuilds and no divergent simplifications.
-function s3dTubeStepFloatAtTs(info, tsSec) {
-  const ts = info?.stepTsSec;
-  if (!ts || ts.length < 2 || !Number.isFinite(tsSec)) return null;
-  if (tsSec <= ts[0]) return 0;
-  if (tsSec >= ts[ts.length - 1]) return ts.length - 1;
-  let lo = 0, hi = ts.length - 1;
-  while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (ts[mid] <= tsSec) lo = mid; else hi = mid; }
-  const span = ts[hi] - ts[lo];
-  const f = span > 0 ? (tsSec - ts[lo]) / span : 0;
-  return lo + f;
-}
-function s3dSetTubeDrawRangeFrac(tube, fracStart, fracEnd) {
-  const info = tube?.userData?.lineGeom, geom = tube?.geometry;
-  if (!info || !geom?.index || !(info.steps > 0) || !(info.radialSegments > 0)) return;
-  const s = Math.max(0, Math.min(info.steps, Math.floor(fracStart * info.steps)));
-  const e = Math.max(s, Math.min(info.steps, Math.ceil(fracEnd * info.steps)));
-  geom.setDrawRange(s * info.radialSegments * 6, (e - s) * info.radialSegments * 6);
-}
-function s3dFindTube(group, segKeyPrefix) {
-  for (const tube of group?.children || []) {
-    if (String(tube.userData?.segKey || '').startsWith(segKeyPrefix)) return tube;
-  }
-  return null;
-}
-
 function s3dApplyReplayProgress(perSegment) {
   if (map3dPaused || !map3dReady) return;
   if (replayActive && replayFpvActive) {
@@ -7256,56 +7159,6 @@ function s3dApplyReplayProgress(perSegment) {
       segs[i] = trimTrackEndByPx(segs[i]);
       break;
     }
-  }
-  // IGC: one full-length tube per track, revealed by drawRange (see helpers
-  // above). The tube is built once (stable signature) and scrubbing is free.
-  if (replayActive && replaySource === 'igc' && igcTracks?.size) {
-    const fullSegs = [];
-    for (const t of igcTracks.values()) {
-      if (!t.visible || !t.points?.length) continue;
-      const isFocus = t.id === replayFollowAddress;
-      fullSegs.push({ id: t.id, points: t.points, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? S3D_PROGRESS_PX : 2 });
-    }
-    s3dSyncThreeProgress(fullSegs);
-    if (!tracksVisible) {
-      s3dSetData(S3D_REPLAY_PROGRESS, S3D_EMPTY_FC);
-      return;
-    }
-    if (s3dArrowLayer?.lines) {
-      const bounds = (typeof igcTimeBounds === 'function') ? igcTimeBounds() : null;
-      const zoomNow = map3d?.getZoom?.() ?? 14;
-      for (const t of igcTracks.values()) {
-        if (!t.visible) continue;
-        const alignOffsetMs = (igcAlignMode === 'start' && bounds) ? (bounds.startMs - t.startMs) : 0;
-        const tsSec = (replayTsMs - alignOffsetMs) / 1000;
-        const progTube = s3dFindTube(s3dArrowLayer.lines.progress, `prog:${t.id}:`);
-        const baseTube = s3dFindTube(s3dArrowLayer.lines.replay, `igc:${t.id}`);
-        const info = progTube?.userData?.lineGeom || baseTube?.userData?.lineGeom;
-        const stepFloat = s3dTubeStepFloatAtTs(info, tsSec);
-        if (stepFloat == null || !(info?.steps > 0)) continue;
-        const frac = Math.max(0, Math.min(1, stepFloat / info.steps));
-        if (progTube) {
-          let lo = 0, hi = t.points.length - 1;
-          while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (t.points[mid][3] <= tsSec) lo = mid; else hi = mid; }
-          const latAt = Number(t.points[lo][0]) || 0;
-          const mpp = 40075016.686 * Math.cos(latAt * Math.PI / 180) / (512 * Math.pow(2, zoomNow));
-          const trimSteps = info.curveTotalM > 0 ? (S3D_TRACK_MARKER_GAP_PX * mpp) * info.steps / info.curveTotalM : 0;
-          s3dSetTubeDrawRangeFrac(progTube, 0, Math.max(0, (stepFloat - trimSteps) / info.steps));
-        }
-        if (baseTube) s3dSetTubeDrawRangeFrac(baseTube, frac, 1);
-      }
-      s3dSetData(S3D_REPLAY_PROGRESS, S3D_EMPTY_FC);
-    } else {
-      const fallbackColor = aircraftColorOverride(replayFollowAddress) || selectedTracks.get(replayFollowAddress)?.color || THEME.accent;
-      const features = [];
-      for (const seg of segs) {
-        const pts = Array.isArray(seg) ? seg : (seg?.points || []);
-        const color = (!Array.isArray(seg) && seg?.color) || fallbackColor;
-        if (pts.length >= 2) features.push(...s3dTrackLineFeatures(pts, color, false));
-      }
-      s3dSetData(S3D_REPLAY_PROGRESS, s3dFeatureCollection(features));
-    }
-    return;
   }
   s3dSyncThreeProgress(s3dFreezeProgressSegments(segs));
   if (!tracksVisible) {
