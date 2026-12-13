@@ -7572,7 +7572,6 @@ function toggle3DView() {
 window.addEventListener('resize', resize3D);
 
 let lastBottomBarSpace = -1;
-let lastListBtnLift = -1;
 let lastPopupMaxH = null;
 let emergencyBannerDismissedSig = null;
 // Debounce view mode switches to avoid excessive data re-sync
@@ -7587,27 +7586,20 @@ function syncBottomBarOffset() {
 
   // On mobile the replay bar floats over the map; shrinking the map would leave a dark
   // empty band between the map and the aircraft sidebar. Only shrink on desktop.
-  // Mobile instead lifts the scroll-to-list button above the bar (--list-btn-lift)
-  // so the expanded bar cannot cover it (in fullscreen there is no swipe escape).
+  // The scroll-to-list button stays pinned to the bottom of the map (CSS), so an
+  // expanded mobile bar can cover it — the bottom-edge swipe is the other way in.
   const overlayBar = window.matchMedia('(max-width:800px)').matches;
   let space = 0;
-  let lift = 0;
-  if (hasBar) {
+  if (hasBar && !overlayBar) {
     const wrapRect = wrap.getBoundingClientRect();
     const barRect = bar.getBoundingClientRect();
-    if (!overlayBar) space = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
-    else lift = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
+    space = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
   }
 
   const spaceChanged = space !== lastBottomBarSpace;
   if (spaceChanged) {
     wrap.style.setProperty('--bottom-bar-space', `${space}px`);
     lastBottomBarSpace = space;
-  }
-  if (lift !== lastListBtnLift) {
-    if (lift) wrap.style.setProperty('--list-btn-lift', `${lift}px`);
-    else wrap.style.removeProperty('--list-btn-lift');
-    lastListBtnLift = lift;
   }
 
   const mapRect = $('map').getBoundingClientRect();
@@ -19407,11 +19399,15 @@ syncListMode();
 // Mobile-only: ANY upward swipe starting outside the map (Leaflet #map or the
 // MapLibre #map3d overlay) opens the same full-height list panel as the map's
 // down arrow, but only while the map is still on screen. Once it has scrolled
-// away, normal (desktop-like) scrolling resumes.
+// away, normal (desktop-like) scrolling resumes. A swipe starting on the map
+// canvas itself also opens the list when it starts within the bottom-edge
+// strip of the map wrap (MAP_BOTTOM_EDGE_SWIPE_PX) — the counterpart to the
+// down arrow pinned at the map's bottom; mid-map swipes still pan the map.
 let outsideSwipe = null;
 let suppressOutsideClick = false;
 let suppressOutsideClickTimer = null;
 const OUTSIDE_SWIPE_PX = 40;
+const MAP_BOTTOM_EDGE_SWIPE_PX = 28;
 const SUPPRESS_OUTSIDE_CLICK_MS = 180;
 
 function clearOutsideClickSuppression() {
@@ -19439,7 +19435,16 @@ document.addEventListener('touchstart', (e) => {
   if (!compactMenuQuery.matches || e.touches.length !== 1) return;
   const t = e.touches[0];
   const el = t.target instanceof Element ? t.target : null;
-  if (!el || el.closest('#map') || el.closest('#map3d') || el.closest('#mapAttribution')) return;
+  if (!el || el.closest('#mapAttribution')) return;
+  // On the map itself, only a bottom-edge start on the canvas/panes arms the
+  // swipe — controls, buttons and markers-with-controls keep their behaviour.
+  let mapEdgeSwipe = false;
+  if (el.closest('#map') || el.closest('#map3d')) {
+    if (el.closest('button, a, input, select, textarea, .leaflet-control, .maplibregl-ctrl')) return;
+    const wrapRect = $('mapWrap')?.getBoundingClientRect();
+    if (!wrapRect || t.clientY < wrapRect.bottom - MAP_BOTTOM_EDGE_SWIPE_PX) return;
+    mapEdgeSwipe = true;
+  }
   // Touches on form fields and open overlay panels are for editing/using those
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
@@ -19455,7 +19460,7 @@ document.addEventListener('touchstart', (e) => {
   const scrollTop = window.scrollY || window.pageYOffset || 0;
   const sidebarTop = sidebar.getBoundingClientRect().top + scrollTop;
   if (scrollTop >= sidebarTop - 8) return;
-  outsideSwipe = { x: t.clientX, y: t.clientY, lastX: t.clientX, lastY: t.clientY, fired: false };
+  outsideSwipe = { x: t.clientX, y: t.clientY, lastX: t.clientX, lastY: t.clientY, fired: false, mapEdge: mapEdgeSwipe };
 }, { passive: true, capture: true });
 
 document.addEventListener('touchmove', (e) => {
@@ -19467,6 +19472,20 @@ document.addEventListener('touchmove', (e) => {
   // Block the UA from claiming this as a native scroll (which would send
   // touchcancel instead of touchend) before it has a chance to start.
   if (e.cancelable) e.preventDefault();
+  // A map-edge swipe must not also pan the map: stop the move here, in the
+  // capture phase, before Leaflet/MapLibre canvas handlers see it.
+  if (outsideSwipe.mapEdge) e.stopPropagation();
+}, { passive: false, capture: true });
+
+// MapLibre pans on Pointer Events, which touchmove stopPropagation cannot
+// reach — mirror the block for the pointer stream of the same touch.
+document.addEventListener('pointermove', (e) => {
+  if (!outsideSwipe?.mapEdge || outsideSwipe.fired || e.pointerType !== 'touch') return;
+  outsideSwipe.lastX = e.clientX;
+  outsideSwipe.lastY = e.clientY;
+  if (e.clientY - outsideSwipe.y > -4) return;
+  if (e.cancelable) e.preventDefault();
+  e.stopPropagation();
 }, { passive: false, capture: true });
 
 function finishOutsideSwipe(e) {
@@ -19476,6 +19495,12 @@ function finishOutsideSwipe(e) {
   const changed = e.changedTouches && e.changedTouches[0];
   const y = changed ? changed.clientY : swipe.lastY;
   if (y - swipe.y > -OUTSIDE_SWIPE_PX) return;
+  // A map-edge start is also a pan start, so require an upward-dominant swipe
+  // there (diagonal/horizontal pans from the bottom strip still pan the map).
+  if (swipe.mapEdge) {
+    const x = changed ? changed.clientX : swipe.lastX;
+    if (Math.abs(x - swipe.x) > Math.abs(y - swipe.y)) return;
+  }
   swipe.fired = true;
   triggerOutsideSwipe();
 }
