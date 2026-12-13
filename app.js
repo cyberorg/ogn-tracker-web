@@ -5348,7 +5348,7 @@ function s3dRunDeferredLabelSync() {
   s3dSyncMarkerGeometry();
   s3dUpdateDomLabelsCollision();
   s3dUpdateTaskLabels();
-  s3dUpdateTaskBulkLabels();
+  s3dUpdateTaskBulkLabels?.();
 }
 
 function s3dScheduleDeferredLabelSync() {
@@ -7419,7 +7419,7 @@ async function setViewMode(nextMode) {
     syncWatchHud();
     // 2D task layer must re-evaluate the bulk-spot state for the restored
     // Leaflet zoom (the moveend from setView above is not guaranteed).
-    syncTaskLayer();
+    syncTaskLayer?.();
     syncReplayChaseButton(); syncFollowChaseButton();
     if (replayActive) {
       if (!map.hasLayer(replayGroup)) replayGroup.addTo(map);
@@ -16637,8 +16637,10 @@ function render() {
   }
   sync3DLive(syncVisible);
   // Task bulk spots: 2D state/count refresh (comp.js); 3D counts ride the
-  // bulk-gated task sync (spot sig inside skips unchanged redraws).
-  refreshTaskBulk();
+  // bulk-gated task sync (spot sig inside skips unchanged redraws). Optional
+  // chaining: a stale cached comp.js (SW mismatch) must degrade, not throw
+  // on every tick and freeze the render loop.
+  refreshTaskBulk?.();
   if (map3dActive && s3dBulkZoomActive()) sync3DTask();
   renderAircraftList(listVisible, now);
   finishMarkerBookkeeping(consumedSearchBypass);
@@ -19400,6 +19402,10 @@ toolbarMenuPanel?.addEventListener('click', event => {
   const button = event.target.closest && event.target.closest('button');
   if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl')) closeToolbarMenu(false);
 });
+// Boot-complete signal for the index.html SW watchdog: by here the map, layers
+// and toolbar bindings all exist, so a still-dead UI after this point is a
+// broken module load (e.g. stale cached comp.js), not a slow device.
+globalThis.__OGN_APP_BOOTED = true;
 // F3: visible build stamp + copyable diagnostics report. The stamp is the
 // app.js ?v= mtime injected by the PHP-rendered index.html (N4) — no second,
 // hand-maintained version string to drift.

@@ -624,6 +624,15 @@ if ('serviceWorker' in navigator) {
     });
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
       watchWaiting(reg);
+      // Dead-boot self-heal: if the app module never finished binding its UI
+      // (blank map, dead toolbar — e.g. an iOS PWA serving a stale cached
+      // comp.js against a fresh app.js) and a newer worker is waiting,
+      // activate it; the controllerchange handler above then reloads (the
+      // dead app is idle by definition) onto the fresh pair. This inline
+      // script runs even when the module died, so recovery needs no tap.
+      setTimeout(() => {
+        if (!window.__OGN_APP_BOOTED && reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }, 12000);
       reg.update().catch(() => {});
       document.addEventListener('visibilitychange', () => {
         if (!document.hidden) reg.update().catch(() => {});

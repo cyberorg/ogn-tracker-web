@@ -1,7 +1,7 @@
 // Precache (N4): code assets are network-first, so CACHE only needs a bump
 // when something in SHELL must reach *offline* users fresh — icons, manifest,
 // or offline-fallback-critical files. Index/code changes do NOT require it.
-const CACHE = 'ogn-shell-v337-live';
+const CACHE = 'ogn-shell-v338-live';
 const SHELL = [
   './',
   './index.html',
@@ -88,13 +88,24 @@ self.addEventListener('fetch', (event) => {
 
   // App code and styles: network-first so a fix lands on the next load even if
   // this worker is still running an older cache. Fall back to cache offline.
-  const isCode = req.destination === 'script' || req.destination === 'style' || req.destination === 'worker';
+  // Classify by pathname as well as destination: Safari reports an EMPTY
+  // destination for dynamic import(), so comp.js previously missed this
+  // branch, fell through to stale-while-revalidate, and a fresh app.js ran
+  // against a stale cached comp.js (blank, dead PWA until reinstall).
+  const isCode = req.destination === 'script' || req.destination === 'style' || req.destination === 'worker' ||
+    /\.m?js$/i.test(url.pathname) || /\.css$/i.test(url.pathname);
   if (sameOrigin && isCode) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       try {
         const fresh = await fetch(req);
-        if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
+        if (fresh && fresh.ok) {
+          cache.put(req, fresh.clone()).catch(() => {});
+          // Also refresh the bare precache key, so the ignoreSearch offline
+          // fallback below resolves to the latest fetched copy of this file
+          // instead of whichever stale entry happens to match first.
+          cache.put(new URL(url.pathname, self.location.origin).href, fresh.clone()).catch(() => {});
+        }
         return fresh;
       } catch (_) {
         return (await cache.match(req, { ignoreSearch: true })) || Response.error();
