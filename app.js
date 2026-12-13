@@ -2,7 +2,7 @@
 import { G } from './globals.js';
 import { decodeLiveTransport } from './live-transport.js';
 import { decodeTrackTransport } from './track-transport.js';
-import { profileTransect, profileProject, profileExtents } from './profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode } from './replay.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -13802,9 +13802,11 @@ function applyProfilePosition() {
   panel.style.bottom = 'auto';
 }
 
-// Live topographic profile: a west→east terrain transect across the current
-// viewport at its centre latitude, with every in-view aircraft plotted at its
-// raw (MSL) altitude. Dem heights come from the cached Terrarium tiles.
+// Live topographic profile: a terrain transect across the current viewport
+// through its centre, perpendicular to the viewing direction so chart-left is
+// always screen-left (west→east in 2D/north-up; rotated by the 3D camera
+// bearing otherwise), with every in-view aircraft plotted at its raw (MSL)
+// altitude. Dem heights come from the cached Terrarium tiles.
 function renderProfile(force = false) {
   const panel = $('profilePanel');
   if (!panel) return;
@@ -13823,10 +13825,33 @@ function renderProfile(force = false) {
   body.hidden = false;
 
   const b = currentBounds();
-  const west = b.getWest(), east = b.getEast();
-  const centerLat = (b.getNorth() + b.getSouth()) / 2;
-  const transect = profileTransect([centerLat, west], [centerLat, east], PROFILE_SAMPLES);
+  const center = b.getCenter();
+  const centerLat = center.lat, centerLon = center.lng;
+  const widthKm = haversineKm(centerLat, b.getWest(), centerLat, b.getEast());
+  // 2D is north-up (bearing 0 → west→east, unchanged). In 3D the Leaflet
+  // mirror centre/zoom track the MapLibre centre, so rotating the same-width
+  // transect by the camera bearing puts its ends on the screen-left/right
+  // ground line through the centre (e.g. looking east: north on the left).
+  let bearingDeg = 0;
+  if (map3dActive && map3d) {
+    try { bearingDeg = (((Number(map3d.getBearing?.()) || 0) % 360) + 360) % 360; } catch (_) {}
+  }
+  const profileEnds = profileScreenEndpoints(centerLat, centerLon, widthKm, bearingDeg);
+  const transect = profileEnds.length === 2
+    ? profileTransect(profileEnds[0], profileEnds[1], PROFILE_SAMPLES)
+    : [];
   if (transect.length < 2) { panel.hidden = true; return; }
+  // Corridor pre-filter box for the (possibly rotated) transect; the lateral
+  // corridor check below is the real gate. Longitude check is skipped when
+  // the box wraps the antimeridian.
+  const corrLatDeg = PROFILE_CORRIDOR_KM / 110.574;
+  const corrLonDeg = PROFILE_CORRIDOR_KM / (111.320 * Math.max(0.01, Math.cos(centerLat * Math.PI / 180)));
+  const tFirst = transect[0], tLast = transect[transect.length - 1];
+  const boxMinLat = Math.min(tFirst.lat, tLast.lat) - corrLatDeg;
+  const boxMaxLat = Math.max(tFirst.lat, tLast.lat) + corrLatDeg;
+  const boxMinLon = Math.min(tFirst.lon, tLast.lon) - corrLonDeg;
+  const boxMaxLon = Math.max(tFirst.lon, tLast.lon) + corrLonDeg;
+  const boxLonWraps = (boxMaxLon - boxMinLon) > 180;
   const terrain = transect.map(p => aglGroundElevation(p.lon, p.lat));
   const terrainReady = terrain.filter(v => Number.isFinite(v)).length >= 2;
 
@@ -13852,7 +13877,8 @@ function renderProfile(force = false) {
     : aircraft;
   for (const a of source) {
     if (!a || a.type === 15 || !Number.isFinite(a.lat) || !Number.isFinite(a.lon) || !Number.isFinite(a.altitude)) continue;
-    if (a.lat < b.getSouth() || a.lat > b.getNorth()) continue;
+    if (a.lat < boxMinLat || a.lat > boxMaxLat) continue;
+    if (!boxLonWraps && (a.lon < boxMinLon || a.lon > boxMaxLon)) continue;
     const pr = profileProject(a.lat, a.lon, transect);
     if (!pr || pr.lateralKm > PROFILE_CORRIDOR_KM) continue;
     const ground = aglGroundElevation(a.lon, a.lat);
@@ -13869,7 +13895,7 @@ function renderProfile(force = false) {
   const top = 10, bottom = 14;
 
   // Signature: rebuild only when the view, size or plotted set changes.
-  const sig = [W, H, west.toFixed(3), east.toFixed(3), centerLat.toFixed(3), terrainReady,
+  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady,
     plotted.map(p => {
       const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
       return `${p.a.address}:${p.alt.toFixed(0)}:${p.color || ''}:${track?.color || ''}`;

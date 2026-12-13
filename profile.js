@@ -37,6 +37,32 @@ export function profileTransect(a, b, count = 64) {
   return out;
 }
 
+// Endpoints of a screen-relative transect: a straight line through the centre,
+// perpendicular to the viewing bearing, widthKm long. bearingDeg is the
+// direction the camera faces (0 = looking north → west→east, as in 2D;
+// 90 = looking east → north→south with north on the left). Returns
+// [[lat, lon], [lat, lon]] as [screenLeft, screenRight], or [] on bad input.
+export function profileScreenEndpoints(centerLat, centerLon, widthKm, bearingDeg) {
+  if (!Number.isFinite(centerLat) || !Number.isFinite(centerLon) ||
+      !Number.isFinite(widthKm) || !(widthKm > 0) || !Number.isFinite(bearingDeg)) return [];
+  const R = 6371.0088;
+  const rad = Math.PI / 180;
+  const phi1 = centerLat * rad, lambda1 = centerLon * rad;
+  const dest = (brgDeg, distKm) => {
+    const delta = distKm / R;
+    const theta = brgDeg * rad;
+    const sinPhi2 = Math.sin(phi1) * Math.cos(delta) + Math.cos(phi1) * Math.sin(delta) * Math.cos(theta);
+    const phi2 = Math.asin(Math.max(-1, Math.min(1, sinPhi2)));
+    const lambda2 = lambda1 + Math.atan2(
+      Math.sin(theta) * Math.sin(delta) * Math.cos(phi1),
+      Math.cos(delta) - Math.sin(phi1) * sinPhi2
+    );
+    return [phi2 / rad, ((lambda2 / rad + 540) % 360) - 180];
+  };
+  const half = widthKm / 2;
+  return [dest(bearingDeg - 90, half), dest(bearingDeg + 90, half)];
+}
+
 // Project a point onto the transect. Returns { f (0..1 along), lateralKm }.
 // Uses a local equirectangular approximation, accurate for viewport-sized lines.
 export function profileProject(lat, lon, transect) {
