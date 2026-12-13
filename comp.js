@@ -3293,7 +3293,7 @@ function bindCompTop10Panel(el) {
   const applyCollapsed = () => {
     if (toggle) { toggle.textContent = compTop10Collapsed ? '▸' : '▾'; toggle.setAttribute('aria-expanded', String(!compTop10Collapsed)); toggle.setAttribute('aria-label', compTop10Collapsed ? 'Expand top-10 panel' : 'Collapse top-10 panel'); }
     if (compTop10Collapsed) el.hidden = true;
-    syncCompTop10Launcher(compTop10Collapsed && typeof G !== 'undefined' && G.replayActive && !!activeTask());
+    syncCompTop10Launcher(compTop10Collapsed && typeof G !== 'undefined' && G.replayActive && !!compReplayTaskId && !!activeTask());
   };
   applyCollapsed();
   toggle?.addEventListener('click', e => {
@@ -3339,7 +3339,9 @@ function updateCompReplayTop10() {
   const el = $('compReplayTop10');
   if (!el) return;
   bindCompTop10Panel(el);
-  if (typeof G === 'undefined' || !G.replayActive || !activeTask()) {
+  // Top-10 is for roster comp replays only: a normal aircraft replay (no
+  // compReplayTaskId) must not show another task's standings.
+  if (typeof G === 'undefined' || !G.replayActive || !compReplayTaskId || !activeTask()) {
     if (!el.hidden) { el.hidden = true; compTop10Sig = ''; }
     syncCompTop10Launcher(false);
     return;
