@@ -3304,6 +3304,34 @@ $('btnTaskQr')?.addEventListener('click', async () => {
 });
 $('btnTaskPublish')?.addEventListener('click', () => { publishActiveTask(); });
 $('btnTaskRefreshShared')?.addEventListener('click', () => { loadSharedCompetitions(); });
+// Paste-a-link loader for installed PWAs: iOS never routes links into the
+// home-screen app (they open Safari), so the user pastes the shared/replay
+// URL (or bare task ID) here instead. Navigating to the canonical
+// in-origin URL makes boot apply ?task= + replay hash exactly like a cold
+// browser open.
+function parseSharedTaskLinkInput(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  try {
+    const u = new URL(s, location.href);
+    const id = u.searchParams.get('task') || (u.hash.match(/(?:^#|&)task=([^&]+)/) || [])[1] || null;
+    const bare = !id ? (s.match(/[0-9a-f]{16}/i) || [])[0] : null;
+    const taskId = id ? decodeURIComponent(id) : bare;
+    return taskId ? { id: taskId, hash: u.hash || '' } : null;
+  } catch (_) {
+    const bare2 = (s.match(/[0-9a-f]{16}/i) || [])[0];
+    return bare2 ? { id: bare2.toLowerCase(), hash: '' } : null;
+  }
+}
+function loadSharedTaskFromInput() {
+  const input = $('sharedTaskLinkInput');
+  const parsed = parseSharedTaskLinkInput(input?.value);
+  if (!parsed) { ctx.showToast('Paste a shared task link or ID first.', 2600); input?.focus(); return; }
+  const hash = parsed.hash && parsed.hash.startsWith('#') ? parsed.hash : '';
+  window.location.href = `${location.origin}${location.pathname}?task=${encodeURIComponent(parsed.id)}${hash}`;
+}
+$('btnSharedTaskLoad')?.addEventListener('click', loadSharedTaskFromInput);
+$('sharedTaskLinkInput')?.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); loadSharedTaskFromInput(); } });
 
 // Standings tiers: goal (earliest finish) > ESS (earliest ESS crossing) >
 // everyone else by the furthest distance covered. bestMadeKm is a high-water
