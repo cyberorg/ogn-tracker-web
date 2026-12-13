@@ -1481,7 +1481,10 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
     try { if (evaluateTask(entry, list, nowMs, opts)) changed = true; } finally { compTaskCtx = prevCtx; }
   }
   compTaskCtx = null;
-  if (participantsFor().size) renderCompetitionParticipants();
+  // Render gate must not key on the primary alone: with an empty (pre-start)
+  // primary and a populated secondary, participantsFor() falls back to the
+  // primary and would skip the render, leaving the secondary group stale.
+  if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
   else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
   scheduleCompetitionSnapshotPush(changed);
 }
@@ -3665,7 +3668,10 @@ function renderCompLiveSummary() {
   const btn = $('compListToggle');
   if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
   if (!body || !task) return;
-  if (!totalRows) {
+  // Multi-task: every visible competition renders its own group header (with
+  // its replay button) even while empty (pre-start), so fall through to the
+  // group rendering below instead of one generic placeholder.
+  if (!totalRows && groups.length <= 1) {
     body.innerHTML = '<span class="airspace-empty" style="padding:6px 14px;display:block">No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.</span>';
     lastCompOrderSig = '';
     lastCompRowSigs.clear();
@@ -3698,7 +3704,6 @@ function renderCompLiveSummary() {
     body.innerHTML = '';
     let dotIdx = 0;
     for (const group of groups) {
-      if (!group.rows.length) continue;
       const isPrimary = group.entry.id === primaryEntry?.id;
       const gh = document.createElement('div');
       gh.className = 'comp-group-head';
@@ -3716,6 +3721,14 @@ function renderCompLiveSummary() {
       rb.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
       gh.appendChild(rb);
       body.appendChild(gh);
+      if (!group.rows.length) {
+        const empty = document.createElement('span');
+        empty.className = 'airspace-empty';
+        empty.style.cssText = 'padding:6px 14px;display:block';
+        empty.textContent = 'No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.';
+        body.appendChild(empty);
+        continue;
+      }
       const wrap = document.createElement('div');
       wrap.className = 'aircraft-list competition-list';
       wrap.setAttribute('role', 'listbox');
