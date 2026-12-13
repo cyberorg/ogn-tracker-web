@@ -3764,7 +3764,7 @@ function s3dSyncThreeLines() {
           // Non-followed tracks end at the raw last fix; end them at the
           // extrapolated pose instead so the tube cannot run ahead of (or
           // trail) the marker it belongs to.
-          const exItem = s3dDomMarkers.get(`live:${address}`) || s3dDomMarkers.get(`live:${String(address).toLowerCase()}`);
+          const exItem = map3dDomMarkers.get(`live:${address}`) || map3dDomMarkers.get(`live:${String(address).toLowerCase()}`);
           const ex = exItem?._liveExtrap;
           if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
             const last = points[points.length - 1];
@@ -4217,7 +4217,14 @@ function s3dBind2DPopupHandlers(popupEl, key, address) {
         }
       } else if (act === 'share') {
         const base = getShareUrl();
-        const url = addr ? `${base.replace(/#.*/, '')}#${map.getCenter().lat.toFixed(4)},${map.getCenter().lng.toFixed(4)},${map.getZoom()},${encodeURIComponent(addr)}` : base;
+        let url = base;
+        if (addr) {
+          const hashParts = (base.split('#')[1] || '').split(',');
+          while (hashParts.length < 5) hashParts.push('');
+          if (!hashParts[4]) hashParts[4] = getCurrentViewToken();
+          hashParts[3] = encodeURIComponent(addr);
+          url = `${base.replace(/#.*/, '')}#${hashParts.join(',')}`;
+        }
         copyTextToClipboard(url, 'Link copied');
       } else if (act === 'bircom') {
         const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
@@ -9456,7 +9463,7 @@ async function copySarInfo(a, btn = null) {
 
 function buildSarText(a) {
   const ageSec = Math.max(0, Math.floor((serverNow() - a.receivedAtMs) / 1000));
-  const shareUrl = `${location.href.replace(/#.*/, '')}#${a.lat.toFixed(4)},${a.lon.toFixed(4)},${Math.max(map.getZoom(), 12)},${encodeURIComponent(a.address)}`;
+  const shareUrl = `${location.href.replace(/#.*/, '')}#${a.lat.toFixed(4)},${a.lon.toFixed(4)},${Math.max(map.getZoom(), 12)},${encodeURIComponent(a.address)},${getCurrentViewToken()}`;
   const inferredStatus = typeof getInferredStatus === 'function' ? getInferredStatus(a) : (a?.inferredStatus || '');
   const status = String(getDisplayStatus(a) || '').trim();
   // "Unknown" carries no information here: drop the status line entirely and
@@ -13274,7 +13281,7 @@ function jumpToAlertAddress(address) {
     const latStr = item.lat.toFixed(6), lonStr = item.lon.toFixed(6);
     const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lonStr)}`;
     const posText = altM != null ? `${latStr},${lonStr},${fmtAltCompact(altM)}` : `${latStr},${lonStr}`;
-    const shareUrl = `${location.href.replace(/#.*/, '')}#${item.lat.toFixed(4)},${item.lon.toFixed(4)},${Math.max(map.getZoom(), ALERT_FOCUS_ZOOM)},${encodeURIComponent(item.address)}`;
+    const shareUrl = `${location.href.replace(/#.*/, '')}#${item.lat.toFixed(4)},${item.lon.toFixed(4)},${Math.max(map.getZoom(), ALERT_FOCUS_ZOOM)},${encodeURIComponent(item.address)},${getCurrentViewToken()}`;
     const updateStatus = outcome || (item.alertStillOn ? 'Alert still on' : (item.normalAfter ? 'Normal after alert' : ''));
     const inferredStatus = typeof getInferredStatus === 'function' ? getInferredStatus(liveA || { lat: item.lat, lon: item.lon, altitude: altM, speed: 0, climb: 0, aprsPacket: item.raw || '' }) : '';
     const sarTxt = [
@@ -16967,7 +16974,14 @@ document.addEventListener('click', e => {
     }
   } else if (act === 'share') {
     const base = getShareUrl();
-    const url = addr ? `${base.replace(/#.*/, '')}#${map.getCenter().lat.toFixed(4)},${map.getCenter().lng.toFixed(4)},${map.getZoom()},${encodeURIComponent(addr)}` : base;
+    let url = base;
+    if (addr) {
+      const hashParts = (base.split('#')[1] || '').split(',');
+      while (hashParts.length < 5) hashParts.push('');
+      if (!hashParts[4]) hashParts[4] = getCurrentViewToken();
+      hashParts[3] = encodeURIComponent(addr);
+      url = `${base.replace(/#.*/, '')}#${hashParts.join(',')}`;
+    }
     copyTextToClipboard(url, 'Link copied');
   } else if (act === 'bircom') {
     const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
