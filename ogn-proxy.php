@@ -4031,14 +4031,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // failed scan simply returns the cached results.
             if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 60) {
                 try {
-                    // Claim the refresh so simultaneous readers don't each scan.
-                    $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id');
-                    $claim->bindValue(':t', $compNow, SQLITE3_INTEGER);
+                    // Atomic claim: only one reader rebuilds. The claim stamps
+                    // built_at 5 min ahead (expiry) because a prod build can
+                    // take minutes — the old unconditional +60s claim let every
+                    // poll launch an overlapping build, whose read snapshots
+                    // starved the WAL writer (collector "database is locked").
+                    // The builder's final UPDATE restamps built_at to its start
+                    // time on completion, reopening the window 60 s after that.
+                    $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
+                    $claim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
+                    $claim->bindValue(':cutoff', $compNow - 60, SQLITE3_INTEGER);
                     $claim->bindValue(':id', $id, SQLITE3_TEXT);
                     $claim->execute();
-                    $built = $buildCompetitionResults($task, (int)$row['starts_at'], $id);
-                    $row['results_json'] = json_encode($built, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
-                    $row['results_built_at'] = $built['built_at'];
+                    if ($db->changes() > 0) {
+                        $built = $buildCompetitionResults($task, (int)$row['starts_at'], $id);
+                        $row['results_json'] = json_encode($built, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                        $row['results_built_at'] = $built['built_at'];
+                    }
                 } catch (Throwable $e) {}
             }
             $participantsOut = json_decode((string)($row['participants_json'] ?: 'null'), true);

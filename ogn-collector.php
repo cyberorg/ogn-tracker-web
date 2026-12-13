@@ -971,8 +971,9 @@ function flush_batch(
     $cutoff = $now - EXPIRE_SECONDS;
     $heardByStation = [];
     $pruneStats = ['deleted_rows' => 0];
-    $pdo->beginTransaction();
+    $flushOk = false;
     try {
+        $pdo->beginTransaction();
         foreach ($posBatch as $id => $p) {
             $stmtUpsertPos->execute([
                 ':id'     => $id,
@@ -1113,22 +1114,28 @@ function flush_batch(
 
         $stmtMeta->execute([':ts' => (string)$now]);
         $pdo->commit();
+        $flushOk = true;
         $stationStatsDirty = [];
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
         error_log('ogn-collector flush failed: ' . $e->getMessage());
     }
 
-    $posBatch       = [];
-    $alertBatch     = [];
-    $telemetryBatch = [];
-    $stationWxBatch = [];
-    $heardBatch     = [];
-    $trackBatch     = [];
-    $thermalBatch   = [];
-    $touchBatch     = [];
-    $nameBatch      = [];
-    $stationBatch   = [];
+    // Only drop the batches on a committed flush: on failure (e.g.
+    // SQLITE_BUSY while a long reader blocks WAL reset) keep them for the
+    // next flush retry instead of losing the positions outright.
+    if ($flushOk) {
+        $posBatch       = [];
+        $alertBatch     = [];
+        $telemetryBatch = [];
+        $stationWxBatch = [];
+        $heardBatch     = [];
+        $trackBatch     = [];
+        $thermalBatch   = [];
+        $touchBatch     = [];
+        $nameBatch      = [];
+        $stationBatch   = [];
+    }
 
     return $pruneStats;
 }
