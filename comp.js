@@ -2044,22 +2044,111 @@ function taskGeoJSONOpts(item) {
     arrows: item.isPrimary,
   };
 }
+// Bulk/cluster zoom: task geometry (legs, cylinders, volumes, TP diamonds)
+// is hidden and each visible task gets ONE coloured spot at its bounds
+// centre, labelled with the number of live aircraft inside its bounds.
+// 3D uses the existing bulk predicate (map3d zoom <= S3D_BULK_MAX_ZOOM, never
+// in replay); 2D mirrors it at Leaflet zoom <= S3D_BULK_MAX_ZOOM.
+const taskBulkLayer = L.layerGroup();
+let lastTaskBulk2d = null;
+let taskBulkSpotSig = '';
+function taskBulkBounds(task) {
+  const b = taskBounds(task);
+  if (b) return b;
+  const sb = task?.bounds;
+  if (sb && [sb.south, sb.west, sb.north, sb.east].every(Number.isFinite)) {
+    return L.latLngBounds([[sb.south, sb.west], [sb.north, sb.east]]);
+  }
+  return null;
+}
+function fmtTaskBulkCount(n) { return n > 999 ? '999+' : String(n); }
+function taskBulkTextColor(hex) {
+  const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ''));
+  if (!m) return '#0b121a';
+  const n = parseInt(m[1], 16);
+  const lum = 0.299 * (n >> 16 & 255) + 0.587 * (n >> 8 & 255) + 0.114 * (n & 255);
+  return lum > 150 ? '#0b121a' : '#ffffff';
+}
+function taskBulkSpots() {
+  const list = ctx.aircraft || [];
+  const spots = [];
+  for (const item of orderedVisibleEntries()) {
+    const b = taskBulkBounds(item.entry.task);
+    if (!b) continue;
+    let count = 0;
+    for (const a of list) {
+      if (!a || a.type === 15 || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+      if (b.contains([a.lat, a.lon])) count++;
+    }
+    const c = b.getCenter();
+    spots.push({ entry: item.entry, taskId: item.entry.id, color: item.color, lat: c.lat, lon: c.lng, count });
+  }
+  return spots;
+}
+function taskBulk2dActive() {
+  if (!ctx.map || ctx.map3dActive || ctx.replayActive) return false;
+  const maxZ = Number(ctx.S3D_BULK_MAX_ZOOM);
+  return Number(ctx.map.getZoom()) <= (Number.isFinite(maxZ) ? maxZ : 5);
+}
+function taskBulk3dActive() {
+  return !!(ctx.map3dActive && ctx.s3dBulkZoomActive?.());
+}
+function syncTaskBulkSpots() {
+  taskBulkLayer.clearLayers();
+  if (!taskBulk2dActive()) {
+    if (ctx.map.hasLayer(taskBulkLayer)) ctx.map.removeLayer(taskBulkLayer);
+    return;
+  }
+  const spots = taskBulkSpots();
+  for (const s of spots) {
+    L.marker([s.lat, s.lon], {
+      icon: L.divIcon({
+        className: 'task-bulk-spot-icon',
+        html: `<div class="task-bulk-spot" style="background:${s.color};color:${taskBulkTextColor(s.color)}">${fmtTaskBulkCount(s.count)}</div>`,
+        iconSize: [34, 34], iconAnchor: [17, 17]
+      }),
+      interactive: false, keyboard: false, zIndexOffset: 500
+    }).addTo(taskBulkLayer);
+  }
+  if (spots.length && !ctx.map.hasLayer(taskBulkLayer)) taskBulkLayer.addTo(ctx.map);
+  else if (!spots.length && ctx.map.hasLayer(taskBulkLayer)) ctx.map.removeLayer(taskBulkLayer);
+}
+// Called from the app live tick: swaps geometry/spots when the 2D bulk state
+// flips (zoom threshold, 2D↔3D, replay on/off) and refreshes spot counts
+// while bulk is active. Steady state in bulk only rebuilds the spot markers.
+function refreshTaskBulk() {
+  const bulk2d = taskBulk2dActive();
+  if (bulk2d !== lastTaskBulk2d) { syncTaskLayer(); return; }
+  if (bulk2d) syncTaskBulkSpots();
+}
 function syncTaskLayer() {
   taskLayer.clearLayers();
   const ordered = orderedVisibleEntries();
+  lastTaskBulk2d = taskBulk2dActive();
   if (!ordered.length) {
     if (ctx.map.hasLayer(taskLayer)) ctx.map.removeLayer(taskLayer);
+    taskBulkLayer.clearLayers();
+    if (ctx.map.hasLayer(taskBulkLayer)) ctx.map.removeLayer(taskBulkLayer);
     sync3DTask();
     renderTaskSummary();
     renderSavedTasks();
     renderCompetitionParticipants();
     return;
   }
-  for (const item of ordered) {
-    computeTaskMeta(item.entry.task); // ensure distances/edge route are up to date
-    taskLayer.addData(taskToGeoJSON(item.entry.task, taskGeoJSONOpts(item)));
+  if (lastTaskBulk2d) {
+    // Bulk/cluster zoom: no geometry; taskLayer stays on the map (emptied)
+    // because sync3DTask/s3dUpdateTaskLabels gate on hasLayer(taskLayer).
+    if (!ctx.map.hasLayer(taskLayer)) taskLayer.addTo(ctx.map);
+    syncTaskBulkSpots();
+  } else {
+    taskBulkLayer.clearLayers();
+    if (ctx.map.hasLayer(taskBulkLayer)) ctx.map.removeLayer(taskBulkLayer);
+    for (const item of ordered) {
+      computeTaskMeta(item.entry.task); // ensure distances/edge route are up to date
+      taskLayer.addData(taskToGeoJSON(item.entry.task, taskGeoJSONOpts(item)));
+    }
+    if (!ctx.map.hasLayer(taskLayer)) taskLayer.addTo(ctx.map);
   }
-  if (!ctx.map.hasLayer(taskLayer)) taskLayer.addTo(ctx.map);
   sync3DTask();
   renderTaskSummary();
   renderSavedTasks();
@@ -2094,7 +2183,7 @@ function s3dUpdateTaskLabels() {
   // Globe view shows only the native bulk cluster layer: no DOM TP diamonds
   // over the task area (nor their popups).
   const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused && !ctx.autoGlobeActive && task &&
-    ctx.map.hasLayer(taskLayer) && taskPrefs.showLabels !== false);
+    ctx.map.hasLayer(taskLayer) && taskPrefs.showLabels !== false && !taskBulk3dActive());
   if (!active) { s3dTaskClearLabels(); s3dCloseTaskPopup(); return; }
   const pane = s3dTaskLabelPane();
   if (!pane) return;
@@ -2133,6 +2222,70 @@ function s3dUpdateTaskLabels() {
   s3dTaskLabelEls.length = entries.length;
   // keep the open TP popup anchored to its marker
   s3dRepositionTaskPopup(task, pane, w, h);
+}
+// Bulk-mode task spot counts: DOM numbers centred on the ogn-3d-task-bulk
+// circles, following the bulk-cluster label pattern (hidden while the
+// camera moves via the shared .ogn-3d-camera-moving pane rule).
+const s3dTaskBulkLabelEls = [];
+function s3dTaskBulkLabelPane() {
+  const host = ctx.map3d?.getCanvasContainer?.() || $('map3d') || ctx.map3d?.getContainer();
+  if (!host) return null;
+  let pane = host.querySelector('.ogn-3d-task-bulk-label-pane');
+  if (!pane) {
+    pane = document.createElement('div');
+    pane.className = 'ogn-3d-task-bulk-label-pane';
+    host.appendChild(pane);
+  }
+  return pane;
+}
+function s3dTaskBulkClearLabels() {
+  for (const el of s3dTaskBulkLabelEls) el?.remove();
+  s3dTaskBulkLabelEls.length = 0;
+}
+function s3dUpdateTaskBulkLabels() {
+  const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused &&
+    ctx.map.hasLayer(taskLayer) && taskBulk3dActive());
+  if (!active) { s3dTaskBulkClearLabels(); return; }
+  const spots = taskBulkSpots();
+  const pane = s3dTaskBulkLabelPane();
+  if (!pane) return;
+  const canvas = ctx.map3d.getCanvas();
+  const w = canvas.clientWidth, h = canvas.clientHeight;
+  for (let i = 0; i < spots.length; i++) {
+    const s = spots[i];
+    let el = s3dTaskBulkLabelEls[i];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'ogn-3d-task-bulk-label';
+      pane.appendChild(el);
+      s3dTaskBulkLabelEls[i] = el;
+    }
+    const text = fmtTaskBulkCount(s.count);
+    if (el.textContent !== text) el.textContent = text;
+    const tc = taskBulkTextColor(s.color);
+    if (el.style.color !== tc) el.style.color = tc;
+    const pt = ctx.autoGlobeActive ? ctx.map3d.project?.([s.lon, s.lat]) : ctx.s3dProject3DPoint(s.lon, s.lat, 0);
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < -20 || pt.y < -20 || pt.x > w + 20 || pt.y > h + 20) {
+      el.style.display = 'none';
+      continue;
+    }
+    if (ctx.autoGlobeActive) {
+      try {
+        const back = ctx.map3d.unproject([pt.x, pt.y]);
+        let dl = back ? back.lng - s.lon : 999;
+        if (dl > 180) dl -= 360; else if (dl < -180) dl += 360;
+        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
+            Math.abs(back.lat - s.lat) > 8 || Math.abs(dl) > 8) {
+          el.style.display = 'none';
+          continue;
+        }
+      } catch (_) {}
+    }
+    el.style.display = '';
+    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
+  }
+  for (let i = spots.length; i < s3dTaskBulkLabelEls.length; i++) s3dTaskBulkLabelEls[i]?.remove();
+  s3dTaskBulkLabelEls.length = spots.length;
 }
 // 3D turnpoint popup: click a diamond marker -> TP details (same content as 2D)
 let s3dTaskPopupTpIndex = null;
@@ -2288,8 +2441,32 @@ function sync3DTask() {
     ctx.s3dSetData(ctx.S3D_TASK, ctx.S3D_EMPTY_FC);
     s3dClearTaskGroup();
     s3dTaskClearLabels();
+    taskBulkSpotSig = '';
     return;
   }
+  // Bulk/cluster zoom: no task geometry at all — one coloured spot per
+  // visible task at its bounds centre (count = live aircraft in bounds),
+  // drawn by the ogn-3d-task-bulk circle layer + DOM count labels.
+  if (taskBulk3dActive()) {
+    const spots = taskBulkSpots();
+    const sig = JSON.stringify(spots.map(s => [s.taskId, s.color, s.lat.toFixed(4), s.lon.toFixed(4), s.count]));
+    if (sig !== taskBulkSpotSig) {
+      taskBulkSpotSig = sig;
+      ctx.s3dSetData(ctx.S3D_TASK, {
+        type: 'FeatureCollection',
+        features: spots.map(s => ({
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: [s.lon, s.lat] },
+          properties: { __featureType: 'bulkspot', __taskId: s.taskId, __color: s.color, count: s.count }
+        }))
+      });
+    }
+    s3dClearTaskGroup();
+    s3dTaskClearLabels();
+    s3dCloseTaskPopup();
+    return;
+  }
+  taskBulkSpotSig = '';
   // MT-1: merge every visible task into the one flat source (features carry
   // __taskId; course __color is per-task). Primary is ordered last (on top).
   const mergedFC = (courseOnly) => {
@@ -4311,6 +4488,9 @@ function maybeLoadTaskFromHash() {
 export function initCompetitions(context) {
   ctx = context;
   ctx.map?.on?.('moveend zoomend', syncCompTaskTimer);
+  // Swap task geometry <-> bulk spots promptly when a zoom gesture crosses
+  // the bulk threshold (refreshTaskBulk on the live tick covers the rest).
+  ctx.map?.on?.('zoomend', () => { if (taskBulk2dActive() !== lastTaskBulk2d) syncTaskLayer(); });
   setInterval(syncCompTaskTimer, 1000);
   renderSavedTasks();
 
@@ -4384,7 +4564,10 @@ export {
   evaluateCompetitionStarts,
   evaluateCompetitionReplay,
   sync3DTask,
+  syncTaskLayer,
+  refreshTaskBulk,
   s3dUpdateTaskLabels,
+  s3dUpdateTaskBulkLabels,
   s3dTaskClearLabels,
   s3dCloseTaskPopup,
   toggleCompetitionPilot,

@@ -16,7 +16,7 @@ const __compModule = await import(__compModuleUrl.href);
 const {
   initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, aircraftInActiveTaskArea,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
-  sync3DTask, s3dUpdateTaskLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
+  sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor,
   compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync
@@ -5348,6 +5348,7 @@ function s3dRunDeferredLabelSync() {
   s3dSyncMarkerGeometry();
   s3dUpdateDomLabelsCollision();
   s3dUpdateTaskLabels();
+  s3dUpdateTaskBulkLabels();
 }
 
 function s3dScheduleDeferredLabelSync() {
@@ -5554,6 +5555,21 @@ function setup3DLayers() {
       'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.55, 12, 0.8, 15, 1],
       'icon-allow-overlap': true,
       'icon-ignore-placement': true
+    }
+  });
+  // Bulk/cluster zoom task spots: one coloured circle per visible task (the
+  // S3D_TASK source carries only bulkspot features while bulk is active;
+  // the count text is a DOM label, like the bulk cluster counts).
+  map3d.addLayer({
+    id: 'ogn-3d-task-bulk', type: 'circle', source: S3D_TASK,
+    filter: ['==', ['get', '__featureType'], 'bulkspot'],
+    paint: {
+      'circle-radius': 11,
+      'circle-color': ['coalesce', ['get', '__color'], '#38bdf8'],
+      'circle-opacity': 0.95,
+      'circle-stroke-width': 2,
+      'circle-stroke-color': THEME.bg,
+      'circle-stroke-opacity': 0.95
     }
   });
   map3d.addLayer({
@@ -5776,6 +5792,9 @@ async function ensure3DMap() {
     syncLeafletFrom3D();
   });
   map3d.on('zoomend', () => {
+    // Crossing the bulk threshold swaps task geometry for bulk spots (and
+    // back) at the end of the gesture instead of on the next sync.
+    sync3DTask();
     if (Date.now() < suppressFollowZoomSaveUntil) return;
     if (!replayActive && followedAddress && !followChaseActive && !followFpvActive) {
       const z = map3d.getZoom();
@@ -7398,6 +7417,9 @@ async function setViewMode(nextMode) {
     disableReplayCameraMode({ noCamera: true });
     disableFollowCameraMode({ noCamera: true });
     syncWatchHud();
+    // 2D task layer must re-evaluate the bulk-spot state for the restored
+    // Leaflet zoom (the moveend from setView above is not guaranteed).
+    syncTaskLayer();
     syncReplayChaseButton(); syncFollowChaseButton();
     if (replayActive) {
       if (!map.hasLayer(replayGroup)) replayGroup.addTo(map);
@@ -8658,6 +8680,9 @@ initCompetitions({
   get restoreCompMemberPositions() { return restoreCompMemberPositions; },
   get openAircraftOnMap() { return openAircraftOnMap; },
   get selectedTracks() { return selectedTracks; },
+  get aircraft() { return aircraft; },
+  get s3dBulkZoomActive() { return s3dBulkZoomActive; },
+  get S3D_BULK_MAX_ZOOM() { return S3D_BULK_MAX_ZOOM; },
   get replayActive() { return replayActive; },
   get syncAutoTracks() { return syncAutoTracks; },
   get closeToolbarMenu() { return closeToolbarMenu; },
@@ -16611,6 +16636,10 @@ function render() {
     if (!syncVisible.some(x => x.address === a.address)) syncVisible.push(a);
   }
   sync3DLive(syncVisible);
+  // Task bulk spots: 2D state/count refresh (comp.js); 3D counts ride the
+  // bulk-gated task sync (spot sig inside skips unchanged redraws).
+  refreshTaskBulk();
+  if (map3dActive && s3dBulkZoomActive()) sync3DTask();
   renderAircraftList(listVisible, now);
   finishMarkerBookkeeping(consumedSearchBypass);
   if (profileOn) renderProfile();
