@@ -958,18 +958,22 @@ export function igcTimeBounds() {
   return { startMs: min, endMs: max };
 }
 
-export function igcEffectivePoint(track, tsMs) {
+export function igcEffectivePoint(track, tsMs, opts) {
   if (!track || !Array.isArray(track.points) || !track.points.length) return null;
   const alignOffset = (G.igcAlignMode === 'start') ? (igcTimeBounds()?.startMs - track.startMs) : 0;
   // When aligning by start, shift this track's time so all starts coincide.
   const localTsMs = tsMs - (alignOffset || 0);
-  return interpolateTrackPointsAt(track.points, localTsMs);
+  return interpolateTrackPointsAt(track.points, localTsMs, opts);
 }
 
-export function interpolateTrackPointsAt(pts, tsMs) {
+export function interpolateTrackPointsAt(pts, tsMs, opts) {
   const n = pts.length;
   if (!n) return null;
+  // Field markers only need position most frames; skip the haversine/bearing
+  // metrics unless the caller asks (focus HUD always gets full metrics).
+  const skipMetrics = !!opts?.skipMetrics;
   const metrics = (a, b) => {
+    if (skipMetrics) return { speed: null, climb: null };
     const dt = b[3] - a[3];
     if (!(dt > 0)) return { speed: null, climb: null };
     const meters = G.distMeters(a[0], a[1], b[0], b[1]);
@@ -977,6 +981,7 @@ export function interpolateTrackPointsAt(pts, tsMs) {
   };
   const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m });
   const endpointMetrics = (a, b, status) => {
+    if (skipMetrics) return { speed: null, climb: null, course: null, noFix: status !== 'fix', status };
     const m = metrics(a, b);
     const bad = m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS;
     const course = (Number.isFinite(a[0]) && Number.isFinite(b[0])) ? G.bearingDeg(a[0], a[1], b[0], b[1]) : null;
@@ -999,7 +1004,7 @@ export function interpolateTrackPointsAt(pts, tsMs) {
     lat: p0[0] + (p1[0] - p0[0]) * alpha,
     lon: wrapReplayLon(p0[1] + wrapReplayLon(p1[1] - p0[1]) * alpha),
     alt, ts: t, ...m,
-    course: G.bearingDeg(p0[0], p0[1], p1[0], p1[1]),
+    course: skipMetrics ? null : G.bearingDeg(p0[0], p0[1], p1[0], p1[1]),
     noFix: false, status: 'fix', interpolated: alpha > 0 && alpha < 1
   };
 }
@@ -1474,8 +1479,11 @@ export function updateReplayFieldMarkers(tsMs) {
   const refreshTooltip = wall - replayFieldTooltipAtMs >= 250;
   if (refreshTooltip) replayFieldTooltipAtMs = wall;
   const focusId = String(G.replayFollowAddress || '').toLowerCase();
+  // In 3D the Leaflet markers sit hidden under the canvas: skip building the
+  // layer map and all setLatLng/tooltip writes (3D positions still sync below).
   const markers = new Map();
-  G.replayGroup?.eachLayer?.(l => { if (l._replayId) markers.set(l._replayId, l); });
+  if (!G.map3dActive) G.replayGroup?.eachLayer?.(l => { if (l._replayId) markers.set(l._replayId, l); });
+  const interpOpts = refreshTooltip ? undefined : { skipMetrics: true };
   const updates = [];
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
@@ -1484,10 +1492,10 @@ export function updateReplayFieldMarkers(tsMs) {
     let pos = null;
     if (G.replaySource === 'igc') {
       const track = G.igcTracks.get(p.id);
-      if (track) pos = igcEffectivePoint(track, tsMs);
+      if (track) pos = igcEffectivePoint(track, tsMs, interpOpts);
     } else {
       const pts = replayFieldTracks.get(id);
-      if (pts?.length) pos = interpolateTrackPointsAt(pts, tsMs);
+      if (pts?.length) pos = interpolateTrackPointsAt(pts, tsMs, interpOpts);
     }
     if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
     const alt = Number.isFinite(pos.alt) ? pos.alt : null;
@@ -1499,12 +1507,15 @@ export function updateReplayFieldMarkers(tsMs) {
     if (Number.isFinite(pos.climb)) p.climb = pos.climb;
     if (Number.isFinite(pos.course)) p.course = pos.course;
     updates.push({ id: p.id, lat: p.lat, lon: p.lon, alt, speed: p.speed, climb: p.climb, course: p.course, ts: p.ts });
-    const marker = markers.get(p.id);
-    if (!marker) continue;
-    marker.setLatLng([p.lat, p.lon]);
-    if (refreshTooltip) {
-      const tip = `${G.esc(p.label)}${alt != null ? ' · ' + G.fmtAlt(alt) : ''}${Number.isFinite(p.ts) ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
-      if (marker._tooltipSig !== tip) { marker.setTooltipContent(tip); marker._tooltipSig = tip; }
+    if (!G.map3dActive) {
+      const marker = markers.get(p.id);
+      if (marker) {
+        marker.setLatLng([p.lat, p.lon]);
+        if (refreshTooltip) {
+          const tip = `${G.esc(p.label)}${alt != null ? ' · ' + G.fmtAlt(alt) : ''}${Number.isFinite(p.ts) ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
+          if (marker._tooltipSig !== tip) { marker.setTooltipContent(tip); marker._tooltipSig = tip; }
+        }
+      }
     }
   }
   if (updates.length) G.sync3DReplayFieldPositions?.(updates);

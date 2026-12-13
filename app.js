@@ -1672,10 +1672,20 @@ const S3D_PG_LINES_MIN_PX = 60;
 // default maxCanvasSize of 4096 px silently lowers the pixel ratio on large or
 // HiDPI displays, which makes the focused aircraft's model look soft when
 // zoomed in close. Capping at 2 keeps 4K/5K monitors reasonable and stays
-// within GPU MAX_TEXTURE_SIZE limits for the raised canvas cap.
+// within GPU MAX_TEXTURE_SIZE limits for the raised canvas cap. Low-memory
+// phones (deviceMemory <= 4 GB — Chrome/Android only, bucketed to powers of
+// two) cap at 1.5 instead: ~44% fewer fragments for the zone where 3D replay
+// otherwise saturates the GPU. When deviceMemory is unavailable (Safari/
+// Firefox), fall back to a <=4-core heuristic; iPhones (6 cores) are exempt.
 function s3dDesiredPixelRatio() {
   const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
-  return Math.max(1, Math.min(2, dpr));
+  let cap = 2;
+  try {
+    const mem = navigator.deviceMemory;
+    if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.5;
+    else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.5;
+  } catch (_) {}
+  return Math.max(1, Math.min(cap, dpr));
 }
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
 const S3D_TERRAIN_SAMPLE_MAX_M = 120;
@@ -12302,6 +12312,11 @@ const camProbe = (() => {
   };
   let tick = 0;
   const TOL_ZOOM = 0.01, TOL_PITCH = 0.05;
+  // Diagnostic only: recording costs a DEM query + canvas layout read per
+  // camera frame, so it stays off unless enabled for a session
+  // (localStorage 'ogn_cam_probe' = '1', then reload).
+  let enabled = false;
+  try { enabled = localStorage.getItem('ogn_cam_probe') === '1'; } catch (_) {}
 
   // Inverse of MapLibre's center/zoom/pitch camera model: pixel distance from
   // camera to center, in meters at the center's latitude.
@@ -12338,6 +12353,7 @@ const camProbe = (() => {
 
   function note(kind, req) {
     try {
+      if (!enabled) return;
       if (!map3d || !map3dReady || !map3dActive) return;
       stats.frames++;
       stats.byKind[kind] = (stats.byKind[kind] || 0) + 1;
@@ -12434,7 +12450,7 @@ const camProbe = (() => {
     stats.minClearanceM = Infinity; stats.maxLiftM = 0;
   }
 
-  const handle = { note, dump, reset, get log() { return buf; } };
+  const handle = { note, dump, reset, enabled, get log() { return buf; } };
   try { Object.defineProperty(globalThis, '__OGN_CAM_PROBE', { value: handle, configurable: true }); } catch {}
   return handle;
 })();
