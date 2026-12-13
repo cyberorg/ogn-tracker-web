@@ -3417,9 +3417,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // Flymaster merge above. When the task names an Airtribune race,
             // only that race's tracks are candidates.
             $atPoints = []; $atNames = [];
-            if (at_has_table_3($atDb3, 'airtribune_tracks')) {
-                $atRace = (int)($task['airtribune']['group'] ?? 0);
-                $atRaceClause = $atRace > 0 ? ' AND race_id = :race' : '';
+            // Same-event A/B: a task naming no Airtribune race scores
+            // OGN/Flymaster only — Airtribune candidates merge only for
+            // the race its task names (client scorer mirrors this).
+            $atRace = (int)($task['airtribune']['group'] ?? 0);
+            if ($atRace > 0 && at_has_table_3($atDb3, 'airtribune_tracks')) {
+                $atRaceClause = ' AND race_id = :race';
                 $atp = $atDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM airtribune_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon' . $atRaceClause . ' ORDER BY ts_ms ASC');
                 $atp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
                 $atp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);

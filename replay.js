@@ -1296,8 +1296,8 @@ export function updateReplayFocusMarker() {
     G.replayFocusMarker = L.marker([pos.lat, pos.lon], {
       icon: L.divIcon({
         className: `glider-icon replay-icon focused${pos.noFix ? ' no-replay-fix' : ''}`,
-        html: `<div class="replay-dot focused" style="${G.markerColorStyle(replayColor)}"></div><div class="glider-label" title="${G.esc(label)}">` +
-          `${G.esc(label)}</div>${focusHudHtml(metricsText)}`,
+        html: `<div class="replay-dot focused" style="${G.markerColorStyle(replayColor)}"></div><div class="glider-label" style="${G.markerColorStyle(replayColor)}" title="${G.esc(label)}">` +
+          `<span class="label-name">${G.esc(label)}</span></div>${focusHudHtml(metricsText)}`,
         iconSize: [16, 16], iconAnchor: [8, 8]
       }),
       zIndexOffset: 1000
@@ -1971,7 +1971,7 @@ export async function loadReplaySlice() {
         marker = L.marker([pt.lat, pt.lon], {
           icon: L.divIcon({
             className: 'glider-icon replay-icon',
-            html: `<div class="replay-dot" style="${G.markerColorStyle(color)}"></div><div class="glider-label" title="${name}">${name}</div>`,
+            html: `<div class="replay-dot" style="${G.markerColorStyle(color)}"></div><div class="glider-label" style="${G.markerColorStyle(color)}" title="${name}"><span class="label-name">${name}</span></div>`,
             iconSize: [16, 16], iconAnchor: [8, 8]
           })
         }).bindTooltip(tooltip);
@@ -2061,7 +2061,7 @@ export async function loadReplaySlice() {
         marker = L.marker([p.lat, p.lon], {
           icon: L.divIcon({
             className: 'glider-icon replay-icon',
-            html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" title="${name}">${name}</div>`,
+            html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" style="${G.markerColorStyle(dotColor)}" title="${name}"><span class="label-name">${name}</span></div>`,
             iconSize: [16, 16], iconAnchor: [8, 8]
           })
         }).bindTooltip(tooltip);

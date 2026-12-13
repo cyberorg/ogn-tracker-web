@@ -1198,35 +1198,35 @@ async function syncAirtribuneStatus() {
 async function syncAirtribuneConfig() {
   const task = activeTask();
   const cfg = taskAirtribuneConfig(task);
-  const visEntries = visibleTaskEntries().filter(e => e?.task);
-  if (visEntries.length > 1) {
-    const groups = [];
-    let enabled = false;
-    let endsAt = 0;
-    let startsAt = Infinity;
-    for (const e of visEntries) {
-      repairTaskStartFromGate(e.task);
-      const c = taskAirtribuneConfig(e.task);
-      if (c.group != null && !groups.includes(c.group)) groups.push(c.group);
-      if (c.enabled) enabled = true;
-      endsAt = Math.max(endsAt, Math.floor(taskEndMs(e.task) / 1000));
-      const w = taskStartWindowMs(e.task);
-      const st = Math.floor((Number(e.task?.sssEpochMs) || (w && w.start) || Date.now()) / 1000);
-      if (st < startsAt) startsAt = st;
-    }
-    cfg.groups = groups;
-    cfg.group = groups[0] ?? null;
-    cfg.race = groups[0] ?? null;
-    cfg.enabled = enabled && groups.length > 0;
-    cfg.ends_at = endsAt;
-    cfg.starts_at = Number.isFinite(startsAt) ? startsAt : Math.floor(Date.now() / 1000);
-  } else {
-    cfg.race = cfg.group;
-    cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
-    const win = taskStartWindowMs(task);
-    repairTaskStartFromGate(task);
-    cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+  // Same-event A/B: the daemon config is ONE global server switch. Union
+  // races from ALL saved tasks in this browser (not just visible ones, so
+  // sole-activating the FANET task doesn't drop the Airtribune race), and
+  // never push at all when this browser has no Airtribune race saved — a
+  // FANET-only browser must not stomp another browser's feed off at boot.
+  // A deliberate toggle-off (race saved, enabled=false) still pushes
+  // disabled via the raceEntries fallback below.
+  const raceEntries = savedTasks.filter(e => e?.task && taskAirtribuneConfig(e.task).group != null);
+  if (!raceEntries.length) { syncAirtribuneStatus(); return; }
+  const enabledEntries = raceEntries.filter(e => taskAirtribuneConfig(e.task).enabled);
+  const unionEntries = enabledEntries.length ? enabledEntries : raceEntries;
+  const groups = [];
+  let endsAt = 0;
+  let startsAt = Infinity;
+  for (const e of unionEntries) {
+    repairTaskStartFromGate(e.task);
+    const c = taskAirtribuneConfig(e.task);
+    if (c.group != null && !groups.includes(c.group)) groups.push(c.group);
+    endsAt = Math.max(endsAt, Math.floor(taskEndMs(e.task) / 1000));
+    const w = taskStartWindowMs(e.task);
+    const st = Math.floor((Number(e.task?.sssEpochMs) || (w && w.start) || Date.now()) / 1000);
+    if (st < startsAt) startsAt = st;
   }
+  cfg.groups = groups;
+  cfg.group = groups[0] ?? null;
+  cfg.race = groups[0] ?? null;
+  cfg.enabled = enabledEntries.length > 0 && groups.length > 0;
+  cfg.ends_at = endsAt;
+  cfg.starts_at = Number.isFinite(startsAt) ? startsAt : Math.floor(Date.now() / 1000);
   const entry = getActiveTaskEntry();
   if (entry?.serverId) {
     cfg.id = entry.serverId;
@@ -1514,6 +1514,11 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // Single-class roster mode: only imported Flymaster pilot_list pilots
     // (and manual flags) are scored — everyone else in the SSS is ignored.
     if (((task.flymaster?.rosterOnly || task.airtribune?.rosterOnly)) && !compPilotIsInListFor(entry.id, a.address)) continue;
+    // Same-event A/B: a task naming no Airtribune race scores OGN/FANET
+    // only — synthetic air... packets (merged live for every client when
+    // the daemon is on) are ignored here. Server builder mirrors this.
+    if (!Number(task.airtribune?.group)
+      && (/^air\d+_\d+x$/i.test(String(a.address || '')) || /^air\d+_\d+x$/i.test(String(a.liveLabel || '')) || /^air\d+_\d+x$/i.test(compAddr(a.address)))) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
     const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;

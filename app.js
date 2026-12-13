@@ -6922,8 +6922,8 @@ function sync3DReplayPoints() {
     changed = true;
     const name = esc(p.label);
     const iconHtml = selectedColor
-      ? `<div class="glider-wrap" style="${markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}">${name}</div></div>`
-      : `<div class="glider-wrap" style="${markerColorStyle(THEME.yellow)}"><div class="glider-label" title="${name}">${name}</div></div>`;
+      ? `<div class="glider-wrap" style="${markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`
+      : `<div class="glider-wrap" style="${markerColorStyle(THEME.yellow)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`;
     const popupObj = {
       lat: p.lat,
       lon: p.lon,
@@ -7021,7 +7021,7 @@ function sync3DReplayFocus(pos) {
   const metricsText = replayFocusMetricsText(pos);
   const replayColor = igcTrack ? igcTrack.color : (aircraftColorOverride(selAddr) || selectedTracks.get(selAddr)?.color || replayColorFor(replayFollowAddress));
   const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
-  const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}">${label}</div>${focusHudHtml(metricsText)}</div>`;
+  const iconHtml = `<div class="glider-wrap focused" style="${markerColorStyle(replayColor)}"><div class="glider-label" title="${label}"><span class="label-name">${label}</span></div>${focusHudHtml(metricsText)}</div>`;
   const popupObj = {
     ...(baseAc || {}),
     lat: pos.lat,
