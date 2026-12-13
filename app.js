@@ -8377,9 +8377,13 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   // (indefinite glide + snap-back cycles; delayed feeds are unaffected
   // because their packet timestamps do advance every poll).
   const isNewPacket = !prev || !Number.isFinite(prev.lastPacketMs) || pktMs > prev.lastPacketMs;
+  const dtPktMs = (prev && isNewPacket) ? (pktMs - prev.lastPacketMs) : 0;
+  const pktIntervalMs = (isNewPacket && dtPktMs > 0 && dtPktMs < 300000)
+    ? (Number.isFinite(prev?.pktIntervalMs) ? prev.pktIntervalMs * 0.7 + dtPktMs * 0.3 : dtPktMs)
+    : (prev?.pktIntervalMs || 0);
   let turnRateDps = 0;
-  if (prev && Number.isFinite(prev.lastPacketMs) && pktMs > prev.lastPacketMs) {
-    const dtPkt = (pktMs - prev.lastPacketMs) / 1000;
+  if (prev && isNewPacket) {
+    const dtPkt = dtPktMs / 1000;
     if (dtPkt > 0 && dtPkt < 120 && Number.isFinite(prev.lastPacketCourse) && course != null && speedMps > 0.5) {
       const dCourse = ((course - prev.lastPacketCourse + 540) % 360) - 180;
       const type = getResolvedType?.(p);
@@ -8390,7 +8394,19 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   // After a data gap the old pose is no longer trustworthy: re-anchor to this
   // packet's predicted-now in one honest jump rather than gliding back to it.
   const gapSec = prev ? Math.max(0, (pktMs - (prev.lastPacketMs || pktMs)) / 1000) : Infinity;
-  const reAnchor = gapSec > S3D_LIVE_EXTRAP_MAX_AGE_MS / 1000;
+  // Adaptive extrapolation budget: the fixed 8 s budget freezes markers
+  // between fixes on delayed/sparse feeds (Airtribune ~34 s cadence with a
+  // ~200 s event trail, Flymaster play_delay, Naviter ~60 s) — the target
+  // stops advancing and motion dies at 32 s, so markers sit static then
+  // jump. Scale the budget to the observed packet interval (cap 60 s) for
+  // delayed (event age >30 s) or sparse (>12 s interval) feeds; the
+  // next-fix one-sided correction bounds any overshoot.
+  const pktAgeMsSeed = Math.max(0, serverNow() - pktMs);
+  let extrapMaxAgeMs = S3D_LIVE_EXTRAP_MAX_AGE_MS;
+  if (pktAgeMsSeed > 30000 || pktIntervalMs > 12000) {
+    extrapMaxAgeMs = Math.max(extrapMaxAgeMs, Math.min(60000, Math.round(1.3 * (pktIntervalMs || 30000))));
+  }
+  const reAnchor = gapSec > extrapMaxAgeMs / 1000;
   // Predict where this packet's fix would be now using the *smoothed display*
   // velocity/heading, not the raw packet fields (which jump each update and
   // made the target — and therefore the marker — jump forward/back).

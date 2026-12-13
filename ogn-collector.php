@@ -3,6 +3,10 @@
  * Global OGN APRS-IS + DDB Cron Collector -> SQLite (Shared Hosting)
  * Run via 1-minute cron:
  *   * * * * * /usr/bin/php /path/to/public_html/ogn-collector.php >/dev/null 2>&1
+ * Long-running: each run collects for RUN_SECONDS (59 min) then exits for a
+ * fresh reconnect; overlapping cron launches flock-skip while one is alive.
+ * (The old 55 s runs left ~65-70 s flush gaps every cycle, tripping the
+ * app's 60 s/120 s "feed slow/paused" banners routinely.)
  */
 declare(strict_types=1);
 
@@ -11,7 +15,7 @@ if (PHP_SAPI !== 'cli') {
     exit('CLI only.');
 }
 
-const RUN_SECONDS          = 55;
+const RUN_SECONDS          = 3540; // 59 min per run, hourly reconnect; 1-min cron flock-skips while alive
 const EXPIRE_SECONDS       = 86400; // 24 hours for last-known aircraft positions, alerts & station stats
 const TRACK_EXPIRE_SECONDS    = 86400; // 24 hours for flight tracks
 const TRACK_MIN_INTERVAL       = 15;    // Min seconds between track points for other types
@@ -1614,8 +1618,9 @@ fclose($lockFp);
 // F2 dead-man's switch: a run that reaches this point completed cleanly.
 // An external uptime monitor (healthchecks.io & co.) watches the URL from
 // OGN_COLLECTOR_PING_URL; if the cron or collector dies, no ping arrives and
-// the monitor alerts the operator. The ping itself must never break a run:
-// short timeout, errors swallowed, unset URL = no-op.
+// the monitor alerts the operator. With RUN_SECONDS=3540 the ping now fires
+// roughly hourly (set the monitor period accordingly). The ping itself must
+// never break a run: short timeout, errors swallowed, unset URL = no-op.
 $pingUrl = getenv('OGN_COLLECTOR_PING_URL');
 if ($pingUrl !== false && $pingUrl !== '') {
     $ctx = stream_context_create(['http' => ['timeout' => 4.0, 'ignore_errors' => true]]);

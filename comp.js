@@ -29,7 +29,7 @@ let taskPrefs = (() => {
   } catch (_) { return { ...TASK_DEFAULT_PREFS }; }
 })();
 function saveTaskPrefs() { try { localStorage.setItem(TASK_PREFS_STORAGE_KEY, JSON.stringify(taskPrefs)); } catch (_) {} }
-let savedTasks = (() => {
+function readSavedTasks() {
   try {
     const raw = JSON.parse(localStorage.getItem(TASKS_STORAGE_KEY) || 'null');
     if (!Array.isArray(raw)) return [];
@@ -40,7 +40,8 @@ let savedTasks = (() => {
       return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: (typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color)) ? t.color : null };
     }).filter(Boolean);
   } catch (_) { return []; }
-})();
+}
+let savedTasks = readSavedTasks();
 // cachedResults rows carry tpReachedAtMs (one timestamp per turnpoint) — the
 // fattest field per row. The leaderboard table renders only the top 30 rows
 // and details splits come from a clicked (rendered) row, so the per-TP
@@ -59,16 +60,52 @@ function slimCachedResults(results) {
   });
   return slimmed ? { ...results, rows } : results;
 }
-function saveSavedTasks() { try { localStorage.setItem(TASKS_STORAGE_KEY, JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, serverExpiresAt: t.serverExpiresAt || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: t.color || null })))); } catch (_) {} }
+let lastSavedTasksJson = null;
+function saveSavedTasks() { try { lastSavedTasksJson = JSON.stringify(savedTasks.map(t => ({ id: t.id, serverId: t.serverId || null, serverExpiresAt: t.serverExpiresAt || null, name: t.name, task: t.task, enabled: t.enabled, cachedResults: slimCachedResults(t.cachedResults), pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: t.color || null }))); localStorage.setItem(TASKS_STORAGE_KEY, lastSavedTasksJson); } catch (_) {} }
 // Persist the one-time distance renormalisation for tasks from older builds.
 try { saveSavedTasks(); } catch (_) {}
-let activeTaskId = (() => {
+function readActiveTaskId() {
   // autoload the previously active task (data itself is restored above)
   try {
     const id = localStorage.getItem(TASK_ACTIVE_STORAGE_KEY);
     return (id && savedTasks.some(t => t.id === id)) ? id : null;
   } catch (_) { return null; }
-})();
+}
+let activeTaskId = readActiveTaskId();
+// Multi-tab sync: another tab's saves used to be silently overwritten by
+// this tab's stale in-memory savedTasks on its next save (new tasks created
+// in tab B vanished when tab A next saved). Re-read on storage events;
+// identical-content guard prevents ping-pong (ensurePrimaryVisible may
+// re-save once, then both sides converge).
+function applyExternalSavedTasks() {
+  savedTasks = readSavedTasks();
+  activeTaskId = readActiveTaskId();
+  const entry = getActiveTaskEntry();
+  competitionPilotOverrides = normalizeCompOverrides(entry?.pilotOverrides || { add: [], remove: [], retrieve: [] });
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  renderSavedTasks();
+  renderTaskSummary();
+  if (entry?.serverId) refreshSharedTaskState(entry);
+}
+try {
+  window.addEventListener('storage', e => {
+    if (!ctx) return;
+    if (e.key === TASKS_STORAGE_KEY) {
+      if (e.newValue === lastSavedTasksJson) return;
+      applyExternalSavedTasks();
+    } else if (e.key === TASK_ACTIVE_STORAGE_KEY) {
+      const id = readActiveTaskId();
+      if (id === activeTaskId) return;
+      activeTaskId = id;
+      const entry = getActiveTaskEntry();
+      competitionPilotOverrides = normalizeCompOverrides(entry?.pilotOverrides || { add: [], remove: [], retrieve: [] });
+      resetCompetitionParticipants();
+      syncTaskLayer();
+      if (entry?.serverId) refreshSharedTaskState(entry);
+    }
+  });
+} catch (_) {}
 function saveActiveTaskId() { try { if (activeTaskId) localStorage.setItem(TASK_ACTIVE_STORAGE_KEY, activeTaskId); else localStorage.removeItem(TASK_ACTIVE_STORAGE_KEY); } catch (_) {} }
 // --- MT-1: simultaneous task variants (visible set + primary) ----------------
 // The primary (activeTaskId) drives scoring/labels/panel exactly as before;
@@ -3054,8 +3091,9 @@ function finalizeTaskImport() {
     ctx.showToast(`Task "${task.name}" loaded.`, 2600);
     syncFlymasterConfig();
     syncAirtribuneConfig();
-    if (task.flymaster?.enabled && !entry.serverId) {
-      setTaskActionStatus('Publishing task for Flymaster…');
+    const autoPubFeeder = task.flymaster?.enabled ? 'Flymaster' : (task.airtribune?.enabled ? 'Airtribune' : null);
+    if (autoPubFeeder && !entry.serverId) {
+      setTaskActionStatus(`Publishing task for ${autoPubFeeder}…`);
       publishActiveTask();
     }
     return;
@@ -3069,8 +3107,9 @@ function finalizeTaskImport() {
   ctx.showToast('Competition details saved.', 1800);
   syncFlymasterConfig();
   syncAirtribuneConfig();
-  if (task.flymaster?.enabled && !getActiveTaskEntry()?.serverId) {
-    setTaskActionStatus('Publishing task for Flymaster…');
+  const autoPubFeeder2 = task.flymaster?.enabled ? 'Flymaster' : (task.airtribune?.enabled ? 'Airtribune' : null);
+  if (autoPubFeeder2 && !getActiveTaskEntry()?.serverId) {
+    setTaskActionStatus(`Publishing task for ${autoPubFeeder2}…`);
     publishActiveTask();
   }
 }
