@@ -628,6 +628,19 @@ try {
   if (savedCompListCollapsed === '0') compListCollapsed = false;
   else if (savedCompListCollapsed === '1') compListCollapsed = true;
 } catch (_) {}
+// Per-competition collapsed sections inside the outer Competition section
+// (user decision Dec 13 2026): each saved competition's group collapses
+// independently; ALL start collapsed by default (like Emergency/Starred),
+// toggles persist per entry id.
+const COMP_GROUP_COLLAPSED_KEY = 'ogn_competition_group_collapsed_v1';
+let compGroupCollapsed = (() => {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COMP_GROUP_COLLAPSED_KEY) || 'null');
+    return (raw && typeof raw === 'object') ? raw : {};
+  } catch (_) { return {}; }
+})();
+function saveCompGroupCollapsed() { try { localStorage.setItem(COMP_GROUP_COLLAPSED_KEY, JSON.stringify(compGroupCollapsed)); } catch (_) {} }
+function compGroupIsCollapsed(taskId) { return compGroupCollapsed[taskId] !== false; }
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
 const flyKeyByHex = new Map();
@@ -640,12 +653,12 @@ function compAddr(value) {
   // participant keys use fly<group>_<sn>x (and vice versa): resolve hex back
   // to the fly key via the live aircraft's callsign when known. Cached after
   // the first resolution — compAddr runs in hot loops, so no per-call scans.
-  if (!direct || /^fly\d+_\d+x$/i.test(direct)) return direct;
+  if (!direct || /^(?:fly\d+_\d+|air\d+_\d+)x$/i.test(direct)) return direct;
   const cachedFly = flyKeyByHex.get(direct);
   if (cachedFly) return cachedFly;
   const foundAircraft = ctx?.findAircraftByAddress?.(direct);
   const ll = foundAircraft?.liveLabel || '';
-  if (/^fly\d+_\d+x$/i.test(ll)) {
+  if (/^(?:fly\d+_\d+|air\d+_\d+)x$/i.test(ll)) {
     const fk = ctx.canonicalAddress(ll);
     flyKeyByHex.set(direct, fk);
     return fk;
@@ -1056,6 +1069,7 @@ $('btnCompAdminForget')?.addEventListener('click', () => {
   try { localStorage.removeItem(COMP_ADMIN_TOKEN_KEY); } catch (_) {}
   if ($('compAdminToken')) $('compAdminToken').value = '';
   flymasterAdminStatusText('Admin token forgotten on this device.');
+  airtribuneAdminStatusText('Admin token forgotten on this device.');
 });
 function flymasterAdminStatusText(text, warn = false) {
   const el = $('flymasterAdminStatus');
@@ -1092,6 +1106,307 @@ $('btnFlymasterAdminStop')?.addEventListener('click', async () => {
 $('btnFlymasterAdminClear')?.addEventListener('click', async () => {
   const j = await postFlymasterAdmin({ clear: true });
   if (j) { flymasterAdminStatusText('Override cleared — task config is back in control.'); syncFlymasterStatus(); }
+});
+
+// --- Airtribune feed controls (twin of the Flymaster workflow above) --------
+// The only identity needed is the race id from airtribune.com/play/<id>/2d;
+// the daemon resolves the contest and polls participants + last_points, and
+// the proxy merges its DB into the live stream like flymaster_positions.
+function airtribuneRaceFromInput(value) {
+  const s = String(value || '').trim();
+  const m = s.match(/airtribune\.com\/play\/(\d{1,8})/i) || s.match(/\/play\/(\d{1,8})/i) || s.match(/\b(\d{1,8})\b/);
+  if (!m) return null;
+  const n = Number(m[1]);
+  return Number.isFinite(n) && n > 0 ? n : null;
+}
+function taskAirtribuneConfig(task) {
+  const f = task?.airtribune || {};
+  const group = Number(f.group);
+  const valid = Number.isFinite(group) && group > 0;
+  return { enabled: !!f.enabled && valid, group: valid ? group : null, groups: valid ? [group] : [] };
+}
+function expireAirtribuneConfig(task) {
+  const at = task?.airtribune;
+  if (!at?.enabled || !Number.isFinite(Number(at.savedAtMs))) return false;
+  if (Date.now() - Number(at.savedAtMs) < 86400000) return false;
+  task.airtribune = { enabled: false, group: null, savedAtMs: null, rosterOnly: !!at.rosterOnly };
+  return true;
+}
+function checkAirtribuneExpiry() {
+  const primary = activeTask();
+  if (!primary) return;
+  let changed = false;
+  let primaryEnded = false;
+  let primaryExpired = false;
+  for (const e of visibleTaskEntries()) {
+    const task = e.task;
+    if (!task) continue;
+    const expired = expireAirtribuneConfig(task);
+    const ended = !!task.airtribune?.enabled && Date.now() > taskEndMs(task);
+    if (!expired && !ended) continue;
+    if (ended) task.airtribune = { enabled: false, group: null, savedAtMs: null, rosterOnly: !!task.airtribune?.rosterOnly };
+    changed = true;
+    if (e.id === activeTaskId) { primaryEnded = ended; primaryExpired = expired; }
+  }
+  if (!changed) return;
+  saveSavedTasks();
+  syncAirtribuneConfig();
+  syncAirtribuneHint();
+  if (primaryEnded || primaryExpired) {
+    ctx.showToast(primaryEnded ? 'Task ended — Airtribune feed stopped.' : 'Airtribune race expired after 24 hours.', 3600);
+  }
+}
+function syncAirtribuneHint() {
+  const el = $('taskAirtribuneHint');
+  if (el) el.hidden = !$('taskAirtribuneEnabled')?.checked;
+}
+$('taskAirtribuneEnabled')?.addEventListener('change', syncAirtribuneHint);
+async function syncAirtribuneStatus() {
+  const el = $('taskAirtribuneStatus');
+  const dot = $('airtribuneDot');
+  const task = activeTask();
+  try {
+    const j = await fetch('ogn-proxy.php?airtribune_status=1', { cache: 'no-store' }).then(r => r.json());
+    const h = j.health;
+    const admin = j.admin;
+    const state = String(h?.state || 'unknown');
+    const pollMs = Number(h?.last_write_ms) || 0;
+    const pollAgeSec = pollMs ? Math.max(0, Math.round((Date.now() - pollMs) / 1000)) : null;
+    const dataSec = Number(h?.last_tick_fm) || 0;
+    const dataAgeSec = dataSec ? Math.max(0, Math.round(Date.now() / 1000 - dataSec)) : null;
+    const stalled = state === 'error' || state === 'disabled' || (state === 'connected' && pollAgeSec != null && pollAgeSec > 180);
+    if (dot) dot.hidden = !h || stalled;
+    maybeAutoImportAirtribuneRoster();
+    if (admin) {
+      airtribuneAdminStatusText(`Override: ${admin.enabled ? `feed ON (race ${admin.race ?? admin.group})` : 'feed STOPPED'}${admin.ends_at ? ` · ends ${new Date(admin.ends_at * 1000).toLocaleString()}` : ''}`);
+    }
+    const showDetail = !!el && !!task && (!!task?.airtribune?.enabled || !!admin);
+    if (!showDetail) { if (el) el.hidden = true; return; }
+    el.hidden = false;
+    if (!h) { el.textContent = 'Airtribune: no feeder status yet.'; return; }
+    const pollAgo = pollAgeSec == null ? '' : ` · last poll ${ctx.fmtAge(pollAgeSec)}`;
+    const dataAgo = dataAgeSec == null ? '' : ` · data ${ctx.fmtAge(dataAgeSec)}`;
+    const raceTxt = Number(task?.airtribune?.group) > 0 ? ` · race ${Number(task.airtribune.group)}` : '';
+    const adminTxt = admin ? ` · admin override ${admin.enabled ? 'ON' : 'STOPPED'}` : '';
+    const bfList = Array.isArray(j.backfills) ? j.backfills : [];
+    const bf = bfList.find(b => Number(b?.race_id) === Number(task?.airtribune?.group)) || bfList[0] || null;
+    const bfTxt = bf?.done_at ? ` · backfill ${Number(bf.race_id) || ''} done ${new Date(Number(bf.done_at) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    el.textContent = `Airtribune: ${state}${raceTxt}${pollAgo}${dataAgo}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}`;
+    el.classList.toggle('comp-warn', !!stalled);
+  } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
+}
+async function syncAirtribuneConfig() {
+  const task = activeTask();
+  const cfg = taskAirtribuneConfig(task);
+  const visEntries = visibleTaskEntries().filter(e => e?.task);
+  if (visEntries.length > 1) {
+    const groups = [];
+    let enabled = false;
+    let endsAt = 0;
+    let startsAt = Infinity;
+    for (const e of visEntries) {
+      repairTaskStartFromGate(e.task);
+      const c = taskAirtribuneConfig(e.task);
+      if (c.group != null && !groups.includes(c.group)) groups.push(c.group);
+      if (c.enabled) enabled = true;
+      endsAt = Math.max(endsAt, Math.floor(taskEndMs(e.task) / 1000));
+      const w = taskStartWindowMs(e.task);
+      const st = Math.floor((Number(e.task?.sssEpochMs) || (w && w.start) || Date.now()) / 1000);
+      if (st < startsAt) startsAt = st;
+    }
+    cfg.groups = groups;
+    cfg.group = groups[0] ?? null;
+    cfg.race = groups[0] ?? null;
+    cfg.enabled = enabled && groups.length > 0;
+    cfg.ends_at = endsAt;
+    cfg.starts_at = Number.isFinite(startsAt) ? startsAt : Math.floor(Date.now() / 1000);
+  } else {
+    cfg.race = cfg.group;
+    cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
+    const win = taskStartWindowMs(task);
+    repairTaskStartFromGate(task);
+    cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+  }
+  const entry = getActiveTaskEntry();
+  if (entry?.serverId) {
+    cfg.id = entry.serverId;
+    const token = compCurrentAuthToken(entry.serverId);
+    if (token) cfg.token = token;
+  }
+  try {
+    await fetch('ogn-proxy.php?airtribune_config=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(cfg)
+    });
+  } catch (_) {}
+  syncAirtribuneStatus();
+}
+$('taskAirtribuneEnabled')?.addEventListener('change', () => {
+  const task = activeTask();
+  if (!task) return;
+  const on = !!$('taskAirtribuneEnabled')?.checked;
+  const group = airtribuneRaceFromInput($('taskAirtribuneGroup')?.value) ?? taskAirtribuneConfig(task).group;
+  if (on && group == null) {
+    ctx.showToast('Enter an Airtribune race id first.', 2800);
+    $('taskAirtribuneGroup')?.focus();
+    if ($('taskAirtribuneEnabled')) $('taskAirtribuneEnabled').checked = false;
+    return;
+  }
+  task.airtribune = {
+    enabled: on, group: on ? group : taskAirtribuneConfig(task).group,
+    savedAtMs: on ? (Number(task.airtribune?.savedAtMs) || Date.now()) : null,
+    rosterOnly: !!task.airtribune?.rosterOnly
+  };
+  saveSavedTasks();
+  syncAirtribuneHint();
+  syncAirtribuneConfig();
+});
+async function fetchAirtribuneRosterRows(race) {
+  const j = await fetch(`ogn-proxy.php?airtribune_roster=1&race=${race}`, { cache: 'no-store' }).then(r => r.json());
+  const pilots = Array.isArray(j?.pilots) ? j.pilots : [];
+  return pilots.filter(p => (Number(p?.race_id) === race
+    || String(p?.address || '').toLowerCase().startsWith(`air${race}_`))
+    && (String(p?.name || '').trim() !== '' || Number(p?.contest_number) > 0));
+}
+async function applyAirtribuneRoster(rows, race) {
+  const task = activeTask();
+  if (!task) return 0;
+  compTaskCtx = activeTaskId;
+  const rosterSet = new Set();
+  const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
+  for (const p of rows) {
+    const addr = compAddr(p?.address);
+    if (addr) rosterSet.add(addr);
+  }
+  const racePrefix = `air${race}_`;
+  for (const [addr, p] of [...participantsFor().entries()]) {
+    const a = compAddr(addr);
+    const staleRaceDevice = a.startsWith(racePrefix) && !rosterSet.has(a);
+    if (staleRaceDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) participantsFor().delete(addr);
+  }
+  overridesFor().add = (overridesFor().add || []).filter(a => {
+    const ca = compAddr(a);
+    return !(ca.startsWith(racePrefix) && !rosterSet.has(ca));
+  });
+  let imported = 0;
+  for (const p of rows) {
+    const addr = compAddr(p?.address);
+    if (!addr || compIsRemoved(addr)) continue;
+    if (!overridesFor().add.includes(addr)) overridesFor().add.push(addr);
+    const prev = participantsFor().get(addr);
+    const name = String(p?.name || prev?.name || addr).trim() || addr;
+    const rowType = Number(p?.type) || 7;
+    const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow(), type: rowType };
+    if (!prev) patch.status = 'armed';
+    upsertCompetitionParticipant(addr, patch);
+    compRememberName(addr, name);
+    imported++;
+  }
+  task.airtribune = {
+    ...(task.airtribune || {}),
+    enabled: !!task.airtribune?.enabled, group: race,
+    rosterOnly: true
+  };
+  const entry = getActiveTaskEntry();
+  if (entry) entry.pilotOverrides = competitionPilotOverrides;
+  saveSavedTasks();
+  if (entry?.serverId) {
+    const token = compCurrentAuthToken(entry.serverId);
+    if (token) {
+      const participants = [...participantsFor().values()]
+        .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
+      try {
+        await fetch('ogn-proxy.php?competition_update=1', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ id: entry.serverId, token, task, participants, pilot_overrides: competitionPilotOverrides })
+        });
+      } catch (_) {}
+    }
+  }
+  renderCompetitionParticipants();
+  return imported;
+}
+async function importAirtribuneRoster() {
+  const task = activeTask();
+  if (!task) { ctx.showToast('Load a competition task first.', 2200); return; }
+  const race = airtribuneRaceFromInput($('taskAirtribuneGroup')?.value) ?? taskAirtribuneConfig(task).group;
+  if (race == null) {
+    ctx.showToast('Enter an Airtribune race id first.', 2800);
+    $('taskAirtribuneGroup')?.focus();
+    return;
+  }
+  let rows;
+  try {
+    rows = await fetchAirtribuneRosterRows(race);
+  } catch (_) {
+    ctx.showToast('Airtribune roster fetch failed.', 2600);
+    return;
+  }
+  if (!rows.length) {
+    ctx.showToast(`No Airtribune pilot list yet for race ${race} — enable the feed first, then retry.`, 3400);
+    return;
+  }
+  const imported = await applyAirtribuneRoster(rows, race);
+  ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Airtribune race ${race}.`, 3000);
+}
+let atRosterAutoInFlight = false;
+async function maybeAutoImportAirtribuneRoster() {
+  if (atRosterAutoInFlight) return;
+  const task = activeTask();
+  if (!task?.airtribune?.enabled) return;
+  const race = taskAirtribuneConfig(task).group;
+  if (race == null) return;
+  atRosterAutoInFlight = true;
+  try {
+    const rows = await fetchAirtribuneRosterRows(race);
+    const missing = rows.filter(p => {
+      const addr = compAddr(p?.address);
+      return addr && !compIsRemoved(addr)
+        && (!overridesFor().add.includes(addr) || !participantsFor().has(addr)
+          || !participantsFor().get(addr)?.type);
+    });
+    if (!missing.length) return;
+    const imported = await applyAirtribuneRoster(rows, race);
+    if (imported > 0) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Airtribune race ${race}.`, 3000);
+  } catch (_) {}
+  finally { atRosterAutoInFlight = false; }
+}
+$('btnAirtribuneRoster')?.addEventListener('click', () => { importAirtribuneRoster(); });
+function airtribuneAdminStatusText(text, warn = false) {
+  const el = $('airtribuneAdminStatus');
+  if (!el) return;
+  el.textContent = text || '';
+  el.classList.toggle('comp-warn', !!warn);
+}
+async function postAirtribuneAdmin(body) {
+  const token = String($('compAdminToken')?.value || '').trim();
+  if (!token) { airtribuneAdminStatusText('Admin token required.', true); $('compAdminToken')?.focus(); return null; }
+  try {
+    const res = await fetch('ogn-proxy.php?airtribune_admin=1', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, ...body })
+    });
+    const j = await res.json().catch(() => null);
+    if (!res.ok || !j?.ok) { airtribuneAdminStatusText(j?.error || `Request failed (${res.status}).`, true); return null; }
+    return j;
+  } catch (_) { airtribuneAdminStatusText('Admin request failed.', true); return null; }
+}
+$('btnAirtribuneAdminEnable')?.addEventListener('click', async () => {
+  const race = airtribuneRaceFromInput($('airtribuneAdminGroup')?.value);
+  if (race == null) { airtribuneAdminStatusText('Enter a valid Airtribune race id.', true); return; }
+  const j = await postAirtribuneAdmin({ race, enabled: true, hours: 24 });
+  if (j) { airtribuneAdminStatusText(`Override: feed ON for race ${j.race}${j.ends_at ? ` until ${new Date(j.ends_at * 1000).toLocaleString()}` : ''}.`); syncAirtribuneStatus(); }
+});
+$('btnAirtribuneAdminStop')?.addEventListener('click', async () => {
+  if (!confirm('Stop the Airtribune feeder? This overrides the task config until cleared.')) return;
+  const race = airtribuneRaceFromInput($('airtribuneAdminGroup')?.value)
+    ?? taskAirtribuneConfig(activeTask()).group;
+  if (race == null) { airtribuneAdminStatusText('Enter a valid Airtribune race id.', true); return; }
+  const j = await postAirtribuneAdmin({ race, enabled: false });
+  if (j) { airtribuneAdminStatusText('Override: feed STOPPED (all races).'); syncAirtribuneStatus(); }
+});
+$('btnAirtribuneAdminClear')?.addEventListener('click', async () => {
+  const j = await postAirtribuneAdmin({ clear: true });
+  if (j) { airtribuneAdminStatusText('Override cleared — task config is back in control.'); syncAirtribuneStatus(); }
 });
 // HTML time inputs accept HH:MM or HH:MM:SS only — not XCTrack's HH:MM:SSZ.
 function taskTimeInputValue(value) {
@@ -1198,7 +1513,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     if (compIsRemoved(a.address)) continue;
     // Single-class roster mode: only imported Flymaster pilot_list pilots
     // (and manual flags) are scored — everyone else in the SSS is ignored.
-    if (task.flymaster?.rosterOnly && !compPilotIsInListFor(entry.id, a.address)) continue;
+    if (((task.flymaster?.rosterOnly || task.airtribune?.rosterOnly)) && !compPilotIsInListFor(entry.id, a.address)) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
     const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
@@ -1974,6 +2289,7 @@ function applyTaskRulesFromUI() {
   syncTaskRulesUI();
   setTaskActionStatus('Rules applied. Participant detection restarted for this task.');
   syncFlymasterConfig();
+  syncAirtribuneConfig();
   ctx.showToast('Task rules applied.', 1800);
 }
 function renderTaskSummary() {
@@ -2580,6 +2896,13 @@ function syncActiveTaskDetails(task) {
   const adminGroupEl = $('flymasterAdminGroup');
   if (adminGroupEl && !adminGroupEl.value && fmCfg.group != null) adminGroupEl.value = String(fmCfg.group);
   syncFlymasterHint();
+  const atCfg = taskAirtribuneConfig(task);
+  const atGroupEl = $('taskAirtribuneGroup'), atEnabledEl = $('taskAirtribuneEnabled');
+  if (atGroupEl) atGroupEl.value = atCfg.group != null ? String(atCfg.group) : '';
+  if (atEnabledEl) atEnabledEl.checked = atCfg.enabled;
+  const atAdminGroupEl = $('airtribuneAdminGroup');
+  if (atAdminGroupEl && !atAdminGroupEl.value && atCfg.group != null) atAdminGroupEl.value = String(atCfg.group);
+  syncAirtribuneHint();
   const hint = $('taskImportHint');
   if (hint) hint.textContent = 'Edit and save to update the active competition.';
 }
@@ -2611,6 +2934,11 @@ function showTaskImportMeta(task, opts = {}) {
   if (fmGroupEl) fmGroupEl.value = fmCfg.group != null ? String(fmCfg.group) : '';
   if (fmEnabledEl) fmEnabledEl.checked = fmCfg.enabled;
   syncFlymasterHint();
+  const atCfg = taskAirtribuneConfig(task);
+  const atGroupEl = $('taskAirtribuneGroup'), atEnabledEl = $('taskAirtribuneEnabled');
+  if (atGroupEl) atGroupEl.value = atCfg.group != null ? String(atCfg.group) : '';
+  if (atEnabledEl) atEnabledEl.checked = atCfg.enabled;
+  syncAirtribuneHint();
   const hint = $('taskImportHint');
   const needs = taskRequiresMeta(task);
   const msgs = [];
@@ -2653,6 +2981,17 @@ function finalizeTaskImport() {
   const prevFm = task.flymaster || {};
   task.flymaster = { enabled: fmEnabled && fmGroup != null, group: fmGroup,
     savedAtMs: fmEnabled && fmGroup != null ? (Number(prevFm.savedAtMs) || Date.now()) : null };
+  const atEnabled = !!$('taskAirtribuneEnabled')?.checked;
+  const atGroup = airtribuneRaceFromInput($('taskAirtribuneGroup')?.value);
+  if (atEnabled && atGroup == null) {
+    ctx.showToast('Airtribune race id is required when the live feed is enabled.', 3600);
+    $('taskAirtribuneGroup')?.focus();
+    return;
+  }
+  const prevAt = task.airtribune || {};
+  task.airtribune = { enabled: atEnabled && atGroup != null, group: atGroup,
+    savedAtMs: atEnabled && atGroup != null ? (Number(prevAt.savedAtMs) || Date.now()) : null,
+    rosterOnly: !!prevAt.rosterOnly };
   // Keep the UTC instant from the file when the UI still shows its local time;
   // only recompute when the user actually changed the field.
   task.sssEpochMs = (Number.isFinite(importedEpoch) && importedTime && task.sssTime === importedTime)
@@ -2693,6 +3032,7 @@ function finalizeTaskImport() {
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
     ctx.showToast(`Task "${task.name}" loaded.`, 2600);
     syncFlymasterConfig();
+    syncAirtribuneConfig();
     if (task.flymaster?.enabled && !entry.serverId) {
       setTaskActionStatus('Publishing task for Flymaster…');
       publishActiveTask();
@@ -2707,6 +3047,7 @@ function finalizeTaskImport() {
   renderTaskSummary();
   ctx.showToast('Competition details saved.', 1800);
   syncFlymasterConfig();
+  syncAirtribuneConfig();
   if (task.flymaster?.enabled && !getActiveTaskEntry()?.serverId) {
     setTaskActionStatus('Publishing task for Flymaster…');
     publishActiveTask();
@@ -2795,6 +3136,51 @@ $('flymasterTaskList')?.addEventListener('click', async e => {
   }
 });
 
+async function loadAirtribuneTask() {
+  const hint = $('airtribuneImportHint');
+  const race = airtribuneRaceFromInput($('taskAirtribuneGroup')?.value);
+  if (race == null) { ctx.showToast('Enter an Airtribune race id first.', 2800); $('taskAirtribuneGroup')?.focus(); return; }
+  if (hint) hint.textContent = `Fetching race ${race} from Airtribune…`;
+  try {
+    const j = await fetch(`ogn-proxy.php?airtribune_task=1&race=${race}`, { cache: 'no-store' }).then(r => r.json());
+    if (!j.ok || typeof j.text !== 'string') throw new Error('bad response');
+    // Carry the race id (and the enabled feed) into the import, so the saved
+    // task is Airtribune-fed from the start.
+    const g = $('taskAirtribuneGroup');
+    if (g) g.value = String(race);
+    const en = $('taskAirtribuneEnabled');
+    if (en) en.checked = true;
+    const prevTask = activeTask();
+    await importTaskText(j.text, `airtribune-${race}.xctsk`);
+    // showTaskImportMeta repopulates the panel fields from the parsed task
+    // (which carries no airtribune block), so restore the race + enabled
+    // switch afterwards; when finalize already saved the task (a new active
+    // task appeared), patch the created entry directly — the meta-form path
+    // instead reads the restored fields on Save.
+    if (g) g.value = String(race);
+    if (en) en.checked = true;
+    const created = activeTask();
+    if (created && created !== prevTask) {
+      created.airtribune = { enabled: true, group: race, savedAtMs: Date.now(), rosterOnly: !!created.airtribune?.rosterOnly };
+      saveSavedTasks();
+      syncAirtribuneConfig();
+    }
+    if (hint) hint.textContent = '';
+    ctx.showToast(`Airtribune race ${race} imported.`, 2800);
+  } catch (err) {
+    console.warn('Airtribune task import failed', err);
+    ctx.showToast('Could not import that Airtribune task.', 3200);
+    if (hint) hint.textContent = 'Import failed. Check the race id and try again.';
+  }
+}
+$('btnAirtribuneImport')?.addEventListener('click', () => {
+  const sec = $('airtribuneSection');
+  if (sec) sec.open = true;
+  $('taskAirtribuneGroup')?.focus();
+  if (airtribuneRaceFromInput($('taskAirtribuneGroup')?.value) != null) loadAirtribuneTask();
+});
+$('btnAirtribuneTaskLoad')?.addEventListener('click', () => { loadAirtribuneTask(); });
+
 $('btnTaskImport')?.addEventListener('click', () => $('taskFile')?.click());
 $('taskFile')?.addEventListener('change', async e => {
   const file = e.target.files?.[0];
@@ -2844,6 +3230,7 @@ $('btnTaskClear')?.addEventListener('click', () => {
   syncTaskLayer();
   ctx.showToast('Task cleared from map.', 2000);
   syncFlymasterConfig();
+  syncAirtribuneConfig();
 });
 $('btnTaskDownload')?.addEventListener('click', downloadActiveTask);
 $('btnTaskQr')?.addEventListener('click', async () => {
@@ -3618,30 +4005,58 @@ function compRowSig(a, member, offline, task, leader = null) {
   ].join('|');
 }
 
-// Per-group replay affordance (user decision Dec 13 2026): every competition
-// group — single or multi saved task — gets the same group head (colour
-// dot, `Name · count`, icon-only replay button), so the button looks the
-// same on every device regardless of how many competitions are saved there.
-// (The old single-task full-width labelled bar is gone.) Both paths share
-// the [data-comp-replay] click handler -> startCompReplay(taskId).
+// Per-group replay affordance (user decision Dec 13 2026, revised same day):
+// every competition group — single or multi saved task — gets the same
+// labelled full-width replay bar inside its section (visible when the comp
+// list is uncollapsed), directly under the group head (colour dot,
+// `Name · count`). Same button on every device regardless of saved count.
+// Both paths share the [data-comp-replay] click handler ->
+// startCompReplay(taskId).
 function makeCompGroupHead(group, isPrimary, dotIdx) {
-  const gh = document.createElement('div');
+  const collapsed = compGroupIsCollapsed(group.entry.id);
+  const gh = document.createElement('button');
+  gh.type = 'button';
   gh.className = 'comp-group-head';
   gh.dataset.compGroupTask = group.entry.id;
+  gh.setAttribute('aria-expanded', String(!collapsed));
   const dot = document.createElement('span');
   dot.className = 'comp-visible-dot';
   dot.style.background = entryCourseColor(group.entry, isPrimary, dotIdx);
   gh.appendChild(dot);
-  gh.appendChild(document.createTextNode(`${group.entry.name} · ${group.rows.length}`));
-  const rb = document.createElement('button');
-  rb.type = 'button';
-  rb.className = 'comp-group-replay-btn';
-  rb.dataset.compReplay = group.entry.id;
-  rb.title = 'Replay this task (participants only)';
-  rb.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
-  rb.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg>';
-  gh.appendChild(rb);
+  const caret = document.createElement('span');
+  caret.className = 'comp-group-caret';
+  caret.setAttribute('aria-hidden', 'true');
+  caret.textContent = collapsed ? '▸' : '▾';
+  gh.appendChild(caret);
+  const title = document.createElement('span');
+  title.className = 'comp-group-title';
+  title.textContent = `${group.entry.name} · ${group.rows.length}`;
+  gh.appendChild(title);
   return gh;
+}
+function makeCompReplayBar(group) {
+  const bar = document.createElement('button');
+  bar.type = 'button';
+  bar.className = 'comp-btn comp-replay-bar';
+  bar.dataset.compReplay = group.entry.id;
+  bar.title = 'Replay this task (participants only)';
+  bar.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
+  bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
+  return bar;
+}
+// One competition's collapsible section: toggle head + body (replay bar
+// first, then placeholder or cards). Body starts hidden when collapsed.
+function makeCompGroupContainer(group, isPrimary, dotIdx) {
+  const box = document.createElement('div');
+  box.className = 'comp-group';
+  box.dataset.compGroupTask = group.entry.id;
+  box.appendChild(makeCompGroupHead(group, isPrimary, dotIdx));
+  const bodyEl = document.createElement('div');
+  bodyEl.className = 'comp-group-body';
+  bodyEl.hidden = compGroupIsCollapsed(group.entry.id);
+  bodyEl.appendChild(makeCompReplayBar(group));
+  box.appendChild(bodyEl);
+  return { box, bodyEl };
 }
 function makeCompEmptyPlaceholder() {
   const empty = document.createElement('span');
@@ -3653,23 +4068,36 @@ function makeCompEmptyPlaceholder() {
 // Single-task incremental path: keep/create the group head in place so the
 // unchanged-row fast path never has to rebuild the list DOM.
 function syncCompGroupHead(body, group, isPrimary) {
-  const staleBar = body.querySelector(':scope > .comp-replay-bar');
-  if (staleBar) staleBar.remove();
-  let gh = body.querySelector(':scope > .comp-group-head');
-  if (gh && gh.dataset.compGroupTask !== group.entry.id) gh = null;
-  if (!gh) {
-    gh = makeCompGroupHead(group, isPrimary, 0);
-    body.prepend(gh);
-    return gh;
+  let box = body.querySelector(':scope > .comp-group');
+  if (box && box.dataset.compGroupTask !== group.entry.id) box = null;
+  if (!box) {
+    const made = makeCompGroupContainer(group, isPrimary, 0);
+    body.prepend(made.box);
+    return made.box;
   }
-  const dot = gh.querySelector('.comp-visible-dot');
-  if (dot) dot.style.background = entryCourseColor(group.entry, isPrimary, 0);
-  const label = `${group.entry.name} · ${group.rows.length}`;
-  const textNode = [...gh.childNodes].find(n => n.nodeType === Node.TEXT_NODE);
-  if (textNode) textNode.textContent = label;
-  const rb = gh.querySelector('[data-comp-replay]');
-  if (rb) rb.dataset.compReplay = group.entry.id;
-  return gh;
+  const collapsed = compGroupIsCollapsed(group.entry.id);
+  const gh = box.querySelector(':scope > .comp-group-head');
+  if (gh) {
+    const dot = gh.querySelector('.comp-visible-dot');
+    if (dot) dot.style.background = entryCourseColor(group.entry, isPrimary, 0);
+    const title = gh.querySelector('.comp-group-title');
+    if (title) title.textContent = `${group.entry.name} · ${group.rows.length}`;
+    const caret = gh.querySelector('.comp-group-caret');
+    if (caret) caret.textContent = collapsed ? '▸' : '▾';
+    gh.setAttribute('aria-expanded', String(!collapsed));
+  }
+  const bodyEl = box.querySelector(':scope > .comp-group-body');
+  if (bodyEl) {
+    bodyEl.hidden = collapsed;
+    let bar = bodyEl.querySelector(':scope > .comp-replay-bar');
+    if (!bar) {
+      bar = makeCompReplayBar(group);
+      bodyEl.prepend(bar);
+    } else {
+      bar.dataset.compReplay = group.entry.id;
+    }
+  }
+  return box;
 }
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
@@ -3745,18 +4173,19 @@ function renderCompLiveSummary() {
     let dotIdx = 0;
     for (const group of groups) {
       const isPrimary = group.entry.id === primaryEntry?.id;
-      body.appendChild(makeCompGroupHead(group, isPrimary, dotIdx++));
+      const { box, bodyEl } = makeCompGroupContainer(group, isPrimary, dotIdx++);
       if (!group.rows.length) {
-        body.appendChild(makeCompEmptyPlaceholder());
-        continue;
+        bodyEl.appendChild(makeCompEmptyPlaceholder());
+      } else {
+        const wrap = document.createElement('div');
+        wrap.className = 'aircraft-list competition-list';
+        wrap.setAttribute('role', 'listbox');
+        wrap.setAttribute('aria-label', group.entry.name);
+        const leader = group.rows[0]?.member?.participant || null;
+        group.rows.forEach((r, i) => wrap.appendChild(makeRow(group, r, i, leader)));
+        bodyEl.appendChild(wrap);
       }
-      const wrap = document.createElement('div');
-      wrap.className = 'aircraft-list competition-list';
-      wrap.setAttribute('role', 'listbox');
-      wrap.setAttribute('aria-label', group.entry.name);
-      const leader = group.rows[0]?.member?.participant || null;
-      group.rows.forEach((r, i) => wrap.appendChild(makeRow(group, r, i, leader)));
-      body.appendChild(wrap);
+      body.appendChild(box);
     }
     lastCompOrderSig = '';
     lastCompRowSigs.clear();
@@ -3772,8 +4201,8 @@ function renderCompLiveSummary() {
   // this entry, exactly one group head) — otherwise fall through to rebuild
   // (covers multi->single transitions and first render).
   const singleHeadOk = !!groups[0]
-    && body.querySelectorAll(':scope > .comp-group-head').length === 1
-    && body.querySelector(':scope > .comp-group-head')?.dataset.compGroupTask === groups[0].entry.id;
+    && body.querySelectorAll(':scope > .comp-group').length === 1
+    && body.querySelector(':scope > .comp-group')?.dataset.compGroupTask === groups[0].entry.id;
   if (orderSig === lastCompOrderSig && singleHeadOk) {
     syncCompGroupHead(body, groups[0], true);
     // Same order: only rows whose signature changed are touched.
@@ -3790,17 +4219,18 @@ function renderCompLiveSummary() {
   } else {
     body.innerHTML = '';
     if (groups[0]) {
-      body.appendChild(makeCompGroupHead(groups[0], true, 0));
+      const { box, bodyEl } = makeCompGroupContainer(groups[0], true, 0);
       if (!rows.length) {
-        body.appendChild(makeCompEmptyPlaceholder());
+        bodyEl.appendChild(makeCompEmptyPlaceholder());
       } else {
         const wrap = document.createElement('div');
         wrap.className = 'aircraft-list competition-list';
         wrap.setAttribute('role', 'listbox');
         wrap.setAttribute('aria-label', groups[0].entry.name);
         rows.forEach((r, i) => wrap.appendChild(buildRow(r, i)));
-        body.appendChild(wrap);
+        bodyEl.appendChild(wrap);
       }
+      body.appendChild(box);
     }
   }
   lastCompOrderSig = orderSig;
@@ -3810,7 +4240,20 @@ function renderCompLiveSummary() {
 
 $('compLiveSummary')?.addEventListener('click', e => {
   const btn = e.target.closest?.('[data-comp-replay]');
-  if (btn) { e.stopPropagation(); startCompReplay(btn.dataset.compReplay); }
+  if (btn) { e.stopPropagation(); startCompReplay(btn.dataset.compReplay); return; }
+  const gh = e.target.closest?.('.comp-group-head');
+  if (gh) {
+    const id = gh.dataset.compGroupTask;
+    if (!id) return;
+    const collapsed = !compGroupIsCollapsed(id);
+    compGroupCollapsed[id] = collapsed;
+    saveCompGroupCollapsed();
+    const bodyEl = gh.closest('.comp-group')?.querySelector(':scope > .comp-group-body');
+    if (bodyEl) bodyEl.hidden = collapsed;
+    gh.setAttribute('aria-expanded', String(!collapsed));
+    const caret = gh.querySelector('.comp-group-caret');
+    if (caret) caret.textContent = collapsed ? '▸' : '▾';
+  }
 });
 $('compListToggle')?.addEventListener('click', () => {
   compListCollapsed = !compListCollapsed;
@@ -4207,6 +4650,8 @@ async function loadSharedCompetitionById(id, opts = {}) {
     ctx.showToast(`Loaded competition "${task.name}"`, 2600);
     checkFlymasterExpiry();
     syncFlymasterConfig();
+    checkAirtribuneExpiry();
+    syncAirtribuneConfig();
   } catch (err) { console.warn('load competition failed', err); ctx.showToast('Could not load competition.', 2600); }
 }
 // Seed the participants map from server-built result rows (backfill for a task
@@ -4558,7 +5003,7 @@ export function initCompetitions(context) {
       // app.js (e.g. varioTrackMode). The task layer itself exists at import.
       setTimeout(syncTaskLayer, 0);
       setTimeout(() => {
-        checkFlymasterExpiry(); syncFlymasterConfig(); refreshSharedTaskState(autoloadEntry);
+        checkFlymasterExpiry(); syncFlymasterConfig(); checkAirtribuneExpiry(); syncAirtribuneConfig(); refreshSharedTaskState(autoloadEntry);
         // Seed inactive sections at their last server status (boot survival
         // for visible=false tasks; scoring remains visible-only).
         for (const e of savedTasks) {
@@ -4575,6 +5020,9 @@ export function initCompetitions(context) {
   setInterval(checkFlymasterExpiry, 60000);
   syncFlymasterStatus();
   setInterval(syncFlymasterStatus, 30000);
+  setInterval(checkAirtribuneExpiry, 60000);
+  syncAirtribuneStatus();
+  setInterval(syncAirtribuneStatus, 30000);
   setInterval(tickSharedTimers, 1000);
   // Overrides are now pushed with the standings snapshot; poll them so other
   // viewers see flag/vehicle changes without reloading the task.

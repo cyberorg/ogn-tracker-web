@@ -522,6 +522,42 @@ function fm_has_table_3(?SQLite3 $db, string $table): bool {
     catch (Throwable $e) { return false; }
 }
 
+// Airtribune has its own DB (same directory as the live DB, written only by
+// tools/airtribune-daemon.php) — the exact split Flymaster uses. Read-only
+// here so proxy reads never contend with the collector.
+function at_db_file(string $dbFile): string {
+    return rtrim(dirname($dbFile), '/\\') . '/ogn-airtribune.sqlite';
+}
+function open_at_db(string $dbFile): ?PDO {
+    $at = at_db_file($dbFile);
+    if (!is_file($at)) return null;
+    try {
+        $pdo = new PDO('sqlite:' . $at, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $pdo->exec('PRAGMA query_only=ON;');
+        $pdo->exec('PRAGMA busy_timeout=5000;');
+        return $pdo;
+    } catch (Throwable $e) { return null; }
+}
+function open_at_db3(string $dbFile): ?SQLite3 {
+    $at = at_db_file($dbFile);
+    if (!is_file($at)) return null;
+    try {
+        $db = new SQLite3($at, SQLITE3_OPEN_READONLY);
+        $db->busyTimeout(5000);
+        return $db;
+    } catch (Throwable $e) { return null; }
+}
+function at_has_table_pdo(?PDO $db, string $table): bool {
+    if (!$db) return false;
+    try { return (bool)$db->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='" . $table . "'")->fetchColumn(); }
+    catch (Throwable $e) { return false; }
+}
+function at_has_table_3(?SQLite3 $db, string $table): bool {
+    if (!$db) return false;
+    try { return (bool)$db->querySingle("SELECT 1 FROM sqlite_master WHERE type='table' AND name='" . $table . "'"); }
+    catch (Throwable $e) { return false; }
+}
+
 function normalize_lon_value(float $lon): float {
     $lon = fmod($lon, 360.0);
     if ($lon < -180.0) $lon += 360.0;
@@ -823,6 +859,70 @@ if (isset($_GET['flymaster_config'])) {
     exit;
 }
 
+// Airtribune twin of the flymaster_config handler above: a race id (the 6994
+// in airtribune.com/play/6994/2d) is the only identity needed. The daemon
+// resolves the contest id and polls; `groups`/`races` carry the race list.
+if (isset($_GET['airtribune_config'])) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
+    header('Cache-Control: no-store');
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($body)) $body = [];
+    $id = trim((string)($body['id'] ?? ''));
+    $token = trim((string)($body['token'] ?? ''));
+    if ($id !== '') {
+        $ok = false;
+        try {
+            $rdb = open_db($dbFile);
+            $stA = $rdb->prepare('SELECT * FROM competitions WHERE id = :id LIMIT 1');
+            $stA->execute([':id' => $id]);
+            $crow = $stA->fetch(PDO::FETCH_ASSOC);
+            if ($crow) $ok = comp_token_ok($crow, $token, ogn_admin_token());
+        } catch (Throwable $e) { $ok = false; }
+        if (!$ok) { http_response_code(403); echo json_encode(['error' => 'forbidden']); exit; }
+    }
+    $norm = ['groups' => $body['groups'] ?? ($body['races'] ?? null),
+        'group' => $body['group'] ?? ($body['race'] ?? 0)];
+    $groups = fmCfgGroups($norm);
+    $group = $groups[0] ?? 0;
+    $endsAt = isset($body['ends_at']) ? (int)$body['ends_at'] : 0;
+    if ($endsAt < 0) $endsAt = 0;
+    $startsAt = isset($body['starts_at']) ? (int)$body['starts_at'] : 0;
+    if ($startsAt < 0) $startsAt = 0;
+    $enabled = !empty($body['enabled']) && $groups !== [];
+    try {
+        $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $wdb->exec('PRAGMA busy_timeout=10000');
+        $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+        $st->execute([':k' => 'airtribune_config', ':v' => json_encode([
+            'enabled' => $enabled, 'group' => $group, 'race' => $group, 'groups' => $groups, 'races' => $groups,
+            'saved_at' => $enabled ? time() : 0, 'ends_at' => $enabled ? $endsAt : 0,
+            'starts_at' => $enabled ? $startsAt : 0,
+        ])]);
+        // One-shot timeline backfill per race, own process (see flymaster).
+        if ($enabled) {
+            $php = PHP_BINARY ?: 'php';
+            $backfill = __DIR__ . '/tools/airtribune-daemon.php';
+            $log = rtrim(sys_get_temp_dir(), '/\\') . '/airtribune-backfill.log';
+            foreach ($groups as $bfRace) {
+                $args = escapeshellarg($php) . ' ' . escapeshellarg($backfill)
+                    . ' --backfill ' . (int)$bfRace;
+                if ($startsAt > 0) $args .= ' ' . escapeshellarg((string)($startsAt - 1800))
+                    . ' ' . escapeshellarg((string)($endsAt > 0 ? $endsAt : time()));
+                $cmd = $args . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
+                if (function_exists('proc_open')) {
+                    $pipes = [];
+                    $proc = @proc_open($cmd, [], $pipes);
+                    if (is_resource($proc)) proc_close($proc);
+                } elseif (function_exists('exec')) {
+                    @exec($cmd);
+                }
+            }
+        }
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'race' => $group, 'group' => $group, 'groups' => $groups, 'backfill' => $enabled]);
+    } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'config_write_failed']); }
+    exit;
+}
+
 /** Group list from a decoded flymaster config row: `groups` (array or comma
  *  string) wins, falling back to the legacy single `group`. */
 function fmCfgGroups(array $j): array {
@@ -937,6 +1037,83 @@ function flymasterLatest(PDO $pdo, string $id): ?array {
     } catch (Throwable $e) { return null; }
 }
 
+/** Airtribune config (meta.airtribune_config) with the admin override on top,
+ *  mirroring flymasterConfig(): a deliberate admin stop is authoritative,
+ *  task configs expire after 24 h or at their ends_at. */
+function airtribuneConfig(PDO $pdo): array {
+    $admin = airtribuneAdminConfig($pdo);
+    if ($admin !== null) return $admin;
+    try {
+        $row = $pdo->query("SELECT value FROM meta WHERE key='airtribune_config'")->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return ['enabled' => false, 'group' => 0, 'race' => 0, 'groups' => []];
+        $j = json_decode((string)$row['value'], true);
+        if (!is_array($j)) return ['enabled' => false, 'group' => 0, 'race' => 0, 'groups' => []];
+        $groups = fmCfgGroups(['groups' => $j['groups'] ?? ($j['races'] ?? null), 'group' => $j['group'] ?? ($j['race'] ?? 0)]);
+        $savedAt = (int)($j['saved_at'] ?? 0);
+        $endsAt = (int)($j['ends_at'] ?? 0);
+        $fresh = $savedAt > 0 && time() - $savedAt <= 86400;
+        $open = $endsAt <= 0 || time() <= $endsAt;
+        return ['enabled' => !empty($j['enabled']) && $groups && $fresh && $open,
+            'group' => $groups[0] ?? 0, 'race' => $groups[0] ?? 0, 'groups' => $groups];
+    } catch (Throwable $e) { return ['enabled' => false, 'group' => 0, 'race' => 0, 'groups' => []]; }
+}
+
+/** Admin override for the Airtribune feeder (meta.airtribune_admin_config). */
+function airtribuneAdminConfig(PDO $pdo): ?array {
+    try {
+        $row = $pdo->query("SELECT value FROM meta WHERE key='airtribune_admin_config'")->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return null;
+        $j = json_decode((string)$row['value'], true);
+        if (!is_array($j)) return null;
+        if (empty($j['enabled'])) return ['enabled' => false, 'group' => 0, 'race' => 0, 'groups' => []];
+        $savedAt = (int)($j['saved_at'] ?? 0);
+        $endsAt = (int)($j['ends_at'] ?? 0);
+        if ($savedAt <= 0 || time() - $savedAt > 86400 || ($endsAt > 0 && time() > $endsAt)) return null;
+        $groups = fmCfgGroups(['groups' => $j['groups'] ?? ($j['races'] ?? null), 'group' => $j['group'] ?? ($j['race'] ?? 0)]);
+        return $groups ? ['enabled' => true, 'group' => $groups[0], 'race' => $groups[0], 'groups' => $groups] : null;
+    } catch (Throwable $e) { return null; }
+}
+
+/** Build the APRS-shaped line used for Airtribune targets (live feed + info).
+ *  Same shape as flymasterAprsLine() minus the AGL token (Airtribune fixes
+ *  carry MSL altitude only). Status 5/6 = airborne (FNT11), 4/7 = ground
+ *  (FNT79); the id token is a stable per-pilot CRC suffix with type 7
+ *  (paraglider), which both the client parser and packet_aircraft_type()
+ *  decode first. */
+function airtribuneAprsLine(array $r): string {
+    $ts = (int)($r['ts_ms'] ?? 0);
+    $lat = (float)($r['lat'] ?? 0); $lon = (float)($r['lon'] ?? 0);
+    $ns = $lat >= 0 ? 'N' : 'S'; $ew = $lon >= 0 ? 'E' : 'W';
+    $la = abs($lat); $lo = abs($lon);
+    $latStr = sprintf('%02d%05.2f%s', (int)floor($la), ($la - floor($la)) * 60, $ns);
+    $lonStr = sprintf('%03d%05.2f%s', (int)floor($lo), ($lo - floor($lo)) * 60, $ew);
+    $course = str_pad((string)((int)round((float)($r['bearing'] ?? 0)) % 360), 3, '0', STR_PAD_LEFT);
+    $knots = max(0, min(999, (int)round((float)($r['speed'] ?? 0) / 1.852)));
+    $feet = max(0, min(999999, (int)round((float)($r['alt'] ?? 0) * 3.28084)));
+    $fpm = (int)round((float)($r['vario'] ?? 0) * 196.85);
+    $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
+    $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
+    $devHex = substr(hash('crc32b', (string)($r['address'] ?? '')), -6);
+    $idToken = sprintf(' id%02x%s', (7 << 2), $devHex);
+    $pilotName = str_replace('"', "'", clean_ogn_name($r['name'] ?? ''));
+    $nameToken = $pilotName !== '' ? ' Name="' . $pilotName . '"' : '';
+    return sprintf('%s>APRS,qAS,AirTribune:/%sh%s/%sg%03d/%03d/A=%06d%s%s !W05!%+dfpm%s',
+        $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
+        $course, $knots, $feet, $idToken, $statusToken, $fpm, $nameToken);
+}
+function airtribuneLatest(PDO $pdo, string $id): ?array {
+    try {
+        if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='airtribune_positions'")->fetchColumn()) return null;
+        $st = $pdo->prepare('SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms FROM airtribune_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1');
+        $st->execute([':id' => strtolower($id)]);
+        $r = $st->fetch(PDO::FETCH_ASSOC);
+        if (!$r) return null;
+        return ['id' => strtolower((string)$r['address']), 'raw' => airtribuneAprsLine($r),
+            'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
+            'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
+    } catch (Throwable $e) { return null; }
+}
+
 if (isset($_GET['info']) && $_GET['info'] === '1') {
     $id = strtolower(trim((string)($_GET['id'] ?? '')));
     if ($id === '' || !preg_match('/^[a-z0-9_-]{1,20}$/', $id)) {
@@ -991,6 +1168,12 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
             // Synthetic Flymaster addresses are not in the OGN aircraft table;
             // rebuild a last-known position from the feeder's latest row.
             $fm = $fmPdo ? flymasterLatest($fmPdo, $id) : null;
+            if (!$fm) {
+                // Airtribune synthetic addresses live in their own DB (= reload
+                // restore for roster pilots, same as Flymaster above).
+                $atPdoInfo = open_at_db($dbFile);
+                $fm = $atPdoInfo ? airtribuneLatest($atPdoInfo, $id) : null;
+            }
             if ($fm) {
                 $json = json_encode([
                     'id' => $fm['id'], 'found' => true, 'hex_id' => '', 'aliases' => [$fm['id']],
@@ -1086,17 +1269,26 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
             $fmStamp = (int)$fmSt->fetchColumn();
         } catch (Throwable $e) {}
     }
+    $atPdo = open_at_db($dbFile);
+    $atStamp = 0;
+    if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
+        try {
+            $atSt = $atPdo->prepare('SELECT MAX(ts_ms) FROM airtribune_tracks WHERE lower(address) = :id');
+            $atSt->execute([':id' => $id]);
+            $atStamp = (int)$atSt->fetchColumn();
+        } catch (Throwable $e) {}
+    }
 
     if ($since !== false && $since !== null) {
         $cutoff     = max($now - 86400, min($now, $since));
-        $cacheKey   = 'trk6_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : '') . '_fm' . $fmStamp);
+        $cacheKey   = 'trk6_' . md5($id . '_since_' . $cutoff . ($full ? '_full' : '') . '_fm' . $fmStamp . '_at' . $atStamp);
         $metaWindow = max(0, $now - $cutoff);
     } else {
         $window = filter_input(INPUT_GET, 'window', FILTER_VALIDATE_INT);
         if ($window === false || $window === null) $window = 900;
         $window     = max(60, min(86400, $window));
         $cutoff     = $now - $window;
-        $cacheKey   = 'trk6_' . md5($id . '_win_' . $window . ($full ? '_full' : '') . '_fm' . $fmStamp);
+        $cacheKey   = 'trk6_' . md5($id . '_win_' . $window . ($full ? '_full' : '') . '_fm' . $fmStamp . '_at' . $atStamp);
         $metaWindow = $window;
     }
 
@@ -1161,6 +1353,30 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
                         'lat' => (float)$fmRow['lat'],
                         'lon' => (float)$fmRow['lon'],
                         'alt' => $fmRow['alt'] !== null ? (float)$fmRow['alt'] : null,
+                        'ts'  => $ts,
+                    ];
+                }
+            } catch (Throwable $e) {}
+        }
+        // Airtribune points live in their own DB, merged the same way.
+        if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
+            try {
+                $atTracks = $atPdo->prepare('
+                    SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
+                    WHERE lower(address) = :id AND ts_ms >= :cut
+                    ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                ');
+                $atTracks->bindValue(':id', $id, PDO::PARAM_STR);
+                $atTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                $atTracks->execute();
+                while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
+                    $ts = intdiv((int)$atRow['ts_ms'], 1000);
+                    if ($ts < $cutoff) continue;
+                    $rows[] = [
+                        'id' => $id,
+                        'lat' => (float)$atRow['lat'],
+                        'lon' => (float)$atRow['lon'],
+                        'alt' => $atRow['alt'] !== null ? (float)$atRow['alt'] : null,
                         'ts'  => $ts,
                     ];
                 }
@@ -1257,6 +1473,7 @@ if ($binaryTracksMulti || $binaryTrackOne) {
     try {
         $pdo = is_file($dbFile) ? open_db($dbFile) : null;
         $fmPdo = open_fm_db($dbFile);
+        $atPdo = open_at_db($dbFile);
         foreach ($ids as $id) {
             $rows = [];
             if ($pdo) {
@@ -1300,6 +1517,30 @@ if ($binaryTracksMulti || $binaryTrackOne) {
                             'lat' => (float)$fmRow['lat'],
                             'lon' => (float)$fmRow['lon'],
                             'alt' => $fmRow['alt'] !== null ? (float)$fmRow['alt'] : null,
+                            'ts' => $ts,
+                        ];
+                    }
+                } catch (Throwable $e) {}
+            }
+            if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
+                try {
+                    $atTracks = $atPdo->prepare('
+                        SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
+                        WHERE lower(address) = :id AND ts_ms >= :cut' . ($until ? ' AND ts_ms <= :cut2' : '') . '
+                        ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                    ');
+                    $atTracks->bindValue(':id', $id, PDO::PARAM_STR);
+                    $atTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
+                    if ($until) $atTracks->bindValue(':cut2', $until * 1000, PDO::PARAM_INT);
+                    $atTracks->execute();
+                    while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
+                        $ts = intdiv((int)$atRow['ts_ms'], 1000);
+                        if ($ts < $cutoff) continue;
+                        $rows[] = [
+                            'id' => $id,
+                            'lat' => (float)$atRow['lat'],
+                            'lon' => (float)$atRow['lon'],
+                            'alt' => $atRow['alt'] !== null ? (float)$atRow['alt'] : null,
                             'ts' => $ts,
                         ];
                     }
@@ -2151,9 +2392,14 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
     if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
         try { $fmStamp = (int)$fmPdo->query('SELECT MAX(ts_ms) FROM flymaster_tracks')->fetchColumn(); } catch (Throwable $e) {}
     }
+    $atPdo = open_at_db($dbFile);
+    $atStamp = 0;
+    if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
+        try { $atStamp = (int)$atPdo->query('SELECT MAX(ts_ms) FROM airtribune_tracks')->fetchColumn(); } catch (Throwable $e) {}
+    }
 
     header('Cache-Control: public, max-age=30');
-    $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp) . ($binaryReplay ? '_bin' : ''));
+    $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp, $atStamp) . ($binaryReplay ? '_bin' : ''));
     if (($cached = cache_get($cacheDir, $cacheKey, 30)) !== null) {
         echo $cached;
         exit;
@@ -2309,6 +2555,59 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                         'type' => ($serial !== '' && strpos($fmIcons[$serial] ?? '', 'fourbyfour') !== false) ? 21
                             : (($serial !== '' && strpos($fmIcons[$serial] ?? '', 'hang') !== false) ? 6 : 7),
                         'merged_ids' => [$faddr],
+                    ];
+                }
+            } catch (Throwable $e) {}
+        }
+
+        // Airtribune history (own DB, daemon-written): same latest-fix merge
+        // as Flymaster above, labelled from its roster; type 7 (paraglider —
+        // the id token in the live packets carries the same).
+        if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
+            try {
+                $atParams = [
+                    ':asouth' => $south, ':anorth' => $north,
+                    ':at1' => ($tsBucket - 60) * 1000, ':at2' => ($tsBucket + 60) * 1000,
+                ];
+                if ($fullWorld) {
+                    $atLonClause = '1=1';
+                } else {
+                    $atLonClause = ($w <= $e) ? 'lon BETWEEN :awest AND :aeast' : '(lon >= :awest OR lon <= :aeast)';
+                    $atParams[':awest'] = $w;
+                    $atParams[':aeast'] = $e;
+                }
+                $atIdClause = '';
+                if ($followId !== '') { $atIdClause = ' AND lower(address) = :afid'; $atParams[':afid'] = $followId; }
+                $atStmt = $atPdo->prepare("
+                    SELECT address, lat, lon, alt, MAX(ts_ms) AS ts_ms
+                    FROM airtribune_tracks
+                    WHERE ts_ms BETWEEN :at1 AND :at2
+                      AND lat BETWEEN :asouth AND :anorth
+                      AND {$atLonClause}{$atIdClause}
+                    GROUP BY address
+                    LIMIT 2000
+                ");
+                $atStmt->execute($atParams);
+                $atNames = [];
+                if (at_has_table_pdo($atPdo, 'airtribune_roster')) {
+                    try {
+                        foreach ($atPdo->query('SELECT race_id, contest_number, name FROM airtribune_roster') as $ar) {
+                            $atNames[strtolower('air' . (int)($ar['race_id'] ?? 0) . '_' . (string)($ar['contest_number'] ?? '') . 'X')] = clean_ogn_name((string)($ar['name'] ?? ''));
+                        }
+                    } catch (Throwable $e) {}
+                }
+                while ($ar2 = $atStmt->fetch(PDO::FETCH_ASSOC)) {
+                    $aaddr = strtolower((string)$ar2['address']);
+                    $alabel = !empty($atNames[$aaddr]) ? $atNames[$aaddr] : strtoupper($aaddr);
+                    $out[] = [
+                        'id' => $aaddr,
+                        'label' => $alabel,
+                        'lat' => (float)$ar2['lat'],
+                        'lon' => (float)$ar2['lon'],
+                        'alt' => $ar2['alt'] !== null ? round((float)$ar2['alt']) : null,
+                        'ts' => intdiv((int)$ar2['ts_ms'], 1000),
+                        'type' => 7,
+                        'merged_ids' => [$aaddr],
                     ];
                 }
             } catch (Throwable $e) {}
@@ -2525,6 +2824,67 @@ function flymasterAdminConfig(PDO $pdo): ?array {
     } catch (Throwable $e) { return null; }
 }
 
+// Admin-only Airtribune trigger: start collecting from a race without a task.
+// Twin of flymaster_admin (own meta key; a fresh admin config, including a
+// deliberate stop, governs over the task config).
+if (isset($_GET['airtribune_admin'])) {
+    if ($_SERVER['REQUEST_METHOD'] !== 'POST') { http_response_code(405); echo json_encode(['error' => 'method_not_allowed']); exit; }
+    header('Cache-Control: no-store');
+    $adminToken = ogn_admin_token();
+    $body = json_decode((string)file_get_contents('php://input'), true);
+    if (!is_array($body)) $body = [];
+    $given = trim((string)($body['token'] ?? ''));
+    if ($adminToken === '' || $given === '' || !hash_equals($adminToken, $given)) {
+        http_response_code(403); echo json_encode(['error' => 'forbidden']); exit;
+    }
+    // Accept a bare race id or the full airtribune.com/play/NN/2d URL, singly
+    // or as a `groups`/`races` array / comma string.
+    $raceFrom = static function ($v): int {
+        $s = trim((string)$v);
+        if ($s !== '' && preg_match('#airtribune\.com/play/(\d+)#i', $s, $gm)) return (int)$gm[1];
+        if ($s !== '' && preg_match('#/play/(\d+)#', $s, $gm)) return (int)$gm[1];
+        return ctype_digit($s) ? (int)$s : 0;
+    };
+    $groups = [];
+    $rawGroups = $body['groups'] ?? ($body['races'] ?? null);
+    if (is_string($rawGroups)) $rawGroups = explode(',', $rawGroups);
+    if (is_array($rawGroups)) {
+        foreach ($rawGroups as $v) {
+            $g = $raceFrom($v);
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $groups, true)) $groups[] = $g;
+            if (count($groups) >= 20) break;
+        }
+    }
+    if (!$groups) {
+        $g0 = $raceFrom($body['race'] ?? ($body['group'] ?? ''));
+        if ($g0 >= 1 && $g0 <= 99999999) $groups = [$g0];
+    }
+    $group = $groups[0] ?? 0;
+    $clear = !empty($body['clear']);
+    if (!$clear && !$groups) { http_response_code(400); echo json_encode(['error' => 'invalid_race']); exit; }
+    $hours = isset($body['hours']) ? (float)$body['hours'] : 24.0;
+    if ($hours <= 0 || $hours > 168) $hours = 24.0;
+    $enabled = !empty($body['enabled']);
+    try {
+        $wdb = new PDO('sqlite:' . $dbFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+        $wdb->exec('PRAGMA busy_timeout=10000');
+        if ($clear) {
+            $wdb->exec("DELETE FROM meta WHERE key='airtribune_admin_config'");
+            echo json_encode(['ok' => true, 'cleared' => true]);
+            exit;
+        }
+        $st = $wdb->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
+        $st->execute([':k' => 'airtribune_admin_config', ':v' => json_encode([
+            'enabled' => $enabled, 'group' => $group, 'race' => $group, 'groups' => $groups, 'races' => $groups,
+            'saved_at' => time(),
+            'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0,
+        ])]);
+        echo json_encode(['ok' => true, 'enabled' => $enabled, 'race' => $group, 'group' => $group, 'groups' => $groups,
+            'ends_at' => $enabled ? time() + (int)round($hours * 3600) : 0]);
+    } catch (Throwable $e) { http_response_code(500); echo json_encode(['error' => 'admin_config_write_failed']); }
+    exit;
+}
+
 // --- Competitions (thin shared task store, 24h) ---
 if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GET['competition_publish']) || isset($_GET['competition_update']) || isset($_GET['competition_delete']) || isset($_GET['competition_build_results'])) {
     header('Cache-Control: no-store');
@@ -2534,6 +2894,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
         $db = new SQLite3($dbFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
         $db->busyTimeout(3000);
         $fmDb3 = open_fm_db3($dbFile);
+        $atDb3 = open_at_db3($dbFile);
         // Schema setup only when actually missing. Every public GET used to run
         // CREATE/INDEX/ALTER attempts, opening a write transaction per request
         // against the DB the collector flushes to every second.
@@ -2611,7 +2972,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         // Server-side standings scan, shared by the manual rebuild endpoint and
         // the automatic build that runs when a task is published.
-        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $fmDb3, $compNow): array {
+        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $fmDb3, $atDb3, $compNow): array {
             $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
             if (count($tps) < 2) throw new RuntimeException('invalid_task');
             // Mirror comp-scoring.js: sub-30 s elapsed means broken start/stop
@@ -3052,6 +3413,39 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 } catch (Throwable $e) {}
             }
+            // Merge Airtribune history (its daemon's own DB), mirroring the
+            // Flymaster merge above. When the task names an Airtribune race,
+            // only that race's tracks are candidates.
+            $atPoints = []; $atNames = [];
+            if (at_has_table_3($atDb3, 'airtribune_tracks')) {
+                $atRace = (int)($task['airtribune']['group'] ?? 0);
+                $atRaceClause = $atRace > 0 ? ' AND race_id = :race' : '';
+                $atp = $atDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM airtribune_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon' . $atRaceClause . ' ORDER BY ts_ms ASC');
+                $atp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
+                $atp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
+                $atp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+                $atp->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+                $atp->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+                $atp->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+                if ($atRace > 0) $atp->bindValue(':race', $atRace, SQLITE3_INTEGER);
+                $atRes = $atp->execute();
+                while ($ap = $atRes->fetchArray(SQLITE3_ASSOC)) {
+                    $aa = (string)$ap['address'];
+                    $atPoints[$aa][] = ['lat' => (float)$ap['lat'], 'lon' => (float)$ap['lon'],
+                        'alt' => (float)$ap['alt'], 'ts' => (int)intdiv((int)$ap['ts_ms'], 1000)];
+                }
+                foreach (array_keys($atPoints) as $aa) if (!in_array($aa, $ids, true)) $ids[] = $aa;
+                if (at_has_table_3($atDb3, 'airtribune_roster')) {
+                    $arRes = $atDb3->query('SELECT race_id, contest_number, name FROM airtribune_roster');
+                    if ($arRes) {
+                        while ($ar = $arRes->fetchArray(SQLITE3_ASSOC)) {
+                            $aaddr = 'air' . (int)($ar['race_id'] ?? 0) . '_' . (string)($ar['contest_number'] ?? '') . 'X';
+                            $aname = clean_ogn_name((string)($ar['name'] ?? ''));
+                            if ($aname !== '') $atNames[$aaddr] = $aname;
+                        }
+                    }
+                }
+            }
             // Roster-only mode (single-class Flymaster comp, opted in via
             // task.flymaster.rosterOnly): score only pilot_list pilots of the
             // task's Flymaster group — other groups' Flymaster tracks and all
@@ -3111,6 +3505,31 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     static fn($id) => isset($rosterSet[strtolower((string)$id)])));
                 foreach (array_keys($fmPoints) as $fa) {
                     if (!isset($rosterSet[strtolower((string)$fa)])) unset($fmPoints[$fa]);
+                }
+            }
+            // Airtribune roster-only mode (task.airtribune.rosterOnly): score
+            // only pilots on this race's Airtribune roster, failing closed
+            // while the daemon has not populated it — same contract as the
+            // Flymaster filter above.
+            if (!empty($task['airtribune']['rosterOnly'])) {
+                $atRosterRace = (int)($task['airtribune']['group'] ?? 0);
+                $atRosterSet = [];
+                if ($atRosterRace > 0 && at_has_table_3($atDb3, 'airtribune_roster')) {
+                    try {
+                        $arq = $atDb3->prepare('SELECT contest_number FROM airtribune_roster WHERE race_id = :r');
+                        $arq->bindValue(':r', $atRosterRace, SQLITE3_INTEGER);
+                        $arr = $arq->execute();
+                        while ($arw = $arr->fetchArray(SQLITE3_ASSOC)) {
+                            $acn = (int)($arw['contest_number'] ?? 0);
+                            if ($acn > 0) $atRosterSet[strtolower('air' . $atRosterRace . '_' . $acn . 'X')] = true;
+                        }
+                    } catch (Throwable $e) { $atRosterSet = []; }
+                }
+                if (!$atRosterSet) throw new RuntimeException('roster_empty');
+                $ids = array_values(array_filter(array_unique($ids),
+                    static fn($id) => isset($atRosterSet[strtolower((string)$id)])));
+                foreach (array_keys($atPoints) as $aa) {
+                    if (!isset($atRosterSet[strtolower((string)$aa)])) unset($atPoints[$aa]);
                 }
             }
             // One device can arrive under several relay callsigns. Canonicalise
@@ -3224,6 +3643,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $resPts = $stt->execute();
                     while ($p = $resPts->fetchArray(SQLITE3_ASSOC)) $pts[] = $p;
                     if (!empty($fmPoints[$pid])) $pts = array_merge($pts, $fmPoints[$pid]);
+                    if (!empty($atPoints[$pid])) $pts = array_merge($pts, $atPoints[$pid]);
                 }
                 // Keep every alias fix at the same timestamp — different relays
                 // can carry different positions, and dropping one can hide a TP.
@@ -3263,6 +3683,9 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 };
                 $name = $aid;
                 foreach ($dev['ids'] as $pid) { if (!empty($fmNames[$pid])) { $name = $fmNames[$pid]; break; } }
+                if ($name === $aid) {
+                    foreach ($dev['ids'] as $pid) { if (!empty($atNames[$pid])) { $name = $atNames[$pid]; break; } }
+                }
                 foreach ($pts as $p) {
                     $lat=(float)$p['lat']; $lon=(float)$p['lon']; $ts=(int)$p['ts'];
                     if ($sssLine && $sssPrev) {
@@ -3477,6 +3900,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $rowType = strpos($fmIcons[$aid], 'fourbyfour') !== false ? 21
                         : (strpos($fmIcons[$aid], 'hang') !== false ? 6 : 7);
                 }
+                if ($rowType === null && preg_match('/^air\d+_\d+x$/i', $aid)) $rowType = 7;
                 $results[] = [
                     'address'=>$aid,'name'=>$name,'status'=>$status,'type'=>$rowType,'startedAtMs'=>$startedAt?($startedAt*1000):null,
                     'finishedAtMs'=>$finishedAt?($finishedAt*1000):null,'essAtMs'=>$essAt?($essAt*1000):null,
@@ -3958,6 +4382,91 @@ if (isset($_GET['flymaster_tasks']) || isset($_GET['flymaster_task'])) {
     exit;
 }
 
+// --- 5a2. Airtribune task fetch (read-only proxy for the competitions panel) ---
+// Resolves the contest from the play page, fetches the race definition and
+// converts its checkpoints into the XCTSK v1 JSON shape comp.js already
+// parses (importTaskText), so "+ From Airtribune" mirrors "+ From Flymaster".
+if (isset($_GET['airtribune_task'])) {
+    header('Cache-Control: no-store');
+    $raceId = isset($_GET['race']) ? (int)$_GET['race'] : 0;
+    if ($raceId < 1 || $raceId > 99999999) { http_response_code(400); echo json_encode(['error' => 'invalid_race']); exit; }
+    $ck = 'airtribune_task_' . $raceId;
+    $cached = cache_get($cacheDir, $ck, 3600);
+    if ($cached === null) {
+        $ctx = stream_context_create(['http' => ['timeout' => 15, 'ignore_errors' => true,
+            'header' => "Accept: text/html,application/json\r\nUser-Agent: Paratracker/1.0\r\n"]]);
+        $html = @file_get_contents('https://airtribune.com/play/' . $raceId . '/2d', false, $ctx);
+        if (!is_string($html) || !preg_match('/contestId:\\s*"(\\d+)"/', $html, $cm)) {
+            http_response_code(502); echo json_encode(['error' => 'fetch_failed']); exit;
+        }
+        $contestId = (int)$cm[1];
+        $raw = @file_get_contents("https://airtribune.com/api/contest/$contestId/tasks/$raceId", false, $ctx);
+        $task = is_string($raw) ? json_decode($raw, true) : null;
+        if (!is_array($task) || !is_array($task['checkpoints'] ?? null)) {
+            http_response_code(502); echo json_encode(['error' => 'fetch_failed']); exit;
+        }
+        $kindMap = ['to' => 'TAKEOFF', 'ss' => 'SSS', 'tp' => 'TP', 'es' => 'ESS', 'goal' => 'GOAL'];
+        $todZ = static function ($iso): ?string {
+            $s = substr((string)$iso, 11, 8);
+            return preg_match('/^\d{2}:\d{2}(:\d{2})?$/', $s) ? $s . 'Z' : null;
+        };
+        $isLine = static fn($cp) => isset($cp['start_bearing'], $cp['end_bearing']) && $cp['start_bearing'] !== null && $cp['end_bearing'] !== null;
+        $turnpoints = [];
+        $toCp = null; $sssCp = null; $essCp = null; $goalCp = null;
+        foreach ($task['checkpoints'] as $cp) {
+            if (!is_array($cp)) continue;
+            $kind = $kindMap[strtolower((string)($cp['type'] ?? ''))] ?? 'TP';
+            $turnpoints[] = [
+                'type' => $kind,
+                'radius' => (int)($cp['radius'] ?? 400),
+                'waypoint' => [
+                    'name' => (string)($cp['name'] ?? $kind),
+                    'lat' => (float)($cp['lat'] ?? 0),
+                    'lon' => (float)($cp['lon'] ?? 0),
+                    'altSmoothed' => (float)($cp['alt'] ?? 0),
+                ],
+            ];
+            if ($kind === 'TAKEOFF' && $toCp === null) $toCp = $cp;
+            if ($kind === 'SSS' && $sssCp === null) $sssCp = $cp;
+            if ($kind === 'ESS' && $essCp === null) $essCp = $cp;
+            if ($kind === 'GOAL' && $goalCp === null) $goalCp = $cp;
+        }
+        if (count($turnpoints) < 2) { http_response_code(502); echo json_encode(['error' => 'fetch_failed']); exit; }
+        $date = substr((string)($task['window_open'] ?? ''), 0, 10);
+        $gate = $todZ($task['start_time'] ?? '') ?: ($sssCp ? $todZ(($sssCp['open_time'] ?? '') !== '' ? '2026-01-01T' . $sssCp['open_time'] : '') : null);
+        $elapsed = stripos((string)($task['type'] ?? ''), 'elapsed') !== false;
+        $xctsk = [
+            'version' => 1,
+            'name' => (string)($task['long_title'] ?? ($task['title'] ?? ('Airtribune race ' . $raceId))),
+            'taskType' => 'CLASSIC',
+            'date' => $date,
+            'sssTime' => $gate,
+            'takeoff' => [
+                'timeOpen' => $toCp ? $todZ('2026-01-01T' . ($toCp['open_time'] ?? '')) : null,
+                'timeClose' => $toCp ? $todZ('2026-01-01T' . ($toCp['close_time'] ?? '')) : null,
+            ],
+            'sss' => [
+                'type' => $elapsed ? 'ELAPSED-TIME' : 'RACE',
+                'direction' => ($sssCp && strtolower((string)($sssCp['checked_on'] ?? '')) === 'enter') ? 'ENTER' : 'EXIT',
+                'timeGates' => $gate ? [$gate] : [],
+            ],
+            'ess' => ['type' => $essCp && $isLine($essCp) ? 'LINE' : 'CYLINDER'],
+            'goal' => [
+                'type' => $goalCp && $isLine($goalCp) ? 'LINE' : 'CYLINDER',
+                'deadline' => $todZ($task['deadline'] ?? ''),
+            ],
+            'turnpoints' => $turnpoints,
+        ];
+        $text = json_encode($xctsk, JSON_UNESCAPED_SLASHES);
+        if ($text === false) { http_response_code(502); echo json_encode(['error' => 'fetch_failed']); exit; }
+        $payload = json_encode(['ok' => true, 'race_id' => $raceId, 'contest_id' => $contestId, 'text' => $text]);
+        cache_set($cacheDir, $ck, $payload);
+        $cached = $payload;
+    }
+    echo $cached;
+    exit;
+}
+
 // --- 5b. Flymaster feeder health (read-only) ---
 if (isset($_GET['flymaster_status']) && $_GET['flymaster_status'] === '1') {
     header('Content-Type: application/json');
@@ -4081,6 +4590,109 @@ if (isset($_GET['flymaster_roster'])) {
         $fm->close();
     }
     echo json_encode(['ok' => true, 'pilots' => $pilots, 'groups' => $wantGroups]);
+    exit;
+}
+
+// --- 5d. Airtribune feeder health (read-only, twin of flymaster_status) ---
+if (isset($_GET['airtribune_status']) && $_GET['airtribune_status'] === '1') {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $health = null;
+    $minutes = [];
+    $backfills = [];
+    $adminCfg = null;
+    $at = open_at_db3($dbFile);
+    if ($at) {
+        if (at_has_table_3($at, 'airtribune_health')) {
+            $row = $at->querySingle('SELECT group_id,groups,race_id,contest_id,state,config_seen_at,connected_at,last_tick_fm,
+                last_write_ms,ticks_total,rows_written,last_error,updated_at FROM airtribune_health WHERE id=1', true);
+            if (is_array($row)) $health = $row;
+        }
+        if (at_has_table_3($at, 'airtribune_poll_minute')) {
+            $res = $at->query('SELECT minute,polls,fixes FROM airtribune_poll_minute ORDER BY minute DESC LIMIT 60');
+            if ($res) {
+                while ($r = $res->fetchArray(SQLITE3_ASSOC)) $minutes[] = $r;
+            }
+        }
+        if (at_has_table_3($at, 'airtribune_backfill')) {
+            $bres = $at->query('SELECT race_id, contest_id, start_ts, end_ts, done_at, rows_written FROM airtribune_backfill WHERE done_at > 0 ORDER BY done_at DESC LIMIT 5');
+            if ($bres) {
+                while ($br = $bres->fetchArray(SQLITE3_ASSOC)) $backfills[] = $br;
+            }
+        }
+        $at->close();
+    }
+    try {
+        $pdo = open_db($dbFile);
+        $rowA = $pdo->query("SELECT value FROM meta WHERE key='airtribune_admin_config'")->fetch(PDO::FETCH_ASSOC);
+        if ($rowA) {
+            $jA = json_decode((string)$rowA['value'], true);
+            if (is_array($jA)) $adminCfg = [
+                'enabled' => !empty($jA['enabled']),
+                'group' => (int)($jA['group'] ?? ($jA['race'] ?? 0)),
+                'race' => (int)($jA['race'] ?? ($jA['group'] ?? 0)),
+                'groups' => fmCfgGroups(['groups' => $jA['groups'] ?? ($jA['races'] ?? null), 'group' => $jA['group'] ?? ($jA['race'] ?? 0)]),
+                'saved_at' => (int)($jA['saved_at'] ?? 0),
+                'ends_at' => (int)($jA['ends_at'] ?? 0),
+            ];
+        }
+    } catch (Throwable $e) {}
+    $cfgGroups = [];
+    try {
+        $cfgNow = airtribuneConfig(open_db($dbFile));
+        $cfgGroups = $cfgNow['groups'] ?? (((int)($cfgNow['race'] ?? 0)) > 0 ? [(int)$cfgNow['race']] : []);
+    } catch (Throwable $e) {}
+    echo json_encode(['ok' => true, 'server_time' => time(), 'health' => $health, 'minutes' => $minutes, 'backfills' => $backfills, 'admin' => $adminCfg, 'groups' => $cfgGroups, 'races' => $cfgGroups]);
+    exit;
+}
+
+// --- 5e. Airtribune roster (read-only) ---
+// Rows accumulated from the participants endpoint, keyed by race. Optional
+// ?race=6994 (or ?races=6994,6995) filter; no param = every race stored.
+if (isset($_GET['airtribune_roster'])) {
+    header('Content-Type: application/json');
+    header('Cache-Control: no-store');
+    $pilots = [];
+    $wantRaces = [];
+    $rawRaces = trim((string)($_GET['race'] ?? ($_GET['races'] ?? '')));
+    if ($rawRaces !== '') {
+        foreach (explode(',', $rawRaces) as $v) {
+            $g = is_numeric(trim($v)) ? (int)trim($v) : 0;
+            if ($g >= 1 && $g <= 99999999 && !in_array($g, $wantRaces, true)) $wantRaces[] = $g;
+            if (count($wantRaces) >= 20) break;
+        }
+    }
+    $raceClause = $wantRaces ? ' WHERE race_id IN (' . implode(',', $wantRaces) . ')' : '';
+    $at = open_at_db3($dbFile);
+    if ($at) {
+        try {
+            if (at_has_table_3($at, 'airtribune_roster')) {
+                $res = $at->query('SELECT race_id, contest_number, participant_id, name, serial, imei, device_type, civl_id FROM airtribune_roster' . $raceClause);
+                if ($res) {
+                    while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
+                        $raceId = (int)($r['race_id'] ?? 0);
+                        $cn = (int)($r['contest_number'] ?? 0);
+                        if ($raceId <= 0 || $cn <= 0) continue;
+                        $pilots[] = [
+                            'address' => 'air' . $raceId . '_' . $cn . 'X',
+                            'name' => trim((string)($r['name'] ?? '')),
+                            'race_id' => $raceId,
+                            'group' => $raceId,
+                            'contest_number' => $cn,
+                            'participant_id' => (int)($r['participant_id'] ?? 0),
+                            'serial' => trim((string)($r['serial'] ?? '')),
+                            'imei' => trim((string)($r['imei'] ?? '')),
+                            'device_type' => trim((string)($r['device_type'] ?? '')),
+                            'civl_id' => trim((string)($r['civl_id'] ?? '')),
+                            'type' => 7,
+                        ];
+                    }
+                }
+            }
+        } catch (Throwable $e) {}
+        $at->close();
+    }
+    echo json_encode(['ok' => true, 'pilots' => $pilots, 'races' => $wantRaces, 'groups' => $wantRaces]);
     exit;
 }
 
@@ -4301,6 +4913,7 @@ if (!is_file($dbFile)) {
 try {
     $pdo = open_db($dbFile);
     $fmPdo = open_fm_db($dbFile);
+    $atPdo = open_at_db($dbFile);
     $now = time();
     $cutoff = $now - $window;
     $cutoff24 = $now - 86400;
@@ -4320,10 +4933,19 @@ try {
             $fmStamp = (int)$fmPdo->query('SELECT COALESCE(MAX(ts_ms), 0) FROM flymaster_positions')->fetchColumn();
         }
     } catch (Throwable $e) {}
+    // Same for Airtribune (own DB; 15 min event window because the upstream
+    // feed itself trails ~200 s, so a 300 s window would blink pilots out).
+    $atCfg = airtribuneConfig($pdo);
+    $atStamp = 0;
+    try {
+        if ($atCfg['enabled'] && at_has_table_pdo($atPdo, 'airtribune_positions')) {
+            $atStamp = (int)$atPdo->query('SELECT COALESCE(MAX(ts_ms), 0) FROM airtribune_positions')->fetchColumn();
+        }
+    } catch (Throwable $e) {}
     // v2: packets sharing a device hex are collapsed to one representative.
     // v5 adds the device hex to every packet so meta-free polls can group
     // aliases too, without requiring a manual cache purge.
-    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp)) . ($binaryLive ? '_bin' : '');
+    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp, $atStamp)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -4372,6 +4994,28 @@ try {
                 $ts = (int)$r['ts_ms'];
                 if ($ts > ($now + 60) * 1000) continue;
                 $raw = flymasterAprsLine($r);
+                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => ''];
+            }
+        }
+    } catch (Throwable $e) {}
+
+    // Merge recent Airtribune positions written by tools/airtribune-daemon.php
+    // (twin of the Flymaster merge above; the daemon is the only process that
+    // talks to airtribune.com).
+    try {
+        if ($atStamp > ($now - 900) * 1000 && at_has_table_pdo($atPdo, 'airtribune_positions')) {
+            $atGroups = array_values(array_filter(array_map('intval', $atCfg['groups'] ?? []), static fn($g) => $g > 0));
+            if (!$atGroups && (int)($atCfg['race'] ?? 0) > 0) $atGroups = [(int)$atCfg['race']];
+            $atPlaceholders = implode(',', array_map(static fn($i) => ':arid' . $i, array_keys($atGroups)));
+            $atLimit = count($atGroups) > 1 ? 400 : 200;
+            $atSt = $atPdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms FROM airtribune_positions WHERE ts_ms >= :cut AND race_id IN ($atPlaceholders) ORDER BY ts_ms DESC LIMIT $atLimit");
+            $atSt->bindValue(':cut', ($now - 900) * 1000, PDO::PARAM_INT);
+            foreach ($atGroups as $gi => $gv) $atSt->bindValue(':arid' . $gi, $gv, PDO::PARAM_INT);
+            $atSt->execute();
+            foreach ($atSt->fetchAll(PDO::FETCH_ASSOC) as $r) {
+                $ts = (int)$r['ts_ms'];
+                if ($ts > ($now + 60) * 1000) continue;
+                $raw = airtribuneAprsLine($r);
                 $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => ''];
             }
         }

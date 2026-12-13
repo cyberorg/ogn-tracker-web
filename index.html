@@ -233,6 +233,7 @@
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
                 <button type="button" class="comp-btn" id="btnFlymasterImport" title="Fetch a task from a Flymaster group">+ From Flymaster</button>
+                <button type="button" class="comp-btn" id="btnAirtribuneImport" title="Fetch a task from an Airtribune race id">+ From Airtribune</button>
                 <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
               </div>
               <div id="taskSummary" class="comp-muted">No task loaded. Import an XCTrack .xctsk file to get started.</div>
@@ -287,6 +288,19 @@
               </div>
             </details>
 
+            <details class="comp-section" id="airtribuneSection">
+              <summary class="comp-section-title">Airtribune</summary>
+              <div class="comp-row comp-row-split comp-row-split-2">
+                <label class="comp-field"><span>Race ID</span><input id="taskAirtribuneGroup" type="text" inputmode="numeric" placeholder="6994 or airtribune.com/play/6994/2d"></label>
+                <label class="comp-field comp-check comp-switch"><span>Live feed</span><input id="taskAirtribuneEnabled" type="checkbox" role="switch"></label>
+              </div>
+              <div id="taskAirtribuneHint" class="comp-muted comp-help" hidden>Enter the race id from the Airtribune play URL (airtribune.com/play/6994/2d) — it is the only identity needed. Enable the feed and the pilot list then imports automatically (use “Import pilot list” to retry manually). Positions trail the event by a few minutes, like the Airtribune player itself.</div>
+              <div id="taskAirtribuneStatus" class="comp-muted" hidden></div>
+              <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnAirtribuneRoster" title="Import the Airtribune pilot list for this race as participants (single-class roster mode)">Import pilot list</button></div>
+              <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnAirtribuneTaskLoad" title="Fetch this race's task definition from Airtribune">Load task by race ID</button></div>
+              <div id="airtribuneImportHint" class="comp-muted"></div>
+            </details>
+
             <details class="comp-section">
               <summary class="comp-section-title">Rules (auto-detected, editable)</summary>
               <div class="comp-row comp-row-split">
@@ -304,7 +318,7 @@
               <div class="comp-row comp-row-split">
                 <label class="comp-field"><span>Task end (local)</span><input id="taskEndTimeInput" type="time" step="60"></label>
               </div>
-              <div class="comp-muted comp-help">Task end blank = 6 h after SSS. It stops the Flymaster feed.</div>
+              <div class="comp-muted comp-help">Task end blank = 6 h after SSS. It stops the Flymaster and Airtribune feeds.</div>
               <div class="comp-row comp-row-split">
                 <label class="comp-field"><span>ESS TP</span><select id="taskEssSelect"></select></label>
                 <label class="comp-field"><span>Goal TP</span><select id="taskGoalSelect"></select></label>
@@ -358,6 +372,16 @@
                 <button type="button" class="comp-btn" id="btnFlymasterAdminClear" title="Remove the admin override">Clear override</button>
               </div>
               <div id="flymasterAdminStatus" class="comp-muted"></div>
+              <div class="comp-subtitle">Airtribune override</div>
+              <div class="comp-row comp-row-split comp-row-split-2">
+                <label class="comp-field"><span>Race ID</span><input id="airtribuneAdminGroup" type="text" inputmode="numeric" placeholder="6994"></label>
+              </div>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="comp-btn" id="btnAirtribuneAdminEnable" title="Start the Airtribune feeder for this race">Enable race</button>
+                <button type="button" class="comp-btn comp-btn-danger" id="btnAirtribuneAdminStop" title="Stop the Airtribune feeder regardless of task config">Stop feed</button>
+                <button type="button" class="comp-btn" id="btnAirtribuneAdminClear" title="Remove the Airtribune admin override">Clear override</button>
+              </div>
+              <div id="airtribuneAdminStatus" class="comp-muted"></div>
             </details>
           </div>
         </div>
@@ -457,7 +481,7 @@
         <button type="button" id="feedStatusRetry" class="feed-status-retry">Retry</button>
       </div>
       <div class="status-row">
-        <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span><span id="flymasterDot" class="flymaster-dot" aria-hidden="true" title="Flymaster feed active" hidden></span></div>
+        <div class="status" aria-live="polite" aria-atomic="true"><i id="statusDot" class="dot" aria-hidden="true"></i><span id="statusText">Connecting…</span><span id="statusUpdated" class="status-updated"></span><span id="flymasterDot" class="flymaster-dot" aria-hidden="true" title="Flymaster feed active" hidden></span><span id="airtribuneDot" class="airtribune-dot" aria-hidden="true" title="Airtribune feed active" hidden></span></div>
         <button type="button" id="listBackToMap" class="list-back-to-map" aria-label="Return to map" title="Return to map">↑</button>
       </div>
       <div class="sidebar-sections">
