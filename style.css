@@ -407,8 +407,8 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .snr-badge{display:inline-block;padding:1px 6px;border-radius:999px;font-size:10px;font-weight:700;margin-left:4px;vertical-align:middle}
 .snr-strong{background:#1b4d3e;color:var(--accent);border:1px solid #2d7a63}.snr-good{background:#4a3d1a;color:var(--yellow);border:1px solid #7d672a}.snr-weak{background:#4d2024;color:var(--red);border:1px solid #80333a}
 .glider-icon{background:transparent;border:0;overflow:visible}.glider-wrap{--marker-color:var(--accent);--halo-ring:#57d3b055;--halo-glow:#57d3b0aa;position:relative;width:30px;height:30px;border-radius:50%;background:#10212ddd;border:1px solid var(--marker-color);display:grid;place-items:center;box-shadow:0 2px 8px #0008}.glider-wrap svg{width:21px;height:21px;filter:drop-shadow(0 1px 1px #000);fill:var(--marker-color);stroke:#d9fff4;stroke-width:0.7}
-.glider-label,.replay-hud{position:absolute;padding:1px 5px;border:1px solid var(--line);border-radius:5px;background:#0c1620e6;color:var(--text);font:600 10px/1.2 system-ui,sans-serif;box-shadow:0 1px 5px #0009;white-space:nowrap;pointer-events:none}
-.glider-label{bottom:calc(100% + 10px);left:50%;transform:translateX(-50%);writing-mode:vertical-rl;padding:6px 2px;max-width:none;max-height:190px;opacity:0;visibility:hidden}
+.glider-label,.replay-hud{position:absolute;padding:1px 5px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:7px;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);color:var(--text);font:600 10px/1.2 system-ui,sans-serif;box-shadow:0 3px 12px #0009;backdrop-filter:blur(2px);white-space:nowrap;pointer-events:none}
+.glider-label{bottom:calc(100% + 10px);left:50%;transform:translateX(-50%);writing-mode:vertical-rl;padding:6px 1px;font-size:9px;line-height:1.15;max-width:none;max-height:190px;opacity:0;visibility:hidden}
 .glider-label .label-name{max-height:170px;overflow:hidden;text-overflow:ellipsis}
 .glider-label.has-seen-dot{display:flex;align-items:center;gap:4px}
 .glider-label.has-seen-dot .label-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -1038,6 +1038,9 @@ html.list-mode .list-back-to-map{display:grid}
    keeps its own centred placement (higher specificity via :not). */
 @media (max-width:800px){
   .replay-bar.show:not(.collapsed){left:0;right:0;bottom:0;transform:none;width:100%;max-width:100%;border-radius:12px 12px 0 0;padding:8px 10px calc(8px + env(safe-area-inset-bottom,0px))}
+  /* Collapse handle centred at the docked bar's bottom edge, over the
+     controls (was top-right, half-clipped at the screen edge). */
+  .replay-bar.show:not(.collapsed) .replay-collapse{top:auto;bottom:2px;right:auto;left:50%;transform:translateX(-50%);z-index:6;background:var(--panel);border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:999px}
 }
 /* Short landscape phones keep the stacked map/list layout but drop chrome
    that eats vertical space. The header is hidden in both map and list modes. */

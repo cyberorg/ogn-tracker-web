@@ -95,6 +95,12 @@ export function igcTimelineBounds() {
 
 /** Effective replay bounds: a fixed duration starting at the replay slider's anchor time. */
 export function replayWindow() {
+  // Competition replay: fixed SSS -> task-end window (set by startCompReplay),
+  // independent of the generic range/window-anchor machinery.
+  const cw = G.replayCompWindow;
+  if (cw && G.replaySource !== 'igc' && Number.isFinite(cw.startMs) && Number.isFinite(cw.endMs) && cw.endMs > cw.startMs) {
+    return { start: cw.startMs, end: cw.endMs };
+  }
   if (G.replaySource === 'igc') {
     const b = igcTimelineBounds();
     if (b) {
@@ -247,6 +253,11 @@ export function jumpToReplayTrack(delta) {
 export function syncReplayRangeButton() {
   const btn = G.$('replayRange');
   if (!btn) return;
+  // Competition replay uses the fixed SSS->end window: hide the range
+  // button (and its click handler ignores clicks while comp window is set).
+  const compWin = G.replayCompWindow && G.replaySource !== 'igc';
+  btn.hidden = !!compWin;
+  if (compWin) return;
   const label = G.REPLAY_RANGE_LABELS[G.replayRangeIndex];
   const title = `Replay window: ${G.REPLAY_RANGE_TITLES[G.replayRangeIndex]} (click to cycle)`;
   btn.textContent = label;
@@ -2471,6 +2482,8 @@ export function setReplayMode(on, opts = {}) {
     G.lastReplaySliceFetchAtMs = 0;
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
+    G.replayCompWindow = null;
+    syncReplayRangeButton();
     G.lastReplaySliceMinute = null;
     G.replayFollowAddress = null;
     G.clear3DReplayFollowMarkers();

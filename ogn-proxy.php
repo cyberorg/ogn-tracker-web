@@ -51,7 +51,9 @@ function cache_get(string $cacheDir, string $key, int $ttl): ?string {
 /** Binary live payload: JSON header + length-prefixed packet/telemetry tables.
  *  The small maps (names, ddb, stats, alerts, weather) stay JSON in the header;
  *  the bulk maps hold raw APRS lines, where per-entry JSON keys/quotes are the
- *  waste. Timestamp is uint32 seconds; strings are uint32 byte length + UTF-8. */
+ *  waste. Timestamp is uint32 seconds; strings are uint32 byte length + UTF-8.
+ *  v2 entries append a uint32 `received` (receipt seconds, display-age only;
+ *  falls back to timestamp) after the hex string. */
 function encode_live_transport(array $out): string {
     $header = $out;
     unset($header['packets'], $header['telemetry']);
@@ -70,6 +72,7 @@ function encode_live_transport(array $out): string {
             $blob .= pack('V', $ts);
             $blob .= pack('V', strlen($raw)) . $raw;
             $blob .= pack('V', strlen($hex)) . $hex;
+            $blob .= pack('V', (int)($entry['received'] ?? $ts));
         }
     }
     return $blob;
@@ -1026,13 +1029,16 @@ function flymasterAprsLine(array $r): string {
 function flymasterLatest(PDO $pdo, string $id): ?array {
     try {
         if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) return null;
-        $st = $pdo->prepare('SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms FROM flymaster_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1');
+        $fmCols = $pdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        $recvExpr = in_array('recv_ms', $fmCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
+        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,$recvExpr FROM flymaster_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
         $st->execute([':id' => strtolower($id)]);
         $r = $st->fetch(PDO::FETCH_ASSOC);
         if (!$r) return null;
         $r = flymaster_row_icon($r, flymaster_pilot_icons($pdo));
         return ['id' => strtolower((string)$r['address']), 'raw' => flymasterAprsLine($r),
             'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
+            'received' => (int)($r['recv_ms'] ?? 0) > 0 ? (int)intdiv((int)$r['recv_ms'], 1000) : (int)intdiv((int)$r['ts_ms'], 1000),
             'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
     } catch (Throwable $e) { return null; }
 }
@@ -1104,12 +1110,15 @@ function airtribuneAprsLine(array $r): string {
 function airtribuneLatest(PDO $pdo, string $id): ?array {
     try {
         if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='airtribune_positions'")->fetchColumn()) return null;
-        $st = $pdo->prepare('SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms FROM airtribune_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1');
+        $atCols = $pdo->query('PRAGMA table_info(airtribune_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
+        $recvExpr = in_array('recv_ms', $atCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
+        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,$recvExpr FROM airtribune_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
         $st->execute([':id' => strtolower($id)]);
         $r = $st->fetch(PDO::FETCH_ASSOC);
         if (!$r) return null;
         return ['id' => strtolower((string)$r['address']), 'raw' => airtribuneAprsLine($r),
             'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
+            'received' => (int)($r['recv_ms'] ?? 0) > 0 ? (int)intdiv((int)$r['recv_ms'], 1000) : (int)intdiv((int)$r['ts_ms'], 1000),
             'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
     } catch (Throwable $e) { return null; }
 }
@@ -1178,6 +1187,7 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
                 $json = json_encode([
                     'id' => $fm['id'], 'found' => true, 'hex_id' => '', 'aliases' => [$fm['id']],
                     'raw' => $fm['raw'], 'timestamp' => $fm['timestamp'],
+                    'received' => $fm['received'] ?? $fm['timestamp'],
                     'lat' => $fm['lat'], 'lon' => $fm['lon'], 'name' => $fm['name'],
                     'ddb_id' => '', 'callsign' => '', 'registration' => '', 'model' => '', 'aircraft_type' => '',
                 ], JSON_INVALID_UTF8_SUBSTITUTE);
@@ -1219,6 +1229,7 @@ if (isset($_GET['info']) && $_GET['info'] === '1') {
             'aliases'     => $lookupIds,
             'raw'         => $raw,
             'timestamp'   => (int)$row['timestamp'],
+            'received'    => (int)$row['timestamp'],
             'lat'         => (float)$row['lat'],
             'lon'         => (float)$row['lon'],
             'name'        => $name,
@@ -4957,7 +4968,9 @@ try {
     // v2: packets sharing a device hex are collapsed to one representative.
     // v5 adds the device hex to every packet so meta-free polls can group
     // aliases too, without requiring a manual cache purge.
-    $cacheKey = 'live5_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp, $atStamp)) . ($binaryLive ? '_bin' : '');
+    // v6 adds per-packet `received` (receipt seconds for display-age only;
+    // event `timestamp` is unchanged for scoring/extrapolation).
+    $cacheKey = 'live6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp, $atStamp)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
@@ -4991,11 +5004,12 @@ try {
         if ($fmStamp > ($now - 300) * 1000 && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
             $fmCols = $fmPdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
             $statusExpr = in_array('status', $fmCols, true) ? 'status' : 'NULL AS status';
+            $recvExpr = in_array('recv_ms', $fmCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
             $fmGroups = array_values(array_filter(array_map('intval', $fmCfg['groups'] ?? []), static fn($g) => $g > 0));
             if (!$fmGroups && (int)($fmCfg['group'] ?? 0) > 0) $fmGroups = [(int)$fmCfg['group']];
             $fmPlaceholders = implode(',', array_map(static fn($i) => ':gid' . $i, array_keys($fmGroups)));
             $fmLimit = count($fmGroups) > 1 ? 400 : 200;
-            $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms FROM flymaster_positions WHERE ts_ms >= :cut AND group_id IN ($fmPlaceholders) ORDER BY ts_ms DESC LIMIT $fmLimit");
+            $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms,$recvExpr FROM flymaster_positions WHERE ts_ms >= :cut AND group_id IN ($fmPlaceholders) ORDER BY ts_ms DESC LIMIT $fmLimit");
             $fmSt->bindValue(':cut', ($now - 300) * 1000, PDO::PARAM_INT);
             foreach ($fmGroups as $gi => $gv) $fmSt->bindValue(':gid' . $gi, $gv, PDO::PARAM_INT);
             $fmSt->execute();
@@ -5006,7 +5020,8 @@ try {
                 $ts = (int)$r['ts_ms'];
                 if ($ts > ($now + 60) * 1000) continue;
                 $raw = flymasterAprsLine($r);
-                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => ''];
+                $recvMs = (int)($r['recv_ms'] ?? 0);
+                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => '', 'received' => $recvMs > 0 ? intdiv($recvMs, 1000) : intdiv($ts, 1000)];
             }
         }
     } catch (Throwable $e) {}
@@ -5020,7 +5035,9 @@ try {
             if (!$atGroups && (int)($atCfg['race'] ?? 0) > 0) $atGroups = [(int)$atCfg['race']];
             $atPlaceholders = implode(',', array_map(static fn($i) => ':arid' . $i, array_keys($atGroups)));
             $atLimit = count($atGroups) > 1 ? 400 : 200;
-            $atSt = $atPdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms FROM airtribune_positions WHERE ts_ms >= :cut AND race_id IN ($atPlaceholders) ORDER BY ts_ms DESC LIMIT $atLimit");
+            $atCols = $atPdo->query('PRAGMA table_info(airtribune_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
+            $atRecvExpr = in_array('recv_ms', $atCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
+            $atSt = $atPdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,$atRecvExpr FROM airtribune_positions WHERE ts_ms >= :cut AND race_id IN ($atPlaceholders) ORDER BY ts_ms DESC LIMIT $atLimit");
             $atSt->bindValue(':cut', ($now - 900) * 1000, PDO::PARAM_INT);
             foreach ($atGroups as $gi => $gv) $atSt->bindValue(':arid' . $gi, $gv, PDO::PARAM_INT);
             $atSt->execute();
@@ -5028,7 +5045,8 @@ try {
                 $ts = (int)$r['ts_ms'];
                 if ($ts > ($now + 60) * 1000) continue;
                 $raw = airtribuneAprsLine($r);
-                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => ''];
+                $recvMs = (int)($r['recv_ms'] ?? 0);
+                $packets[(string)$r['address']] = ['raw' => $raw, 'timestamp' => intdiv($ts, 1000), 'hex_id' => '', 'received' => $recvMs > 0 ? intdiv($recvMs, 1000) : intdiv($ts, 1000)];
             }
         }
     } catch (Throwable $e) {}
@@ -5073,6 +5091,7 @@ try {
         $packets[$id] = [
             'raw'       => $raw,
             'timestamp' => $ts,
+            'received'  => $ts,
             'hex_id'    => $hex,
         ];
     };

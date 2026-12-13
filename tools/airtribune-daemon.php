@@ -96,7 +96,15 @@ function atDb(string $path): SQLite3 {
         address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL,
         speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER,
         race_id INTEGER, contest_number INTEGER, participant_id INTEGER,
-        serial TEXT, imei TEXT)');
+        serial TEXT, imei TEXT, recv_ms INTEGER)');
+    // recv_ms migration: daemon wall time when this fix was first stored.
+    // Displayed ages use it (the upstream event trail is ~200 s); ts_ms
+    // stays event time for scoring. atStoreFix only writes positions for
+    // newly-inserted track rows, so recv_ms is the receipt of THIS fix.
+    $posCols = [];
+    $pc = $db->query('PRAGMA table_info(airtribune_positions)');
+    while ($col = $pc->fetchArray(SQLITE3_ASSOC)) $posCols[$col['name']] = true;
+    if (empty($posCols['recv_ms'])) { try { $db->exec('ALTER TABLE airtribune_positions ADD COLUMN recv_ms INTEGER'); } catch (Throwable $e) {} }
     $db->exec('CREATE INDEX IF NOT EXISTS idx_airtribune_pos_ts ON airtribune_positions(ts_ms)');
     $db->exec('CREATE INDEX IF NOT EXISTS idx_airtribune_pos_race ON airtribune_positions(race_id)');
     // Append-only history for the server results scan, track display and
@@ -383,13 +391,13 @@ function atStoreFix(SQLite3 $db, array $fix, array &$prevByAddr, bool $historyOn
         'alt' => $fix['alt'] !== null ? (float)$fix['alt'] : null, 'ts' => $ts];
     if (!$historyOnly) {
         $st = $db->prepare('INSERT INTO airtribune_positions
-            (address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,race_id,contest_number,participant_id,serial,imei)
-            VALUES (:a,:n,:lat,:lon,:alt,:spd,:brg,:var,:st,:ts,:r,:cn,:pid,:sn,:imei)
+            (address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,race_id,contest_number,participant_id,serial,imei,recv_ms)
+            VALUES (:a,:n,:lat,:lon,:alt,:spd,:brg,:var,:st,:ts,:r,:cn,:pid,:sn,:imei,:recv)
             ON CONFLICT(address) DO UPDATE SET name=excluded.name, lat=excluded.lat, lon=excluded.lon,
             alt=excluded.alt, speed=excluded.speed, bearing=excluded.bearing, vario=excluded.vario,
             status=excluded.status, ts_ms=excluded.ts_ms, race_id=excluded.race_id,
             contest_number=excluded.contest_number, participant_id=excluded.participant_id,
-            serial=excluded.serial, imei=excluded.imei
+            serial=excluded.serial, imei=excluded.imei, recv_ms=excluded.recv_ms
             WHERE excluded.ts_ms >= airtribune_positions.ts_ms');
         $st->bindValue(':a', $addr); $st->bindValue(':n', (string)$fix['name']);
         $st->bindValue(':lat', (float)$fix['lat']); $st->bindValue(':lon', (float)$fix['lon']);
@@ -404,6 +412,7 @@ function atStoreFix(SQLite3 $db, array $fix, array &$prevByAddr, bool $historyOn
         $st->bindValue(':pid', (int)$fix['participant_id'], SQLITE3_INTEGER);
         $st->bindValue(':sn', (string)($fix['serial'] ?? ''), SQLITE3_TEXT);
         $st->bindValue(':imei', (string)($fix['imei'] ?? ''), SQLITE3_TEXT);
+        $st->bindValue(':recv', (int)round(microtime(true) * 1000), SQLITE3_INTEGER);
         $st->execute();
     }
     return true;

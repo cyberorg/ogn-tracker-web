@@ -204,15 +204,22 @@ function fmDb(string $path): SQLite3 {
     $db->exec('PRAGMA journal_mode=WAL;');
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_positions (
         address TEXT PRIMARY KEY, name TEXT, lat REAL, lon REAL, alt REAL, agl REAL,
-        speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER)');
+        speed REAL, bearing REAL, vario REAL, status INTEGER, ts_ms INTEGER, group_id INTEGER, recv_ms INTEGER)');
     // pilot_list names must survive a replay/backfill: the live positions table
     // only keeps the newest snapshot per address, so most pilots never appear.
     $db->exec('CREATE TABLE IF NOT EXISTS flymaster_names (
         sn TEXT PRIMARY KEY, name TEXT, group_id INTEGER, updated_at INTEGER, icon TEXT, comp_no INTEGER)');
     $cols = $db->query('PRAGMA table_info(flymaster_positions)');
-    $hasStatus = false;
-    while ($col = $cols->fetchArray(SQLITE3_ASSOC)) if ($col['name'] === 'status') $hasStatus = true;
+    $hasStatus = false; $hasRecv = false;
+    while ($col = $cols->fetchArray(SQLITE3_ASSOC)) {
+        if ($col['name'] === 'status') $hasStatus = true;
+        if ($col['name'] === 'recv_ms') $hasRecv = true;
+    }
     if (!$hasStatus) { try { $db->exec('ALTER TABLE flymaster_positions ADD COLUMN status INTEGER'); } catch (Throwable $e) {} }
+    // recv_ms = daemon wall time when this fix was received (live path only).
+    // Displayed "last seen" ages use it so play_delay groups do not read as
+    // permanently minutes-old; ts_ms stays the event time for scoring.
+    if (!$hasRecv) { try { $db->exec('ALTER TABLE flymaster_positions ADD COLUMN recv_ms INTEGER'); } catch (Throwable $e) {} }
     $ncols = $db->query('PRAGMA table_info(flymaster_names)');
     $hasIcon = false; $hasCompNo = false;
     while ($col = $ncols->fetchArray(SQLITE3_ASSOC)) {
@@ -340,13 +347,15 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
     // ESS time ran 3m54s late vs the IGC originals. $playDelay is retained
     // in the signature for caller compatibility but no longer applied.
     $ts = ((int)($msg['tstamp'] ?? 0) + 946684800) * 1000;
+    $wallMs = (int)round(microtime(true) * 1000);
     if (!$historyOnly) {
         $st = $db->prepare('INSERT INTO flymaster_positions
-            (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id)
-            VALUES (:a,:n,:lat,:lon,:alt,:agl,:spd,:brg,:var,:st,:ts,:g)
+            (address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,group_id,recv_ms)
+            VALUES (:a,:n,:lat,:lon,:alt,:agl,:spd,:brg,:var,:st,:ts,:g,:recv)
             ON CONFLICT(address) DO UPDATE SET name=excluded.name, lat=excluded.lat, lon=excluded.lon,
             alt=excluded.alt, agl=excluded.agl, speed=excluded.speed, bearing=excluded.bearing,
-            vario=excluded.vario, status=excluded.status, ts_ms=excluded.ts_ms, group_id=excluded.group_id');
+            vario=excluded.vario, status=excluded.status, ts_ms=excluded.ts_ms, group_id=excluded.group_id,
+            recv_ms=excluded.recv_ms');
     }
     foreach ($msg['markers'] as $m) {
         if (!is_array($m) || count($m) < 9) continue;
@@ -364,6 +373,7 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             $st->bindValue(':st', isset($m[12]) && $m[12] !== '' ? (int)$m[12] : null, SQLITE3_INTEGER);
             $st->bindValue(':ts', $ts, SQLITE3_INTEGER);
             $st->bindValue(':g', $groupId, SQLITE3_INTEGER);
+            $st->bindValue(':recv', $wallMs, SQLITE3_INTEGER);
             $st->execute();
         }
         // Append to the results history at most once per second per aircraft.

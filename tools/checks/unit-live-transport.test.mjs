@@ -23,7 +23,7 @@ function encode(out) {
     parts.push(u32(ids.length));
     for (const id of ids) {
       const p = entries[id];
-      parts.push(str(id), u32(p.timestamp || 0), str(p.raw || ''), str(p.hex_id || ''));
+      parts.push(str(id), u32(p.timestamp || 0), str(p.raw || ''), str(p.hex_id || ''), u32(p.received ?? p.timestamp ?? 0));
     }
   }
   return Buffer.concat(parts);
@@ -38,7 +38,7 @@ const payload = {
   alerts_24h: [{ address: 'def', status: 'FNT7E' }],
   names: { abc: 'Some Name' },
   packets: {
-    flr0a0a0c: { raw: 'FLR0A0A0C>OGNFNT,qAS,X:/091812h4800.00N/01600.00E^000/000/A=001200', timestamp: 1796809999, hex_id: '0a0a0c' },
+    flr0a0a0c: { raw: 'FLR0A0A0C>OGNFNT,qAS,X:/091812h4800.00N/01600.00E^000/000/A=001200', timestamp: 1796809999, received: 1796810005, hex_id: '0a0a0c' },
     fnt112233: { raw: 'FNT112233>OGNFNT,qAS,Y:>182500h Name="Station" 2.9dB', timestamp: 1796809988, hex_id: '' }
   },
   telemetry: {
@@ -51,6 +51,8 @@ ok('header sections preserved', decoded.server_time === payload.server_time && d
 ok('packet ids and count', Object.keys(decoded.packets).length === 2 && !!decoded.packets.flr0a0a0c && !!decoded.packets.fnt112233);
 ok('packet fields round-trip', decoded.packets.flr0a0a0c.raw === payload.packets.flr0a0a0c.raw &&
   decoded.packets.flr0a0a0c.timestamp === 1796809999 && decoded.packets.flr0a0a0c.hex_id === '0a0a0c');
+ok('received round-trips (receipt != event)', decoded.packets.flr0a0a0c.received === 1796810005 &&
+  decoded.packets.fnt112233.received === decoded.packets.fnt112233.timestamp);
 ok('empty hex id omits field', decoded.packets.fnt112233.hex_id === undefined);
 ok('telemetry round-trips', decoded.telemetry.abc.raw === payload.telemetry.abc.raw && decoded.telemetry.abc.timestamp === 1796809900);
 

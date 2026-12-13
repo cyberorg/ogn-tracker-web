@@ -1595,6 +1595,8 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // so offline cards/popups (synthetic aircraft) can show them too.
     if (prev && a.aprsPacket) prev.aprsPacket = a.aprsPacket;
     if (prev && type) prev.type = type;
+    // Receipt time for display ages on offline cards (lastSeenMs stays event).
+    if (prev && Number(a.receiptAtMs) > 0) prev.lastReceiptMs = Number(a.receiptAtMs);
 
     if (inside && airborne) {
       if (!prev || prev.status === 'outside') {
@@ -1967,7 +1969,7 @@ export function compReplayRosterIds() {
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
 }
-export function compReplayClear() { compReplayTaskId = null; }
+export function compReplayClear() { compReplayTaskId = null; if (typeof G !== 'undefined') G.replayCompWindow = null; }
 // Start a server replay anchored at the task's SSS, showing only that
 // task's roster. The task becomes primary first so scoring, labels and the
 // task timer all refer to the replayed task. opts.tsMs restores a shared
@@ -2001,12 +2003,18 @@ export function startCompReplay(taskId, opts = {}) {
   const winStartMs = explicitTs && typeof G.replayWindowStartForAnchor === 'function'
     ? G.replayWindowStartForAnchor(explicitTs, ranges[rangeIdx] * 60000, ctx.serverNow())
     : anchorMs;
+  // Fixed comp window: slider spans SSS window start -> task end exactly;
+  // replayWindow() honors it and the range button hides/ignores clicks.
+  const compEndMs = taskEndMs(task);
+  G.replayCompWindow = compEndMs > anchorMs ? { startMs: anchorMs, endMs: compEndMs } : null;
   G.setReplayMode(true);
   compReplayTaskId = entry.id;
   G.replayWindowStartMs = winStartMs;
   G.replayRangeIndex = rangeIdx;
   G.syncReplayRangeButton?.();
-  G.replayTsMs = explicitTs || anchorMs;
+  G.replayTsMs = G.replayCompWindow
+    ? Math.max(anchorMs, Math.min(compEndMs, explicitTs || anchorMs))
+    : (explicitTs || anchorMs);
   G.updateReplaySliderFromTs?.();
   G.syncReplayTrackUi?.();
   G.lastReplaySliceMinute = null;
@@ -3934,6 +3942,7 @@ function offlineCompAircraft(m, taskOverride) {
     lat: fallbackLat,
     lon: fallbackLon,
     receivedAtMs: Number(p.lastSeenMs) || 0,
+    receiptAtMs: Number(p.lastReceiptMs) || 0,
     liveLabel: name,
     streamName: name,
     type: compParticipantType(p),
