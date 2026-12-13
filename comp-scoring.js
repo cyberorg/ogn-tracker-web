@@ -424,15 +424,17 @@ export function taskTpIsLine(tp) {
   return t.includes('LINE');
 }
 // TP tag tolerance (mirrored in ogn-proxy.php's results builder): a small
-// fixed allowance covers GPS/sample noise; a suspiciously long sample gap can
-// earn up to 200 m extra, but only when the track is heading away from the
-// previous TP and toward the next one. NEVER applied to line gates.
+// fixed allowance covers GPS/sample noise; a long sample gap (>=20 s) earns
+// up to 300 m from the step length — sparse fixes span hundreds of metres,
+// and cylinder grazes turn at the edge where a heading gate would fail
+// exactly the marginal cases (Porterville 512/974/451 missed by 48-122 m).
+// NEVER applied to line gates.
 export const TP_TAG_TOLERANCE_M = 75;
 // Only genuinely duplicated fixes (<1 s apart) use the tiny noise tolerance;
 // 1 Hz feeder tracks must use the base tolerance or 75 m never applies.
 export const TP_DENSE_SAMPLE_MAX_S = 1;
 export const TP_DENSE_TOLERANCE_M = 10;
-export const TP_TAG_MAX_ALLOWANCE_M = 200;
+export const TP_TAG_MAX_ALLOWANCE_M = 300;
 export const TP_GAP_ALLOWANCE_MIN_S = 20;
 export const TP_HEADING_MIN_DOT = 0.2;
 export function tpUnitVector(from, to) {
@@ -451,21 +453,12 @@ export function taskTpAllowanceM(cur, prevSample, tp, prevTp, nextTp, task) {
   // Dense samples mean a miss is a real miss, not a missing track point: only
   // a tiny GPS-noise tolerance applies, never the gap allowance.
   if (Number.isFinite(dt) && dt < TP_DENSE_SAMPLE_MAX_S) return TP_DENSE_TOLERANCE_M;
-  const mv = tpUnitVector(prevSample, cur);
-  if (!mv) return allow;
-  let headingOk = true;
-  if (prevTp) {
-    const u = tpUnitVector(tp, prevTp);
-    headingOk = headingOk && !!u && -(mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
-  }
-  if (nextTp) {
-    const u = tpUnitVector(tp, nextTp);
-    headingOk = headingOk && !!u && (mv[0]*u[0] + mv[1]*u[1]) > TP_HEADING_MIN_DOT;
-  }
-  if (!headingOk) return allow; // noise tolerance only, no gap inference
+  // Sparse fixes: grant the gap allowance from the step length regardless
+  // of heading — at a cylinder graze the pilot is turning, so the heading
+  // dots fail exactly where the sampling uncertainty is largest.
   if (Number.isFinite(dt) && dt >= TP_GAP_ALLOWANCE_MIN_S) {
     const moved = taskPointDistanceM(prevSample, cur, task);
-    allow = Math.min(TP_TAG_MAX_ALLOWANCE_M, Math.max(allow, moved / 2));
+    return Math.min(TP_TAG_MAX_ALLOWANCE_M, Math.max(allow, moved / 2));
   }
   return allow;
 }

@@ -1653,18 +1653,21 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
       const crossed = (dir === 'EXIT') ? (wasInside === true && inside === false) : (wasInside === false && inside === true);
       const live = participantsFor().get(compAddr(a.address));
       if (crossed && startEligible(now, live)) {
-        // interpolate crossing time when we have previous sample
-        let startAtMs = now;
+        // interpolate crossing time when we have previous sample — against
+        // the packet's event time (seenMs), not wall now: delayed feeds
+        // (Airtribune/Flymaster) lag wall by minutes and would shift the
+        // interpolated crossing late by up to the whole delay.
+        let startAtMs = seenMs;
         const prevTs = Number(prev?.lastSampleMs ?? prevSight?.tsMs);
         const prevDist = Number(prev?.lastDistM ?? prevSight?.distM);
-        if (Number.isFinite(prevTs) && prevTs > 0 && prevTs < now && Number.isFinite(prevDist)) {
+        if (Number.isFinite(prevTs) && prevTs > 0 && prevTs < seenMs && Number.isFinite(prevDist)) {
           const gateR = lineStart ? 0 : (Number(sss.tp.radiusM) || 0);
           const d1 = prevDist - gateR;
           const d2 = distM - gateR;
           const denom = (d1 - d2);
           if (denom !== 0) {
             const f = Math.max(0, Math.min(1, d1 / denom));
-            startAtMs = Math.round(prevTs + f * (now - prevTs));
+            startAtMs = Math.round(prevTs + f * (seenMs - prevTs));
           }
         }
         // Do not accept a single noisy exit: hold outside for a short window,
@@ -1770,16 +1773,16 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
             for (let ti = prevReached + 1; ti <= prog.tpIndexReached; ti++) {
               const tp = (task.turnpoints || [])[ti];
               if (!tp) continue;
-              let hitMs = now;
+              let hitMs = seenMs;
               const prevTs = Number(cur.lastSampleMs);
-              if (Number.isFinite(prevTs) && prevTs < now && Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)) {
+              if (Number.isFinite(prevTs) && prevTs < seenMs && Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)) {
                 const prevDist = ctx.haversineKm(cur.lastLat, cur.lastLon, tp.lat, tp.lon) * 1000;
                 const curDist = taskPointDistanceM(a, tp, task);
                 const r = Math.max(1, Number(tp.radiusM) || 400);
                 const d1 = prevDist - r;
                 const d2 = curDist - r;
                 const denom = d1 - d2;
-                if (denom !== 0) hitMs = Math.round(prevTs + Math.max(0, Math.min(1, d1 / denom)) * (now - prevTs));
+                if (denom !== 0) hitMs = Math.round(prevTs + Math.max(0, Math.min(1, d1 / denom)) * (seenMs - prevTs));
               }
               if (!cur.tpReachedAtMs[ti]) cur.tpReachedAtMs[ti] = hitMs;
             }

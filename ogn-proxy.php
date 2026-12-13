@@ -20,7 +20,7 @@ const TP_TAG_TOLERANCE_M = 75.0;
 // Duplicated fixes (<1 s) only; 1 Hz feeder samples use the base tolerance.
 const TP_DENSE_SAMPLE_MAX_S = 1;
 const TP_DENSE_TOLERANCE_M = 10.0;
-const TP_TAG_MAX_ALLOWANCE_M = 200.0;
+const TP_TAG_MAX_ALLOWANCE_M = 300.0;
 const TP_GAP_ALLOWANCE_MIN_S = 20;
 const TP_HEADING_MIN_DOT = 0.2;
 
@@ -3601,20 +3601,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 return [((float)$to['lon']-(float)$from['lon'])*$mPerDegLon/$d,
                         ((float)$to['lat']-(float)$from['lat'])*111320.0/$d];
             };
-            $tpAllowance = static function(?array $prevPt, array $pt, array $tp, ?array $prevTp, ?array $nextTp) use ($distKm,$tpUnit): float {
+            $tpAllowance = static function(?array $prevPt, array $pt, array $tp, ?array $prevTp, ?array $nextTp) use ($distKm): float {
                 $allow = TP_TAG_TOLERANCE_M;
                 if (!$prevPt) return $allow;
                 $dt = (int)$pt['ts'] - (int)$prevPt['ts'];
                 // Dense samples: a miss is real, so only a tiny noise tolerance.
                 if ($dt < TP_DENSE_SAMPLE_MAX_S) return TP_DENSE_TOLERANCE_M;
-                $mv = $tpUnit($prevPt, $pt);
-                $ok = true;
-                if ($prevTp) { $u = $tpUnit($tp, $prevTp); $ok = $ok && (-($mv[0]*$u[0]+$mv[1]*$u[1]) > TP_HEADING_MIN_DOT); }
-                if ($nextTp) { $u = $tpUnit($tp, $nextTp); $ok = $ok && (($mv[0]*$u[0]+$mv[1]*$u[1]) > TP_HEADING_MIN_DOT); }
-                if (!$ok) return $allow;
+                // Sparse fixes: gap allowance from the step length regardless
+                // of heading — grazes turn at cylinder edges, where a heading
+                // gate fails exactly the marginal cases (mirrors comp-scoring.js).
                 if ($dt >= TP_GAP_ALLOWANCE_MIN_S) {
                     $moved = $distKm((float)$prevPt['lat'],(float)$prevPt['lon'],(float)$pt['lat'],(float)$pt['lon'])*1000.0;
-                    $allow = min(TP_TAG_MAX_ALLOWANCE_M, max($allow, $moved/2.0));
+                    return min(TP_TAG_MAX_ALLOWANCE_M, max($allow, $moved/2.0));
                 }
                 return $allow;
             };
