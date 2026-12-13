@@ -1013,6 +1013,8 @@ function windAloftOwmHtml() {
     const clauses = [];
     const dew = dewPointC(cur.main.temp, cur.main.humidity);
     if (Number.isFinite(dew)) clauses.push('cloud base about ' + fmtAltValue(Math.max(0, Math.round(125 * (cur.main.temp - dew)))));
+    const cloudPct = Number(cur.clouds?.all);
+    if (Number.isFinite(cloudPct)) clauses.push(`${Math.round(cloudPct)}% cloud cover`);
     const rainMm = cur.rain?.['1h'];
     if (Number.isFinite(rainMm) && rainMm > 0) clauses.push(useImperialDistanceUnits() ? `${(rainMm / 25.4).toFixed(rainMm >= 25.4 ? 1 : 2)} in of rain in the last hour` : `${rainMm >= 10 ? Math.round(rainMm) : Math.round(rainMm * 10) / 10} mm of rain in the last hour`);
     if (clauses.length) sentences.push(cap(clauses.join('; ')));
@@ -1021,7 +1023,10 @@ function windAloftOwmHtml() {
   const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 5) : [];
   if (list.length) {
     const bits = [];
-    const pop0 = list[0]?.pop, popN = list[list.length - 1]?.pop;
+    // Expect = what to expect in the next few hours (first two 3-hourly slots).
+    const soon = list.slice(0, 2);
+    const soonLast = soon[soon.length - 1];
+    const pop0 = list[0]?.pop, popN = soonLast?.pop;
     const rainNow = wxCurrent?.rain?.['1h'];
     if (Number.isFinite(pop0) && Number.isFinite(popN)) {
       if (pop0 >= 0.5 && popN < pop0 - 0.25) bits.push('rain easing');
@@ -1030,14 +1035,20 @@ function windAloftOwmHtml() {
       else if ((rainNow || 0) > 0.1) bits.push('light rain now');
     } else if ((rainNow || 0) > 0.1) bits.push('light rain now');
     const baseOf = e => (Number.isFinite(e?.main?.temp) && Number.isFinite(e?.main?.dew_point)) ? Math.max(0, Math.round(125 * (e.main.temp - e.main.dew_point))) : NaN;
-    const b0 = baseOf(list[0]), bN = baseOf(list[list.length - 1]);
+    const b0 = baseOf(list[0]), bN = baseOf(soonLast);
     if (Number.isFinite(b0) && Number.isFinite(bN)) {
       if (bN > b0 + 100) bits.push('cloud base rising to ~' + fmtAltValue(bN));
       else if (bN < b0 - 100) bits.push('cloud base lowering to ~' + fmtAltValue(bN));
       else bits.push('cloud base ~' + fmtAltValue(Math.round((b0 + bN) / 2)));
     }
+    const c0 = Number(list[0]?.clouds?.all), cN = Number(soonLast?.clouds?.all);
+    if (Number.isFinite(c0) && Number.isFinite(cN)) {
+      if (cN > c0 + 20) bits.push(`cloud increasing to ~${Math.round(cN)}%`);
+      else if (cN < c0 - 20) bits.push(`cloud decreasing to ~${Math.round(cN)}%`);
+      else bits.push(`cloud ~${Math.round((c0 + cN) / 2)}%`);
+    }
     let maxSpd = NaN, maxGust = NaN;
-    for (const e of list) {
+    for (const e of soon) {
       if (Number.isFinite(e.wind?.speed)) maxSpd = Math.max(maxSpd || 0, e.wind.speed);
       if (Number.isFinite(e.wind?.gust)) maxGust = Math.max(maxGust || 0, e.wind.gust);
     }
@@ -1048,7 +1059,7 @@ function windAloftOwmHtml() {
     }
   }
   if (list.length) {
-    const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Wind</span><span>Rain</span></div>`;
+    const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Cloud</span><span>Wind</span><span>Rain</span></div>`;
     const rows = list.map(e => {
       const time = fmtBrowserLocalTime(e.dt * 1000);
       const temp = fmtTemp(e.main?.temp);
@@ -1058,8 +1069,9 @@ function windAloftOwmHtml() {
       const spd = fmtWindSpeed(e.wind?.speed * 3.6);
       const gustTxt = Number.isFinite(e.wind?.gust) ? fmtWindSpeed(e.wind.gust * 3.6) : '';
       const gustNum = gustTxt ? parseInt(gustTxt, 10) : NaN;
+      const cloud = Number.isFinite(Number(e.clouds?.all)) ? Math.round(Number(e.clouds.all)) + '%' : '—';
       const rain = Math.round((e.pop || 0) * 100) + '%';
-      return `<div class="wind-aloft-wx-row"><span>${esc(time)}</span><span>${esc(temp)}</span><span>${esc(base)}</span><span>${esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${esc(rain)}</span></div>`;
+      return `<div class="wind-aloft-wx-row"><span>${esc(time)}</span><span>${esc(temp)}</span><span>${esc(base)}</span><span>${esc(cloud)}</span><span>${esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${esc(rain)}</span></div>`;
     }).join('');
     parts.push(`<div class="wind-aloft-chip-meta">Forecast:</div><div class="wind-aloft-wx">${head}${rows}</div>`);
   }
@@ -3340,6 +3352,19 @@ function s3dCreateArrowLayer() {
           item.el?.style?.setProperty('--marker-scale', String(domScale));
         }
         const scaleFactor = metersPerPixel * markerPx / model.userData.modelSize;
+        // Ease the applied world scale toward its target (same tau as the
+        // selection _sizeScale ease above): raw zoom / terrain eye-altitude
+        // swings during pan/zoom animations otherwise overshoot for a few
+        // frames and markers visibly swell, then settle back.
+        let appliedScale = scaleFactor;
+        if (Number.isFinite(item._s3dScaleSmooth)) {
+          const dtF = Math.max(0.016, Math.min(0.2, (nowS - (item._s3dScaleAt || nowS)) / 1000));
+          item._s3dScaleSmooth += (scaleFactor - item._s3dScaleSmooth) * (1 - Math.exp(-dtF / 0.12));
+          appliedScale = item._s3dScaleSmooth;
+        } else {
+          item._s3dScaleSmooth = scaleFactor;
+        }
+        item._s3dScaleAt = nowS;
         // WebGL line width is always 1 px, so panel/outline lines cannot scale
         // with the model. Once the marker is large they only alias and shimmer,
         // so drop them above this size instead of pretending they scale.
@@ -3433,7 +3458,7 @@ function s3dCreateArrowLayer() {
 
         const m = this._scratchMatrix
           .makeTranslation(mc.x, mc.y, mc.z)
-          .scale(this._scratchScale.set(unit * scaleFactor, -unit * scaleFactor, unit * scaleFactor))
+          .scale(this._scratchScale.set(unit * appliedScale, -unit * appliedScale, unit * appliedScale))
           .multiply(this._scratchRotation.makeRotationZ(rot))
           .multiply(this._scratchRotation2.makeRotationX(item._pitchSmooth || 0))
           .multiply(this._scratchRotation3.makeRotationY(item._bankSmooth || 0));
@@ -3735,6 +3760,17 @@ function s3dSyncThreeLines() {
           const smoothed = [smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null];
           points = points.length > 1 ? points.slice(0, -1).concat([smoothed]) : [smoothed];
           points = trimTrackEndByPx(points);
+        } else if (isLast && address !== fpvFollowAddr && points.length > 1) {
+          // Non-followed tracks end at the raw last fix; end them at the
+          // extrapolated pose instead so the tube cannot run ahead of (or
+          // trail) the marker it belongs to.
+          const exItem = s3dDomMarkers.get(`live:${address}`) || s3dDomMarkers.get(`live:${String(address).toLowerCase()}`);
+          const ex = exItem?._liveExtrap;
+          if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
+            const last = points[points.length - 1];
+            points = points.slice(0, -1).concat([[ex.lat, ex.lon, ex.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
+            points = trimTrackEndByPx(points);
+          }
         }
         if (fpvDim && fpvFocus) {
           // Trim the front end: flown track never renders ahead of the aircraft.
@@ -6508,6 +6544,12 @@ function sync3DTracks() {
       if (smoothAddr && address === smoothAddr && pts.length > 0) {
         const last = pts[pts.length - 1];
         pts = pts.slice(0, -1).concat([[smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
+      } else if (address !== fbFpvAddr && pts.length > 1) {
+        const ex = markers.get(address)?._liveExtrap;
+        if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
+          const last = pts[pts.length - 1];
+          pts = pts.slice(0, -1).concat([[ex.lat, ex.lon, ex.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
+        }
       }
       if (address === fbFpvAddr && fbFpvFocus) {
         // Trim the front end in FPV here too (no-three.js fallback renderer).
@@ -8250,6 +8292,12 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   const speedMps = Number.isFinite(p.speed) ? Math.max(0, p.speed / 3.6) : 0;
   const climbMps = Number.isFinite(p.climb) ? p.climb : 0;
   const prev = reset ? null : item._liveExtrap;
+  // Receipt freshness must only advance on a genuinely new packet: the 3D
+  // path re-seeds here on every sync whenever the glided pose differs from
+  // the last fix, and an unconditional restamp kept recvAge ~0 forever
+  // (indefinite glide + snap-back cycles; delayed feeds are unaffected
+  // because their packet timestamps do advance every poll).
+  const isNewPacket = !prev || !Number.isFinite(prev.lastPacketMs) || pktMs > prev.lastPacketMs;
   let turnRateDps = 0;
   if (prev && Number.isFinite(prev.lastPacketMs) && pktMs > prev.lastPacketMs) {
     const dtPkt = (pktMs - prev.lastPacketMs) / 1000;
@@ -8309,7 +8357,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lon: poseLon,
     alt: poseAlt,
     lastPacketMs: pktMs,
-    recvWallMs: serverNow(),
+    recvWallMs: isNewPacket ? serverNow() : (Number.isFinite(prev?.recvWallMs) ? prev.recvWallMs : serverNow()),
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
     pktAgeMs: ageSec * 1000,

@@ -845,7 +845,7 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-row{display:grid;grid-template-columns:34px 14px 48px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}
 .wind-aloft-wx{margin:2px 0 6px}
-.wind-aloft-wx-head,.wind-aloft-wx-row{display:grid;grid-template-columns:42px 36px 58px 1fr 36px;gap:6px;align-items:baseline;padding:2px 4px}
+.wind-aloft-wx-head,.wind-aloft-wx-row{display:grid;grid-template-columns:40px 34px 52px 32px 1fr 34px;gap:6px;align-items:baseline;padding:2px 4px}
 .wind-aloft-wx-head{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.03em;padding-bottom:1px}
 .wind-aloft-wx-row{background:color-mix(in srgb,var(--control-bg) 72%,transparent);border-radius:5px;margin-top:2px;white-space:nowrap}
 .wind-aloft-wx-section{margin-top:2px}
