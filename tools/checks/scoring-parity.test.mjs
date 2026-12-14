@@ -67,10 +67,12 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
   const gateAfterMs = Math.max(0.5, Number(task.windowHoursAfter) || 6) * 3600000;
   const gateIndexFor = (ms) => gatesMs.findIndex(g => ms >= g && ms <= g + gateAfterMs);
   const fixedGateMs = String(task.startMode || 'regatta') === 'fixed' && gatesMs.length === 1 ? Number(gatesMs[0]) : 0;
+  const essIdxD = (Number.isInteger(task.essIndex) && task.essIndex >= 0) ? task.essIndex
+    : ((Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (task.turnpoints?.length || 1) - 1);
   const st = {
     status: 'none', lastInside: null, startedAtMs: 0, pendingStartMs: 0, outsideSinceMs: 0, pendingFixCount: 0, pendingSinceMs: 0,
     tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
-    frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0,
+    frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0, minAlt: null,
   };
   // Roster-only mode (mirrors the comp.js evaluateCompetitionStarts guard):
   // non-roster pilots are never scored.
@@ -86,6 +88,7 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
     const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
     const inside = lineStart ? taskTpReached(a, sss.tp, sssPrev, task) : distM <= Number(sss.tp.radiusM);
     const airborne = a.speed >= 5 || a.agl >= 40 || a.altitude >= 100;
+    st.minAlt = st.minAlt === null ? a.altitude : Math.min(st.minAlt, a.altitude);
     const wasInside = st.lastInside;
 
     if (inside && airborne && (st.status === 'none')) st.status = 'armed';
@@ -98,14 +101,20 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
     if (task.takeoffCloseMs && now > task.takeoffCloseMs) canStartNow = false;
 
     // Fixed single time gate: start at the gate instant when already inside,
-    // else at the first moving (airborne) fix inside after the gate.
-    if (fixedGateMs && !st.startedAtMs && now >= fixedGateMs && inside && airborne) {
-      const alreadyInside = st.lastInside === true;
-      st.status = 'started';
-      st.startedAtMs = alreadyInside ? fixedGateMs : now;
-      st.lastInside = true;
-      st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
-      st.pendingStartMs = 0; st.outsideSinceMs = 0;
+    // else at the first moving fix after the gate (inside or outside SSS;
+    // movement = step speed from the previous sample, mirroring the builder).
+    if (fixedGateMs && !st.startedAtMs && now >= fixedGateMs) {
+      let stepKmh = 0;
+      if (st.lastSampleMs > 0 && Number.isFinite(st.lastLat) && Number.isFinite(st.lastLon)) {
+        stepKmh = sampleDistM({ lat: st.lastLat, lon: st.lastLon }, a) / Math.max(1, (now - st.lastSampleMs) / 1000) * 3.6;
+      }
+      if (stepKmh >= 5) {
+        const alreadyInside = st.lastInside === true;
+        st.status = 'started';
+        st.startedAtMs = alreadyInside ? fixedGateMs : now;
+        st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+        st.pendingStartMs = 0; st.outsideSinceMs = 0;
+      }
     }
     // Crossing with a 60 s outside hold, start backdated to the crossing instant.
     if (canStartNow && wasInside !== null && airborne) {
@@ -149,6 +158,24 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
         dtSec > 0 && dtSec <= 120 && movedM <= 30 && movedM / dtSec <= 1.5;
     }
 
+    // False-freeze guard (mirrors builder): a genuine airborne goal entry
+    // after ESS counts despite an earlier landed freeze; ground entry does not.
+    if (st.status === 'landed' && st.frozen && st.tpIndexReached === essIdxD
+        && a.altitude > (st.minAlt ?? a.altitude) + 50) {
+      const stepSpdL = (prevLandingSample && now > prevLandingSample.receivedAtMs)
+        ? sampleDistM(prevLandingSample, a) / ((now - prevLandingSample.receivedAtMs) / 1000) : 999;
+      if (stepSpdL > 1.5) {
+        const progL = computeTaskProgress(task, a, st, prevLandingSample);
+        if (progL && progL.finished) {
+          st.tpIndexReached = progL.tpIndexReached;
+          st.status = 'goal';
+          st.finishedAtMs = st.essAtMs || now;
+          st.madeKm = progL.totalKm;
+          st.bestMadeKm = Math.max(st.bestMadeKm, progL.goalMadeKm);
+          st.frozenMadeKm = progL.totalKm;
+        }
+      }
+    }
     if (st.status === 'started' || st.status === 'goal') {
       // Freeze before the TP progress pass: stationary fixes on the landing
       // field must not tag ESS/goal and inflate the distance high-water.
@@ -243,6 +270,9 @@ const INVARIANTS = {
     fixedinside:  { status: 'started', tp: 2 },
     fixedoutside: { status: 'started', tp: 2 },
     fixedslow:    null,
+    lateout:      { status: 'goal', tp: 4 },
+    landout:      { status: 'landed', tp: 3 },
+    falsegoal:    { status: 'goal', tp: 4 },
   },
   elapsed: {
     clean:        { status: 'goal', tp: 4 },

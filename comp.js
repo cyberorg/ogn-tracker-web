@@ -5,6 +5,7 @@
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
 import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
+import { decodeTrackTransport } from './track-transport.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -1810,7 +1811,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // are seen airborne inside the (often very large) start cylinder — waiting
     // for an exit would credit the start hours later, after the pilot has
     // already left the start area.
-    if (!frozenStart && fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && inside && airborne) {
+    if (!frozenStart && fixedGateMs && !prev?.startedAtMs && now >= fixedGateMs && (inside ? airborne : (Number.isFinite(Number(a.speed)) && Number(a.speed) >= 5))) {
       // Already inside the start area at the gate -> start at the gate
       // instant; otherwise start at the first moving fix after the gate.
       const alreadyInside = prev?.lastInside === true;
@@ -1919,11 +1920,32 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
       }
       // A grounded pilot stays frozen: no further progress, no clock, no
-      // unfreeze on a later moving packet (user decision).
+      // unfreeze on a later moving packet (user decision). Landing before
+      // entering the goal cylinder therefore ends the task — a later ground
+      // entry does not count as goal. Sole exception: a false freeze must
+      // not block a genuine airborne goal entry after ESS (AGL evidence).
       // Landed pilots stay frozen at their last moving fix. Rows seeded from
       // server results are a baseline only — live detection keeps re-scoring
       // them so the leaderboard order continues to move between syncs.
       if ((cur.status === 'landed' || cur.status === 'goal' || cur.frozen) && Number.isFinite(cur.frozenMadeKm)) {
+        if (cur.status === 'landed' && Number.isInteger(task.essIndex) && Number(cur.tpIndexReached) === task.essIndex
+            && Number.isFinite(a.agl) && a.agl >= 40) {
+          const progL = computeTaskProgress(task, a, cur, prevSample);
+          if (progL && progL.finished) {
+            cur.tpIndexReached = progL.tpIndexReached;
+            if (!cur.tpReachedAtMs) cur.tpReachedAtMs = {};
+            if (!cur.tpReachedAtMs[progL.goalIdx]) cur.tpReachedAtMs[progL.goalIdx] = seenMs;
+            cur.status = 'goal';
+            cur.finishedAtMs = cur.finishedAtMs || cur.essAtMs || cur.tpReachedAtMs[progL.essIdx] || seenMs;
+            cur.madeKm = progL.totalKm;
+            cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, progL.goalMadeKm);
+            cur.frozenMadeKm = progL.totalKm;
+            const elH = compElapsedHours(cur.startedAtMs, cur.finishedAtMs);
+            if (elH) cur.frozenAvgKmh = compPlausibleKmh(cur.frozenMadeKm / elH);
+            changed = true;
+            if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
+          }
+        }
         cur.madeKm = cur.frozenMadeKm;
         cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, cur.madeKm);
         cur.avgKmh = compPlausibleKmh(cur.frozenAvgKmh);
@@ -2088,25 +2110,170 @@ function evaluateIgcTrackAgainstTask(task, track, untilMs) {
   }
 }
 
-function evaluateCompetitionReplay() {
-  if (!G.replayActive) return;
-  const ts = Number(G.replayTsMs);
-  if (!Number.isFinite(ts)) return;
-  const task = activeTask();
+// Backward-scrub rebuild for server replay: after the participants reset,
+// every roster/previously-participating pilot (not just the focused one) is
+// rescored by forward-scanning their merged track (OGN + Flymaster +
+// Airtribune via ?tracks_bin=1) from the task window start to the playhead,
+// so Top-10/sidebar standings after a mid-race scrub-back match the moment.
+// The fetch is async: scoring defers (markers keep moving) until it lands;
+// a newer backward scrub aborts and supersedes it. Fetched tracks are cached
+// per window+candidate set, so repeated scrub steps rescan synchronously
+// (via a 0ms defer that coalesces rapid steps).
+let compRebuildSeq = 0;
+let compRebuildAbort = null;
+let compRebuildPendingTsMs = 0;
+const compRebuildTrackCache = new Map(); // key -> {fromSec,toSec,byId}
+const COMP_REBUILD_MAX_PILOTS = 240;
+const COMP_REBUILD_MAX_SAMPLES = 400;
 
-  // Backward scrub: reset and rebuild by scanning forward to this moment.
-  // Per-task eval timestamps: any visible task scrubbed backward resets all.
-  const wentBackward = [...compEvalLastByTask.values()].some(lastTs => lastTs && ts < lastTs - 5000);
-  if (wentBackward) {
-    resetAllCompetitionParticipants();
-    for (const t of replayIgcTracksForComp()) evaluateIgcTrackAgainstTask(task, t, ts);
-    // Server replay: rebuild focused aircraft from loaded full track points when available.
-    if (G.replaySource !== 'igc' && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress) {
-      const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
-      evaluateIgcTrackAgainstTask(task, pseudo, ts);
+// evaluateTask clears all participants when a replay sample arrives earlier
+// than the last evaluated timestamp (backward scrub). A multi-pilot rebuild
+// scans pilots sequentially, each restarting at the window start — without
+// clearing the eval clock between pilots, each pilot's first sample would
+// wipe the pilots scanned before it. Call before every pilot scan.
+function compRebuildResetEvalClock() { compEvalLastByTask.clear(); }
+
+function compRebuildCandidates(skipKey) {
+  const byKey = new Map(); // canonical compAddr -> {fetchId,label,type}
+  const prevByKey = new Map();
+  for (const m of participantsByTask.values()) {
+    for (const [addr, p] of m.entries()) {
+      const k = compAddr(addr);
+      if (k && !prevByKey.has(k)) prevByKey.set(k, p);
     }
   }
+  const add = (rawId, label, type) => {
+    const fetchId = String(rawId || '').trim().toLowerCase();
+    if (!fetchId || !/^[a-z0-9_-]{1,20}$/.test(fetchId)) return;
+    const key = compAddr(fetchId);
+    if (!key || key === skipKey || byKey.has(key)) return;
+    const prev = prevByKey.get(key);
+    const cleanLabel = [label, prev?.name].find(x => x && !compAddressLike(x)) || label || prev?.name || fetchId;
+    byKey.set(key, { fetchId, label: cleanLabel, type: Number(type) || Number(prev?.type) || 1 });
+  };
+  const addPrev = (id) => { const p = prevByKey.get(compAddr(id)); add(id, p?.name, p?.type); };
+  // Roster/flagged/previous participants first (the pilots Top-10 shows),
+  // then whatever the current slice holds, up to the fetch budget. One
+  // fetch id per canonical address: alias duplicates would double-scan.
+  const roster = compReplayRosterIds?.();
+  if (roster) for (const id of roster) addPrev(id);
+  for (const entry of visibleTaskEntries()) for (const id of (overridesFor(entry.id).add || [])) addPrev(id);
+  const activeEntry = getActiveTaskEntry();
+  if (activeEntry) for (const id of (overridesFor(activeEntry.id).add || [])) addPrev(id);
+  for (const k of prevByKey.keys()) add(k, prevByKey.get(k)?.name, prevByKey.get(k)?.type);
+  if (G.replayFollowAddress) add(G.replayFollowAddress, G.replayFocusLabel?.(), 0);
+  for (const p of (G.replayAllPoints || G.replayPoints || [])) {
+    if (byKey.size >= COMP_REBUILD_MAX_PILOTS) break;
+    const t = Number(p.type ?? p.aircraftType) || 0;
+    if (t === 15 || t === 16) continue;
+    add(p.id, p.label, t);
+  }
+  return [...byKey.values()].slice(0, COMP_REBUILD_MAX_PILOTS);
+}
 
+function compRebuildWindow(tsMs) {
+  let anchorMs = tsMs;
+  for (const entry of visibleTaskEntries()) {
+    const a = taskStartWindowMs(entry.task)?.start || Number(entry.task?.sssEpochMs) || 0;
+    if (a > 0) anchorMs = Math.min(anchorMs, a);
+  }
+  if (Number(G.replayCompWindow?.startMs) > 0) anchorMs = Math.min(anchorMs, G.replayCompWindow.startMs);
+  return { fromSec: Math.max(0, Math.floor(anchorMs / 1000) - 1800), toSec: Math.ceil(tsMs / 1000) + 60 };
+}
+
+function scanCompRebuildTracks(candidates, byId, untilMs) {
+  for (const c of candidates) {
+    const raw = byId.get(c.fetchId) || [];
+    if (raw.length < 2) continue;
+    let pts = raw;
+    if (raw.length > COMP_REBUILD_MAX_SAMPLES) {
+      const stride = Math.ceil(raw.length / COMP_REBUILD_MAX_SAMPLES);
+      pts = raw.filter((_, i) => i % stride === 0);
+    }
+    const points = pts.map(pt => ({ lat: pt[0], lon: pt[1], alt: pt[2], ts: pt[3] }));
+    compRebuildResetEvalClock();
+    evaluateIgcTrackAgainstTask(activeTask(), { id: c.fetchId, label: c.label, aircraftType: c.type || 1, points }, untilMs);
+  }
+}
+
+async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
+  const byId = new Map();
+  const ids = candidates.map(c => c.fetchId);
+  const batches = [];
+  for (let i = 0; i < ids.length; i += 120) batches.push(ids.slice(i, i + 120));
+  await Promise.all(batches.map(async batch => {
+    const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fromSec), until: String(toSec) });
+    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS?.fullTrack });
+    if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
+    const decoded = decodeTrackTransport(await res.arrayBuffer());
+    for (const id of batch) { const pts = decoded.get(id); if (pts) byId.set(id, pts); }
+  }));
+  return byId;
+}
+
+// Reset + synchronous rebuilds (IGC tracks in memory; focused aircraft from
+// its loaded full track), then either scan the remaining server pilots from
+// cache/fetch ('async' — caller defers the slice evaluation until the scan
+// lands) or report 'done' and let the caller score the current slice.
+function startCompReplayRebuild(ts) {
+  compRebuildSeq++;
+  compRebuildPendingTsMs = 0;
+  compRebuildAbort?.abort();
+  compRebuildAbort = null;
+  const isServer = G.replaySource !== 'igc';
+  const syncFocused = isServer && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress;
+  const candidates = isServer ? compRebuildCandidates(syncFocused ? compAddr(G.replayFollowAddress) : null) : [];
+  resetAllCompetitionParticipants();
+  for (const t of replayIgcTracksForComp()) {
+    compRebuildResetEvalClock();
+    evaluateIgcTrackAgainstTask(activeTask(), t, ts);
+  }
+  // Server replay: rebuild focused aircraft from loaded full track points when available.
+  if (syncFocused) {
+    const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
+    compRebuildResetEvalClock();
+    evaluateIgcTrackAgainstTask(activeTask(), pseudo, ts);
+  }
+  if (!isServer || !candidates.length || typeof G.proxyFetch !== 'function') return 'done';
+  const { fromSec, toSec } = compRebuildWindow(ts);
+  const key = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
+  const finish = (byId) => {
+    compRebuildPendingTsMs = 0;
+    compRebuildAbort = null;
+    scanCompRebuildTracks(candidates, byId, ts);
+    const nowTs = Number(G.replayTsMs) || ts;
+    evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
+    compForceTop10Refresh();
+  };
+  const cached = compRebuildTrackCache.get(key);
+  if (cached && cached.fromSec === fromSec && cached.toSec >= toSec) {
+    const seq = ++compRebuildSeq;
+    compRebuildPendingTsMs = ts;
+    setTimeout(() => { if (seq === compRebuildSeq && G.replayActive) finish(cached.byId); }, 0);
+    return 'async';
+  }
+  const seq = ++compRebuildSeq;
+  compRebuildPendingTsMs = ts;
+  const ac = new AbortController();
+  compRebuildAbort = ac;
+  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal).then(byId => {
+    if (seq !== compRebuildSeq || !G.replayActive) return;
+    compRebuildTrackCache.set(key, { fromSec, toSec, byId });
+    finish(byId);
+  }).catch(err => {
+    if (seq !== compRebuildSeq) return;
+    compRebuildPendingTsMs = 0;
+    compRebuildAbort = null;
+    if (err?.name === 'AbortError') return; // superseded; the newer rebuild owns state
+    // Fetch failed (e.g. older host without tracks_bin): fall back to the
+    // previous behaviour — current slice only, on top of IGC/focused rebuilds.
+    const nowTs = Number(G.replayTsMs) || ts;
+    evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
+  });
+  return 'async';
+}
+
+function compReplaySliceList(ts) {
   const list = [];
   // IGC / replay points (all visible replay aircraft)
   for (const p of (G.replayAllPoints || G.replayPoints || [])) {
@@ -2136,7 +2303,33 @@ function evaluateCompetitionReplay() {
       list.push({ address: t.id, displayName: t.label || t.name || t.id, lat: pos.lat, lon: pos.lon, altitude: pos.alt ?? null, speed: pos.speed ?? null, course: pos.course ?? null, lastSeen: ts, type: t.aircraftType || 1 });
     }
   }
-  evaluateCompetitionStarts(list, ts, { replay: true });
+  return list;
+}
+
+function evaluateCompetitionReplay() {
+  if (!G.replayActive) return;
+  const ts = Number(G.replayTsMs);
+  if (!Number.isFinite(ts)) return;
+
+  // Backward scrub: reset and rebuild by scanning forward to this moment.
+  // Per-task eval timestamps: any visible task scrubbed backward resets all.
+  // A pending async rebuild counts as the last evaluated moment too, so a
+  // further backward step supersedes it instead of scoring stale state.
+  const wentBackward = [...compEvalLastByTask.values()].some(lastTs => lastTs && ts < lastTs - 5000)
+    || (!!compRebuildPendingTsMs && ts < compRebuildPendingTsMs - 5000);
+  if (compRebuildPendingTsMs && !wentBackward) return; // rebuild in flight; scoring resumes when it lands
+  if (wentBackward && startCompReplayRebuild(ts) === 'async') return;
+  evaluateCompetitionStarts(compReplaySliceList(ts), ts, { replay: true });
+  if (wentBackward) compForceTop10Refresh();
+}
+
+// The rebuild scans render standings per sample; Top-10's 250ms throttle can
+// leave the panel showing a mid-scan snapshot once playback is paused at the
+// scrub moment (no later tick flushes it). Force one final render.
+function compForceTop10Refresh() {
+  compTop10Sig = '';
+  compTop10LastMs = 0;
+  updateCompReplayTop10();
 }
 // Canonical member addresses of the roster-replay task (participants ∪
 // flagged), or null when no roster replay is active. replay.js filters the
@@ -2150,7 +2343,14 @@ export function compReplayRosterIds() {
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
 }
-export function compReplayClear() { compReplayTaskId = null; if (typeof G !== 'undefined') G.replayCompWindow = null; }
+export function compReplayClear() {
+  compReplayTaskId = null;
+  compRebuildSeq++;
+  compRebuildPendingTsMs = 0;
+  compRebuildAbort?.abort();
+  compRebuildAbort = null;
+  if (typeof G !== 'undefined') G.replayCompWindow = null;
+}
 // Start a server replay anchored at the task's SSS, showing only that
 // task's roster. The task becomes primary first so scoring, labels and the
 // task timer all refer to the replayed task. opts.tsMs restores a shared

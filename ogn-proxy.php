@@ -3853,9 +3853,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $dSss=$distKm($lat,$lon,$sssLat,$sssLon)*1000.0;
                         $inside = $dSss <= $sssR;
                     }
-                    if ($fixedGateMs && !$startedAt && $ts >= $fixedGateMs && $inside) {
+                    if ($fixedGateMs && !$startedAt && $ts >= $fixedGateMs) {
                         // Require movement between fixes so ground-stationary
-                        // devices inside the start cylinder are not started.
+                        // devices are not started. Inside/outside the SSS does
+                        // not matter: pilots who round the first TP(s) before
+                        // entering the SSS still count (AirT/Flymaster live
+                        // tallies credit them; the old inside-only rule stalled
+                        // them at TP1 with a late re-entry start stamp).
                         $stepM = $lastPt ? $distKm((float)$lastPt['lat'],(float)$lastPt['lon'],$lat,$lon)*1000.0 : 0.0;
                         $stepSec = $lastPt ? max(1, $ts - (int)$lastPt['ts']) : 1;
                         $speedKmh = $stepM / $stepSec * 3.6;
@@ -3922,8 +3926,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     // circling or paused fix at 1 Hz used to satisfy the old
                     // step test and mark still-flying pilots landed.
                     // Detect it BEFORE the TP loop: once landed, later fixes
-                    // (often stationary on a goal field that shares the ESS
-                    // centre) must not tag gates or raise the high-water.
+                    // must not tag gates or raise the high-water — a pilot who
+                    // lands before entering the goal cylinder is not a goal,
+                    // even if later ground fixes enter it. Sole exception: a
+                    // false freeze must not block a genuine airborne goal
+                    // entry after ESS (altitude gain + moving step, below).
                     $altVal = (float)($p['alt'] ?? 0);
                     if (!is_finite($altVal)) $altVal = 0.0;
                     if ($minAlt === null || $altVal < $minAlt) $minAlt = $altVal;
@@ -4002,9 +4009,37 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if ($seqMadeNow > $bestMade) $bestMade = $seqMadeNow;
                         }
                     }
+                    // False-freeze guard: a genuine airborne goal entry after
+                    // ESS still counts even if an earlier stationary period
+                    // was misread as landing. Airborne evidence = altitude
+                    // gained >50 m over the track minimum AND a moving step;
+                    // ground movement into the cylinder (car/walking at the
+                    // landing altitude) does not count.
+                    if ($startedAt !== null && $landedTs !== null && $reached === $essIndex && $essIndex < $goalIndex
+                        && $minAlt !== null && ($altVal - $minAlt) > 50.0 && $stepSpeed > 1.5) {
+                        $tp = $tps[$goalIndex]; $r = max(1.0, (float)($tp['radiusM'] ?? 400));
+                        $allow = $tpAllowance($lastPt, $p, $tp, $tps[$goalIndex-1], ($goalIndex+1<count($tps) ? $tps[$goalIndex+1] : null));
+                        $tpLine = (strtoupper((string)($tp['shape'] ?? '')) === 'LINE');
+                        $tagged = false;
+                        if ($tpLine) {
+                            $prevTp = $tps[$goalIndex-1];
+                            $brg = deg2rad($optBrg($prevTp, $tp));
+                            $mPerDeg = $R*1000.0*M_PI/180.0;
+                            $dNorth = ($lat-(float)$tp['lat'])*$mPerDeg;
+                            $dEast = ($lon-(float)$tp['lon'])*$mPerDeg*cos(deg2rad((float)$tp['lat']));
+                            $along = $dNorth*cos($brg)+$dEast*sin($brg);
+                            $cross = -$dNorth*sin($brg)+$dEast*cos($brg);
+                            $tagged = abs($cross) <= $r && abs($along) <= max($r, 1000.0);
+                        } else {
+                            $dM = $lastPt ? $segDistKm($lastPt, $p, $tp)*1000.0
+                                          : $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0;
+                            $tagged = $dM <= $r + $allow;
+                        }
+                        if ($tagged) { $reached = $goalIndex; $bestReached = $goalIndex; $tpHits[$goalIndex] = $ts; }
+                    }
                     $insidePrev = $inside; $lastPt=$p;
                 }
-                if ($landedTs !== null && $landedReached !== null) $reached = $landedReached;
+                if ($landedTs !== null && $landedReached !== null && $reached < $landedReached) $reached = $landedReached;
                 if ($startedAt === null && $reached <= $sssIndex) continue;
                 // made km: FSComp-style sequential progress at the last
                 // pre-landing fix (tracked per-fix in $lastSeqMade above).

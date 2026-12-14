@@ -6,19 +6,22 @@
   "- SSS exit crossings sample 300 m inside / 600 m outside the rim 60 s apart (15 m/s).",
   "- Landings: decel sample 30 s after the last course fix (78 m step > 30 m server",
   "  stationary threshold, 2.6 m/s > 0.5 m/s client moving threshold), then stationary",
-  "  samples (26 m step <= 30 m) — both engines must land at the decel fix.",
+  "  samples (26 m step <= 30 m) \u2014 both engines must land at the decel fix.",
   "- skimdense/skimsparse pass TP1 620 m off-centre on BOTH legs (incoming from 8 km",
   "  before TP1 on the course line): dense 10 m => miss; 25 s gap + heading => tag.",
   "- ground/fixedslow stay below the airborne/movement thresholds and must NOT start.",
   "- earlyexit exits before the window (rejected), then exits again in-window.",
-  "- rosteronly: the clean flight under 4 addresses (fly7197 roster pilot, fly7198 other-class pilot, fly7197 vehicle, OGN aabbcc) — only the non-vehicle fly7197 pilot_list pilot may score; the other three must be absent on BOTH engines. fly7197_444x is anonymous (nm='', ci=0: excluded both sides); fly7197_555x is entered-but-unnamed (nm='', ci=1: included both sides). fly7197_666x carries a numeric-only device name (nm='1177', ci=0: excluded both sides — a numeric profile name is not an entered name); fly7197_777x carries a numeric-only name with ci=7 (included both sides via the ci arm).",
-  "- enterregatta: ENTER-direction regatta start (sss.direction=ENTER, regatta task clone) — synthetic approach from outside the SSS, in-window entry crossing sustained inside >60 s, tags TP1, ends mid-flight. Both engines must confirm the start backdated to the entry crossing (direction-aware 60 s hold).",
-  "- brieftransit: ENTER regatta with brief SSS dips (turnaround inside the edge, back out, then on to TP1) — brief2 has 2+ inside fixes in <60 s (credited under two-fix confirmation), brief1 has exactly 1 inside fix (never credited). Both directions use two-fix confirmation (EXIT fixtures unchanged: start times are backdated).",
-  "- volandoo: enterregatta clone stored with the pre-fix parser window (windowHoursAfter=0.5 = bare gate spread, source 'file', no sss.timeClose, deadline +5h) and the enter flight shifted so SSS entry is at T0+4000s — credited (started/tp2) only if both engines repair the window to the deadline duration.",
-  "- thailand: WGS84-earthModel task (real Thailand Grand Final turnpoints) with a clean centre-line goal flight — covers the ellipsoid geodesic route path in both engines (all other fixtures are FAI_SPHERE). Client scoringKm 49.548 / totalKm 53.148 vs FSComp ss 49.547 / task 53.148.",
-  "- rosteronly also seeds serial 111 in BOTH groups (7198 row inserted after 7197): the sn-keyed flymaster_names would lose the 7197 row, so the goal invariant for fly7197_111x locks the builder's flymaster_roster preference (MT-3′).",
-  "- gokind: regatta clone whose goal turnpoint carries the Volandoo 'GO' kind spelling with goalIndex fallen back to essIndex (stored by older builds) — renormalize/builder must normalize GO->GOAL and re-derive indices so the clean flight still goals on BOTH engines.",
-  "- densegoal: the regatta clean goal flight densified to 1 Hz (6006 points, same geometry/times) — locks the builder per-device track LIMIT above 5000: with the old LIMIT 5000 the server scan truncated the track before goal while the client (no cap) scored goal."
+  "- rosteronly: the clean flight under 4 addresses (fly7197 roster pilot, fly7198 other-class pilot, fly7197 vehicle, OGN aabbcc) \u2014 only the non-vehicle fly7197 pilot_list pilot may score; the other three must be absent on BOTH engines. fly7197_444x is anonymous (nm='', ci=0: excluded both sides); fly7197_555x is entered-but-unnamed (nm='', ci=1: included both sides). fly7197_666x carries a numeric-only device name (nm='1177', ci=0: excluded both sides \u2014 a numeric profile name is not an entered name); fly7197_777x carries a numeric-only name with ci=7 (included both sides via the ci arm).",
+  "- enterregatta: ENTER-direction regatta start (sss.direction=ENTER, regatta task clone) \u2014 synthetic approach from outside the SSS, in-window entry crossing sustained inside >60 s, tags TP1, ends mid-flight. Both engines must confirm the start backdated to the entry crossing (direction-aware 60 s hold).",
+  "- brieftransit: ENTER regatta with brief SSS dips (turnaround inside the edge, back out, then on to TP1) \u2014 brief2 has 2+ inside fixes in <60 s (credited under two-fix confirmation), brief1 has exactly 1 inside fix (never credited). Both directions use two-fix confirmation (EXIT fixtures unchanged: start times are backdated).",
+  "- volandoo: enterregatta clone stored with the pre-fix parser window (windowHoursAfter=0.5 = bare gate spread, source 'file', no sss.timeClose, deadline +5h) and the enter flight shifted so SSS entry is at T0+4000s \u2014 credited (started/tp2) only if both engines repair the window to the deadline duration.",
+  "- thailand: WGS84-earthModel task (real Thailand Grand Final turnpoints) with a clean centre-line goal flight \u2014 covers the ellipsoid geodesic route path in both engines (all other fixtures are FAI_SPHERE). Client scoringKm 49.548 / totalKm 53.148 vs FSComp ss 49.547 / task 53.148.",
+  "- rosteronly also seeds serial 111 in BOTH groups (7198 row inserted after 7197): the sn-keyed flymaster_names would lose the 7197 row, so the goal invariant for fly7197_111x locks the builder's flymaster_roster preference (MT-3\u2032).",
+  "- gokind: regatta clone whose goal turnpoint carries the Volandoo 'GO' kind spelling with goalIndex fallen back to essIndex (stored by older builds) \u2014 renormalize/builder must normalize GO->GOAL and re-derive indices so the clean flight still goals on BOTH engines.",
+  "- densegoal: the regatta clean goal flight densified to 1 Hz (6006 points, same geometry/times) \u2014 locks the builder per-device track LIMIT above 5000: with the old LIMIT 5000 the server scan truncated the track before goal while the client (no cap) scored goal.",
+  "- lateout (fixed): outside SSS at the gate heading for TP1 (TP1 rounded before any SSS entry) - credited under the moving-fix fixed start; the old inside-only rule never started it.",
+  "- landout (fixed): ESS reached, lands 800 m short of the goal cylinder, then a post-landing fix at the goal centre - must stay landed tp3 (landing before goal entry ends the task).",
+  "- falsegoal (fixed): like landout but the post-freeze goal fix is airborne (alt gain over track minimum) - goal counts despite the earlier landed freeze (false-freeze guard)."
  ],
  "tasks": {
   "regatta": {
@@ -51626,7 +51629,7 @@
      "aglM": 800,
      "altM": 1400
     }
-],
+   ],
    "landed": [
     {
      "lat": 28.0018692,
@@ -66125,6 +66128,7092 @@
      "speedMps": 1.38,
      "aglM": 1,
      "altM": 60
+    }
+   ],
+   "lateout": [
+    {
+     "lat": 28.1365816,
+     "lon": -16.6850573,
+     "tsMs": 1796650200000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1384208,
+     "lon": -16.6841,
+     "tsMs": 1796650215000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1402601,
+     "lon": -16.6831427,
+     "tsMs": 1796650230000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1420994,
+     "lon": -16.6821854,
+     "tsMs": 1796650245000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1439386,
+     "lon": -16.6812281,
+     "tsMs": 1796650260000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1457779,
+     "lon": -16.6802707,
+     "tsMs": 1796650275000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1476172,
+     "lon": -16.6793134,
+     "tsMs": 1796650290000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1494564,
+     "lon": -16.6783561,
+     "tsMs": 1796650305000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1512957,
+     "lon": -16.6773988,
+     "tsMs": 1796650320000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1531349,
+     "lon": -16.6764415,
+     "tsMs": 1796650335000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1549742,
+     "lon": -16.6754842,
+     "tsMs": 1796650350000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1568135,
+     "lon": -16.6745269,
+     "tsMs": 1796650365000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1586527,
+     "lon": -16.6735695,
+     "tsMs": 1796650380000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.160492,
+     "lon": -16.6726122,
+     "tsMs": 1796650395000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1623313,
+     "lon": -16.6716549,
+     "tsMs": 1796650410000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1641705,
+     "lon": -16.6706976,
+     "tsMs": 1796650425000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1660098,
+     "lon": -16.6697403,
+     "tsMs": 1796650440000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.167849,
+     "lon": -16.668783,
+     "tsMs": 1796650455000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1696883,
+     "lon": -16.6678257,
+     "tsMs": 1796650470000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1715276,
+     "lon": -16.6668683,
+     "tsMs": 1796650485000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1733668,
+     "lon": -16.665911,
+     "tsMs": 1796650500000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1752061,
+     "lon": -16.6649537,
+     "tsMs": 1796650515000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1770454,
+     "lon": -16.6639964,
+     "tsMs": 1796650530000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1788846,
+     "lon": -16.6630391,
+     "tsMs": 1796650545000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1807239,
+     "lon": -16.6620818,
+     "tsMs": 1796650560000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1825631,
+     "lon": -16.6611245,
+     "tsMs": 1796650575000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1844024,
+     "lon": -16.6601671,
+     "tsMs": 1796650590000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1862417,
+     "lon": -16.6592098,
+     "tsMs": 1796650605000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1880809,
+     "lon": -16.6582525,
+     "tsMs": 1796650620000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1899202,
+     "lon": -16.6572952,
+     "tsMs": 1796650635000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1917595,
+     "lon": -16.6563379,
+     "tsMs": 1796650650000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1935987,
+     "lon": -16.6553806,
+     "tsMs": 1796650665000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.195438,
+     "lon": -16.6544233,
+     "tsMs": 1796650680000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1972772,
+     "lon": -16.6534659,
+     "tsMs": 1796650695000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1991165,
+     "lon": -16.6525086,
+     "tsMs": 1796650710000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2009558,
+     "lon": -16.6515513,
+     "tsMs": 1796650725000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.202795,
+     "lon": -16.650594,
+     "tsMs": 1796650740000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2046343,
+     "lon": -16.6496367,
+     "tsMs": 1796650755000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2064736,
+     "lon": -16.6486794,
+     "tsMs": 1796650770000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2083128,
+     "lon": -16.6477221,
+     "tsMs": 1796650785000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2101521,
+     "lon": -16.6467647,
+     "tsMs": 1796650800000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2119913,
+     "lon": -16.6458074,
+     "tsMs": 1796650815000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2138306,
+     "lon": -16.6448501,
+     "tsMs": 1796650830000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2156699,
+     "lon": -16.6438928,
+     "tsMs": 1796650845000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2175091,
+     "lon": -16.6429355,
+     "tsMs": 1796650860000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2193484,
+     "lon": -16.6419782,
+     "tsMs": 1796650875000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2211877,
+     "lon": -16.6410209,
+     "tsMs": 1796650890000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2230269,
+     "lon": -16.6400636,
+     "tsMs": 1796650905000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2248662,
+     "lon": -16.6391062,
+     "tsMs": 1796650920000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2267055,
+     "lon": -16.6381489,
+     "tsMs": 1796650935000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2285447,
+     "lon": -16.6371916,
+     "tsMs": 1796650950000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.230384,
+     "lon": -16.6362343,
+     "tsMs": 1796650965000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2322232,
+     "lon": -16.635277,
+     "tsMs": 1796650980000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2340625,
+     "lon": -16.6343197,
+     "tsMs": 1796650995000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2359018,
+     "lon": -16.6333624,
+     "tsMs": 1796651010000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.237741,
+     "lon": -16.632405,
+     "tsMs": 1796651025000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2395803,
+     "lon": -16.6314477,
+     "tsMs": 1796651040000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2414196,
+     "lon": -16.6304904,
+     "tsMs": 1796651055000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2432588,
+     "lon": -16.6295331,
+     "tsMs": 1796651070000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2450981,
+     "lon": -16.6285758,
+     "tsMs": 1796651085000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2469373,
+     "lon": -16.6276185,
+     "tsMs": 1796651100000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2487766,
+     "lon": -16.6266612,
+     "tsMs": 1796651115000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2506159,
+     "lon": -16.6257038,
+     "tsMs": 1796651130000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2524551,
+     "lon": -16.6247465,
+     "tsMs": 1796651145000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2542944,
+     "lon": -16.6237892,
+     "tsMs": 1796651160000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2561337,
+     "lon": -16.6228319,
+     "tsMs": 1796651175000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2579729,
+     "lon": -16.6218746,
+     "tsMs": 1796651190000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2598122,
+     "lon": -16.6209173,
+     "tsMs": 1796651205000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2616514,
+     "lon": -16.61996,
+     "tsMs": 1796651220000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2634907,
+     "lon": -16.6190026,
+     "tsMs": 1796651235000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.26533,
+     "lon": -16.6180453,
+     "tsMs": 1796651250000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2671692,
+     "lon": -16.617088,
+     "tsMs": 1796651265000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2690085,
+     "lon": -16.6161307,
+     "tsMs": 1796651280000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2708478,
+     "lon": -16.6151734,
+     "tsMs": 1796651295000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.272687,
+     "lon": -16.6142161,
+     "tsMs": 1796651310000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2745263,
+     "lon": -16.6132588,
+     "tsMs": 1796651325000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2763655,
+     "lon": -16.6123014,
+     "tsMs": 1796651340000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2782048,
+     "lon": -16.6113441,
+     "tsMs": 1796651355000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2800441,
+     "lon": -16.6103868,
+     "tsMs": 1796651370000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2818833,
+     "lon": -16.6094295,
+     "tsMs": 1796651385000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2837226,
+     "lon": -16.6084722,
+     "tsMs": 1796651400000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2855619,
+     "lon": -16.6075149,
+     "tsMs": 1796651415000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2874011,
+     "lon": -16.6065576,
+     "tsMs": 1796651430000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2892404,
+     "lon": -16.6056003,
+     "tsMs": 1796651445000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2910796,
+     "lon": -16.6046429,
+     "tsMs": 1796651460000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2929189,
+     "lon": -16.6036856,
+     "tsMs": 1796651475000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2947582,
+     "lon": -16.6027283,
+     "tsMs": 1796651490000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2965974,
+     "lon": -16.601771,
+     "tsMs": 1796651505000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2984367,
+     "lon": -16.6008137,
+     "tsMs": 1796651520000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3,
+     "lon": -16.6,
+     "tsMs": 1796651533000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3013127,
+     "lon": -16.6017502,
+     "tsMs": 1796651548000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3026253,
+     "lon": -16.6035004,
+     "tsMs": 1796651563000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.303938,
+     "lon": -16.6052506,
+     "tsMs": 1796651578000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3052506,
+     "lon": -16.6070008,
+     "tsMs": 1796651593000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3065633,
+     "lon": -16.608751,
+     "tsMs": 1796651608000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3078759,
+     "lon": -16.6105012,
+     "tsMs": 1796651623000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3091886,
+     "lon": -16.6122514,
+     "tsMs": 1796651638000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3105012,
+     "lon": -16.6140017,
+     "tsMs": 1796651653000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3118139,
+     "lon": -16.6157519,
+     "tsMs": 1796651668000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3131266,
+     "lon": -16.6175021,
+     "tsMs": 1796651683000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3144392,
+     "lon": -16.6192523,
+     "tsMs": 1796651698000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3157519,
+     "lon": -16.6210025,
+     "tsMs": 1796651713000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3170645,
+     "lon": -16.6227527,
+     "tsMs": 1796651728000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3183772,
+     "lon": -16.6245029,
+     "tsMs": 1796651743000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3196898,
+     "lon": -16.6262531,
+     "tsMs": 1796651758000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3210025,
+     "lon": -16.6280033,
+     "tsMs": 1796651773000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3223151,
+     "lon": -16.6297535,
+     "tsMs": 1796651788000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3236278,
+     "lon": -16.6315037,
+     "tsMs": 1796651803000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3249404,
+     "lon": -16.6332539,
+     "tsMs": 1796651818000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3262531,
+     "lon": -16.6350041,
+     "tsMs": 1796651833000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3275658,
+     "lon": -16.6367543,
+     "tsMs": 1796651848000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3288784,
+     "lon": -16.6385046,
+     "tsMs": 1796651863000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3301911,
+     "lon": -16.6402548,
+     "tsMs": 1796651878000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3315037,
+     "lon": -16.642005,
+     "tsMs": 1796651893000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3328164,
+     "lon": -16.6437552,
+     "tsMs": 1796651908000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.334129,
+     "lon": -16.6455054,
+     "tsMs": 1796651923000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3354417,
+     "lon": -16.6472556,
+     "tsMs": 1796651938000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3367543,
+     "lon": -16.6490058,
+     "tsMs": 1796651953000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.338067,
+     "lon": -16.650756,
+     "tsMs": 1796651968000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3393797,
+     "lon": -16.6525062,
+     "tsMs": 1796651983000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3406923,
+     "lon": -16.6542564,
+     "tsMs": 1796651998000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.342005,
+     "lon": -16.6560066,
+     "tsMs": 1796652013000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3433176,
+     "lon": -16.6577568,
+     "tsMs": 1796652028000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3446303,
+     "lon": -16.659507,
+     "tsMs": 1796652043000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3459429,
+     "lon": -16.6612572,
+     "tsMs": 1796652058000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3472556,
+     "lon": -16.6630075,
+     "tsMs": 1796652073000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3485682,
+     "lon": -16.6647577,
+     "tsMs": 1796652088000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3498809,
+     "lon": -16.6665079,
+     "tsMs": 1796652103000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3511936,
+     "lon": -16.6682581,
+     "tsMs": 1796652118000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3525062,
+     "lon": -16.6700083,
+     "tsMs": 1796652133000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3538189,
+     "lon": -16.6717585,
+     "tsMs": 1796652148000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3551315,
+     "lon": -16.6735087,
+     "tsMs": 1796652163000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3564442,
+     "lon": -16.6752589,
+     "tsMs": 1796652178000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3577568,
+     "lon": -16.6770091,
+     "tsMs": 1796652193000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3590695,
+     "lon": -16.6787593,
+     "tsMs": 1796652208000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3603821,
+     "lon": -16.6805095,
+     "tsMs": 1796652223000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3616948,
+     "lon": -16.6822597,
+     "tsMs": 1796652238000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3630075,
+     "lon": -16.6840099,
+     "tsMs": 1796652253000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3643201,
+     "lon": -16.6857601,
+     "tsMs": 1796652268000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3656328,
+     "lon": -16.6875103,
+     "tsMs": 1796652283000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3669454,
+     "lon": -16.6892606,
+     "tsMs": 1796652298000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3682581,
+     "lon": -16.6910108,
+     "tsMs": 1796652313000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3695707,
+     "lon": -16.692761,
+     "tsMs": 1796652328000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3708834,
+     "lon": -16.6945112,
+     "tsMs": 1796652343000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.372196,
+     "lon": -16.6962614,
+     "tsMs": 1796652358000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3735087,
+     "lon": -16.6980116,
+     "tsMs": 1796652373000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3748213,
+     "lon": -16.6997618,
+     "tsMs": 1796652388000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.376134,
+     "lon": -16.701512,
+     "tsMs": 1796652403000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3774467,
+     "lon": -16.7032622,
+     "tsMs": 1796652418000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3787593,
+     "lon": -16.7050124,
+     "tsMs": 1796652433000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.380072,
+     "lon": -16.7067626,
+     "tsMs": 1796652448000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3813846,
+     "lon": -16.7085128,
+     "tsMs": 1796652463000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3826973,
+     "lon": -16.710263,
+     "tsMs": 1796652478000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3840099,
+     "lon": -16.7120132,
+     "tsMs": 1796652493000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3853226,
+     "lon": -16.7137635,
+     "tsMs": 1796652508000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3866352,
+     "lon": -16.7155137,
+     "tsMs": 1796652523000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3879479,
+     "lon": -16.7172639,
+     "tsMs": 1796652538000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3892606,
+     "lon": -16.7190141,
+     "tsMs": 1796652553000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3905732,
+     "lon": -16.7207643,
+     "tsMs": 1796652568000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3918859,
+     "lon": -16.7225145,
+     "tsMs": 1796652583000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3931985,
+     "lon": -16.7242647,
+     "tsMs": 1796652598000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3945112,
+     "lon": -16.7260149,
+     "tsMs": 1796652613000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3958238,
+     "lon": -16.7277651,
+     "tsMs": 1796652628000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3971365,
+     "lon": -16.7295153,
+     "tsMs": 1796652643000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3984491,
+     "lon": -16.7312655,
+     "tsMs": 1796652658000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3997618,
+     "lon": -16.7330157,
+     "tsMs": 1796652673000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4010745,
+     "lon": -16.7347659,
+     "tsMs": 1796652688000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4023871,
+     "lon": -16.7365161,
+     "tsMs": 1796652703000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4036998,
+     "lon": -16.7382664,
+     "tsMs": 1796652718000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4050124,
+     "lon": -16.7400166,
+     "tsMs": 1796652733000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4063251,
+     "lon": -16.7417668,
+     "tsMs": 1796652748000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4076377,
+     "lon": -16.743517,
+     "tsMs": 1796652763000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4089504,
+     "lon": -16.7452672,
+     "tsMs": 1796652778000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.410263,
+     "lon": -16.7470174,
+     "tsMs": 1796652793000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4115757,
+     "lon": -16.7487676,
+     "tsMs": 1796652808000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4128883,
+     "lon": -16.7505178,
+     "tsMs": 1796652823000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.414201,
+     "lon": -16.752268,
+     "tsMs": 1796652838000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4155137,
+     "lon": -16.7540182,
+     "tsMs": 1796652853000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4168263,
+     "lon": -16.7557684,
+     "tsMs": 1796652868000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.418139,
+     "lon": -16.7575186,
+     "tsMs": 1796652883000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4194516,
+     "lon": -16.7592688,
+     "tsMs": 1796652898000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4207643,
+     "lon": -16.761019,
+     "tsMs": 1796652913000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4220769,
+     "lon": -16.7627692,
+     "tsMs": 1796652928000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4233896,
+     "lon": -16.7645195,
+     "tsMs": 1796652943000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4247022,
+     "lon": -16.7662697,
+     "tsMs": 1796652958000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4260149,
+     "lon": -16.7680199,
+     "tsMs": 1796652973000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4273276,
+     "lon": -16.7697701,
+     "tsMs": 1796652988000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4286402,
+     "lon": -16.7715203,
+     "tsMs": 1796653003000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4299529,
+     "lon": -16.7732705,
+     "tsMs": 1796653018000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4312655,
+     "lon": -16.7750207,
+     "tsMs": 1796653033000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4325782,
+     "lon": -16.7767709,
+     "tsMs": 1796653048000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4338908,
+     "lon": -16.7785211,
+     "tsMs": 1796653063000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4352035,
+     "lon": -16.7802713,
+     "tsMs": 1796653078000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4365161,
+     "lon": -16.7820215,
+     "tsMs": 1796653093000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4378288,
+     "lon": -16.7837717,
+     "tsMs": 1796653108000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4391415,
+     "lon": -16.7855219,
+     "tsMs": 1796653123000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4404541,
+     "lon": -16.7872721,
+     "tsMs": 1796653138000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4417668,
+     "lon": -16.7890224,
+     "tsMs": 1796653153000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4430794,
+     "lon": -16.7907726,
+     "tsMs": 1796653168000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4443921,
+     "lon": -16.7925228,
+     "tsMs": 1796653183000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4457047,
+     "lon": -16.794273,
+     "tsMs": 1796653198000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4470174,
+     "lon": -16.7960232,
+     "tsMs": 1796653213000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.44833,
+     "lon": -16.7977734,
+     "tsMs": 1796653228000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4496427,
+     "lon": -16.7995236,
+     "tsMs": 1796653243000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.45,
+     "lon": -16.8,
+     "tsMs": 1796653247000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4515199,
+     "lon": -16.8015199,
+     "tsMs": 1796653262000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4530399,
+     "lon": -16.8030399,
+     "tsMs": 1796653277000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4545598,
+     "lon": -16.8045598,
+     "tsMs": 1796653292000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4560798,
+     "lon": -16.8060798,
+     "tsMs": 1796653307000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4575997,
+     "lon": -16.8075997,
+     "tsMs": 1796653322000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4591196,
+     "lon": -16.8091196,
+     "tsMs": 1796653337000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4606396,
+     "lon": -16.8106396,
+     "tsMs": 1796653352000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4621595,
+     "lon": -16.8121595,
+     "tsMs": 1796653367000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4636795,
+     "lon": -16.8136795,
+     "tsMs": 1796653382000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4651994,
+     "lon": -16.8151994,
+     "tsMs": 1796653397000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4667193,
+     "lon": -16.8167193,
+     "tsMs": 1796653412000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4682393,
+     "lon": -16.8182393,
+     "tsMs": 1796653427000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4697592,
+     "lon": -16.8197592,
+     "tsMs": 1796653442000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4712792,
+     "lon": -16.8212792,
+     "tsMs": 1796653457000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4727991,
+     "lon": -16.8227991,
+     "tsMs": 1796653472000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.474319,
+     "lon": -16.824319,
+     "tsMs": 1796653487000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.475839,
+     "lon": -16.825839,
+     "tsMs": 1796653502000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4773589,
+     "lon": -16.8273589,
+     "tsMs": 1796653517000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4788789,
+     "lon": -16.8288789,
+     "tsMs": 1796653532000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4803988,
+     "lon": -16.8303988,
+     "tsMs": 1796653547000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4819188,
+     "lon": -16.8319188,
+     "tsMs": 1796653562000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4834387,
+     "lon": -16.8334387,
+     "tsMs": 1796653577000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4849586,
+     "lon": -16.8349586,
+     "tsMs": 1796653592000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4864786,
+     "lon": -16.8364786,
+     "tsMs": 1796653607000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4879985,
+     "lon": -16.8379985,
+     "tsMs": 1796653622000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4895185,
+     "lon": -16.8395185,
+     "tsMs": 1796653637000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4910384,
+     "lon": -16.8410384,
+     "tsMs": 1796653652000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4925583,
+     "lon": -16.8425583,
+     "tsMs": 1796653667000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4940783,
+     "lon": -16.8440783,
+     "tsMs": 1796653682000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4955982,
+     "lon": -16.8455982,
+     "tsMs": 1796653697000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4971182,
+     "lon": -16.8471182,
+     "tsMs": 1796653712000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4986381,
+     "lon": -16.8486381,
+     "tsMs": 1796653727000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.500158,
+     "lon": -16.850158,
+     "tsMs": 1796653742000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.501678,
+     "lon": -16.851678,
+     "tsMs": 1796653757000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5031979,
+     "lon": -16.8531979,
+     "tsMs": 1796653772000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5047179,
+     "lon": -16.8547179,
+     "tsMs": 1796653787000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5062378,
+     "lon": -16.8562378,
+     "tsMs": 1796653802000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5077577,
+     "lon": -16.8577577,
+     "tsMs": 1796653817000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5092777,
+     "lon": -16.8592777,
+     "tsMs": 1796653832000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5107976,
+     "lon": -16.8607976,
+     "tsMs": 1796653847000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5123176,
+     "lon": -16.8623176,
+     "tsMs": 1796653862000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5138375,
+     "lon": -16.8638375,
+     "tsMs": 1796653877000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5153574,
+     "lon": -16.8653574,
+     "tsMs": 1796653892000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5168774,
+     "lon": -16.8668774,
+     "tsMs": 1796653907000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5183973,
+     "lon": -16.8683973,
+     "tsMs": 1796653922000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5199173,
+     "lon": -16.8699173,
+     "tsMs": 1796653937000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5214372,
+     "lon": -16.8714372,
+     "tsMs": 1796653952000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5229571,
+     "lon": -16.8729571,
+     "tsMs": 1796653967000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5244771,
+     "lon": -16.8744771,
+     "tsMs": 1796653982000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.525997,
+     "lon": -16.875997,
+     "tsMs": 1796653997000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.527517,
+     "lon": -16.877517,
+     "tsMs": 1796654012000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5290369,
+     "lon": -16.8790369,
+     "tsMs": 1796654027000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5305568,
+     "lon": -16.8805568,
+     "tsMs": 1796654042000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5320768,
+     "lon": -16.8820768,
+     "tsMs": 1796654057000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5335967,
+     "lon": -16.8835967,
+     "tsMs": 1796654072000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5351167,
+     "lon": -16.8851167,
+     "tsMs": 1796654087000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5366366,
+     "lon": -16.8866366,
+     "tsMs": 1796654102000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5381565,
+     "lon": -16.8881565,
+     "tsMs": 1796654117000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5396765,
+     "lon": -16.8896765,
+     "tsMs": 1796654132000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5411964,
+     "lon": -16.8911964,
+     "tsMs": 1796654147000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5427164,
+     "lon": -16.8927164,
+     "tsMs": 1796654162000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5442363,
+     "lon": -16.8942363,
+     "tsMs": 1796654177000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5457563,
+     "lon": -16.8957563,
+     "tsMs": 1796654192000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5472762,
+     "lon": -16.8972762,
+     "tsMs": 1796654207000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5487961,
+     "lon": -16.8987961,
+     "tsMs": 1796654222000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.55,
+     "lon": -16.9,
+     "tsMs": 1796654234000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5518581,
+     "lon": -16.9022272,
+     "tsMs": 1796654254000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5537161,
+     "lon": -16.9044543,
+     "tsMs": 1796654274000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5555742,
+     "lon": -16.9066815,
+     "tsMs": 1796654294000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5574323,
+     "lon": -16.9089086,
+     "tsMs": 1796654314000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5592904,
+     "lon": -16.9111358,
+     "tsMs": 1796654334000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5611484,
+     "lon": -16.913363,
+     "tsMs": 1796654354000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5630065,
+     "lon": -16.9155901,
+     "tsMs": 1796654374000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5648646,
+     "lon": -16.9178173,
+     "tsMs": 1796654394000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5667226,
+     "lon": -16.9200444,
+     "tsMs": 1796654414000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.5685607,
+     "lon": -16.9222476,
+     "tsMs": 1796654433000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    }
+   ],
+   "landout": [
+    {
+     "lat": 28.0018692,
+     "lon": -16.6987776,
+     "tsMs": 1796650200000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0037383,
+     "lon": -16.6975552,
+     "tsMs": 1796650230000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0056075,
+     "lon": -16.6963328,
+     "tsMs": 1796650260000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0074767,
+     "lon": -16.6951104,
+     "tsMs": 1796650290000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0093459,
+     "lon": -16.693888,
+     "tsMs": 1796650320000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.011215,
+     "lon": -16.6926656,
+     "tsMs": 1796650350000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0130842,
+     "lon": -16.6914431,
+     "tsMs": 1796650380000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0149534,
+     "lon": -16.6902207,
+     "tsMs": 1796650410000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0155592,
+     "lon": -16.6898245,
+     "tsMs": 1796650419000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0136146,
+     "lon": -16.6908853,
+     "tsMs": 1796650449000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.01167,
+     "lon": -16.691946,
+     "tsMs": 1796650479000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0097255,
+     "lon": -16.6930068,
+     "tsMs": 1796650509000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0077809,
+     "lon": -16.6940675,
+     "tsMs": 1796650539000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0058363,
+     "lon": -16.6951283,
+     "tsMs": 1796650569000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0038917,
+     "lon": -16.696189,
+     "tsMs": 1796650599000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0019471,
+     "lon": -16.6972498,
+     "tsMs": 1796650629000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0000026,
+     "lon": -16.6983105,
+     "tsMs": 1796650659000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.998058,
+     "lon": -16.6993713,
+     "tsMs": 1796650689000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9961134,
+     "lon": -16.700432,
+     "tsMs": 1796650719000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9941688,
+     "lon": -16.7014928,
+     "tsMs": 1796650749000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9922242,
+     "lon": -16.7025535,
+     "tsMs": 1796650779000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9902796,
+     "lon": -16.7036143,
+     "tsMs": 1796650809000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9883351,
+     "lon": -16.704675,
+     "tsMs": 1796650839000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.987338,
+     "lon": -16.705219,
+     "tsMs": 1796650855000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9913642,
+     "lon": -16.7047552,
+     "tsMs": 1796650885000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 27.9953904,
+     "lon": -16.7042915,
+     "tsMs": 1796650915000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 27.9994166,
+     "lon": -16.7038278,
+     "tsMs": 1796650945000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0034428,
+     "lon": -16.703364,
+     "tsMs": 1796650975000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.007469,
+     "lon": -16.7029003,
+     "tsMs": 1796651005000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0114952,
+     "lon": -16.7024366,
+     "tsMs": 1796651035000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0155214,
+     "lon": -16.7019728,
+     "tsMs": 1796651065000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0195476,
+     "lon": -16.7015091,
+     "tsMs": 1796651095000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0235738,
+     "lon": -16.7010454,
+     "tsMs": 1796651125000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0276,
+     "lon": -16.7005816,
+     "tsMs": 1796651155000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0316262,
+     "lon": -16.7001179,
+     "tsMs": 1796651185000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0356524,
+     "lon": -16.6996542,
+     "tsMs": 1796651215000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0396786,
+     "lon": -16.6991904,
+     "tsMs": 1796651245000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0437048,
+     "lon": -16.6987267,
+     "tsMs": 1796651275000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.047731,
+     "lon": -16.698263,
+     "tsMs": 1796651305000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0517572,
+     "lon": -16.6977992,
+     "tsMs": 1796651335000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0557834,
+     "lon": -16.6973355,
+     "tsMs": 1796651365000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0598096,
+     "lon": -16.6968718,
+     "tsMs": 1796651395000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0638358,
+     "lon": -16.6964081,
+     "tsMs": 1796651425000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.067862,
+     "lon": -16.6959443,
+     "tsMs": 1796651455000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0718882,
+     "lon": -16.6954806,
+     "tsMs": 1796651485000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0759144,
+     "lon": -16.6950169,
+     "tsMs": 1796651515000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0799406,
+     "lon": -16.6945531,
+     "tsMs": 1796651545000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0839668,
+     "lon": -16.6940894,
+     "tsMs": 1796651575000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.087993,
+     "lon": -16.6936257,
+     "tsMs": 1796651605000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0920192,
+     "lon": -16.6931619,
+     "tsMs": 1796651635000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0960454,
+     "lon": -16.6926982,
+     "tsMs": 1796651665000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1000716,
+     "lon": -16.6922345,
+     "tsMs": 1796651695000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1040979,
+     "lon": -16.6917707,
+     "tsMs": 1796651725000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1081241,
+     "lon": -16.691307,
+     "tsMs": 1796651755000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1121503,
+     "lon": -16.6908433,
+     "tsMs": 1796651785000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1161765,
+     "lon": -16.6903795,
+     "tsMs": 1796651815000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1202027,
+     "lon": -16.6899158,
+     "tsMs": 1796651845000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1242289,
+     "lon": -16.6894521,
+     "tsMs": 1796651875000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1282551,
+     "lon": -16.6889883,
+     "tsMs": 1796651905000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1292303,
+     "lon": -16.688876,
+     "tsMs": 1796651912000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1365816,
+     "lon": -16.6850573,
+     "tsMs": 1796651972000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1384208,
+     "lon": -16.6841,
+     "tsMs": 1796651987000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1402601,
+     "lon": -16.6831427,
+     "tsMs": 1796652002000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1420994,
+     "lon": -16.6821854,
+     "tsMs": 1796652017000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1439386,
+     "lon": -16.6812281,
+     "tsMs": 1796652032000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1457779,
+     "lon": -16.6802707,
+     "tsMs": 1796652047000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1476172,
+     "lon": -16.6793134,
+     "tsMs": 1796652062000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1494564,
+     "lon": -16.6783561,
+     "tsMs": 1796652077000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1512957,
+     "lon": -16.6773988,
+     "tsMs": 1796652092000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1531349,
+     "lon": -16.6764415,
+     "tsMs": 1796652107000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1549742,
+     "lon": -16.6754842,
+     "tsMs": 1796652122000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1568135,
+     "lon": -16.6745269,
+     "tsMs": 1796652137000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1586527,
+     "lon": -16.6735695,
+     "tsMs": 1796652152000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.160492,
+     "lon": -16.6726122,
+     "tsMs": 1796652167000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1623313,
+     "lon": -16.6716549,
+     "tsMs": 1796652182000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1641705,
+     "lon": -16.6706976,
+     "tsMs": 1796652197000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1660098,
+     "lon": -16.6697403,
+     "tsMs": 1796652212000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.167849,
+     "lon": -16.668783,
+     "tsMs": 1796652227000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1696883,
+     "lon": -16.6678257,
+     "tsMs": 1796652242000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1715276,
+     "lon": -16.6668683,
+     "tsMs": 1796652257000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1733668,
+     "lon": -16.665911,
+     "tsMs": 1796652272000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1752061,
+     "lon": -16.6649537,
+     "tsMs": 1796652287000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1770454,
+     "lon": -16.6639964,
+     "tsMs": 1796652302000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1788846,
+     "lon": -16.6630391,
+     "tsMs": 1796652317000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1807239,
+     "lon": -16.6620818,
+     "tsMs": 1796652332000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1825631,
+     "lon": -16.6611245,
+     "tsMs": 1796652347000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1844024,
+     "lon": -16.6601671,
+     "tsMs": 1796652362000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1862417,
+     "lon": -16.6592098,
+     "tsMs": 1796652377000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1880809,
+     "lon": -16.6582525,
+     "tsMs": 1796652392000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1899202,
+     "lon": -16.6572952,
+     "tsMs": 1796652407000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1917595,
+     "lon": -16.6563379,
+     "tsMs": 1796652422000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1935987,
+     "lon": -16.6553806,
+     "tsMs": 1796652437000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.195438,
+     "lon": -16.6544233,
+     "tsMs": 1796652452000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1972772,
+     "lon": -16.6534659,
+     "tsMs": 1796652467000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1991165,
+     "lon": -16.6525086,
+     "tsMs": 1796652482000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2009558,
+     "lon": -16.6515513,
+     "tsMs": 1796652497000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.202795,
+     "lon": -16.650594,
+     "tsMs": 1796652512000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2046343,
+     "lon": -16.6496367,
+     "tsMs": 1796652527000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2064736,
+     "lon": -16.6486794,
+     "tsMs": 1796652542000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2083128,
+     "lon": -16.6477221,
+     "tsMs": 1796652557000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2101521,
+     "lon": -16.6467647,
+     "tsMs": 1796652572000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2119913,
+     "lon": -16.6458074,
+     "tsMs": 1796652587000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2138306,
+     "lon": -16.6448501,
+     "tsMs": 1796652602000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2156699,
+     "lon": -16.6438928,
+     "tsMs": 1796652617000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2175091,
+     "lon": -16.6429355,
+     "tsMs": 1796652632000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2193484,
+     "lon": -16.6419782,
+     "tsMs": 1796652647000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2211877,
+     "lon": -16.6410209,
+     "tsMs": 1796652662000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2230269,
+     "lon": -16.6400636,
+     "tsMs": 1796652677000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2248662,
+     "lon": -16.6391062,
+     "tsMs": 1796652692000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2267055,
+     "lon": -16.6381489,
+     "tsMs": 1796652707000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2285447,
+     "lon": -16.6371916,
+     "tsMs": 1796652722000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.230384,
+     "lon": -16.6362343,
+     "tsMs": 1796652737000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2322232,
+     "lon": -16.635277,
+     "tsMs": 1796652752000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2340625,
+     "lon": -16.6343197,
+     "tsMs": 1796652767000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2359018,
+     "lon": -16.6333624,
+     "tsMs": 1796652782000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.237741,
+     "lon": -16.632405,
+     "tsMs": 1796652797000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2395803,
+     "lon": -16.6314477,
+     "tsMs": 1796652812000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2414196,
+     "lon": -16.6304904,
+     "tsMs": 1796652827000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2432588,
+     "lon": -16.6295331,
+     "tsMs": 1796652842000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2450981,
+     "lon": -16.6285758,
+     "tsMs": 1796652857000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2469373,
+     "lon": -16.6276185,
+     "tsMs": 1796652872000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2487766,
+     "lon": -16.6266612,
+     "tsMs": 1796652887000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2506159,
+     "lon": -16.6257038,
+     "tsMs": 1796652902000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2524551,
+     "lon": -16.6247465,
+     "tsMs": 1796652917000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2542944,
+     "lon": -16.6237892,
+     "tsMs": 1796652932000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2561337,
+     "lon": -16.6228319,
+     "tsMs": 1796652947000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2579729,
+     "lon": -16.6218746,
+     "tsMs": 1796652962000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2598122,
+     "lon": -16.6209173,
+     "tsMs": 1796652977000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2616514,
+     "lon": -16.61996,
+     "tsMs": 1796652992000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2634907,
+     "lon": -16.6190026,
+     "tsMs": 1796653007000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.26533,
+     "lon": -16.6180453,
+     "tsMs": 1796653022000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2671692,
+     "lon": -16.617088,
+     "tsMs": 1796653037000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2690085,
+     "lon": -16.6161307,
+     "tsMs": 1796653052000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2708478,
+     "lon": -16.6151734,
+     "tsMs": 1796653067000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.272687,
+     "lon": -16.6142161,
+     "tsMs": 1796653082000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2745263,
+     "lon": -16.6132588,
+     "tsMs": 1796653097000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2763655,
+     "lon": -16.6123014,
+     "tsMs": 1796653112000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2782048,
+     "lon": -16.6113441,
+     "tsMs": 1796653127000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2800441,
+     "lon": -16.6103868,
+     "tsMs": 1796653142000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2818833,
+     "lon": -16.6094295,
+     "tsMs": 1796653157000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2837226,
+     "lon": -16.6084722,
+     "tsMs": 1796653172000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2855619,
+     "lon": -16.6075149,
+     "tsMs": 1796653187000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2874011,
+     "lon": -16.6065576,
+     "tsMs": 1796653202000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2892404,
+     "lon": -16.6056003,
+     "tsMs": 1796653217000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2910796,
+     "lon": -16.6046429,
+     "tsMs": 1796653232000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2929189,
+     "lon": -16.6036856,
+     "tsMs": 1796653247000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2947582,
+     "lon": -16.6027283,
+     "tsMs": 1796653262000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2965974,
+     "lon": -16.601771,
+     "tsMs": 1796653277000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2984367,
+     "lon": -16.6008137,
+     "tsMs": 1796653292000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3,
+     "lon": -16.6,
+     "tsMs": 1796653305000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3013127,
+     "lon": -16.6017502,
+     "tsMs": 1796653320000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3026253,
+     "lon": -16.6035004,
+     "tsMs": 1796653335000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.303938,
+     "lon": -16.6052506,
+     "tsMs": 1796653350000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3052506,
+     "lon": -16.6070008,
+     "tsMs": 1796653365000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3065633,
+     "lon": -16.608751,
+     "tsMs": 1796653380000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3078759,
+     "lon": -16.6105012,
+     "tsMs": 1796653395000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3091886,
+     "lon": -16.6122514,
+     "tsMs": 1796653410000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3105012,
+     "lon": -16.6140017,
+     "tsMs": 1796653425000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3118139,
+     "lon": -16.6157519,
+     "tsMs": 1796653440000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3131266,
+     "lon": -16.6175021,
+     "tsMs": 1796653455000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3144392,
+     "lon": -16.6192523,
+     "tsMs": 1796653470000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3157519,
+     "lon": -16.6210025,
+     "tsMs": 1796653485000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3170645,
+     "lon": -16.6227527,
+     "tsMs": 1796653500000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3183772,
+     "lon": -16.6245029,
+     "tsMs": 1796653515000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3196898,
+     "lon": -16.6262531,
+     "tsMs": 1796653530000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3210025,
+     "lon": -16.6280033,
+     "tsMs": 1796653545000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3223151,
+     "lon": -16.6297535,
+     "tsMs": 1796653560000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3236278,
+     "lon": -16.6315037,
+     "tsMs": 1796653575000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3249404,
+     "lon": -16.6332539,
+     "tsMs": 1796653590000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3262531,
+     "lon": -16.6350041,
+     "tsMs": 1796653605000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3275658,
+     "lon": -16.6367543,
+     "tsMs": 1796653620000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3288784,
+     "lon": -16.6385046,
+     "tsMs": 1796653635000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3301911,
+     "lon": -16.6402548,
+     "tsMs": 1796653650000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3315037,
+     "lon": -16.642005,
+     "tsMs": 1796653665000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3328164,
+     "lon": -16.6437552,
+     "tsMs": 1796653680000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.334129,
+     "lon": -16.6455054,
+     "tsMs": 1796653695000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3354417,
+     "lon": -16.6472556,
+     "tsMs": 1796653710000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3367543,
+     "lon": -16.6490058,
+     "tsMs": 1796653725000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.338067,
+     "lon": -16.650756,
+     "tsMs": 1796653740000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3393797,
+     "lon": -16.6525062,
+     "tsMs": 1796653755000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3406923,
+     "lon": -16.6542564,
+     "tsMs": 1796653770000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.342005,
+     "lon": -16.6560066,
+     "tsMs": 1796653785000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3433176,
+     "lon": -16.6577568,
+     "tsMs": 1796653800000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3446303,
+     "lon": -16.659507,
+     "tsMs": 1796653815000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3459429,
+     "lon": -16.6612572,
+     "tsMs": 1796653830000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3472556,
+     "lon": -16.6630075,
+     "tsMs": 1796653845000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3485682,
+     "lon": -16.6647577,
+     "tsMs": 1796653860000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3498809,
+     "lon": -16.6665079,
+     "tsMs": 1796653875000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3511936,
+     "lon": -16.6682581,
+     "tsMs": 1796653890000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3525062,
+     "lon": -16.6700083,
+     "tsMs": 1796653905000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3538189,
+     "lon": -16.6717585,
+     "tsMs": 1796653920000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3551315,
+     "lon": -16.6735087,
+     "tsMs": 1796653935000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3564442,
+     "lon": -16.6752589,
+     "tsMs": 1796653950000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3577568,
+     "lon": -16.6770091,
+     "tsMs": 1796653965000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3590695,
+     "lon": -16.6787593,
+     "tsMs": 1796653980000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3603821,
+     "lon": -16.6805095,
+     "tsMs": 1796653995000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3616948,
+     "lon": -16.6822597,
+     "tsMs": 1796654010000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3630075,
+     "lon": -16.6840099,
+     "tsMs": 1796654025000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3643201,
+     "lon": -16.6857601,
+     "tsMs": 1796654040000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3656328,
+     "lon": -16.6875103,
+     "tsMs": 1796654055000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3669454,
+     "lon": -16.6892606,
+     "tsMs": 1796654070000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3682581,
+     "lon": -16.6910108,
+     "tsMs": 1796654085000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3695707,
+     "lon": -16.692761,
+     "tsMs": 1796654100000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3708834,
+     "lon": -16.6945112,
+     "tsMs": 1796654115000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.372196,
+     "lon": -16.6962614,
+     "tsMs": 1796654130000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3735087,
+     "lon": -16.6980116,
+     "tsMs": 1796654145000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3748213,
+     "lon": -16.6997618,
+     "tsMs": 1796654160000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.376134,
+     "lon": -16.701512,
+     "tsMs": 1796654175000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3774467,
+     "lon": -16.7032622,
+     "tsMs": 1796654190000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3787593,
+     "lon": -16.7050124,
+     "tsMs": 1796654205000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.380072,
+     "lon": -16.7067626,
+     "tsMs": 1796654220000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3813846,
+     "lon": -16.7085128,
+     "tsMs": 1796654235000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3826973,
+     "lon": -16.710263,
+     "tsMs": 1796654250000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3840099,
+     "lon": -16.7120132,
+     "tsMs": 1796654265000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3853226,
+     "lon": -16.7137635,
+     "tsMs": 1796654280000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3866352,
+     "lon": -16.7155137,
+     "tsMs": 1796654295000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3879479,
+     "lon": -16.7172639,
+     "tsMs": 1796654310000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3892606,
+     "lon": -16.7190141,
+     "tsMs": 1796654325000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3905732,
+     "lon": -16.7207643,
+     "tsMs": 1796654340000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3918859,
+     "lon": -16.7225145,
+     "tsMs": 1796654355000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3931985,
+     "lon": -16.7242647,
+     "tsMs": 1796654370000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3945112,
+     "lon": -16.7260149,
+     "tsMs": 1796654385000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3958238,
+     "lon": -16.7277651,
+     "tsMs": 1796654400000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3971365,
+     "lon": -16.7295153,
+     "tsMs": 1796654415000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3984491,
+     "lon": -16.7312655,
+     "tsMs": 1796654430000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3997618,
+     "lon": -16.7330157,
+     "tsMs": 1796654445000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4010745,
+     "lon": -16.7347659,
+     "tsMs": 1796654460000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4023871,
+     "lon": -16.7365161,
+     "tsMs": 1796654475000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4036998,
+     "lon": -16.7382664,
+     "tsMs": 1796654490000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4050124,
+     "lon": -16.7400166,
+     "tsMs": 1796654505000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4063251,
+     "lon": -16.7417668,
+     "tsMs": 1796654520000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4076377,
+     "lon": -16.743517,
+     "tsMs": 1796654535000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4089504,
+     "lon": -16.7452672,
+     "tsMs": 1796654550000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.410263,
+     "lon": -16.7470174,
+     "tsMs": 1796654565000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4115757,
+     "lon": -16.7487676,
+     "tsMs": 1796654580000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4128883,
+     "lon": -16.7505178,
+     "tsMs": 1796654595000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.414201,
+     "lon": -16.752268,
+     "tsMs": 1796654610000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4155137,
+     "lon": -16.7540182,
+     "tsMs": 1796654625000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4168263,
+     "lon": -16.7557684,
+     "tsMs": 1796654640000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.418139,
+     "lon": -16.7575186,
+     "tsMs": 1796654655000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4194516,
+     "lon": -16.7592688,
+     "tsMs": 1796654670000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4207643,
+     "lon": -16.761019,
+     "tsMs": 1796654685000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4220769,
+     "lon": -16.7627692,
+     "tsMs": 1796654700000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4233896,
+     "lon": -16.7645195,
+     "tsMs": 1796654715000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4247022,
+     "lon": -16.7662697,
+     "tsMs": 1796654730000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4260149,
+     "lon": -16.7680199,
+     "tsMs": 1796654745000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4273276,
+     "lon": -16.7697701,
+     "tsMs": 1796654760000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4286402,
+     "lon": -16.7715203,
+     "tsMs": 1796654775000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4299529,
+     "lon": -16.7732705,
+     "tsMs": 1796654790000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4312655,
+     "lon": -16.7750207,
+     "tsMs": 1796654805000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4325782,
+     "lon": -16.7767709,
+     "tsMs": 1796654820000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4338908,
+     "lon": -16.7785211,
+     "tsMs": 1796654835000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4352035,
+     "lon": -16.7802713,
+     "tsMs": 1796654850000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4365161,
+     "lon": -16.7820215,
+     "tsMs": 1796654865000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4378288,
+     "lon": -16.7837717,
+     "tsMs": 1796654880000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4391415,
+     "lon": -16.7855219,
+     "tsMs": 1796654895000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4404541,
+     "lon": -16.7872721,
+     "tsMs": 1796654910000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4417668,
+     "lon": -16.7890224,
+     "tsMs": 1796654925000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4430794,
+     "lon": -16.7907726,
+     "tsMs": 1796654940000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4443921,
+     "lon": -16.7925228,
+     "tsMs": 1796654955000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4457047,
+     "lon": -16.794273,
+     "tsMs": 1796654970000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4470174,
+     "lon": -16.7960232,
+     "tsMs": 1796654985000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.44833,
+     "lon": -16.7977734,
+     "tsMs": 1796655000000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4496427,
+     "lon": -16.7995236,
+     "tsMs": 1796655015000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.45,
+     "lon": -16.8,
+     "tsMs": 1796655019000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.45303583878153,
+     "lon": -16.803035838781533,
+     "tsMs": 1796655049000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.456071677563067,
+     "lon": -16.806071677563068,
+     "tsMs": 1796655079000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4591075163446,
+     "lon": -16.8091075163446,
+     "tsMs": 1796655109000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.462143355126134,
+     "lon": -16.812143355126135,
+     "tsMs": 1796655139000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.465179193907666,
+     "lon": -16.815179193907667,
+     "tsMs": 1796655169000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4682150326892,
+     "lon": -16.818215032689203,
+     "tsMs": 1796655199000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.471250871470733,
+     "lon": -16.821250871470735,
+     "tsMs": 1796655229000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.47428671025227,
+     "lon": -16.82428671025227,
+     "tsMs": 1796655259000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4773225490338,
+     "lon": -16.827322549033802,
+     "tsMs": 1796655289000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.480358387815336,
+     "lon": -16.830358387815338,
+     "tsMs": 1796655319000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.483394226596868,
+     "lon": -16.83339422659687,
+     "tsMs": 1796655349000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.486430065378403,
+     "lon": -16.8364300653784,
+     "tsMs": 1796655379000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.489465904159935,
+     "lon": -16.839465904159937,
+     "tsMs": 1796655409000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.49250174294147,
+     "lon": -16.84250174294147,
+     "tsMs": 1796655439000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.495537581723003,
+     "lon": -16.845537581723004,
+     "tsMs": 1796655469000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.49857342050454,
+     "lon": -16.848573420504536,
+     "tsMs": 1796655499000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.50160925928607,
+     "lon": -16.85160925928607,
+     "tsMs": 1796655529000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.504645098067606,
+     "lon": -16.854645098067603,
+     "tsMs": 1796655559000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.507680936849138,
+     "lon": -16.85768093684914,
+     "tsMs": 1796655589000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.510716775630673,
+     "lon": -16.86071677563067,
+     "tsMs": 1796655619000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.513752614412205,
+     "lon": -16.863752614412206,
+     "tsMs": 1796655649000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.51678845319374,
+     "lon": -16.866788453193738,
+     "tsMs": 1796655679000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.519824291975272,
+     "lon": -16.86982429197527,
+     "tsMs": 1796655709000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.522860130756808,
+     "lon": -16.872860130756806,
+     "tsMs": 1796655739000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.52589596953834,
+     "lon": -16.875895969538337,
+     "tsMs": 1796655769000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.528931808319875,
+     "lon": -16.878931808319873,
+     "tsMs": 1796655799000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.531967647101407,
+     "lon": -16.881967647101405,
+     "tsMs": 1796655829000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.535003485882942,
+     "lon": -16.88500348588294,
+     "tsMs": 1796655859000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.538039324664474,
+     "lon": -16.888039324664472,
+     "tsMs": 1796655889000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.54107516344601,
+     "lon": -16.891075163446008,
+     "tsMs": 1796655919000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.544076741221808,
+     "lon": -16.894076741221806,
+     "tsMs": 1796655949000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796655979000,
+     "speedMps": 2.6,
+     "aglM": 60,
+     "altM": 660
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796655989000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656049000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656109000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656169000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.55,
+     "lon": -16.9,
+     "tsMs": 1796656199000,
+     "speedMps": 15,
+     "aglM": 2,
+     "altM": 602
+    }
+   ],
+   "falsegoal": [
+    {
+     "lat": 28.0018692,
+     "lon": -16.6987776,
+     "tsMs": 1796650200000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0037383,
+     "lon": -16.6975552,
+     "tsMs": 1796650230000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0056075,
+     "lon": -16.6963328,
+     "tsMs": 1796650260000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0074767,
+     "lon": -16.6951104,
+     "tsMs": 1796650290000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0093459,
+     "lon": -16.693888,
+     "tsMs": 1796650320000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.011215,
+     "lon": -16.6926656,
+     "tsMs": 1796650350000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0130842,
+     "lon": -16.6914431,
+     "tsMs": 1796650380000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0149534,
+     "lon": -16.6902207,
+     "tsMs": 1796650410000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0155592,
+     "lon": -16.6898245,
+     "tsMs": 1796650419000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0136146,
+     "lon": -16.6908853,
+     "tsMs": 1796650449000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.01167,
+     "lon": -16.691946,
+     "tsMs": 1796650479000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0097255,
+     "lon": -16.6930068,
+     "tsMs": 1796650509000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0077809,
+     "lon": -16.6940675,
+     "tsMs": 1796650539000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0058363,
+     "lon": -16.6951283,
+     "tsMs": 1796650569000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0038917,
+     "lon": -16.696189,
+     "tsMs": 1796650599000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0019471,
+     "lon": -16.6972498,
+     "tsMs": 1796650629000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 28.0000026,
+     "lon": -16.6983105,
+     "tsMs": 1796650659000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.998058,
+     "lon": -16.6993713,
+     "tsMs": 1796650689000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9961134,
+     "lon": -16.700432,
+     "tsMs": 1796650719000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9941688,
+     "lon": -16.7014928,
+     "tsMs": 1796650749000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9922242,
+     "lon": -16.7025535,
+     "tsMs": 1796650779000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9902796,
+     "lon": -16.7036143,
+     "tsMs": 1796650809000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9883351,
+     "lon": -16.704675,
+     "tsMs": 1796650839000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.987338,
+     "lon": -16.705219,
+     "tsMs": 1796650855000,
+     "speedMps": 8,
+     "aglM": 600,
+     "altM": 1200
+    },
+    {
+     "lat": 27.9913642,
+     "lon": -16.7047552,
+     "tsMs": 1796650885000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 27.9953904,
+     "lon": -16.7042915,
+     "tsMs": 1796650915000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 27.9994166,
+     "lon": -16.7038278,
+     "tsMs": 1796650945000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0034428,
+     "lon": -16.703364,
+     "tsMs": 1796650975000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.007469,
+     "lon": -16.7029003,
+     "tsMs": 1796651005000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0114952,
+     "lon": -16.7024366,
+     "tsMs": 1796651035000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0155214,
+     "lon": -16.7019728,
+     "tsMs": 1796651065000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0195476,
+     "lon": -16.7015091,
+     "tsMs": 1796651095000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0235738,
+     "lon": -16.7010454,
+     "tsMs": 1796651125000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0276,
+     "lon": -16.7005816,
+     "tsMs": 1796651155000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0316262,
+     "lon": -16.7001179,
+     "tsMs": 1796651185000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0356524,
+     "lon": -16.6996542,
+     "tsMs": 1796651215000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0396786,
+     "lon": -16.6991904,
+     "tsMs": 1796651245000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0437048,
+     "lon": -16.6987267,
+     "tsMs": 1796651275000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.047731,
+     "lon": -16.698263,
+     "tsMs": 1796651305000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0517572,
+     "lon": -16.6977992,
+     "tsMs": 1796651335000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0557834,
+     "lon": -16.6973355,
+     "tsMs": 1796651365000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0598096,
+     "lon": -16.6968718,
+     "tsMs": 1796651395000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0638358,
+     "lon": -16.6964081,
+     "tsMs": 1796651425000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.067862,
+     "lon": -16.6959443,
+     "tsMs": 1796651455000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0718882,
+     "lon": -16.6954806,
+     "tsMs": 1796651485000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0759144,
+     "lon": -16.6950169,
+     "tsMs": 1796651515000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0799406,
+     "lon": -16.6945531,
+     "tsMs": 1796651545000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0839668,
+     "lon": -16.6940894,
+     "tsMs": 1796651575000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.087993,
+     "lon": -16.6936257,
+     "tsMs": 1796651605000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0920192,
+     "lon": -16.6931619,
+     "tsMs": 1796651635000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.0960454,
+     "lon": -16.6926982,
+     "tsMs": 1796651665000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1000716,
+     "lon": -16.6922345,
+     "tsMs": 1796651695000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1040979,
+     "lon": -16.6917707,
+     "tsMs": 1796651725000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1081241,
+     "lon": -16.691307,
+     "tsMs": 1796651755000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1121503,
+     "lon": -16.6908433,
+     "tsMs": 1796651785000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1161765,
+     "lon": -16.6903795,
+     "tsMs": 1796651815000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1202027,
+     "lon": -16.6899158,
+     "tsMs": 1796651845000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1242289,
+     "lon": -16.6894521,
+     "tsMs": 1796651875000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1282551,
+     "lon": -16.6889883,
+     "tsMs": 1796651905000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1292303,
+     "lon": -16.688876,
+     "tsMs": 1796651912000,
+     "speedMps": 15,
+     "aglM": 700,
+     "altM": 1300
+    },
+    {
+     "lat": 28.1365816,
+     "lon": -16.6850573,
+     "tsMs": 1796651972000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1384208,
+     "lon": -16.6841,
+     "tsMs": 1796651987000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1402601,
+     "lon": -16.6831427,
+     "tsMs": 1796652002000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1420994,
+     "lon": -16.6821854,
+     "tsMs": 1796652017000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1439386,
+     "lon": -16.6812281,
+     "tsMs": 1796652032000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1457779,
+     "lon": -16.6802707,
+     "tsMs": 1796652047000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1476172,
+     "lon": -16.6793134,
+     "tsMs": 1796652062000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1494564,
+     "lon": -16.6783561,
+     "tsMs": 1796652077000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1512957,
+     "lon": -16.6773988,
+     "tsMs": 1796652092000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1531349,
+     "lon": -16.6764415,
+     "tsMs": 1796652107000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1549742,
+     "lon": -16.6754842,
+     "tsMs": 1796652122000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1568135,
+     "lon": -16.6745269,
+     "tsMs": 1796652137000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1586527,
+     "lon": -16.6735695,
+     "tsMs": 1796652152000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.160492,
+     "lon": -16.6726122,
+     "tsMs": 1796652167000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1623313,
+     "lon": -16.6716549,
+     "tsMs": 1796652182000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1641705,
+     "lon": -16.6706976,
+     "tsMs": 1796652197000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1660098,
+     "lon": -16.6697403,
+     "tsMs": 1796652212000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.167849,
+     "lon": -16.668783,
+     "tsMs": 1796652227000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1696883,
+     "lon": -16.6678257,
+     "tsMs": 1796652242000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1715276,
+     "lon": -16.6668683,
+     "tsMs": 1796652257000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1733668,
+     "lon": -16.665911,
+     "tsMs": 1796652272000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1752061,
+     "lon": -16.6649537,
+     "tsMs": 1796652287000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1770454,
+     "lon": -16.6639964,
+     "tsMs": 1796652302000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1788846,
+     "lon": -16.6630391,
+     "tsMs": 1796652317000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1807239,
+     "lon": -16.6620818,
+     "tsMs": 1796652332000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1825631,
+     "lon": -16.6611245,
+     "tsMs": 1796652347000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1844024,
+     "lon": -16.6601671,
+     "tsMs": 1796652362000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1862417,
+     "lon": -16.6592098,
+     "tsMs": 1796652377000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1880809,
+     "lon": -16.6582525,
+     "tsMs": 1796652392000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1899202,
+     "lon": -16.6572952,
+     "tsMs": 1796652407000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1917595,
+     "lon": -16.6563379,
+     "tsMs": 1796652422000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1935987,
+     "lon": -16.6553806,
+     "tsMs": 1796652437000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.195438,
+     "lon": -16.6544233,
+     "tsMs": 1796652452000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1972772,
+     "lon": -16.6534659,
+     "tsMs": 1796652467000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.1991165,
+     "lon": -16.6525086,
+     "tsMs": 1796652482000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2009558,
+     "lon": -16.6515513,
+     "tsMs": 1796652497000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.202795,
+     "lon": -16.650594,
+     "tsMs": 1796652512000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2046343,
+     "lon": -16.6496367,
+     "tsMs": 1796652527000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2064736,
+     "lon": -16.6486794,
+     "tsMs": 1796652542000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2083128,
+     "lon": -16.6477221,
+     "tsMs": 1796652557000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2101521,
+     "lon": -16.6467647,
+     "tsMs": 1796652572000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2119913,
+     "lon": -16.6458074,
+     "tsMs": 1796652587000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2138306,
+     "lon": -16.6448501,
+     "tsMs": 1796652602000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2156699,
+     "lon": -16.6438928,
+     "tsMs": 1796652617000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2175091,
+     "lon": -16.6429355,
+     "tsMs": 1796652632000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2193484,
+     "lon": -16.6419782,
+     "tsMs": 1796652647000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2211877,
+     "lon": -16.6410209,
+     "tsMs": 1796652662000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2230269,
+     "lon": -16.6400636,
+     "tsMs": 1796652677000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2248662,
+     "lon": -16.6391062,
+     "tsMs": 1796652692000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2267055,
+     "lon": -16.6381489,
+     "tsMs": 1796652707000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2285447,
+     "lon": -16.6371916,
+     "tsMs": 1796652722000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.230384,
+     "lon": -16.6362343,
+     "tsMs": 1796652737000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2322232,
+     "lon": -16.635277,
+     "tsMs": 1796652752000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2340625,
+     "lon": -16.6343197,
+     "tsMs": 1796652767000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2359018,
+     "lon": -16.6333624,
+     "tsMs": 1796652782000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.237741,
+     "lon": -16.632405,
+     "tsMs": 1796652797000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2395803,
+     "lon": -16.6314477,
+     "tsMs": 1796652812000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2414196,
+     "lon": -16.6304904,
+     "tsMs": 1796652827000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2432588,
+     "lon": -16.6295331,
+     "tsMs": 1796652842000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2450981,
+     "lon": -16.6285758,
+     "tsMs": 1796652857000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2469373,
+     "lon": -16.6276185,
+     "tsMs": 1796652872000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2487766,
+     "lon": -16.6266612,
+     "tsMs": 1796652887000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2506159,
+     "lon": -16.6257038,
+     "tsMs": 1796652902000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2524551,
+     "lon": -16.6247465,
+     "tsMs": 1796652917000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2542944,
+     "lon": -16.6237892,
+     "tsMs": 1796652932000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2561337,
+     "lon": -16.6228319,
+     "tsMs": 1796652947000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2579729,
+     "lon": -16.6218746,
+     "tsMs": 1796652962000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2598122,
+     "lon": -16.6209173,
+     "tsMs": 1796652977000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2616514,
+     "lon": -16.61996,
+     "tsMs": 1796652992000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2634907,
+     "lon": -16.6190026,
+     "tsMs": 1796653007000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.26533,
+     "lon": -16.6180453,
+     "tsMs": 1796653022000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2671692,
+     "lon": -16.617088,
+     "tsMs": 1796653037000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2690085,
+     "lon": -16.6161307,
+     "tsMs": 1796653052000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2708478,
+     "lon": -16.6151734,
+     "tsMs": 1796653067000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.272687,
+     "lon": -16.6142161,
+     "tsMs": 1796653082000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2745263,
+     "lon": -16.6132588,
+     "tsMs": 1796653097000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2763655,
+     "lon": -16.6123014,
+     "tsMs": 1796653112000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2782048,
+     "lon": -16.6113441,
+     "tsMs": 1796653127000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2800441,
+     "lon": -16.6103868,
+     "tsMs": 1796653142000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2818833,
+     "lon": -16.6094295,
+     "tsMs": 1796653157000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2837226,
+     "lon": -16.6084722,
+     "tsMs": 1796653172000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2855619,
+     "lon": -16.6075149,
+     "tsMs": 1796653187000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2874011,
+     "lon": -16.6065576,
+     "tsMs": 1796653202000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2892404,
+     "lon": -16.6056003,
+     "tsMs": 1796653217000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2910796,
+     "lon": -16.6046429,
+     "tsMs": 1796653232000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2929189,
+     "lon": -16.6036856,
+     "tsMs": 1796653247000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2947582,
+     "lon": -16.6027283,
+     "tsMs": 1796653262000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2965974,
+     "lon": -16.601771,
+     "tsMs": 1796653277000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.2984367,
+     "lon": -16.6008137,
+     "tsMs": 1796653292000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3,
+     "lon": -16.6,
+     "tsMs": 1796653305000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3013127,
+     "lon": -16.6017502,
+     "tsMs": 1796653320000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3026253,
+     "lon": -16.6035004,
+     "tsMs": 1796653335000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.303938,
+     "lon": -16.6052506,
+     "tsMs": 1796653350000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3052506,
+     "lon": -16.6070008,
+     "tsMs": 1796653365000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3065633,
+     "lon": -16.608751,
+     "tsMs": 1796653380000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3078759,
+     "lon": -16.6105012,
+     "tsMs": 1796653395000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3091886,
+     "lon": -16.6122514,
+     "tsMs": 1796653410000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3105012,
+     "lon": -16.6140017,
+     "tsMs": 1796653425000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3118139,
+     "lon": -16.6157519,
+     "tsMs": 1796653440000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3131266,
+     "lon": -16.6175021,
+     "tsMs": 1796653455000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3144392,
+     "lon": -16.6192523,
+     "tsMs": 1796653470000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3157519,
+     "lon": -16.6210025,
+     "tsMs": 1796653485000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3170645,
+     "lon": -16.6227527,
+     "tsMs": 1796653500000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3183772,
+     "lon": -16.6245029,
+     "tsMs": 1796653515000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3196898,
+     "lon": -16.6262531,
+     "tsMs": 1796653530000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3210025,
+     "lon": -16.6280033,
+     "tsMs": 1796653545000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3223151,
+     "lon": -16.6297535,
+     "tsMs": 1796653560000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3236278,
+     "lon": -16.6315037,
+     "tsMs": 1796653575000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3249404,
+     "lon": -16.6332539,
+     "tsMs": 1796653590000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3262531,
+     "lon": -16.6350041,
+     "tsMs": 1796653605000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3275658,
+     "lon": -16.6367543,
+     "tsMs": 1796653620000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3288784,
+     "lon": -16.6385046,
+     "tsMs": 1796653635000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3301911,
+     "lon": -16.6402548,
+     "tsMs": 1796653650000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3315037,
+     "lon": -16.642005,
+     "tsMs": 1796653665000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3328164,
+     "lon": -16.6437552,
+     "tsMs": 1796653680000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.334129,
+     "lon": -16.6455054,
+     "tsMs": 1796653695000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3354417,
+     "lon": -16.6472556,
+     "tsMs": 1796653710000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3367543,
+     "lon": -16.6490058,
+     "tsMs": 1796653725000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.338067,
+     "lon": -16.650756,
+     "tsMs": 1796653740000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3393797,
+     "lon": -16.6525062,
+     "tsMs": 1796653755000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3406923,
+     "lon": -16.6542564,
+     "tsMs": 1796653770000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.342005,
+     "lon": -16.6560066,
+     "tsMs": 1796653785000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3433176,
+     "lon": -16.6577568,
+     "tsMs": 1796653800000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3446303,
+     "lon": -16.659507,
+     "tsMs": 1796653815000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3459429,
+     "lon": -16.6612572,
+     "tsMs": 1796653830000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3472556,
+     "lon": -16.6630075,
+     "tsMs": 1796653845000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3485682,
+     "lon": -16.6647577,
+     "tsMs": 1796653860000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3498809,
+     "lon": -16.6665079,
+     "tsMs": 1796653875000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3511936,
+     "lon": -16.6682581,
+     "tsMs": 1796653890000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3525062,
+     "lon": -16.6700083,
+     "tsMs": 1796653905000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3538189,
+     "lon": -16.6717585,
+     "tsMs": 1796653920000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3551315,
+     "lon": -16.6735087,
+     "tsMs": 1796653935000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3564442,
+     "lon": -16.6752589,
+     "tsMs": 1796653950000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3577568,
+     "lon": -16.6770091,
+     "tsMs": 1796653965000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3590695,
+     "lon": -16.6787593,
+     "tsMs": 1796653980000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3603821,
+     "lon": -16.6805095,
+     "tsMs": 1796653995000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3616948,
+     "lon": -16.6822597,
+     "tsMs": 1796654010000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3630075,
+     "lon": -16.6840099,
+     "tsMs": 1796654025000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3643201,
+     "lon": -16.6857601,
+     "tsMs": 1796654040000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3656328,
+     "lon": -16.6875103,
+     "tsMs": 1796654055000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3669454,
+     "lon": -16.6892606,
+     "tsMs": 1796654070000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3682581,
+     "lon": -16.6910108,
+     "tsMs": 1796654085000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3695707,
+     "lon": -16.692761,
+     "tsMs": 1796654100000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3708834,
+     "lon": -16.6945112,
+     "tsMs": 1796654115000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.372196,
+     "lon": -16.6962614,
+     "tsMs": 1796654130000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3735087,
+     "lon": -16.6980116,
+     "tsMs": 1796654145000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3748213,
+     "lon": -16.6997618,
+     "tsMs": 1796654160000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.376134,
+     "lon": -16.701512,
+     "tsMs": 1796654175000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3774467,
+     "lon": -16.7032622,
+     "tsMs": 1796654190000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3787593,
+     "lon": -16.7050124,
+     "tsMs": 1796654205000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.380072,
+     "lon": -16.7067626,
+     "tsMs": 1796654220000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3813846,
+     "lon": -16.7085128,
+     "tsMs": 1796654235000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3826973,
+     "lon": -16.710263,
+     "tsMs": 1796654250000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3840099,
+     "lon": -16.7120132,
+     "tsMs": 1796654265000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3853226,
+     "lon": -16.7137635,
+     "tsMs": 1796654280000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3866352,
+     "lon": -16.7155137,
+     "tsMs": 1796654295000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3879479,
+     "lon": -16.7172639,
+     "tsMs": 1796654310000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3892606,
+     "lon": -16.7190141,
+     "tsMs": 1796654325000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3905732,
+     "lon": -16.7207643,
+     "tsMs": 1796654340000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3918859,
+     "lon": -16.7225145,
+     "tsMs": 1796654355000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3931985,
+     "lon": -16.7242647,
+     "tsMs": 1796654370000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3945112,
+     "lon": -16.7260149,
+     "tsMs": 1796654385000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3958238,
+     "lon": -16.7277651,
+     "tsMs": 1796654400000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3971365,
+     "lon": -16.7295153,
+     "tsMs": 1796654415000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3984491,
+     "lon": -16.7312655,
+     "tsMs": 1796654430000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.3997618,
+     "lon": -16.7330157,
+     "tsMs": 1796654445000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4010745,
+     "lon": -16.7347659,
+     "tsMs": 1796654460000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4023871,
+     "lon": -16.7365161,
+     "tsMs": 1796654475000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4036998,
+     "lon": -16.7382664,
+     "tsMs": 1796654490000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4050124,
+     "lon": -16.7400166,
+     "tsMs": 1796654505000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4063251,
+     "lon": -16.7417668,
+     "tsMs": 1796654520000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4076377,
+     "lon": -16.743517,
+     "tsMs": 1796654535000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4089504,
+     "lon": -16.7452672,
+     "tsMs": 1796654550000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.410263,
+     "lon": -16.7470174,
+     "tsMs": 1796654565000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4115757,
+     "lon": -16.7487676,
+     "tsMs": 1796654580000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4128883,
+     "lon": -16.7505178,
+     "tsMs": 1796654595000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.414201,
+     "lon": -16.752268,
+     "tsMs": 1796654610000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4155137,
+     "lon": -16.7540182,
+     "tsMs": 1796654625000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4168263,
+     "lon": -16.7557684,
+     "tsMs": 1796654640000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.418139,
+     "lon": -16.7575186,
+     "tsMs": 1796654655000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4194516,
+     "lon": -16.7592688,
+     "tsMs": 1796654670000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4207643,
+     "lon": -16.761019,
+     "tsMs": 1796654685000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4220769,
+     "lon": -16.7627692,
+     "tsMs": 1796654700000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4233896,
+     "lon": -16.7645195,
+     "tsMs": 1796654715000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4247022,
+     "lon": -16.7662697,
+     "tsMs": 1796654730000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4260149,
+     "lon": -16.7680199,
+     "tsMs": 1796654745000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4273276,
+     "lon": -16.7697701,
+     "tsMs": 1796654760000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4286402,
+     "lon": -16.7715203,
+     "tsMs": 1796654775000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4299529,
+     "lon": -16.7732705,
+     "tsMs": 1796654790000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4312655,
+     "lon": -16.7750207,
+     "tsMs": 1796654805000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4325782,
+     "lon": -16.7767709,
+     "tsMs": 1796654820000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4338908,
+     "lon": -16.7785211,
+     "tsMs": 1796654835000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4352035,
+     "lon": -16.7802713,
+     "tsMs": 1796654850000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4365161,
+     "lon": -16.7820215,
+     "tsMs": 1796654865000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4378288,
+     "lon": -16.7837717,
+     "tsMs": 1796654880000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4391415,
+     "lon": -16.7855219,
+     "tsMs": 1796654895000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4404541,
+     "lon": -16.7872721,
+     "tsMs": 1796654910000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4417668,
+     "lon": -16.7890224,
+     "tsMs": 1796654925000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4430794,
+     "lon": -16.7907726,
+     "tsMs": 1796654940000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4443921,
+     "lon": -16.7925228,
+     "tsMs": 1796654955000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4457047,
+     "lon": -16.794273,
+     "tsMs": 1796654970000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4470174,
+     "lon": -16.7960232,
+     "tsMs": 1796654985000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.44833,
+     "lon": -16.7977734,
+     "tsMs": 1796655000000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4496427,
+     "lon": -16.7995236,
+     "tsMs": 1796655015000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.45,
+     "lon": -16.8,
+     "tsMs": 1796655019000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.45303583878153,
+     "lon": -16.803035838781533,
+     "tsMs": 1796655049000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.456071677563067,
+     "lon": -16.806071677563068,
+     "tsMs": 1796655079000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4591075163446,
+     "lon": -16.8091075163446,
+     "tsMs": 1796655109000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.462143355126134,
+     "lon": -16.812143355126135,
+     "tsMs": 1796655139000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.465179193907666,
+     "lon": -16.815179193907667,
+     "tsMs": 1796655169000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4682150326892,
+     "lon": -16.818215032689203,
+     "tsMs": 1796655199000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.471250871470733,
+     "lon": -16.821250871470735,
+     "tsMs": 1796655229000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.47428671025227,
+     "lon": -16.82428671025227,
+     "tsMs": 1796655259000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.4773225490338,
+     "lon": -16.827322549033802,
+     "tsMs": 1796655289000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.480358387815336,
+     "lon": -16.830358387815338,
+     "tsMs": 1796655319000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.483394226596868,
+     "lon": -16.83339422659687,
+     "tsMs": 1796655349000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.486430065378403,
+     "lon": -16.8364300653784,
+     "tsMs": 1796655379000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.489465904159935,
+     "lon": -16.839465904159937,
+     "tsMs": 1796655409000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.49250174294147,
+     "lon": -16.84250174294147,
+     "tsMs": 1796655439000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.495537581723003,
+     "lon": -16.845537581723004,
+     "tsMs": 1796655469000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.49857342050454,
+     "lon": -16.848573420504536,
+     "tsMs": 1796655499000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.50160925928607,
+     "lon": -16.85160925928607,
+     "tsMs": 1796655529000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.504645098067606,
+     "lon": -16.854645098067603,
+     "tsMs": 1796655559000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.507680936849138,
+     "lon": -16.85768093684914,
+     "tsMs": 1796655589000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.510716775630673,
+     "lon": -16.86071677563067,
+     "tsMs": 1796655619000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.513752614412205,
+     "lon": -16.863752614412206,
+     "tsMs": 1796655649000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.51678845319374,
+     "lon": -16.866788453193738,
+     "tsMs": 1796655679000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.519824291975272,
+     "lon": -16.86982429197527,
+     "tsMs": 1796655709000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.522860130756808,
+     "lon": -16.872860130756806,
+     "tsMs": 1796655739000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.52589596953834,
+     "lon": -16.875895969538337,
+     "tsMs": 1796655769000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.528931808319875,
+     "lon": -16.878931808319873,
+     "tsMs": 1796655799000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.531967647101407,
+     "lon": -16.881967647101405,
+     "tsMs": 1796655829000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.535003485882942,
+     "lon": -16.88500348588294,
+     "tsMs": 1796655859000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.538039324664474,
+     "lon": -16.888039324664472,
+     "tsMs": 1796655889000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.54107516344601,
+     "lon": -16.891075163446008,
+     "tsMs": 1796655919000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.544076741221808,
+     "lon": -16.894076741221806,
+     "tsMs": 1796655949000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796655979000,
+     "speedMps": 2.6,
+     "aglM": 60,
+     "altM": 660
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796655989000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656049000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656109000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.544602953277273,
+     "lon": -16.89460295327727,
+     "tsMs": 1796656169000,
+     "speedMps": 0.2,
+     "aglM": 2,
+     "altM": 602
+    },
+    {
+     "lat": 28.55,
+     "lon": -16.9,
+     "tsMs": 1796656199000,
+     "speedMps": 15,
+     "aglM": 800,
+     "altM": 1400
     }
    ]
   },

@@ -42,7 +42,7 @@ const AT_POLL_SEC = 15;
 const AT_ROSTER_REFETCH_SEC = 300;
 const AT_TRACK_KEEP_SEC = 86400;
 const AT_BACKFILL_CHUNK_SEC = 300;
-const AT_BACKFILL_DECIMATE_SEC = 5;
+const AT_BACKFILL_DECIMATE_SEC = 1;
 
 // --- Paths (mirror flymaster-daemon.php) -------------------------------------
 function atMainDbPath(): string {
@@ -109,7 +109,7 @@ function atDb(string $path): SQLite3 {
     $db->exec('CREATE INDEX IF NOT EXISTS idx_airtribune_pos_race ON airtribune_positions(race_id)');
     // Append-only history for the server results scan, track display and
     // replay (24 h prune). Live fixes are stored at device cadence; backfill
-    // timeline frames are decimated to one fix per 5 s per pilot.
+    // timeline frames are decimated to one fix per 1 s per pilot.
     $db->exec('CREATE TABLE IF NOT EXISTS airtribune_tracks (
         address TEXT, lat REAL, lon REAL, alt REAL, ts_ms INTEGER,
         speed REAL, bearing REAL, vario REAL, race_id INTEGER)');
