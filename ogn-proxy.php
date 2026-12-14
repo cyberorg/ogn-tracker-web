@@ -1491,7 +1491,7 @@ if ($binaryTracksMulti || $binaryTrackOne) {
                 $trackIds = alias_ids_for_device($pdo, $id);
                 $placeholders = implode(',', array_fill(0, count($trackIds), '?'));
                 $stmt = $pdo->prepare('
-                    SELECT lat, lon, alt, ts FROM tracks
+                    SELECT id, lat, lon, alt, ts FROM tracks
                     WHERE id IN (' . $placeholders . ') AND ts >= ?' . ($until ? ' AND ts <= ?' : '') . '
                     ORDER BY ts ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');

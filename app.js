@@ -1543,7 +1543,14 @@ const AGL_STATIONARY_MAX_SPEED_KMH = 1;
 const AGL_STATIONARY_WINDOW_S = 900;
 const AGL_STATIONARY_MIN_POINTS = 3;
 const AGL_STATIONARY_MIN_SPAN_S = 60;
-const AGL_STATIONARY_CACHE_TTL_MS = 60000;
+// 15 min (was 60 s): the 60 s cache made every slow aircraft without device
+// AGL (e.g. all Airtribune packets) refetch its track every minute per open
+// client — host access logs for 2026-12-14 show one tab generating ~1,000
+// track_bin requests/min in TTL-expiry bursts. Speed >1 km/h short-circuits
+// before the cache, so a device that starts moving is never stuck
+// "stationary" by a stale entry; short/failed fetches negative-cache for
+// the same TTL (entry.at is set on resolve and on catch in aglEnsureStationary).
+const AGL_STATIONARY_CACHE_TTL_MS = 900000;
 const AGL_WALK_MAX_SPEED_KMH = 12;
 const AGL_WALK_MAX_AGL_M = 25;
 const AGL_WALK_MAX_CLIMB_MPS = 0.5;
