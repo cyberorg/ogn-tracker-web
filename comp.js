@@ -1054,16 +1054,22 @@ async function applyFlymasterRoster(rows, group) {
   // scored before import); manual flags and roster pilots are kept. Also
   // expel anonymous same-group devices imported before the entered-only
   // filter existed (empty name, ci=0): they sit in overrides.add, which
-  // would otherwise keep passing the roster guard forever.
+  // would otherwise keep passing the roster guard forever. A same-group
+  // pilot whose roster row is temporarily in numeric device form (ci=0)
+  // is NOT expelled when their participant name is already real (healed
+  // from an earlier competition-form frame or live) — only address-like
+  // participant names (empty/numeric/synthetic) count as anonymous here.
   const groupPrefix = `fly${group}_`;
+  const anonName = name => { const s = String(name || '').trim(); return s === '' || compAddressLike(s); };
   for (const [addr, p] of [...participantsFor().entries()]) {
     const a = compAddr(addr);
-    const anonGroupDevice = a.startsWith(groupPrefix) && !rosterSet.has(a);
+    const anonGroupDevice = a.startsWith(groupPrefix) && !rosterSet.has(a) && anonName(p?.name);
     if (anonGroupDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) participantsFor().delete(addr);
   }
   overridesFor().add = (overridesFor().add || []).filter(a => {
     const ca = compAddr(a);
-    return !(ca.startsWith(groupPrefix) && !rosterSet.has(ca));
+    return !(ca.startsWith(groupPrefix) && !rosterSet.has(ca)
+      && anonName(participantsFor().get(ca)?.name));
   });
   let imported = 0;
   for (const p of rows) {
