@@ -1027,13 +1027,18 @@ $('taskFlymasterEnabled')?.addEventListener('change', () => {
 async function fetchFlymasterRosterRows(group) {
   const j = await fetch('ogn-proxy.php?flymaster_roster=1', { cache: 'no-store' }).then(r => r.json());
   const pilots = Array.isArray(j?.pilots) ? j.pilots : [];
-  // Entered pilots only: a profile name or a race-assigned competition
-  // number (comp_no, from pilot_list "ci"). Anonymous devices sharing the
-  // group feed (empty name, ci=0) are not competitors — exclude them here
+  // Entered pilots only: a real (non-numeric) profile name or a
+  // race-assigned competition number (comp_no, from pilot_list "ci").
+  // Anonymous devices sharing the group feed (empty name, ci=0) are not
+  // competitors — nor are pool trackers whose device profile name is a bare
+  // number ("1177", ci=0; Porterville 8106, 2026-12-14) — exclude them here
   // exactly as the server builder's roster filter does.
-  return pilots.filter(p => (Number(p?.group_id) === group
-    || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`))
-    && (String(p?.name || '').trim() !== '' || Number(p?.comp_no) > 0));
+  return pilots.filter(p => {
+    const nm = String(p?.name || '').trim();
+    return (Number(p?.group_id) === group
+      || String(p?.address || '').toLowerCase().startsWith(`fly${group}_`))
+      && ((nm !== '' && !/^\d+$/.test(nm)) || Number(p?.comp_no) > 0);
+  });
 }
 async function applyFlymasterRoster(rows, group) {
   const task = activeTask();
@@ -1066,7 +1071,12 @@ async function applyFlymasterRoster(rows, group) {
     if (!addr || compIsRemoved(addr)) continue;
     if (!overridesFor().add.includes(addr)) overridesFor().add.push(addr);
     const prev = participantsFor().get(addr);
-    const name = String(p?.name || prev?.name || addr).trim() || addr;
+    // Never let a numeric/address-like roster name (device-form pilot_list
+    // frame) overwrite a real participant name, and vice versa: prefer
+    // whichever side has the real name.
+    const rosterName = String(p?.name || '').trim();
+    const name = (!compAddressLike(rosterName) && rosterName) ? rosterName
+      : (String(prev?.name || '').trim() || rosterName || addr);
     const rowType = Number(p?.type) || (String(p?.icon || '').toLowerCase().includes('hang') ? 6 : 7);
     const patch = { name, source: 'roster', lastSeenMs: prev?.lastSeenMs || ctx.serverNow(), type: rowType };
     if (!prev) patch.status = 'armed';
@@ -1126,8 +1136,9 @@ async function importFlymasterRoster() {
 }
 // Automatic import (called from the Flymaster status poll): while the feed
 // is enabled for the active task, import any pilot_list pilots not yet in
-// the overrides/participants. Silent when there is nothing new; the manual
-// button above remains the force-retry.
+// the overrides/participants (or imported under a numeric placeholder name
+// that the roster has since resolved to a real name). Silent when there is
+// nothing new; the manual button above remains the force-retry.
 let fmRosterAutoInFlight = false;
 async function maybeAutoImportFlymasterRoster() {
   if (fmRosterAutoInFlight) return;
@@ -1140,9 +1151,16 @@ async function maybeAutoImportFlymasterRoster() {
     const rows = await fetchFlymasterRosterRows(group);
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
-      return addr && !compIsRemoved(addr)
-        && (!overridesFor().add.includes(addr) || !participantsFor().has(addr)
-          || !participantsFor().get(addr)?.type);
+      if (!addr || compIsRemoved(addr)) return false;
+      const cur = participantsFor().get(addr);
+      // Also refresh when the roster now carries a real name for a pilot
+      // imported earlier under a numeric/address-like placeholder (the
+      // device-form pilot_list frame arrived first; Porterville 8106).
+      const rosterName = String(p?.name || '').trim();
+      const needsName = !!cur && rosterName !== '' && !compAddressLike(rosterName)
+        && compAddressLike(cur.name);
+      return needsName || !overridesFor().add.includes(addr) || !participantsFor().has(addr)
+        || !cur?.type;
     });
     if (!missing.length) return;
     const imported = await applyFlymasterRoster(rows, group);
@@ -3487,10 +3505,12 @@ function compEssReached(p) {
   return Number.isFinite(reached) && Number.isFinite(essIdx) && reached >= essIdx;
 }
 // Server-seeded results may carry a synthetic address as the name (older
-// builds did for every Flymaster pilot). Prefer a real name and fall back to
-// the live aircraft's over-the-air display name before showing an address.
+// builds did for every Flymaster pilot), and Flymaster device-form
+// pilot_list frames carry a bare-number profile name ("1177"). Prefer a
+// real name and fall back to the live aircraft's over-the-air display name
+// before showing an address.
 function compAddressLike(value) {
-  return /^((?:fly|air)\d+_[a-z0-9]+x|[0-9a-f]{6}|unknown)$/i.test(String(value || ''));
+  return /^((?:fly|air)\d+_[a-z0-9]+x|[0-9a-f]{6}|\d+|unknown)$/i.test(String(value || ''));
 }
 // Persistent best-known pilot names (address -> name). A real name is stored
 // once seen and only replaced by another real name; an address-like fallback

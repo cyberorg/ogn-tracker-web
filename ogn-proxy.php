@@ -3497,12 +3497,16 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                     $rsn = trim((string)($rw['sn'] ?? ''));
                                     if ($rsn === '') continue;
                                     if ($hasIcon && strpos(strtolower((string)($rw['icon'] ?? '')), 'fourbyfour') !== false) continue;
-                                    // Entered pilots only: a profile name OR a
-                                    // race-assigned competition number (ci). Stray
-                                    // anonymous devices in the group feed (empty
-                                    // nm, ci=0) are not competitors — exclude them
-                                    // even if their tracks cross the start.
-                                    $entered = trim((string)($rw['name'] ?? '')) !== ''
+                                    // Entered pilots only: a real (non-numeric)
+                                    // profile name OR a race-assigned competition
+                                    // number (ci). Stray devices in the group feed
+                                    // (empty nm, ci=0) are not competitors — nor are
+                                    // pool trackers whose device profile name is a
+                                    // bare number ("1177", ci=0; Porterville 8106,
+                                    // 2026-12-14) — exclude them even if their
+                                    // tracks cross the start.
+                                    $rosterName = trim((string)($rw['name'] ?? ''));
+                                    $entered = ($rosterName !== '' && !ctype_digit($rosterName))
                                         || ($hasCompNo && (int)($rw['comp_no'] ?? 0) > 0);
                                     if (!$entered) continue;
                                     $set[strtolower('fly' . $rosterGroup . '_' . $rsn . 'X')] = true;

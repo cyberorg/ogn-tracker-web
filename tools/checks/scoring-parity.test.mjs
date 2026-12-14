@@ -272,6 +272,8 @@ const INVARIANTS = {
     'aabbcc':       null,
     'fly7197_444x': null,
     'fly7197_555x': { status: 'goal', tp: 4 },
+    'fly7197_666x': null,
+    'fly7197_777x': { status: 'goal', tp: 4 },
   },
 };
 

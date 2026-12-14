@@ -310,18 +310,34 @@ function fmHealthTick(SQLite3 $db, int $tickFm, int $markers, int $playDelay): v
 function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $playDelay, bool $historyOnly = false): void {
     $type = (string)($msg['type'] ?? '');
     if ($type === 'pilot_list' && is_array($msg['pilots'] ?? null)) {
+        // Best-known-wins upserts: pilot_list frames flap per serial between
+        // the device form (numeric profile name like "1177", ci=null) and the
+        // competition form (real name, ci>0), so a plain last-frame-wins
+        // overwrite downgrades real names/comp_no to the numeric placeholder
+        // (Porterville group 8106, 2026-12-14: 11 pilots imported as bare
+        // numbers). Never let an empty/numeric-only incoming name replace a
+        // stored non-numeric one, and keep the max comp_no. GLOB '*[^0-9]*'
+        // matches any name containing a non-digit character.
+        $bestName = static fn(string $t): string => "CASE WHEN excluded.name = '' THEN $t.name "
+            . "WHEN excluded.name NOT GLOB '*[^0-9]*' AND $t.name GLOB '*[^0-9]*' THEN $t.name "
+            . "ELSE excluded.name END";
+        $bestIcon = static fn(string $t): string => "CASE WHEN excluded.icon <> '' THEN excluded.icon ELSE $t.icon END";
+        $bestCi = static fn(string $t): string => "MAX($t.comp_no, excluded.comp_no)";
         $nm = $db->prepare('INSERT INTO flymaster_names (sn,name,group_id,updated_at,icon,comp_no) VALUES (:sn,:name,:g,:u,:icon,:ci)
-            ON CONFLICT(sn) DO UPDATE SET name=excluded.name, group_id=excluded.group_id,
-            updated_at=excluded.updated_at, icon=excluded.icon, comp_no=excluded.comp_no');
+            ON CONFLICT(sn) DO UPDATE SET name=' . $bestName('flymaster_names') . ', group_id=excluded.group_id,
+            updated_at=excluded.updated_at, icon=' . $bestIcon('flymaster_names') . ', comp_no=' . $bestCi('flymaster_names'));
         $rm = $db->prepare('INSERT INTO flymaster_roster (group_id,sn,name,icon,comp_no,seen_at) VALUES (:g,:sn,:name,:icon,:ci,:seen)
-            ON CONFLICT(group_id,sn) DO UPDATE SET name=excluded.name, icon=excluded.icon,
-            comp_no=excluded.comp_no, seen_at=excluded.seen_at');
+            ON CONFLICT(group_id,sn) DO UPDATE SET name=' . $bestName('flymaster_roster') . ', icon=' . $bestIcon('flymaster_roster') . ',
+            comp_no=' . $bestCi('flymaster_roster') . ', seen_at=excluded.seen_at');
         foreach ($msg['pilots'] as $p) {
             if (!is_array($p) || !isset($p['sn'])) continue;
             $sn = (string)$p['sn'];
-            $pilots[$sn] = preg_replace('/\s+/u', ' ', trim((string)($p['nm'] ?? ('Flymaster ' . $sn)))) ?? ('Flymaster ' . $sn);
+            // Raw profile name for the DB ('' when absent/empty — the upsert
+            // keeps any better stored name); $pilots keeps the display fallback.
+            $rawName = preg_replace('/\s+/u', ' ', trim((string)($p['nm'] ?? ''))) ?? '';
+            $pilots[$sn] = $rawName !== '' ? $rawName : ('Flymaster ' . $sn);
             $nm->bindValue(':sn', $sn, SQLITE3_TEXT);
-            $nm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
+            $nm->bindValue(':name', $rawName, SQLITE3_TEXT);
             $nm->bindValue(':g', $groupId, SQLITE3_INTEGER);
             $nm->bindValue(':ci', (int)($p['ci'] ?? 0), SQLITE3_INTEGER);
             $nm->bindValue(':u', time(), SQLITE3_INTEGER);
@@ -331,7 +347,7 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             $nm->execute();
             $rm->bindValue(':g', $groupId, SQLITE3_INTEGER);
             $rm->bindValue(':sn', $sn, SQLITE3_TEXT);
-            $rm->bindValue(':name', $pilots[$sn], SQLITE3_TEXT);
+            $rm->bindValue(':name', $rawName, SQLITE3_TEXT);
             $rm->bindValue(':icon', (string)($p['i'] ?? ''), SQLITE3_TEXT);
             $rm->bindValue(':ci', (int)($p['ci'] ?? 0), SQLITE3_INTEGER);
             $rm->bindValue(':seen', time(), SQLITE3_INTEGER);
