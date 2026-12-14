@@ -1032,8 +1032,16 @@ function flymasterLatest(PDO $pdo, string $id): ?array {
         $fmCols = $pdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
         $recvExpr = in_array('recv_ms', $fmCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
         $st = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,$recvExpr FROM flymaster_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
-        $st->execute([':id' => strtolower($id)]);
-        $r = $st->fetch(PDO::FETCH_ASSOC);
+        $candidates = [strtolower($id)];
+        foreach (feeder_addresses_for_hex($id, $pdo, null) as $fa) {
+            if (str_starts_with($fa, 'fly')) $candidates[] = $fa;
+        }
+        $r = null;
+        foreach (array_unique($candidates) as $cand) {
+            $st->execute([':id' => $cand]);
+            $r = $st->fetch(PDO::FETCH_ASSOC);
+            if ($r) break;
+        }
         if (!$r) return null;
         $r = flymaster_row_icon($r, flymaster_pilot_icons($pdo));
         return ['id' => strtolower((string)$r['address']), 'raw' => flymasterAprsLine($r),
@@ -1041,6 +1049,55 @@ function flymasterLatest(PDO $pdo, string $id): ?array {
             'received' => (int)($r['recv_ms'] ?? 0) > 0 ? (int)intdiv((int)$r['recv_ms'], 1000) : (int)intdiv((int)$r['ts_ms'], 1000),
             'lat' => (float)$r['lat'], 'lon' => (float)$r['lon'], 'name' => (string)($r['name'] ?? '')];
     } catch (Throwable $e) { return null; }
+}
+
+/** Feeder addresses (fly<group>_<sn>x / air<race>_<n>x) whose emitted packet
+ *  CRC hex equals $hex (last 6 chars of crc32b — Flymaster input is the bare
+ *  serial, Airtribune input is the full stored address, mirroring
+ *  flymasterAprsLine/airtribuneAprsLine). Clients resolve feeder pilots to
+ *  that CRC hex (selectedTracks keys / compAddr), so track and info lookups
+ *  by hex must map back here or Flymaster/Airtribune tracks silently return
+ *  zero points. Returns lowercase addresses; same-serial multi-group rows
+ *  all match (callers query IN (...)). */
+function feeder_addresses_for_hex(string $hex, ?PDO $fmPdo, ?PDO $atPdo): array {
+    $hex = strtolower(trim($hex));
+    if (!preg_match('/^[0-9a-f]{6}$/', $hex)) return [];
+    static $fmByHex = null;
+    static $atByHex = null;
+    $out = [];
+    try {
+        if ($fmPdo && $fmByHex === null) {
+            $fmByHex = [];
+            $addrs = [];
+            if (fm_has_table_pdo($fmPdo, 'flymaster_roster')) {
+                foreach ($fmPdo->query('SELECT group_id, sn FROM flymaster_roster') as $r) {
+                    $addrs[] = 'fly' . (int)$r['group_id'] . '_' . $r['sn'] . 'X';
+                }
+            }
+            if (!$addrs && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
+                foreach ($fmPdo->query('SELECT DISTINCT address FROM flymaster_positions') as $r) $addrs[] = (string)$r['address'];
+            }
+            foreach ($addrs as $a) {
+                if (preg_match('/^fly\d+_(\d+)x$/i', $a, $m)) $fmByHex[substr(hash('crc32b', $m[1]), -6)][] = strtolower($a);
+            }
+        }
+        if (($fmByHex[$hex] ?? null)) $out = array_merge($out, $fmByHex[$hex]);
+    } catch (Throwable $e) {}
+    try {
+        if ($atPdo && $atByHex === null) {
+            $atByHex = [];
+            $tbl = fm_has_table_pdo($atPdo, 'airtribune_positions') ? 'airtribune_positions'
+                : (fm_has_table_pdo($atPdo, 'airtribune_tracks') ? 'airtribune_tracks' : null);
+            if ($tbl) {
+                foreach ($atPdo->query("SELECT DISTINCT address FROM $tbl") as $r) {
+                    $a = (string)$r['address'];
+                    if (preg_match('/^air\d+_\d+x$/i', $a)) $atByHex[substr(hash('crc32b', $a), -6)][] = strtolower($a);
+                }
+            }
+        }
+        if (($atByHex[$hex] ?? null)) $out = array_merge($out, $atByHex[$hex]);
+    } catch (Throwable $e) {}
+    return array_values(array_unique($out));
 }
 
 /** Airtribune config (meta.airtribune_config) with the admin override on top,
@@ -1113,8 +1170,16 @@ function airtribuneLatest(PDO $pdo, string $id): ?array {
         $atCols = $pdo->query('PRAGMA table_info(airtribune_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
         $recvExpr = in_array('recv_ms', $atCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
         $st = $pdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,$recvExpr FROM airtribune_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
-        $st->execute([':id' => strtolower($id)]);
-        $r = $st->fetch(PDO::FETCH_ASSOC);
+        $candidates = [strtolower($id)];
+        foreach (feeder_addresses_for_hex($id, null, $pdo) as $fa) {
+            if (str_starts_with($fa, 'air')) $candidates[] = $fa;
+        }
+        $r = null;
+        foreach (array_unique($candidates) as $cand) {
+            $st->execute([':id' => $cand]);
+            $r = $st->fetch(PDO::FETCH_ASSOC);
+            if ($r) break;
+        }
         if (!$r) return null;
         return ['id' => strtolower((string)$r['address']), 'raw' => airtribuneAprsLine($r),
             'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
@@ -1345,17 +1410,25 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         }
         // Flymaster points are not in the OGN tracks table. Merge them here so
         // replaying a Flymaster address yields the same point format ([lat,lon,
-        // alt,ts seconds]) and a usable instrument HUD.
+        // alt,ts seconds]) and a usable instrument HUD. Clients request feeder
+        // tracks by CRC hex (selectedTracks keys), so resolve hex -> feeder
+        // addresses first or the fly/at lookups below silently return nothing.
+        $fmIds = [$id];
+        $atIds = [$id];
+        if (preg_match('/^[0-9a-f]{6}$/', $id)) {
+            foreach (feeder_addresses_for_hex($id, $fmPdo, $atPdo) as $fa) {
+                if (str_starts_with($fa, 'fly')) $fmIds[] = $fa; else $atIds[] = $fa;
+            }
+        }
         if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
             try {
+                $fmPh = implode(',', array_fill(0, count($fmIds), '?'));
                 $fmTracks = $fmPdo->prepare('
                     SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                    WHERE lower(address) = :id AND ts_ms >= :cut
+                    WHERE lower(address) IN (' . $fmPh . ') AND ts_ms >= ?
                     ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');
-                $fmTracks->bindValue(':id', $id, PDO::PARAM_STR);
-                $fmTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
-                $fmTracks->execute();
+                $fmTracks->execute(array_merge($fmIds, [$cutoff * 1000]));
                 while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
                     $ts = intdiv((int)$fmRow['ts_ms'], 1000);
                     if ($ts < $cutoff) continue;
@@ -1372,14 +1445,13 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         // Airtribune points live in their own DB, merged the same way.
         if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
             try {
+                $atPh = implode(',', array_fill(0, count($atIds), '?'));
                 $atTracks = $atPdo->prepare('
                     SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
-                    WHERE lower(address) = :id AND ts_ms >= :cut
+                    WHERE lower(address) IN (' . $atPh . ') AND ts_ms >= ?
                     ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');
-                $atTracks->bindValue(':id', $id, PDO::PARAM_STR);
-                $atTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
-                $atTracks->execute();
+                $atTracks->execute(array_merge($atIds, [$cutoff * 1000]));
                 while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
                     $ts = intdiv((int)$atRow['ts_ms'], 1000);
                     if ($ts < $cutoff) continue;
@@ -1399,7 +1471,7 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
             $points[] = [$row['lat'], $row['lon'], $row['alt'], $row['ts']];
         }
         // Display-only 1 Hz grid for Flymaster devices; scoring uses raw rows.
-        if (preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
+        if ((isset($fmIds) && count($fmIds) > 1) || preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
 
         $total = count($points);
         if (!$full && $total > 1500) {
@@ -1514,17 +1586,24 @@ if ($binaryTracksMulti || $binaryTrackOne) {
                     ];
                 }
             }
+            // Clients request feeder tracks by CRC hex (selectedTracks keys);
+            // resolve hex -> feeder addresses or these lookups return nothing.
+            $fmIds = [$id];
+            $atIds = [$id];
+            if (preg_match('/^[0-9a-f]{6}$/', $id)) {
+                foreach (feeder_addresses_for_hex($id, $fmPdo, $atPdo) as $fa) {
+                    if (str_starts_with($fa, 'fly')) $fmIds[] = $fa; else $atIds[] = $fa;
+                }
+            }
             if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
                 try {
+                    $fmPh = implode(',', array_fill(0, count($fmIds), '?'));
                     $fmTracks = $fmPdo->prepare('
                         SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                        WHERE lower(address) = :id AND ts_ms >= :cut' . ($until ? ' AND ts_ms <= :cut2' : '') . '
+                        WHERE lower(address) IN (' . $fmPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
                         ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                     ');
-                    $fmTracks->bindValue(':id', $id, PDO::PARAM_STR);
-                    $fmTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
-                    if ($until) $fmTracks->bindValue(':cut2', $until * 1000, PDO::PARAM_INT);
-                    $fmTracks->execute();
+                    $fmTracks->execute(array_merge($fmIds, [$cutoff * 1000], $until ? [$until * 1000] : []));
                     while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
                         $ts = intdiv((int)$fmRow['ts_ms'], 1000);
                         if ($ts < $cutoff) continue;
@@ -1540,15 +1619,13 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             }
             if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
                 try {
+                    $atPh = implode(',', array_fill(0, count($atIds), '?'));
                     $atTracks = $atPdo->prepare('
                         SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
-                        WHERE lower(address) = :id AND ts_ms >= :cut' . ($until ? ' AND ts_ms <= :cut2' : '') . '
+                        WHERE lower(address) IN (' . $atPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
                         ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                     ');
-                    $atTracks->bindValue(':id', $id, PDO::PARAM_STR);
-                    $atTracks->bindValue(':cut', $cutoff * 1000, PDO::PARAM_INT);
-                    if ($until) $atTracks->bindValue(':cut2', $until * 1000, PDO::PARAM_INT);
-                    $atTracks->execute();
+                    $atTracks->execute(array_merge($atIds, [$cutoff * 1000], $until ? [$until * 1000] : []));
                     while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
                         $ts = intdiv((int)$atRow['ts_ms'], 1000);
                         if ($ts < $cutoff) continue;
@@ -1567,7 +1644,7 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             foreach ($rows as $row) {
                 $points[] = [$row['lat'], $row['lon'], $row['alt'], $row['ts']];
             }
-            if (preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
+            if ((isset($fmIds) && count($fmIds) > 1) || preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
             $total = count($points);
             if (!$full && $total > 1500) {
                 $stepPx = (int)ceil($total / 1500);
