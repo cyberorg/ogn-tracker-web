@@ -338,8 +338,9 @@ let s3dAltitudeLine = false;
 let s3dHighContrast = false;
 let s3dHaloEnabled = true;
 let savedS3dHaloEnabled = true;
-let s3dTrueScaleEnabled = false;
-let savedS3dTrueScaleEnabled = false;
+let s3dMarkerSize = 'L'; // 'S' | 'M' | 'L' | 'true'
+let savedS3dMarkerSize = 'L';
+let s3dTrueScaleEnabled = false; // derived: s3dMarkerSize === 'true'
 let savedReplayLabelsHidden = null;
 let replayLabelsHidden = false;
 const locationTzCache = new Map();
@@ -387,10 +388,15 @@ try {
     savedS3dHaloEnabled = prefs.s3dHaloEnabled;
     s3dHaloEnabled = prefs.s3dHaloEnabled;
   }
-  if (typeof prefs.s3dTrueScaleEnabled === 'boolean') {
-    savedS3dTrueScaleEnabled = prefs.s3dTrueScaleEnabled;
-    s3dTrueScaleEnabled = prefs.s3dTrueScaleEnabled;
+  if (['S', 'M', 'L', 'true'].includes(prefs.s3dMarkerSize)) {
+    savedS3dMarkerSize = prefs.s3dMarkerSize;
+    s3dMarkerSize = prefs.s3dMarkerSize;
+  } else if (typeof prefs.s3dTrueScaleEnabled === 'boolean') {
+    // Migrate the old True Scale toggle into the 4-way size preference.
+    savedS3dMarkerSize = prefs.s3dTrueScaleEnabled ? 'true' : 'L';
+    s3dMarkerSize = savedS3dMarkerSize;
   }
+  s3dTrueScaleEnabled = s3dMarkerSize === 'true';
   if (typeof prefs.replayLabelsHidden === 'boolean') {
     savedReplayLabelsHidden = prefs.replayLabelsHidden;
     replayLabelsHidden = prefs.replayLabelsHidden;
@@ -474,7 +480,7 @@ function isDefaultPrefsState() {
     !varioTrackMode &&
     !baroEnabled &&
     s3dHaloEnabled &&
-    !s3dTrueScaleEnabled &&
+    s3dMarkerSize === 'L' &&
     tracksVisible &&
     !replayLabelsHidden &&
     isMetricPreset();
@@ -543,7 +549,8 @@ function saveMenuPrefs() {
       s3dAltitudeLine,
       s3dHighContrast,
       s3dHaloEnabled,
-      s3dTrueScaleEnabled
+      s3dMarkerSize,
+      s3dTrueScaleEnabled: s3dMarkerSize === 'true'
     }));
   } catch (e) {}
   updateFilterBadge();
@@ -576,7 +583,8 @@ function applySavedMenuPrefs() {
   baroEnabled = savedBaroEnabled;
   syncBaroButton();
   s3dHaloEnabled = savedS3dHaloEnabled;
-  s3dTrueScaleEnabled = savedS3dTrueScaleEnabled;
+  s3dMarkerSize = savedS3dMarkerSize;
+  s3dTrueScaleEnabled = s3dMarkerSize === 'true';
   syncS3dMarkerPrefs();
   tracksVisible = savedTracksVisible;
   syncTrackLayersOnMap();
@@ -614,7 +622,8 @@ function resetFilters(restoreDefaults = false) {
   baroEnabled = false;
   savedS3dHaloEnabled = true;
   s3dHaloEnabled = true;
-  savedS3dTrueScaleEnabled = false;
+  savedS3dMarkerSize = 'L';
+  s3dMarkerSize = 'L';
   s3dTrueScaleEnabled = false;
   savedTracksVisible = true;
   tracksVisible = true;
@@ -1654,6 +1663,13 @@ const S3D_UNSELECTED_MARKER_SCALE = 0.9;
 // Emphasized markers keep a constant 1.34x size ratio vs unselected at every
 // zoom (same zoomScale, scale factor 0.9*1.34) instead of ballooning with zoom.
 const S3D_SELECTED_MARKER_SCALE = S3D_UNSELECTED_MARKER_SCALE * 1.34;
+// 3D marker size preference: S/M scale the current sizing (L = unchanged);
+// 'true' ignores the factor (the physical-size path overrides markerPx), so
+// it maps to 1 here.
+const S3D_MARKER_SIZE_FACTOR = { S: 0.5, M: 0.7, L: 1 };
+function s3dMarkerSizeFactor() {
+  return S3D_MARKER_SIZE_FACTOR[s3dMarkerSize] ?? 1;
+}
 // Unselected aircraft below this zoom keep their DOM vector icon and get no
 // WebGL model at all, so a wide view never builds or draws hundreds of 3D
 // meshes. Sailplanes are exempt from the zoom gate (they use the flattened
@@ -3323,7 +3339,7 @@ function s3dCreateArrowLayer() {
               Math.max(0.62, Math.min(1.12, 0.72 + (zoomNow - 10) * 0.055)) *
               (gLanded ? 0.5 : 1) *
               (gStale ? 0.78 : 1) *
-              (emphasized ? 1 : S3D_UNSELECTED_MARKER_SCALE);
+              (emphasized ? 1 : S3D_UNSELECTED_MARKER_SCALE) * s3dMarkerSizeFactor();
             item.el.style.setProperty('--marker-scale', gatedScale.toFixed(3));
           }
           continue;
@@ -3379,6 +3395,7 @@ function s3dCreateArrowLayer() {
         // eased scale also gives a smooth grow/shrink on selection changes.
         // Ground stations are not aircraft and keep their full marker.
         const unselectedScale = type === S3D_STATION_TYPE ? 1 : S3D_UNSELECTED_MARKER_SCALE;
+        const sizeFactor = type === S3D_STATION_TYPE ? 1 : s3dMarkerSizeFactor();
         const targetSel = emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale;
         if (!Number.isFinite(item._sizeScale)) item._sizeScale = targetSel;
         else {
@@ -3411,6 +3428,7 @@ function s3dCreateArrowLayer() {
         let markerPx = emphasized
           ? emphBasePx * zoomScale * item._sizeScale * landedScale
           : baseMarkerPx * zoomScale * item._sizeScale * dimModel * landedScale;
+        markerPx *= sizeFactor;
         // True scale: physical size only (template span -> typical real span),
         // bypassing emphasis/landed/stale size modifiers. Stations exempt;
         // bulk-clustered aircraft use native dots, not models, so exempt too.
@@ -3430,7 +3448,7 @@ function s3dCreateArrowLayer() {
         }
         // The DOM halo/label follow the same half-size state and scale ratio.
         // CSS scales from --marker-scale so a routine style refresh cannot undo it.
-        const domScale = landedScale * (emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale);
+        const domScale = landedScale * (emphasized ? S3D_SELECTED_MARKER_SCALE : unselectedScale) * sizeFactor;
         if (item._s3dDomScale !== domScale) {
           item._s3dDomScale = domScale;
           item.el?.style?.setProperty('--marker-scale', String(domScale));
@@ -12188,12 +12206,11 @@ function syncS3dMarkerPrefs() {
     haloBtn.textContent = s3dHaloEnabled ? 'ON' : 'OFF';
   }
   document.body.classList.toggle('s3d-halo-off', !s3dHaloEnabled);
-  const trueScaleBtn = $('btnTrueScale');
-  if (trueScaleBtn) {
-    trueScaleBtn.classList.toggle('active', s3dTrueScaleEnabled);
-    trueScaleBtn.setAttribute('aria-pressed', String(s3dTrueScaleEnabled));
-    trueScaleBtn.textContent = s3dTrueScaleEnabled ? 'ON' : 'OFF';
-  }
+  document.querySelectorAll('.s3d-size-btn').forEach(btn => {
+    const active = btn.dataset.s3dSize === s3dMarkerSize;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
   if (map3dActive && map3dReady) {
     s3dUpdateDomMarkerPositions();
     try { map3d?.triggerRepaint?.(); } catch (_) {}
@@ -12222,13 +12239,14 @@ function setS3dHaloEnabled(on) {
   syncS3dMarkerPrefs();
 }
 
-function setS3dTrueScaleEnabled(on) {
-  if (s3dTrueScaleEnabled === on) return;
-  s3dTrueScaleEnabled = on;
-  savedS3dTrueScaleEnabled = on;
+function setS3dMarkerSize(size) {
+  if (!['S', 'M', 'L', 'true'].includes(size) || s3dMarkerSize === size) return;
+  s3dMarkerSize = size;
+  savedS3dMarkerSize = size;
+  s3dTrueScaleEnabled = size === 'true';
   saveMenuPrefs();
   syncS3dMarkerPrefs();
-  if (on && (!map || map.getZoom() < 15)) showToast('True scale on: aircraft are real-size — zoom in to 16+ to see them.', 3600);
+  if (s3dTrueScaleEnabled && (!map || map.getZoom() < 15)) showToast('True scale on: aircraft are real-size — zoom in to 16+ to see them.', 3600);
 }
 
 function syncVarioSoundState() {
@@ -19122,7 +19140,9 @@ $('btnTrackFlat').addEventListener('click', () => setTrackColorMode(false));
 $('btnTrackVario').addEventListener('click', () => setTrackColorMode(true));
 $('btnBaro').addEventListener('click', () => setBaroEnabled(!baroEnabled));
 $('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled));
-$('btnTrueScale')?.addEventListener('click', () => setS3dTrueScaleEnabled(!s3dTrueScaleEnabled));
+document.querySelectorAll('.s3d-size-btn').forEach(btn => {
+  btn.addEventListener('click', () => setS3dMarkerSize(btn.dataset.s3dSize));
+});
 $('btnReplayLabels')?.addEventListener('click', () => setReplayLabelsHidden(!replayLabelsHidden));
 $('unitAltBtn').addEventListener('click', () => {
   altUnit = altUnit === 'm' ? 'ft' : 'm';

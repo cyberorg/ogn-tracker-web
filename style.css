@@ -800,6 +800,7 @@ html.list-mode .list-back-to-map{display:grid}
 .type-option:has(input:checked){background:#203849;border-color:var(--focus)}
 .preset-row{display:inline-flex;gap:4px}
 .preset-row .unit-btn{padding:3px 7px;font-size:10px}
+.s3d-size-true{margin-left:6px}
 .unit-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .unit-btn{padding:4px 5px;font-size:11px;line-height:1.2;border-radius:6px;background:var(--control-bg);border:1px solid var(--line);color:var(--text);text-align:center;white-space:nowrap}
 .unit-btn.active{background:#23465c;border-color:var(--focus);color:#fff;font-weight:600}
@@ -872,7 +873,7 @@ html.list-mode .list-back-to-map{display:grid}
 .map-filter-panel .unit-btn,
 .map-filter-panel .menu-compact-btn,
 .map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:24px;min-height:24px;padding:0 8px;font-size:11px;line-height:1}
-.map-filter-panel #btnTrackVisible,.map-filter-panel #btnBaro,.map-filter-panel #btnHalo,.map-filter-panel #s3dAltitudeLine,.map-filter-panel #s3dHighContrast,.map-filter-panel #btnReplayLabels,.map-filter-panel #btnTrueScale{min-width:38px}
+.map-filter-panel #btnTrackVisible,.map-filter-panel #btnBaro,.map-filter-panel #btnHalo,.map-filter-panel #s3dAltitudeLine,.map-filter-panel #s3dHighContrast,.map-filter-panel #btnReplayLabels{min-width:38px}
 .wind-aloft-rows{display:grid;gap:3px}
 .wind-aloft-row{display:grid;grid-template-columns:34px 14px 48px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}

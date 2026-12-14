@@ -68,8 +68,13 @@
             <button type="button" class="menu-compact-btn" id="btnHalo" title="Toggle marker halo rings in 3D" aria-pressed="true">ON</button>
           </div>
           <div class="menu-inline-head">
-            <span class="group-label"><span class="halo-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> True scale</span>
-            <button type="button" class="menu-compact-btn" id="btnTrueScale" title="Show 3D aircraft at real-life scale (zoom in to see them)" aria-pressed="false">OFF</button>
+            <span class="group-label"><span class="halo-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M3 12h18M3 12l4-4M3 12l4 4M21 12l-4-4M21 12l-4 4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> 3D marker size</span>
+            <div class="preset-row s3d-size-row" role="group" aria-label="3D marker size">
+              <button type="button" class="unit-btn s3d-size-btn" data-s3d-size="S" aria-pressed="false" title="Small 3D markers (50%)">S</button>
+              <button type="button" class="unit-btn s3d-size-btn" data-s3d-size="M" aria-pressed="false" title="Medium 3D markers (70%)">M</button>
+              <button type="button" class="unit-btn active s3d-size-btn" data-s3d-size="L" aria-pressed="true" title="Large 3D markers (100%, current size)">L</button>
+              <button type="button" class="unit-btn s3d-size-btn s3d-size-true" data-s3d-size="true" aria-pressed="false" title="True scale: 3D aircraft at real-life scale (zoom in to 16+ to see them)">True</button>
+            </div>
           </div>
           <div class="menu-inline-head">
             <span class="group-label"><span class="altitude-line-icon" aria-hidden="true"><svg viewBox="0 0 24 24" focusable="false"><path d="M12 3v18M6 8l6-5 6 5M6 16l6 5 6-5" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span> Altitude line</span>

@@ -2221,7 +2221,7 @@ async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
   const byId = new Map();
   const ids = candidates.map(c => c.fetchId);
   const batches = [];
-  for (let i = 0; i < ids.length; i += 120) batches.push(ids.slice(i, i + 120));
+  for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
   await Promise.all(batches.map(async batch => {
     const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fromSec), until: String(toSec) });
     const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS?.fullTrack });
@@ -2245,6 +2245,7 @@ let compSnapSeq = 0;
 let compSnapAbort = null;
 let compSnapBuilding = false;
 let compSnapFailedKey = '';
+let compSnapFailedAtMs = 0;
 let compSnapStore = null;
 const COMP_SNAP_BUCKET_MS = 30000;
 
@@ -2331,7 +2332,7 @@ function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
 }
 
 const compSnapQueued = new Set();
-const compSnapExtraFailed = new Set();
+const compSnapExtraFailed = new Map(); // canonical addr -> fail ts (retry after 60s)
 
 function compSnapFlaggedSet(entry) {
   const set = new Set();
@@ -2442,14 +2443,15 @@ function compSnapshotMaybeStart() {
     for (const [addr, p] of participantsFor(entry.id).entries()) {
       const k = compAddr(addr);
       const momentStarter = p.startedAtMs && p.startedAtMs <= playhead;
-      if (k && (momentStarter || ovSet.has(k)) && !compSnapStore.pilots.has(k) && !compSnapQueued.has(k) && !compSnapExtraFailed.has(k)) {
+      const extraCooling = k && compSnapExtraFailed.has(k) && Date.now() - compSnapExtraFailed.get(k) < 60000;
+      if (k && (momentStarter || ovSet.has(k)) && !compSnapStore.pilots.has(k) && !compSnapQueued.has(k) && !extraCooling) {
         missing.push({ fetchId: k, label: p.name || k, type: p.type || 1 });
       }
     }
     if (missing.length) {
       for (const m of missing) compSnapQueued.add(compAddr(m.fetchId));
       buildCompSnapshots(entry, missing, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, compSnapStore.key, compSnapStore)
-        .catch(() => { for (const m of missing) compSnapExtraFailed.add(compAddr(m.fetchId)); })
+        .catch(() => { for (const m of missing) compSnapExtraFailed.set(compAddr(m.fetchId), Date.now()); })
         .finally(() => { for (const m of missing) compSnapQueued.delete(compAddr(m.fetchId)); });
     }
     return;
@@ -2458,11 +2460,12 @@ function compSnapshotMaybeStart() {
   if (!candidates.length) return;
   const key = entry.id + '|' + fromSec + '|' + toSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
   if (compSnapStore?.ready && compSnapStore.key === key) return;
-  if (compSnapFailedKey === key) return;
+  if (compSnapFailedKey === key && Date.now() - compSnapFailedAtMs < 60000) return;
   compSnapQueued.clear();
   compSnapExtraFailed.clear();
   buildCompSnapshots(entry, candidates, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, key).catch(() => {
     compSnapFailedKey = key;
+    compSnapFailedAtMs = Date.now();
     compSnapBuilding = false;
   });
 }
@@ -2655,6 +2658,7 @@ export function compReplayClear() {
   compSnapSeq++;
   compSnapBuilding = false;
   compSnapFailedKey = '';
+  compSnapFailedAtMs = 0;
   compSnapQueued.clear();
   compSnapExtraFailed.clear();
   compSnapAbort?.abort();
@@ -5479,8 +5483,19 @@ async function loadSharedCompetitionById(id, opts = {}) {
 }
 // Seed the participants map from server-built result rows (backfill for a task
 // published mid-race). Only started/goal/landed rows; 'armed' is live territory.
+// During a roster replay of an entry, its participants are owned by replay
+// scoring (slices + snapshot store). Server seeds carry FINAL standings —
+// landing one mid-replay overwrites moment participants with final madeKm
+// (goal/landed rows even get frozenMadeKm), so Top-10 reads final km from
+// the first minutes and never progresses. Cached results (names) still
+// update; reseeding resumes on replay exit / next refresh.
+function compReplaySeedBlocked(entryId) {
+  return typeof G !== 'undefined' && G.replayActive && compReplayTaskId && compReplayTaskId === (entryId || compTaskCtx || activeTaskId);
+}
+
 function seedCompetitionFromResults(rows, force = false, entryId = null) {
   if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionFromResults(rows, force, null));
+  if (compReplaySeedBlocked(entryId)) return 0;
   if (!Array.isArray(rows)) return 0;
   let n = 0;
   for (const r of rows) {
@@ -5564,6 +5579,7 @@ function recomputeSeededProgress(task, p) {
 // Seed participants from a server snapshot (last-writer-wins baseline for refresh).
 function seedCompetitionParticipants(list, entryId = null) {
   if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionParticipants(list, null));
+  if (compReplaySeedBlocked(entryId)) return 0;
   if (!Array.isArray(list)) return 0;
   const seedTask = (entryId ? savedTasks.find(t => t.id === entryId)?.task : null) || activeTask();
   let n = 0;
@@ -5690,6 +5706,7 @@ async function pollSharedCompOverrides() {
 // continues live scoring from this baseline.
 function applyCompetitionSeed(seed, entryId = null) {
   if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => applyCompetitionSeed(seed, null));
+  if (compReplaySeedBlocked(entryId)) return 0;
   const pilots = seed?.pilots;
   if (!pilots || typeof pilots !== 'object') return 0;
   let n = 0;
@@ -5766,7 +5783,7 @@ async function refreshSharedTaskState(entry, opts = {}) {
       const oldHash = String(entry.cachedResults?.results_hash || '');
       if (!newHash || !oldHash || newHash !== oldHash) entry.cachedResults = comp.results;
     }
-    withCompTask(entry.id, () => {
+    if (!compReplaySeedBlocked(entry.id)) withCompTask(entry.id, () => {
     if (Array.isArray(comp.participants) && comp.participants.length) {
       if (!participantsFor(entry.id).size) {
         seedCompetitionParticipants(comp.participants, entry.id);
