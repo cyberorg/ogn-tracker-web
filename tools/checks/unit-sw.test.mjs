@@ -9,6 +9,7 @@ import vm from 'node:vm';
 const src = fs.readFileSync(new URL('../../sw.js', import.meta.url), 'utf8');
 
 const puts = [];
+const fetchCalls = [];
 const handlers = {};
 const cache = {
   async match() { return new Response('STALE', { status: 200 }); },
@@ -19,7 +20,7 @@ const sandbox = {
   console,
   URL,
   Response,
-  fetch: async () => new Response('FRESH', { status: 200 }),
+  fetch: async (req, opts) => { fetchCalls.push({ url: typeof req === 'string' ? req : req.url, cacheMode: opts?.cache }); return new Response('FRESH', { status: 200 }); },
   caches: {
     async open() { return cache; },
     async keys() { return ['ogn-shell-v338-live']; },
@@ -49,6 +50,8 @@ let res = await dispatch({
   url: `${origin}/ogn/comp.js?v=1797131151`, method: 'GET', mode: 'cors', destination: ''
 });
 assert.equal(await res.text(), 'FRESH', 'comp.js dynamic import must be network-first, not stale cache');
+assert.equal(fetchCalls.at(-1)?.cacheMode, 'no-store',
+  'code fetches must bypass the HTTP heuristic cache (unstamped imports go stale there for hours)');
 await new Promise(r => setImmediate(r));
 assert.ok(puts.includes(`${origin}/ogn/comp.js`),
   `fresh code must also refresh the bare precache key, puts=${JSON.stringify(puts)}`);

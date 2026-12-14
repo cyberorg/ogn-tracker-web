@@ -98,7 +98,11 @@ self.addEventListener('fetch', (event) => {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
       try {
-        const fresh = await fetch(req);
+        // no-store: bypass the HTTP heuristic cache too. Unstamped imports
+        // (build-id.js, comp-scoring.js) otherwise stay stale for hours under
+        // a plain network-first fetch (bare Last-Modified freshness on this
+        // host), splitting a fresh stamped app.js from stale modules.
+        const fresh = await fetch(req, { cache: 'no-store' });
         if (fresh && fresh.ok) {
           cache.put(req, fresh.clone()).catch(() => {});
           // Also refresh the bare precache key, so the ignoreSearch offline
