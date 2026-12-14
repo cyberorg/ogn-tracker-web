@@ -3541,7 +3541,12 @@ function s3dCreateArrowLayer() {
           .multiply(this._scratchRotation3.makeRotationY(item._bankSmooth || 0));
         model.matrixAutoUpdate = false;
         model.matrix.copy(m);
-        if (item.haloed && !autoGlobeActive) {
+        // Size --halo-px for every modeled marker (not only haloed ones): the
+        // name tag's offset derives from it, and the static CSS fallback
+        // misplaces tags whenever the apparent model size differs from the
+        // base marker px (zoom/pitch). The ring itself stays selected-only
+        // via CSS opacity; the variable is harmless on other markers.
+        if (!autoGlobeActive) {
           s3dUpdateHaloScale(item, projectedPt, elevation, matrix, mc, metersPerPixel, unit, markerPx);
         }
       }
@@ -4625,9 +4630,13 @@ function s3dSetCachedScreenProjection(item, pt, matrix, frame) {
 // markers pay for the extra projections, and the result is quantised so a
 // stable camera does not keep rewriting styles.
 function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersPerPixel, unit, markerPx) {
-  if (!item || !item.haloed || !centerPt || !matrix || !mercator ||
+  if (!item || !centerPt || !matrix || !mercator ||
       !Number.isFinite(elevation) || !Number.isFinite(metersPerPixel) ||
       !Number.isFinite(unit) || !Number.isFinite(markerPx) || markerPx <= 0) return;
+  // Static camera + static marker: projected center and size are unchanged,
+  // so the cached halo size still holds — skip the projection work.
+  if (item._haloCenterX === centerPt.x && item._haloCenterY === centerPt.y && item._haloMarkerPx === markerPx) return;
+  item._haloCenterX = centerPt.x; item._haloCenterY = centerPt.y; item._haloMarkerPx = markerPx;
   const span = unit * metersPerPixel * markerPx;
   if (!Number.isFinite(span) || span <= 0) return;
   const mz = Number.isFinite(mercator.z) ? mercator.z : elevation * unit;

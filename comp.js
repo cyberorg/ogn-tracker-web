@@ -773,6 +773,21 @@ function taskFlymasterConfig(task) {
   // a multi-task union push lands with MT-2.
   return { enabled: !!f.enabled && valid, group: valid ? group : null, groups: valid ? [group] : [] };
 }
+// The task's Airtribune race identity for scoring/marker filtering. Expiry
+// nulls airtribune.group (feed off), so an ended roster task would otherwise
+// look like a plain OGN task and its air… pilots would be skipped by the
+// same-event A/B guard — derive the race from roster keys in that case.
+function compTaskAirRace(task, entryId) {
+  const direct = Number(task?.airtribune?.group);
+  if (direct > 0) return direct;
+  const id = entryId || activeTaskId;
+  const pools = [...(overridesFor(id).add || []), ...participantsFor(id).keys()];
+  for (const k of pools) {
+    const m = String(k).match(/^air(\d+)_/i);
+    if (m) return Number(m[1]);
+  }
+  return 0;
+}
 // Marker-source filter for the PRIMARY task (user decision Dec 13 2026):
 // plain task (no feeder race/group) -> OGN-network markers only; Airtribune
 // task -> only that race's air… markers; Flymaster task -> only its fly…
@@ -784,6 +799,7 @@ export function compMarkerFeederMode() {
   const sources = [];
   const at = taskAirtribuneConfig(task);
   if (at.group != null) sources.push(`air:${at.group}`);
+  else { const airRace = compTaskAirRace(task, activeTaskId); if (airRace) sources.push(`air:${airRace}`); }
   const fm = taskFlymasterConfig(task);
   for (const g of (fm.groups?.length ? fm.groups : (fm.group != null ? [fm.group] : []))) sources.push(`fly:${g}`);
   if (!sources.length) sources.push('ogn');
@@ -1501,7 +1517,7 @@ function parseTaskDateTime(dateStr, timeStr) {
   }
   return { epochMs: null, localDate: ds, localTime: ts, tz: null };
 }
-function aircraftNameForComp(a) { return a?.displayName || a?.name || a?.cn || a?.registration || a?.address || 'Unknown'; }
+function aircraftNameForComp(a) { return a?.displayName || a?.name || a?.cn || a?.registration || a?.address || ''; }
 function isAircraftAirborneForComp(a) {
   const speed = Number(a?.speed); const alt = Number(a?.altitude); const agl = Number(a?.agl);
   if (Number.isFinite(speed) && speed >= 5) return true;
@@ -1558,6 +1574,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   compEvalLastByTask.set(entry.id, now);
   const prevSightings = compPrevSightingsByTask.get(sightingsTaskKey) || null;
   const sightingsNow = new Map();
+  const taskAirRace = compTaskAirRace(task, entry.id);
   let changed = false;
   for (const a of (list || [])) {
     if (!a || !a.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
@@ -1570,7 +1587,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // Same-event A/B: a task naming no Airtribune race scores OGN/FANET
     // only — synthetic air... packets (merged live for every client when
     // the daemon is on) are ignored here. Server builder mirrors this.
-    if (!Number(task.airtribune?.group)
+    if (!taskAirRace
       && (/^air\d+_\d+x$/i.test(String(a.address || '')) || /^air\d+_\d+x$/i.test(String(a.liveLabel || '')) || /^air\d+_\d+x$/i.test(compAddr(a.address)))) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
@@ -3362,7 +3379,7 @@ function compEssReached(p) {
 // builds did for every Flymaster pilot). Prefer a real name and fall back to
 // the live aircraft's over-the-air display name before showing an address.
 function compAddressLike(value) {
-  return /^(fly\d+_[a-z0-9]+x|[0-9a-f]{6})$/i.test(String(value || ''));
+  return /^(fly\d+_[a-z0-9]+x|[0-9a-f]{6}|unknown)$/i.test(String(value || ''));
 }
 // Persistent best-known pilot names (address -> name). A real name is stored
 // once seen and only replaced by another real name; an address-like fallback
