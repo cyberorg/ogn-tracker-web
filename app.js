@@ -3069,21 +3069,47 @@ function s3dUpdateSceneSun(layer, latDeg) {
 }
 
 // 3D frame-rate readout for the instrument HUD. Counts real custom-layer
-// renders (after the paused/bulk/matrix early returns) and refreshes twice a
-// second; the HUD row is the only consumer.
+// renders (after the paused/bulk/matrix early returns) over active windows
+// only: a >1 s gap between frames resets the window, and the readout decays
+// back to '--' when rendering stops instead of freezing at a stale average
+// that spans idle time. The HUD row is the only consumer.
 let s3dFpsFrames = 0;
 let s3dFpsAtMs = 0;
+let s3dFpsLastMs = 0;
+let s3dFpsDecayTimer = null;
+function s3dSetFpsDisplay(txt) {
+  const el = document.getElementById('hudFps');
+  if (el && el.textContent !== txt) el.textContent = txt;
+}
 function s3dCountFrame() {
-  s3dFpsFrames++;
   const now = performance.now();
+  if (s3dFpsLastMs && now - s3dFpsLastMs > 1000) {
+    s3dFpsFrames = 0;
+    s3dFpsAtMs = now;
+    s3dSetFpsDisplay('--');
+  }
+  s3dFpsLastMs = now;
+  if (!s3dFpsDecayTimer) {
+    const checkDecay = () => {
+      if (performance.now() - s3dFpsLastMs > 1000) {
+        s3dFpsDecayTimer = null;
+        s3dFpsFrames = 0;
+        s3dFpsAtMs = 0;
+        s3dSetFpsDisplay('--');
+      } else {
+        s3dFpsDecayTimer = setTimeout(checkDecay, 500);
+      }
+    };
+    s3dFpsDecayTimer = setTimeout(checkDecay, 500);
+  }
+  s3dFpsFrames++;
   if (!s3dFpsAtMs) { s3dFpsAtMs = now; return; }
   const elapsedMs = now - s3dFpsAtMs;
   if (elapsedMs < 500) return;
   const fps = s3dFpsFrames * 1000 / elapsedMs;
   s3dFpsFrames = 0;
   s3dFpsAtMs = now;
-  const el = document.getElementById('hudFps');
-  if (el) el.textContent = fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1);
+  s3dSetFpsDisplay(fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1));
 }
 
 function s3dCreateArrowLayer() {
@@ -8353,7 +8379,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   const isNewPacket = !prev || !Number.isFinite(prev.lastPacketMs) || pktMs > prev.lastPacketMs;
   const dtPktMs = (prev && isNewPacket) ? (pktMs - prev.lastPacketMs) : 0;
   const pktIntervalMs = (isNewPacket && dtPktMs > 0 && dtPktMs < 300000)
-    ? (Number.isFinite(prev?.pktIntervalMs) ? prev.pktIntervalMs * 0.7 + dtPktMs * 0.3 : dtPktMs)
+    ? (Number.isFinite(prev?.pktIntervalMs) && prev.pktIntervalMs > 0 ? prev.pktIntervalMs * 0.7 + dtPktMs * 0.3 : dtPktMs)
     : (prev?.pktIntervalMs || 0);
   let turnRateDps = 0;
   if (prev && isNewPacket) {
@@ -8378,8 +8404,12 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   const pktAgeMsSeed = Math.max(0, serverNow() - pktMs);
   let extrapMaxAgeMs = S3D_LIVE_EXTRAP_MAX_AGE_MS;
   if (pktAgeMsSeed > 30000 || pktIntervalMs > 12000) {
-    extrapMaxAgeMs = Math.max(extrapMaxAgeMs, Math.min(60000, Math.round(1.3 * (pktIntervalMs || 30000))));
+    extrapMaxAgeMs = Math.max(extrapMaxAgeMs, Math.min(60000, Math.round(1.3 * (pktIntervalMs || prev?.pktIntervalMs || 30000))));
   }
+  // The step loop consumes this budget (stored below as maxAgeMs); reseeds of
+  // the same packet must not shrink it mid-interval, so only a genuinely new
+  // packet re-derives it.
+  if (!isNewPacket && Number.isFinite(prev?.maxAgeMs) && prev.maxAgeMs > 0) extrapMaxAgeMs = prev.maxAgeMs;
   const reAnchor = gapSec > extrapMaxAgeMs / 1000;
   // Predict where this packet's fix would be now using the *smoothed display*
   // velocity/heading, not the raw packet fields (which jump each update and
@@ -8430,6 +8460,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     lastPacketCourse: course,
     pktAgeMs: ageSec * 1000,
+    pktIntervalMs, maxAgeMs: extrapMaxAgeMs,
     pktSpeedMps: speedMps, pktCourseDeg: course,
     targetCourseDeg: Number.isFinite(course) ? course : (prev?.targetCourseDeg ?? null),
     // Ease the dead-reckoning velocity toward raw packet values: assigning the
@@ -8477,10 +8508,13 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   const recvAgeMs = Number.isFinite(s.recvWallMs) ? Math.max(0, serverNow() - s.recvWallMs) : eventAgeMs;
   const ageMs = Math.min(eventAgeMs, recvAgeMs);
   // Stay at full confidence until close to the stale limit, then fade — a
-  // fresh packet used to restore confidence from ~0.3 to 1 in one frame.
-  const fadeMs = Math.min(1500, S3D_LIVE_EXTRAP_MAX_AGE_MS / 2);
-  const targetConfidence = ageMs <= S3D_LIVE_EXTRAP_MAX_AGE_MS - fadeMs
-    ? 1 : Math.max(0, (S3D_LIVE_EXTRAP_MAX_AGE_MS - ageMs) / fadeMs);
+  // fresh packet used to restore confidence from ~0.3 to 1 in one frame. The
+  // limit is this marker's adaptive budget from the seed (sparse/delayed
+  // feeds get a longer one); legacy states without it keep the fixed budget.
+  const maxAgeMs = Number.isFinite(s.maxAgeMs) && s.maxAgeMs > 0 ? s.maxAgeMs : S3D_LIVE_EXTRAP_MAX_AGE_MS;
+  const fadeMs = Math.min(1500, maxAgeMs / 2);
+  const targetConfidence = ageMs <= maxAgeMs - fadeMs
+    ? 1 : Math.max(0, (maxAgeMs - ageMs) / fadeMs);
   // Ease confidence as well: a fresh packet whose timestamp is already old
   // must not restore full speed in one frame.
   s.confidence = Number.isFinite(s.confidence)
@@ -8488,7 +8522,7 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   const confidence = s.confidence;
   // Keep the target moving with the aircraft and re-measure the along error
   // live; a frozen target plus a one-sided seed was the stop-start weave.
-  advanceExtrapTarget(s, dt, ageMs, S3D_LIVE_EXTRAP_MAX_AGE_MS);
+  advanceExtrapTarget(s, dt, ageMs, maxAgeMs);
   {
     const latM = 111320;
     const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
@@ -8500,8 +8534,13 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     }
   }
   // Motion keeps a floor while the extrapolation budget fades, then stops once
-  // the data is truly gone (4× the 8 s budget).
-  const motionScale = ageMs > S3D_LIVE_EXTRAP_MAX_AGE_MS * 4 ? 0 : 0.4 + 0.6 * confidence;
+  // the data is truly gone. The cutoff scales with the observed fix interval
+  // (at least the old fixed 32 s) so sparse feeds glide between fixes instead
+  // of freezing in the tail of every interval, but a dead feed still stops
+  // within ~2 missed fixes.
+  const motionCutoffMs = Math.max(S3D_LIVE_EXTRAP_MAX_AGE_MS * 4,
+    Math.min(180000, Math.max(2 * (Number.isFinite(s.pktIntervalMs) ? s.pktIntervalMs : 0), maxAgeMs)));
+  const motionScale = ageMs > motionCutoffMs ? 0 : 0.4 + 0.6 * confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
   if (moving && motionScale > 0 && dt > 0) {
     // Heading: bounded first-order follower toward the bearing to the target.
@@ -8560,6 +8599,13 @@ function ensureMarkerSmoothRaf() {
     let any = false;
     let needRepaint = false;
     const now = performance.now();
+    // Only visible movers may request a repaint: off-screen markers still
+    // step their extrapolator (the loop stays alive via `any`) but must not
+    // force full-scene repaints while the camera sits still — the next
+    // camera- or poll-driven render catches them up at their current pose.
+    // onScreen is refreshed by every render; unknown (never rendered) counts
+    // as visible so a fresh marker is never starved of its first paint.
+    const repaintIfVisible = (item) => { if (item.onScreen !== false) needRepaint = true; };
     const smoothOne = (m) => {
       if (!m) return;
       // Dead-reckoned markers (all live 2D markers now): step the shared
@@ -8675,7 +8721,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dSmoothStart = null;
         item._liveExtrap = null;
         item.el.classList.remove('s3d-extrapolated');
-        needRepaint = true;
+        repaintIfVisible(item);
         return;
       }
       if (item._liveExtrap) {
@@ -8685,7 +8731,8 @@ function ensureMarkerSmoothRaf() {
           item.lat = pose.lat;
           item.lon = pose.lon;
           if (pose.alt != null) item.alt = pose.alt;
-          if (item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt) any = true;
+          const poseChanged = item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt;
+          if (poseChanged) { any = true; repaintIfVisible(item); }
           item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
           // The custom-layer render re-projects every marker each frame. Only
           // position the DOM here when that loop is not running (2D/paused),
@@ -8694,7 +8741,6 @@ function ensureMarkerSmoothRaf() {
             item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
             s3dUpdateDomMarkerPosition(item);
           }
-          needRepaint = true;
         }
         return;
       }
@@ -8709,7 +8755,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dSmoothStart = null;
         item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
         s3dUpdateDomMarkerPosition(item);
-        needRepaint = true;
+        repaintIfVisible(item);
         return;
       }
       if (dist < 0.00001) {
@@ -8719,7 +8765,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dSmoothStart = null;
         item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
         s3dUpdateDomMarkerPosition(item);
-        needRepaint = true;
+        repaintIfVisible(item);
         return;
       }
       const dt = Math.max(16, now - (item._s3dSmoothStart || now));
@@ -8731,7 +8777,7 @@ function ensureMarkerSmoothRaf() {
       else if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
       item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
       s3dUpdateDomMarkerPosition(item);
-      needRepaint = true;
+      repaintIfVisible(item);
       any = true;
     };
     for (const m of markers.values()) smoothOne(m);
@@ -8744,6 +8790,8 @@ function ensureMarkerSmoothRaf() {
     // Throttle marker-driven repaints to ~30 fps: continuously gliding
     // markers otherwise force full-scene repaints at display rate forever.
     // Camera-driven renders (pan/zoom/follow) use MapLibre's own loop.
+    // needRepaint is only set by visible movers (repaintIfVisible above), so
+    // an idle camera with only off-screen traffic requests no repaints here.
     if (needRepaint && map3dActive && now - lastMarkerRepaintMs >= 33) {
       lastMarkerRepaintMs = now;
       try { map3d?.triggerRepaint?.(); } catch (_) {}
