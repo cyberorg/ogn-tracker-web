@@ -228,9 +228,14 @@ function taskTpMarkerSvg(num, color) {
   const fs = label.length > 4 ? 9 : (label.length > 2 ? 10 : 11);
   return `<svg width="${w}" height="${h}" viewBox="0 0 ${w} ${h}" xmlns="http://www.w3.org/2000/svg"><path d="M ${cx} 1.5 L ${w - 1.5} ${cy} L ${cx} ${h - 1.5} L 1.5 ${cy} Z" fill="rgba(13,20,28,.92)" stroke="${color}" stroke-width="2.6" stroke-linejoin="round"/><text x="${cx}" y="${cy + 0.5}" text-anchor="middle" dominant-baseline="central" font-family="system-ui,-apple-system,Segoe UI,Roboto,sans-serif" font-size="${fs}" font-weight="800" fill="#fff">${label}</text></svg>`;
 }
+function taskPointIconId(label, color) {
+  const slug = String(label ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-') || 'x';
+  return `ogn-tp-${slug}-${String(color || '').replace(/[^0-9a-f]/gi, '').toLowerCase() || 'f5c451'}`;
+}
 function taskPointFeature(tp, index, num, tpNum) {
   const kind = String(tp.kind || 'TP').toUpperCase();
-  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), tpNum: tpNum ?? null, name:tp.name||kind, radiusM:tp.radiusM||0, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: taskColor(kind), __featureType:'point' }, geometry:{ type:'Point', coordinates:[tp.lon, tp.lat] } };
+  const color = taskColor(kind);
+  return { type:'Feature', properties:{ kind, tpIndex:index, num: num ?? String(index), tpNum: tpNum ?? null, name:tp.name||kind, radiusM:tp.radiusM||0, altM:Number.isFinite(tp.altM)?tp.altM:null, __color: color, __icon: taskPointIconId(num ?? String(index), color), __featureType:'point' }, geometry:{ type:'Point', coordinates:[tp.lon, tp.lat] } };
 }
 function taskCircleCoords(lat, lon, radiusM, steps = 48) {
   const out = [];
@@ -275,6 +280,18 @@ export function taskTpPopupHtml(p) {
     + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(fmtM(radius))}` : '')
     + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(fmtM(alt))}` : '');
 }
+// Group-aware popup for a primary-task turnpoint index (3D symbol-layer click
+// in app.js): rendered MapLibre feature properties cannot carry the __group
+// member list, so the click handler rebuilds the popup from the task itself.
+export function taskTpPopupHtmlForIndex(tpIndex) {
+  const task = activeTask();
+  const tp = task?.turnpoints?.[tpIndex];
+  if (!tp) return '';
+  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
+  const grp = taskTpGroups(task).find(g => g.indices.includes(tpIndex));
+  if (grp && grp.indices.length > 1) p.__group = taskTpGroupMembers(task, grp);
+  return taskTpPopupHtml(p);
+}
 function taskToGeoJSON(task, opts = {}) {
   if (!task || !Array.isArray(task.turnpoints)) return { type:'FeatureCollection', features: [] };
   const features = [];
@@ -309,12 +326,14 @@ function taskToGeoJSON(task, opts = {}) {
   if (opts.taskId != null) for (const f of features) f.properties.__taskId = opts.taskId;
   return { type:'FeatureCollection', features };
 }
-// Volumes mode renders cylinders as Three.js meshes; legs and direction arrows
-// stay on the flat MapLibre layers (dashed course + rotated symbol arrows), so
-// a closed loop stays a route and only cylinders have volume.
+// Volumes mode renders cylinders as Three.js meshes; legs, direction arrows
+// and TP diamond points stay on the flat MapLibre layers (dashed course +
+// rotated symbol arrows + the ogn-3d-task-point symbol layer), so a closed
+// loop stays a route and only cylinders wear volume. Point features ride
+// along here so the symbol layer sits below tracks/aircraft in both modes.
 function taskCourseGeoJSON(task, opts) {
   const fc = taskToGeoJSON(task, opts);
-  return { type:'FeatureCollection', features: fc.features.filter(f => f.geometry?.type === 'LineString' || f.properties?.__featureType === 'arrow') };
+  return { type:'FeatureCollection', features: fc.features.filter(f => f.geometry?.type === 'LineString' || f.properties?.__featureType === 'arrow' || f.properties?.__featureType === 'point') };
 }
 function taskBounds(task) {
   const pts = (task?.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon)).map(tp => [tp.lat, tp.lon]);
@@ -791,23 +810,6 @@ function compTaskAirRace(task, entryId) {
     if (m) return Number(m[1]);
   }
   return 0;
-}
-// Marker-source filter for the PRIMARY task (user decision Dec 13 2026):
-// plain task (no feeder race/group) -> OGN-network markers only; Airtribune
-// task -> only that race's air… markers; Flymaster task -> only its fly…
-// markers. Null with no active task (show everything). App.js applies it to
-// live + replay marker sync only (list/scoring unchanged).
-export function compMarkerFeederMode() {
-  const task = activeTask();
-  if (!task) return null;
-  const sources = [];
-  const at = taskAirtribuneConfig(task);
-  if (at.group != null) sources.push(`air:${at.group}`);
-  else { const airRace = compTaskAirRace(task, activeTaskId); if (airRace) sources.push(`air:${airRace}`); }
-  const fm = taskFlymasterConfig(task);
-  for (const g of (fm.groups?.length ? fm.groups : (fm.group != null ? [fm.group] : []))) sources.push(`fly:${g}`);
-  if (!sources.length) sources.push('ogn');
-  return { sources };
 }
 // Task end: uploaded deadline first, then the Rules field, else 6 h after SSS.
 function taskEndMs(task) {
@@ -2337,12 +2339,29 @@ function renderCompetitionParticipants() {
   }
 }
 
+// Task geometry (course, cylinders, TP diamonds, arrows) renders in its own
+// pane BELOW the track pane (350) and the marker pane (600): turnpoint
+// markers must never draw over aircraft markers or tracks (user decision
+// Dec 2026). The pane is created lazily in ensureTaskPane() because comp.js
+// evaluates before app.js creates the map.
+const TASK_PANE_NAME = 'ognTaskPane';
+function ensureTaskPane() {
+  const map = ctx?.map;
+  if (!map?.createPane) return TASK_PANE_NAME;
+  if (!map.getPane(TASK_PANE_NAME)) {
+    const pane = map.createPane(TASK_PANE_NAME);
+    pane.style.zIndex = '330';
+  }
+  return TASK_PANE_NAME;
+}
 const taskLayer = L.geoJSON(null, {
+  pane: TASK_PANE_NAME,
+  markersInheritOptions: true,
   style: f => {
     const p = f?.properties || {};
-    if (p.__featureType === 'course') return { color: p.__color || '#38bdf8', weight: 3, opacity: 0.95, dashArray: '8 5' };
-    if (p.__featureType === 'cylinder') return { color: p.__color || '#f5c451', weight: 2, opacity: 0.9, fillColor: p.__color || '#f5c451', fillOpacity: taskPrefs.fillOpacity };
-    return { color: p.__color || '#fff', weight: 1, opacity: 0.8 };
+    if (p.__featureType === 'course') return { color: p.__color || '#38bdf8', weight: 3, opacity: 0.95, dashArray: '8 5', pane: TASK_PANE_NAME };
+    if (p.__featureType === 'cylinder') return { color: p.__color || '#f5c451', weight: 2, opacity: 0.9, fillColor: p.__color || '#f5c451', fillOpacity: taskPrefs.fillOpacity, pane: TASK_PANE_NAME };
+    return { color: p.__color || '#fff', weight: 1, opacity: 0.8, pane: TASK_PANE_NAME };
   },
   pointToLayer: (f, latlng) => {
     const p = f?.properties || {};
@@ -2350,19 +2369,19 @@ const taskLayer = L.geoJSON(null, {
       const b = Number(p.__bearingDeg) || 0;
       return L.marker(latlng, {
         icon: L.divIcon({ className: 'task-arrow-icon', html: `<svg width="14" height="14" viewBox="0 0 14 14" style="transform:rotate(${b.toFixed(1)}deg)"><path d="M7 1.5 L12 11.5 L7 8.8 L2 11.5 Z" fill="#38bdf8" stroke="#0b1116" stroke-width="1"/></svg>`, iconSize: [14, 14], iconAnchor: [7, 7] }),
-        interactive: false, keyboard: false
+        interactive: false, keyboard: false, pane: TASK_PANE_NAME
       });
     }
     if (p.__featureType === 'point') {
       // numbered diamond waypoint marker (launch = 0); click opens the TP popup
-      if (!taskPrefs.showLabels) return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1 });
+      if (!taskPrefs.showLabels) return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1, pane: TASK_PANE_NAME });
       const msz = taskTpMarkerSize(p.num);
       return L.marker(latlng, {
         icon: L.divIcon({ className: 'task-tp-marker', html: taskTpMarkerSvg(p.num, p.__color || '#f5c451'), iconSize: [msz.w, msz.h], iconAnchor: [msz.w / 2, msz.h / 2] }),
-        keyboard: false
+        keyboard: false, pane: TASK_PANE_NAME
       });
     }
-    return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1 });
+    return L.circleMarker(latlng, { radius: 4, color: '#0b1116', weight: 1.5, fillColor: p.__color || '#f5c451', fillOpacity: 1, pane: TASK_PANE_NAME });
   },
   onEachFeature: (f, l) => {
     const p = f?.properties || {};
@@ -2630,6 +2649,7 @@ function taskBulk3dActive() {
   return !!(ctx.map3dActive && ctx.s3dBulkZoomActive?.());
 }
 function syncTaskBulkSpots() {
+  ensureTaskPane();
   taskBulkLayer.clearLayers();
   if (!taskBulk2dActive()) {
     if (ctx.map.hasLayer(taskBulkLayer)) ctx.map.removeLayer(taskBulkLayer);
@@ -2643,7 +2663,7 @@ function syncTaskBulkSpots() {
         html: `<div class="task-bulk-spot" style="background:${s.color};color:${taskBulkTextColor(s.color)}">${fmtTaskBulkCount(s.count)}</div>`,
         iconSize: [34, 34], iconAnchor: [17, 17]
       }),
-      interactive: false, keyboard: false, zIndexOffset: 500
+      interactive: false, keyboard: false, pane: TASK_PANE_NAME
     }).addTo(taskBulkLayer);
   }
   if (spots.length && !ctx.map.hasLayer(taskBulkLayer)) taskBulkLayer.addTo(ctx.map);
@@ -2658,6 +2678,7 @@ function refreshTaskBulk() {
   if (bulk2d) syncTaskBulkSpots();
 }
 function syncTaskLayer() {
+  ensureTaskPane();
   taskLayer.clearLayers();
   const ordered = orderedVisibleEntries();
   lastTaskBulk2d = taskBulk2dActive();
@@ -2695,69 +2716,26 @@ function s3dClearTaskGroup() {
   if (!g) return;
   while (g.children.length) { const c = g.children.pop(); ctx.s3dDisposeObject(c); }
 }
-// Turnpoint labels for the 3D view: DOM overlay driven by the same projection
-// used for aircraft markers (terrain-aware in mercator, ground-project on globe),
-// reusing the bulk-label pane pattern. Cleared on 3D pause/task clear.
+// Turnpoint diamonds in 3D are native MapLibre symbols (ogn-3d-task-point,
+// added in app.js setup3DLayers among the other task layers, i.e. BELOW track
+// lines, bulk clusters and the Three.js aircraft layer) — DOM diamonds sat in
+// a pane above the WebGL canvas and drew over aircraft models/track tubes
+// (user decision Dec 2026). The functions below only clear legacy DOM els
+// from older builds; clicks go through app.js's task-hit handler, which
+// rebuilds group-aware popups via taskTpPopupHtmlForIndex.
 const s3dTaskLabelEls = [];
 function s3dTaskLabelPane() {
   const host = ctx.map3d?.getCanvasContainer?.() || $('map3d') || ctx.map3d?.getContainer();
-  if (!host) return null;
-  let pane = host.querySelector('.ogn-3d-task-label-pane');
-  if (!pane) {
-    pane = document.createElement('div');
-    pane.className = 'ogn-3d-task-label-pane';
-    host.appendChild(pane);
-  }
-  return pane;
+  return host?.querySelector('.ogn-3d-task-label-pane') || null;
 }
 function s3dTaskClearLabels() {
   for (const el of s3dTaskLabelEls) el?.remove();
   s3dTaskLabelEls.length = 0;
+  s3dTaskLabelPane()?.querySelectorAll('.ogn-3d-task-label').forEach(el => el.remove());
 }
 function s3dUpdateTaskLabels() {
-  const task = activeTask();
-  // Globe view shows only the native bulk cluster layer: no DOM TP diamonds
-  // over the task area (nor their popups).
-  const active = !!(ctx.map3d && ctx.map3dReady && ctx.map3dActive && !ctx.map3dPaused && !ctx.autoGlobeActive && task &&
-    ctx.map.hasLayer(taskLayer) && taskPrefs.showLabels !== false && !taskBulk3dActive());
-  if (!active) { s3dTaskClearLabels(); s3dCloseTaskPopup(); return; }
-  const pane = s3dTaskLabelPane();
-  if (!pane) return;
-  // One diamond per shared location; the representative turnpoint anchors
-  // its position/popup and the group label carries every member ("1-3").
-  const entries = taskTpGroups(task).map(g => ({ tp: task.turnpoints[g.indices[0]], label: g.label }))
-    .filter(e => Number.isFinite(e.tp?.lat) && Number.isFinite(e.tp?.lon));
-  const w = ctx.map3d.getCanvas().clientWidth, h = ctx.map3d.getCanvas().clientHeight;
-  for (let i = 0; i < entries.length; i++) {
-    const { tp, label } = entries[i];
-    let el = s3dTaskLabelEls[i];
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'ogn-3d-task-label';
-      el.addEventListener('click', (ev) => {
-        ev.stopPropagation();
-        s3dOpenTaskPopup(Number(el.dataset.tpIndex));
-      });
-      pane.appendChild(el);
-      s3dTaskLabelEls[i] = el;
-    }
-    el.dataset.tpIndex = String(task.turnpoints.indexOf(tp));
-    const kind = String(tp.kind || 'TP').toUpperCase();
-    const html = taskTpMarkerSvg(label, taskColor(kind));
-    if (el.dataset.html !== html) { el.innerHTML = html; el.dataset.html = html; }
-    const altM = Number.isFinite(tp.altM) ? tp.altM : 0;
-    const pt = ctx.s3dProject3DPoint(tp.lon, tp.lat, altM, 60);
-    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < -60 || pt.y < -60 || pt.x > w + 60 || pt.y > h + 60) {
-      el.style.display = 'none';
-      continue;
-    }
-    el.style.display = '';
-    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
-  }
-  for (let i = entries.length; i < s3dTaskLabelEls.length; i++) s3dTaskLabelEls[i]?.remove();
-  s3dTaskLabelEls.length = entries.length;
-  // keep the open TP popup anchored to its marker
-  s3dRepositionTaskPopup(task, pane, w, h);
+  s3dTaskClearLabels();
+  s3dCloseTaskPopup();
 }
 // Bulk-mode task spot counts: DOM numbers centred on the ogn-3d-task-bulk
 // circles, following the bulk-cluster label pattern (hidden while the
@@ -2823,52 +2801,12 @@ function s3dUpdateTaskBulkLabels() {
   for (let i = spots.length; i < s3dTaskBulkLabelEls.length; i++) s3dTaskBulkLabelEls[i]?.remove();
   s3dTaskBulkLabelEls.length = spots.length;
 }
-// 3D turnpoint popup: click a diamond marker -> TP details (same content as 2D)
-let s3dTaskPopupTpIndex = null;
-function s3dTaskPopupEl(pane) {
-  let el = pane.querySelector('.ogn-3d-task-popup');
-  if (!el) {
-    el = document.createElement('div');
-    el.className = 'ogn-3d-task-popup';
-    el.hidden = true;
-    pane.appendChild(el);
-  }
-  return el;
-}
+// 3D turnpoint popup: diamond clicks now hit the MapLibre task popup in
+// app.js (anchored at the click lngLat). This only dismisses any legacy DOM
+// popup element left by older builds.
 function s3dCloseTaskPopup() {
-  const pane = ctx.map3d ? s3dTaskLabelPane() : null;
-  const el = pane?.querySelector('.ogn-3d-task-popup');
-  if (el) el.hidden = true;
-  s3dTaskPopupTpIndex = null;
-}
-function s3dOpenTaskPopup(tpIndex) {
-  const task = activeTask();
-  const tp = task?.turnpoints?.[tpIndex];
-  const pane = s3dTaskLabelPane();
-  if (!task || !tp || !pane) return;
-  const el = s3dTaskPopupEl(pane);
-  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
-  const grp = taskTpGroups(task).find(g => g.indices.includes(tpIndex));
-  if (grp && grp.indices.length > 1) p.__group = taskTpGroupMembers(task, grp);
-  el.innerHTML = `<button type="button" class="icon-close tp-popup-close" title="Close" aria-label="Close">✕</button>${taskTpPopupHtml(p)}`;
-  el.hidden = false;
-  s3dTaskPopupTpIndex = tpIndex;
-  el.querySelector('.tp-popup-close')?.addEventListener('click', (ev) => { ev.stopPropagation(); s3dCloseTaskPopup(); });
-  s3dRepositionTaskPopup(task, pane, ctx.map3d.getCanvas().clientWidth, ctx.map3d.getCanvas().clientHeight);
-}
-function s3dRepositionTaskPopup(task, pane, w, h) {
-  if (s3dTaskPopupTpIndex == null) return;
-  const el = pane.querySelector('.ogn-3d-task-popup');
-  const tp = task?.turnpoints?.[s3dTaskPopupTpIndex];
-  if (!el || !tp) { s3dCloseTaskPopup(); return; }
-  const altM = Number.isFinite(tp.altM) ? tp.altM : 0;
-  const pt = ctx.s3dProject3DPoint(tp.lon, tp.lat, altM, 60);
-  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || pt.x < 0 || pt.y < 0 || pt.x > w || pt.y > h) {
-    el.style.display = 'none';
-    return;
-  }
-  el.style.display = '';
-  el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, calc(-100% - 10px))`;
+  const el = s3dTaskLabelPane()?.querySelector('.ogn-3d-task-popup');
+  if (el) el.remove();
 }
 function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   const THREE = ctx.s3dThree();
@@ -3005,11 +2943,23 @@ function sync3DTask() {
   taskBulkSpotSig = '';
   // MT-1: merge every visible task into the one flat source (features carry
   // __taskId; course __color is per-task). Primary is ordered last (on top).
+  // TP diamond points ride the same source for the ogn-3d-task-point symbol
+  // layer (below tracks/aircraft); globe suppresses them like the old DOM
+  // labels. Their raster icons are registered with app.js before setData.
   const mergedFC = (courseOnly) => {
-    const features = [];
+    let features = [];
     for (const item of ordered) {
       const fc = courseOnly ? taskCourseGeoJSON(item.entry.task, taskGeoJSONOpts(item)) : taskToGeoJSON(item.entry.task, taskGeoJSONOpts(item));
       features.push(...fc.features);
+    }
+    if (ctx.autoGlobeActive) features = features.filter(f => f.properties?.__featureType !== 'point');
+    const ensureImg = ctx.s3dEnsureTaskPointImage;
+    if (ensureImg) {
+      for (const f of features) {
+        if (f.properties?.__featureType !== 'point') continue;
+        const { w, h } = taskTpMarkerSize(f.properties.num);
+        try { ensureImg(f.properties.__icon, f.properties.num, f.properties.__color, w, h); } catch (_) {}
+      }
     }
     return { type: 'FeatureCollection', features };
   };
@@ -3025,8 +2975,8 @@ function sync3DTask() {
     if (!canBuild) {
       ctx.s3dSetData(ctx.S3D_TASK, mergedFC(false));
     } else {
-      // Cylinders become Three.js volumes; legs/arrows keep the flat dashed
-      // course + symbol arrows (only cylinders carry volume).
+      // Cylinders become Three.js volumes; legs/arrows/TP points keep the
+      // flat dashed course + symbol layers (only cylinders carry volume).
       ctx.s3dSetData(ctx.S3D_TASK, mergedFC(true));
       s3dClearTaskGroup();
       ordered.forEach((item, idx) => s3dBuildTaskVolumes(item.entry.task, item.entry.id, idx));
@@ -4834,7 +4784,9 @@ async function loadSharedCompetitions() {
       const meta = [timer, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
       const canDelete = !!getTaskPublishToken(r.id) || !!String($('compAdminToken')?.value||'').trim();
       const live = sharedTaskIsLive(starts, ends, Number(r.expires_at) || 0, nowSec);
-      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"><span class="comp-live-dot" ${live ? '' : 'hidden'}></span>${ctx.esc(r.name||'Task')}${meta?` <span style=\"color:var(--muted)\">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
+      // Name shrinks/ellipsizes; meta (T± timer + km) never clips — the old
+      // single-text pill capped at 150px hid the timer on long-named tasks.
+      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"><span class="comp-live-dot" ${live ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
     }).join('');
   } catch (err) {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';

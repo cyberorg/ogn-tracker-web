@@ -4099,15 +4099,33 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         if (isset($_GET['competitions'])) {
             $rows = [];
-            $st = $db->prepare('SELECT id,name,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
+            $st = $db->prepare('SELECT id,name,task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $res = $st->execute();
             while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
+                $startsAt = (int)$r['starts_at'];
+                if ($startsAt <= 0) {
+                    // Legacy row without a stored start: derive read-time from
+                    // the task JSON (gate, then sssEpochMs, then date+SSS) so
+                    // the list timer shows for every task.
+                    $tj = json_decode((string)($r['task_json'] ?? ''), true);
+                    if (is_array($tj)) {
+                        $startsAt = comp_task_gate_epoch($tj);
+                        if ($startsAt <= 0 && isset($tj['sssEpochMs']) && is_numeric($tj['sssEpochMs']) && (float)$tj['sssEpochMs'] > 0) {
+                            $sv = (float)$tj['sssEpochMs'];
+                            $startsAt = $sv > 100000000000 ? (int)round($sv / 1000) : (int)round($sv);
+                        }
+                        if ($startsAt <= 0 && !empty($tj['date']) && !empty($tj['sssTime'])) {
+                            $parsed = task_local_epoch((string)$tj['date'], (string)$tj['sssTime'], (string)($tj['tz'] ?? ''));
+                            if ($parsed !== null) $startsAt = $parsed;
+                        }
+                    }
+                }
                 $rows[] = [
                     'id'=>$r['id'], 'name'=>$r['name'],
                     'center_lat'=>$r['center_lat']!==null?(float)$r['center_lat']:null,
                     'center_lon'=>$r['center_lon']!==null?(float)$r['center_lon']:null,
-                    'starts_at'=>(int)$r['starts_at'],
+                    'starts_at'=>$startsAt,
                     'ends_at'=>$r['ends_at']!==null?(int)$r['ends_at']:null,
                     'turnpoint_count'=>$r['turnpoint_count']!==null?(int)$r['turnpoint_count']:null,
                     'distance_km'=>$r['distance_km']!==null?(float)$r['distance_km']:null,
