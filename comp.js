@@ -29,6 +29,16 @@ let taskPrefs = (() => {
   } catch (_) { return { ...TASK_DEFAULT_PREFS }; }
 })();
 function saveTaskPrefs() { try { localStorage.setItem(TASK_PREFS_STORAGE_KEY, JSON.stringify(taskPrefs)); } catch (_) {} }
+// Client-side task retention (user decision Dec 2026): a saved competition
+// is cleared once its task end is more than 24h past — the same basis as the
+// server's shared-task expiry (ends_at + 24h). Future tasks are never
+// cleared; tasks with no determinable end fall back to SSS+6h (or now+6h)
+// via taskEndMs, so they survive too.
+function compTaskExpired(task, nowMs = Date.now()) {
+  if (!task) return false;
+  const end = taskEndMs(task);
+  return Number.isFinite(end) && nowMs > end + 86400000;
+}
 function readSavedTasks() {
   try {
     const raw = JSON.parse(localStorage.getItem(TASKS_STORAGE_KEY) || 'null');
@@ -38,7 +48,7 @@ function readSavedTasks() {
       const task = renormalizeTaskDistances(t.task);
       repairTaskStartFromGate(task);
       return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: (typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color)) ? t.color : null };
-    }).filter(Boolean);
+    }).filter(e => e && !compTaskExpired(e.task));
   } catch (_) { return []; }
 }
 let savedTasks = readSavedTasks();
@@ -1243,6 +1253,28 @@ function checkAirtribuneExpiry() {
     ctx.showToast(primaryEnded ? 'Task ended — Airtribune feed stopped.' : 'Airtribune race expired after 24 hours.', 3600);
   }
 }
+// Periodic counterpart to the readSavedTasks() filter: catches tasks that
+// cross end+24h while the page stays open. An expired active task is
+// cleared with a full reset (user decision Dec 2026); the task currently
+// being replayed (roster replay) is deferred until replay exits.
+function pruneExpiredSavedTasks() {
+  if (!savedTasks.length) return;
+  const replayingTaskId = (compReplayTaskId && ctx?.replayActive) ? compReplayTaskId : null;
+  const kept = savedTasks.filter(e => e && (!compTaskExpired(e.task) || e.id === replayingTaskId));
+  if (kept.length === savedTasks.length) return;
+  const activePruned = !!(activeTaskId && !kept.some(e => e.id === activeTaskId));
+  savedTasks = kept;
+  if (activePruned) {
+    activeTaskId = null;
+    saveActiveTaskId();
+    competitionPilotOverrides = normalizeCompOverrides({ add: [], remove: [], retrieve: [] });
+    resetCompetitionParticipants();
+  }
+  saveSavedTasks();
+  syncTaskLayer();
+  renderSavedTasks();
+  if (activePruned) ctx?.showToast?.('Expired competition task cleared.', 3000);
+}
 function syncAirtribuneHint() {
   feedSourceOverride = null;
   syncFeedSourceUI();
@@ -2396,7 +2428,7 @@ function getActiveTaskEntry() { return savedTasks.find(t => t.id === activeTaskI
 function renderSavedTasks() {
   const list = $('savedTaskList');
   if (!list) return;
-  if (!savedTasks.length) { list.innerHTML = '<span class="airspace-empty">No saved tasks</span>'; renderDisplayTaskList(); return; }
+  if (!savedTasks.length) { list.innerHTML = '<span class="airspace-empty">No saved tasks</span>'; syncSharedActivePill(); renderDisplayTaskList(); return; }
   list.innerHTML = savedTasks.map(t =>
     `<span class="bookmark-item airspace-item${t.id === activeTaskId ? '' : ' is-disabled'}">` +
     `<button type="button" class="bookmark-pill" data-task="${ctx.esc(t.id)}" title="Show ${ctx.esc(t.name)}">${ctx.esc(t.name)}</button>` +
@@ -2404,7 +2436,21 @@ function renderSavedTasks() {
     `<button type="button" class="bookmark-delete icon-close" data-task-delete="${ctx.esc(t.id)}" title="Delete ${ctx.esc(t.name)}" aria-label="Delete ${ctx.esc(t.name)}">×</button>` +
     `</span>`
   ).join('');
+  syncSharedActivePill();
   renderDisplayTaskList();
+}
+// Shared pills carry no active state of their own at fetch time; mark the
+// pill whose server id belongs to the active (primary) entry, and keep it
+// in sync on every saved-list render (loads, pill clicks, deletes, expiry
+// prune). The active shared task itself lives in the Saved list as a srv_
+// entry — this just makes the Shared row match it.
+function syncSharedActivePill() {
+  const activeSid = getActiveTaskEntry()?.serverId || null;
+  document.querySelectorAll('#sharedTaskList [data-shared-task]').forEach(btn => {
+    const isActive = !!activeSid && btn.dataset.sharedTask === activeSid;
+    btn.closest('.bookmark-item')?.classList.toggle('is-active', isActive);
+    if (isActive) btn.setAttribute('aria-current', 'true'); else btn.removeAttribute('aria-current');
+  });
 }
 function renderDisplayTaskList() {
   const box = $('compVisibleTasks');
@@ -4804,9 +4850,10 @@ async function loadSharedCompetitions() {
       const meta = [timer, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
       const canDelete = !!getTaskPublishToken(r.id) || !!String($('compAdminToken')?.value||'').trim();
       const live = sharedTaskIsLive(starts, ends, Number(r.expires_at) || 0, nowSec);
+    const isActiveShared = getActiveTaskEntry()?.serverId === r.id;
       // Name shrinks/ellipsizes; meta (T± timer + km) never clips — the old
       // single-text pill capped at 150px hid the timer on long-named tasks.
-      return `<span class="bookmark-item airspace-item"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"><span class="comp-live-dot" ${live ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
+      return `<span class="bookmark-item airspace-item${isActiveShared ? ' is-active' : ''}"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"${isActiveShared ? ' aria-current="true"' : ''}><span class="comp-live-dot" ${live ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
     }).join('');
   } catch (err) {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
@@ -5225,6 +5272,10 @@ export function initCompetitions(context) {
       activeTaskId = null;
       saveActiveTaskId();
     }
+  } else {
+    // No valid active task (none saved, or pruned as expired): clear any
+    // stale stored id so storage matches the in-memory state.
+    saveActiveTaskId();
   }
 
   // Expire a Flymaster group while the page stays open past its 24 h window.
@@ -5232,6 +5283,7 @@ export function initCompetitions(context) {
   syncFlymasterStatus();
   setInterval(syncFlymasterStatus, 30000);
   setInterval(checkAirtribuneExpiry, 60000);
+  setInterval(pruneExpiredSavedTasks, 60000);
   syncAirtribuneStatus();
   setInterval(syncAirtribuneStatus, 30000);
   setInterval(tickSharedTimers, 1000);

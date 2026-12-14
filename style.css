@@ -838,6 +838,10 @@ html.list-mode .list-back-to-map{display:grid}
 #sharedTaskList .comp-live-dot{flex:none}
 #sharedTaskList .comp-shared-name{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 #sharedTaskList .comp-shared-meta{flex:none;white-space:nowrap;color:var(--muted)}
+/* Active (primary) shared task: accent ring + bold accent label, kept in sync
+   by syncSharedActivePill() in comp.js. */
+#sharedTaskList .bookmark-item.is-active{border-color:var(--accent)}
+#sharedTaskList .bookmark-item.is-active .bookmark-pill{color:var(--accent);font-weight:700}
 .bookmark-eye{background:transparent;border:0;color:var(--text);cursor:pointer;font-size:13px;line-height:1;padding:2px 4px}
 .bookmark-eye.is-off{opacity:.35}
 .bookmark-eye:disabled{opacity:.5;cursor:default}
