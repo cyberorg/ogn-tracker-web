@@ -2217,14 +2217,14 @@ function scanCompRebuildTracks(candidates, byId, untilMs) {
   });
 }
 
-async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
+async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal, timeoutMs) {
   const byId = new Map();
   const ids = candidates.map(c => c.fetchId);
   const batches = [];
   for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
   const settled = await Promise.allSettled(batches.map(async batch => {
     const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fromSec), until: String(toSec) });
-    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS?.fullTrack });
+    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: timeoutMs ?? G.PROXY_TIMEOUT_MS?.fullTrack });
     if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
     const decoded = decodeTrackTransport(await res.arrayBuffer());
     for (const id of batch) { const pts = decoded.get(id); if (pts) byId.set(id, pts); }
@@ -2388,7 +2388,10 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
   const idsKey = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
   let byId = compRebuildTrackCache.get(idsKey);
   if (!byId || byId.toSec < toSec) {
-    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal);
+    // Full-window snapshot fetch: a cold 40-pilot batch measured 29s on prod
+    // (> the 25s fullTrack budget), so allow 60s here; rebuild fetches
+    // (shorter windows) keep the default budget.
+    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, 60000);
     if (seq !== compSnapSeq) return;
     compRebuildTrackCache.set(idsKey, { fromSec, toSec, byId });
   } else {
@@ -2422,13 +2425,6 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
     if (inScan) compStateRestore(liveState);
     if (seq === compSnapSeq) compSnapBuilding = false;
     if (compSnapAbort === ac) compSnapAbort = null;
-    // A live rebuild deferred while this build ran (see
-    // startCompReplayRebuild): re-trigger evaluation now that the state
-    // swap is over. Deferred so the ready-store assignment below lands first.
-    if (seq === compSnapSeq && compRebuildPendingTsMs) {
-      compRebuildPendingTsMs = 0;
-      setTimeout(() => evaluateCompetitionReplay(), 0);
-    }
   }
   if (seq !== compSnapSeq) return;
   store.ready = true;
@@ -2462,9 +2458,10 @@ function compSnapshotMaybeStart() {
     if (missing.length) {
       for (const m of missing) compSnapQueued.add(compAddr(m.fetchId));
       buildCompSnapshots(entry, missing, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, compSnapStore.key, compSnapStore)
-        .catch(() => {
-          for (const m of missing) compSnapExtraFailed.set(compAddr(m.fetchId), Date.now());
-          if (compRebuildPendingTsMs) { compRebuildPendingTsMs = 0; setTimeout(() => evaluateCompetitionReplay(), 0); }
+        .catch((err) => {
+          if (err?.name !== 'AbortError' && err?.message !== 'superseded') {
+            for (const m of missing) compSnapExtraFailed.set(compAddr(m.fetchId), Date.now());
+          }
         })
         .finally(() => { for (const m of missing) compSnapQueued.delete(compAddr(m.fetchId)); });
     }
@@ -2477,11 +2474,13 @@ function compSnapshotMaybeStart() {
   if (compSnapFailedKey === key && Date.now() - compSnapFailedAtMs < 60000) return;
   compSnapQueued.clear();
   compSnapExtraFailed.clear();
-  buildCompSnapshots(entry, candidates, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, key).catch(() => {
+  buildCompSnapshots(entry, candidates, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, key).catch((err) => {
+    // Aborts/supersedes from a priority live rebuild are not failures: the
+    // build restarts lazily on the next evaluation frame.
+    if (err?.name === 'AbortError' || err?.message === 'superseded') return;
     compSnapFailedKey = key;
     compSnapFailedAtMs = Date.now();
     compSnapBuilding = false;
-    if (compRebuildPendingTsMs) { compRebuildPendingTsMs = 0; setTimeout(() => evaluateCompetitionReplay(), 0); }
   });
 }
 
@@ -2535,11 +2534,14 @@ function startCompReplayRebuild(ts) {
   compRebuildAbort = null;
   // Serialize against the snapshot build: it swaps the same global comp
   // state in/out around yields, so a concurrent live rebuild would have its
-  // results clobbered (and vice versa). Defer without resetting; the build's
-  // finally re-triggers evaluation when it finishes.
+  // results clobbered (and vice versa). The live rebuild wins: abort the
+  // snapshot build (it restarts lazily via compSnapshotMaybeStart once the
+  // rebuild lands; server-side tracks cache usually makes the refetch fast).
   if (compSnapBuilding) {
-    compRebuildPendingTsMs = ts;
-    return 'async';
+    compSnapSeq++;
+    compSnapBuilding = false;
+    compSnapAbort?.abort();
+    compSnapAbort = null;
   }
   const isServer = G.replaySource !== 'igc';
   const { fromSec, toSec, anchorMs, hasAnchor } = compRebuildWindow(ts);
