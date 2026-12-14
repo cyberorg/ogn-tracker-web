@@ -952,21 +952,32 @@ async function syncFlymasterConfig() {
     let enabled = false;
     let endsAt = 0;
     let startsAt = Infinity;
+    // Per-group backfill windows: the global min-start/max-end union let an
+    // older visible task starve today's backfill (its window always won the
+    // spawn and the completion record then blocked every later push).
+    const winByGroup = new Map();
     for (const e of visEntries) {
       repairTaskStartFromGate(e.task);
       const c = taskFlymasterConfig(e.task);
       if (c.group != null && !groups.includes(c.group)) groups.push(c.group);
       if (c.enabled) enabled = true;
-      endsAt = Math.max(endsAt, Math.floor(taskEndMs(e.task) / 1000));
+      const eEnd = Math.floor(taskEndMs(e.task) / 1000);
+      endsAt = Math.max(endsAt, eEnd);
       const w = taskStartWindowMs(e.task);
       const st = Math.floor((Number(e.task?.sssEpochMs) || (w && w.start) || Date.now()) / 1000);
       if (st < startsAt) startsAt = st;
+      if (c.group != null) {
+        const cur = winByGroup.get(c.group);
+        if (!cur) winByGroup.set(c.group, { group: c.group, starts_at: st, ends_at: eEnd });
+        else { cur.starts_at = Math.min(cur.starts_at, st); cur.ends_at = Math.max(cur.ends_at, eEnd); }
+      }
     }
     cfg.groups = groups;
     cfg.group = groups[0] ?? null;
     cfg.enabled = enabled && groups.length > 0;
     cfg.ends_at = endsAt;
     cfg.starts_at = Number.isFinite(startsAt) ? startsAt : Math.floor(Date.now() / 1000);
+    cfg.windows = [...winByGroup.values()];
   } else {
     cfg.ends_at = Math.floor(taskEndMs(task) / 1000);
     // The proxy passes this to the one-shot backfill so a task published after
@@ -974,6 +985,7 @@ async function syncFlymasterConfig() {
     const win = taskStartWindowMs(task);
     repairTaskStartFromGate(task);
     cfg.starts_at = Math.floor((Number(task?.sssEpochMs) || (win && win.start) || Date.now()) / 1000);
+    cfg.windows = cfg.group != null ? [{ group: cfg.group, starts_at: cfg.starts_at, ends_at: cfg.ends_at }] : [];
   }
   // Identify the task so the server can require the uploader/admin token for
   // this write: viewers without one can no longer change the global config.
@@ -4965,7 +4977,26 @@ function seedCompetitionFromResults(rows, force = false, entryId = null) {
     if (!addr || compIsRemoved(addr)) continue;
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
     const prev = participantsFor().get(addr);
-    if (prev && prev.status !== 'armed' && prev.status !== 'outside' && !force) continue; // live terminal state wins
+    if (prev && !force) {
+      // Monotonic merge: live state wins UNLESS the server row is strictly
+      // ahead — higher status rank, or same rank with more TPs / more km.
+      // A browser whose live scoring froze a pilot early (feed gap missed a
+      // cylinder) otherwise never converges to builder state without a
+      // reload, while a browser ahead of a stale builder must not be
+      // downgraded by it. Landed/goal-frozen locals only upgrade to a
+      // server goal; force paths (reload/Generate) remain the escape hatch.
+      const rankOf = s => s === 'goal' ? 3 : s === 'landed' ? 2 : s === 'started' ? 1 : 0;
+      const localRank = rankOf(prev.status), srvRank = rankOf(r.status);
+      const localFrozen = prev.status === 'landed' || prev.status === 'goal' || !!prev.frozen;
+      let ahead = false;
+      if (!localFrozen && srvRank > localRank) ahead = true;
+      else if (!localFrozen && srvRank === localRank && srvRank >= 1) {
+        const stp = Number(r.tpIndexReached) || 0, ltp = Number(prev.tpIndexReached) || 0;
+        if (stp > ltp) ahead = true;
+        else if (stp === ltp && (Number(r.bestMadeKm) || 0) > (Number(prev.bestMadeKm) || 0) + 0.01) ahead = true;
+      } else if (localFrozen && prev.status === 'landed' && r.status === 'goal') ahead = true;
+      if (!ahead) continue;
+    }
     participantsFor().set(addr, {
       ...r,
       name: compBestName(addr, r.name, prev?.name),
@@ -5101,6 +5132,7 @@ function compOverridesSig(o) {
 }
 // Lightweight shared-state poll: apply only remote overrides, never force-reseed
 // standings from results (live re-scoring stays authoritative between syncs).
+const ovrSeenBuiltAt = new Map(); // entryId -> results_built_at that last triggered a full refresh
 async function pollSharedCompOverrides() {
   let applied = false;
   for (const entry of visibleTaskEntries().filter(e => e?.serverId)) {
@@ -5115,6 +5147,20 @@ async function pollSharedCompOverrides() {
         continue;
       }
       if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
+      // A new server build landed (results_built_at moved): pull full state
+      // once so the monotonic seed merge can advance frozen local records.
+      // The seen-marker prevents retriggering while that refresh is in
+      // flight; a claim-stamp built_at seen mid-build fires again when the
+      // builder restamps at completion, which is harmless (one extra read).
+      const remoteBuiltAt = Number(comp.results_built_at) || 0;
+      if (remoteBuiltAt && remoteBuiltAt !== ovrSeenBuiltAt.get(entry.id)
+        && remoteBuiltAt !== (Number(entry.cachedResults?.built_at) || 0)) {
+        ovrSeenBuiltAt.set(entry.id, remoteBuiltAt);
+        // forceResults:false is essential: the default force path would
+        // overwrite locally-ahead pilots with (possibly staler) builder
+        // rows. Non-force seeding is where the monotonic upgrade rule lives.
+        refreshSharedTaskState(entry, { forceResults: false }).catch(() => {});
+      }
       const remote = normalizeCompOverrides(comp.pilot_overrides || {});
       if (compOverridesSig(remote) === compOverridesSig(overridesFor(entry.id))) continue;
       setOverridesFor(entry.id, remote);

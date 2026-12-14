@@ -328,7 +328,13 @@ function packet_aircraft_type(string $raw, $ddbType): int {
     if (preg_match('/\bFNT72\b/i', $raw)) return 21; // FANET vehicle (internal type, mirrors client)
     if (preg_match('/\bid([0-9a-fA-F]{2})[0-9a-fA-F]{6,8}\b/', $raw, $m)) {
         $parsed = (hexdec($m[1]) >> 2) & 0x0F;
-        if ($parsed > 0) return $parsed;
+        if ($parsed > 0) {
+            // Mirror the client parser/collector: FANET devices transmit a
+            // ground-mode id byte (type 15) while parked but are aircraft.
+            if ($parsed === 15 && (preg_match('/\bFNT7[0-9a-f]\b/i', $raw) || preg_match('/^FNT[0-9a-f]{6}>/i', $raw))) return 7;
+            if ($parsed === 7 && preg_match('/^[^>]+>OGADSB\b/i', $raw)) return 16;
+            return $parsed;
+        }
     }
     if (preg_match('/[NS][\\\\\/][0-9]{5}\.[0-9]{2}[EW]([_&#r])/', $raw)) return 15;
     $ddb = (int)$ddbType;

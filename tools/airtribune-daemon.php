@@ -548,9 +548,9 @@ function atBackfill(int $raceId, $startArg = null, $endArg = null): int {
             $start = $now - 3600; $end = $now;
             $cfgDb = atConfigDb(atConfigPath());
             if ($cfgDb) {
-                $rows = $cfgDb->query('SELECT starts_at, ends_at, task FROM competitions ORDER BY created_at DESC LIMIT 30');
+                $rows = $cfgDb->query('SELECT starts_at, ends_at, task_json FROM competitions ORDER BY created_at DESC LIMIT 30');
                 while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
-                    $task = json_decode((string)($r['task'] ?? ''), true);
+                    $task = json_decode((string)($r['task_json'] ?? ''), true);
                     if (!is_array($task) || (int)($task['airtribune']['group'] ?? 0) !== $raceId) continue;
                     $start = max(0, (int)($r['starts_at'] ?? 0) - 1800);
                     $end = min($now, (int)($r['ends_at'] ?? $now));
@@ -767,11 +767,71 @@ if (function_exists('pcntl_async_signals')) {
     pcntl_signal(SIGTERM, function () use (&$stop) { $stop = true; });
     pcntl_signal(SIGINT, function () use (&$stop) { $stop = true; });
 }
+/** Per-race backfill windows [winStart, winEnd] (epoch seconds, winStart
+ *  already shifted -1800) derived from competition rows matching the race
+ *  (the same derivation --backfill with no args uses). */
+function atBackfillWindows(?SQLite3 $cfgDb, array $races): array {
+    $byRace = [];
+    if (!$cfgDb || !$races) return $byRace;
+    try {
+        $rows = $cfgDb->query('SELECT starts_at, ends_at, task_json FROM competitions ORDER BY created_at DESC LIMIT 30');
+        while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
+            $task = json_decode((string)($r['task_json'] ?? ''), true);
+            $g = (int)($task['airtribune']['group'] ?? 0);
+            if (!in_array($g, $races, true)) continue;
+            $ws = max(0, (int)($r['starts_at'] ?? 0) - 1800);
+            if ($ws <= 0) continue;
+            $we = (int)($r['ends_at'] ?? 0);
+            $byRace[$g][] = [$ws, $we > 0 ? $we : $ws + 19800];
+        }
+    } catch (Throwable $e) {}
+    return $byRace;
+}
+
+/** Spawn at most one due backfill chunk per race (detached CLI child with
+ *  its own flock + progress rows; the child resumes from progress_ts).
+ *  Frontier comes from airtribune_backfill so restarts resume instead of
+ *  replaying whole windows; per-race timer bounds attempts to 30 min. */
+function atSpawnDueBackfills(SQLite3 $db, ?SQLite3 $cfgDb, array $races, array &$nextSpawn): void {
+    $nowM = microtime(true);
+    $due = [];
+    foreach ($races as $rid) {
+        if ($nowM >= ($nextSpawn[$rid] ?? 0.0)) $due[] = $rid;
+    }
+    if (!$due) return;
+    $windows = atBackfillWindows($cfgDb, $due);
+    $now = time();
+    foreach ($due as $rid) {
+        $nextSpawn[$rid] = $nowM + 1800;
+        $wins = $windows[$rid] ?? [];
+        if (!$wins) continue;
+        usort($wins, static fn($a, $b) => $a[0] <=> $b[0]);
+        $frontier = 0;
+        try {
+            $frontier = (int)$db->querySingle('SELECT COALESCE(MAX(progress_ts),0) FROM airtribune_backfill WHERE race_id = ' . (int)$rid);
+        } catch (Throwable $e) {}
+        foreach ($wins as [$ws, $we]) {
+            if ($now > $we + 7200) continue;
+            if ($frontier >= $we - 600) continue;
+            $chunkStart = max($ws, $frontier > 0 ? $frontier - 600 : $ws);
+            $chunkEnd = min($we, $now, $chunkStart + 21600);
+            if ($chunkEnd - $chunkStart < 60) continue;
+            $log = rtrim(sys_get_temp_dir(), '/\\') . '/airtribune-backfill.log';
+            $args = escapeshellarg(PHP_BINARY ?: 'php') . ' ' . escapeshellarg(__FILE__)
+                . ' --backfill ' . (int)$rid . ' ' . $chunkStart . ' ' . $chunkEnd;
+            fwrite(STDERR, "spawning airtribune backfill race $rid window " . gmdate('c', $chunkStart) . ' → ' . gmdate('c', $chunkEnd) . "\n");
+            @exec($args . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
+            break;
+        }
+    }
+}
+
 $prevByAddr = [];
 $nextPoll = [];   // race => microtime
 $attempts = [];   // race => consecutive failures
 $cleared = false;
 $nextCfgCheck = 0.0;
+$nextBfSpawn = [];   // race => microtime of next backfill spawn attempt
 $desired = [];
 while (!$stop) {
     $checkCode();
@@ -806,6 +866,7 @@ while (!$stop) {
             foreach ($desired as $rid) if (!isset($nextPoll[$rid])) $nextPoll[$rid] = 0.0;
             atHealthSet($db, ['config_seen_at' => time(), 'groups' => implode(',', $desired),
                 'group_id' => $desired[0], 'race_id' => $desired[0]]);
+            atSpawnDueBackfills($db, $cfgDb, $desired, $nextBfSpawn);
         }
     }
     if (!$desired) { usleep(200000); continue; }

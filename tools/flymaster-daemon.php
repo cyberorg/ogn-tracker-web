@@ -335,7 +335,19 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             // Raw profile name for the DB ('' when absent/empty — the upsert
             // keeps any better stored name); $pilots keeps the display fallback.
             $rawName = preg_replace('/\s+/u', ' ', trim((string)($p['nm'] ?? ''))) ?? '';
-            $pilots[$sn] = $rawName !== '' ? $rawName : ('Flymaster ' . $sn);
+            // Display map best-known-wins too: pilot_list frames flap between
+            // the numeric device form and the competition form (real name),
+            // and last-frame-wins here made live marker/position names flap
+            // to the numeric placeholder (positions.name comes from $pilots).
+            $curName = $pilots[$sn] ?? null;
+            $curReal = $curName !== null && trim((string)$curName) !== ''
+                && !preg_match('/^\d+$/', trim((string)$curName))
+                && !str_starts_with((string)$curName, 'Flymaster ');
+            if ($rawName !== '' && !($curReal && preg_match('/^\d+$/', $rawName))) {
+                $pilots[$sn] = $rawName;
+            } elseif ($curName === null) {
+                $pilots[$sn] = $rawName !== '' ? $rawName : ('Flymaster ' . $sn);
+            }
             $nm->bindValue(':sn', $sn, SQLITE3_TEXT);
             $nm->bindValue(':name', $rawName, SQLITE3_TEXT);
             $nm->bindValue(':g', $groupId, SQLITE3_INTEGER);
@@ -444,9 +456,9 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
             $end = $now;
             $cfgDb = fmConfigDb(fmConfigPath());
             if ($cfgDb) {
-                $rows = $cfgDb->query('SELECT starts_at, ends_at, task FROM competitions ORDER BY created_at DESC LIMIT 30');
+                $rows = $cfgDb->query('SELECT starts_at, ends_at, task_json FROM competitions ORDER BY created_at DESC LIMIT 30');
                 while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
-                    $task = json_decode((string)($r['task'] ?? ''), true);
+                    $task = json_decode((string)($r['task_json'] ?? ''), true);
                     if (!is_array($task) || (int)($task['flymaster']['group'] ?? 0) !== $groupId) continue;
                     $start = max(0, (int)($r['starts_at'] ?? 0) - 1800);
                     $end = min($now, (int)($r['ends_at'] ?? $now));
@@ -461,12 +473,20 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
         $end = min($end, $now);
         if ($end <= $start) { fwrite(STDERR, "backfill: empty window\n"); return 1; }
         if ($end - $start > 6 * 3600) $end = $start + 6 * 3600;
-        $check = $db->prepare('SELECT 1 FROM flymaster_backfill WHERE group_id=:g AND start_ts=:s');
+        // End-aware completion: a window that has since grown (later config
+        // pushes during a race pass a later $end) must extend instead of
+        // being skipped by the old start-only check. The 600 s grace avoids
+        // re-running the whole window on every push as the frontier creeps.
+        $check = $db->prepare('SELECT end_ts FROM flymaster_backfill WHERE group_id=:g AND start_ts=:s');
         $check->bindValue(':g', $groupId, SQLITE3_INTEGER);
         $check->bindValue(':s', $start, SQLITE3_INTEGER);
-        if ($check->execute()->fetchArray(SQLITE3_NUM)) {
-            fwrite(STDERR, "backfill: already done for group $groupId from " . gmdate('c', $start) . "\n");
+        $doneRow = $check->execute()->fetchArray(SQLITE3_NUM);
+        if ($doneRow && (int)$doneRow[0] >= $end - 600) {
+            fwrite(STDERR, "backfill: already done for group $groupId from " . gmdate('c', $start) . " to " . gmdate('c', (int)$doneRow[0]) . "\n");
             return 0;
+        }
+        if ($doneRow) {
+            fwrite(STDERR, "backfill: extending group $groupId from " . gmdate('c', $start) . " (was to " . gmdate('c', (int)$doneRow[0]) . ", now to " . gmdate('c', $end) . ")\n");
         }
         $playDelay = 240;
         $meta = @file_get_contents('https://lb.flymaster.net/groupi.php?grp=' . $groupId, false, stream_context_create(['http' => ['timeout' => 6]]));
@@ -574,9 +594,9 @@ function fmEnrich(int $groupId, $startArg = null, $endArg = null): int {
             $start = $now - 21600; $end = $now;
             $cfgDb = fmConfigDb(fmConfigPath());
             if ($cfgDb) {
-                $rows = $cfgDb->query('SELECT starts_at, ends_at, task FROM competitions ORDER BY created_at DESC LIMIT 30');
+                $rows = $cfgDb->query('SELECT starts_at, ends_at, task_json FROM competitions ORDER BY created_at DESC LIMIT 30');
                 while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
-                    $task = json_decode((string)($r['task'] ?? ''), true);
+                    $task = json_decode((string)($r['task_json'] ?? ''), true);
                     if (!is_array($task) || (int)($task['flymaster']['group'] ?? 0) !== $groupId) continue;
                     $start = max(0, (int)($r['starts_at'] ?? 0) - 1800);
                     $end = min($now, (int)($r['ends_at'] ?? $now));
@@ -837,9 +857,87 @@ if (function_exists('pcntl_async_signals')) {
     pcntl_signal(SIGTERM, function () use (&$stop) { $stop = true; });
     pcntl_signal(SIGINT, function () use (&$stop) { $stop = true; });
 }
+/** Per-group backfill windows [winStart, winEnd] (epoch seconds, winStart
+ *  already shifted -1800 like the proxy spawn) from the stored config's
+ *  per-task `windows` when present, else derived from competition rows
+ *  matching the group (the same derivation --backfill with no args uses). */
+function fmBackfillWindows(?SQLite3 $cfgDb, array $groups): array {
+    $byGroup = [];
+    if (!$cfgDb || !$groups) return $byGroup;
+    try {
+        $raw = @$cfgDb->querySingle("SELECT value FROM meta WHERE key='flymaster_config'");
+        $j = is_string($raw) ? json_decode($raw, true) : null;
+        if (is_array($j['windows'] ?? null)) {
+            foreach ($j['windows'] as $w) {
+                if (!is_array($w)) continue;
+                $g = (int)($w['group'] ?? 0);
+                if (!in_array($g, $groups, true)) continue;
+                $ws = (int)($w['starts_at'] ?? 0);
+                if ($ws <= 0) continue;
+                $we = (int)($w['ends_at'] ?? 0);
+                $byGroup[$g][] = [max(0, $ws - 1800), $we > 0 ? $we : $ws + 19800];
+            }
+        }
+        if ($byGroup) return $byGroup;
+        $rows = $cfgDb->query('SELECT starts_at, ends_at, task_json FROM competitions ORDER BY created_at DESC LIMIT 30');
+        while ($r = $rows->fetchArray(SQLITE3_ASSOC)) {
+            $task = json_decode((string)($r['task_json'] ?? ''), true);
+            $g = (int)($task['flymaster']['group'] ?? 0);
+            if (!in_array($g, $groups, true)) continue;
+            $ws = max(0, (int)($r['starts_at'] ?? 0) - 1800);
+            if ($ws <= 0) continue;
+            $we = (int)($r['ends_at'] ?? 0);
+            $byGroup[$g][] = [$ws, $we > 0 ? $we : $ws + 19800];
+        }
+    } catch (Throwable $e) {}
+    return $byGroup;
+}
+
+/** Spawn at most one due backfill chunk per group (detached CLI child with
+ *  its own flock + completion rows). The frontier comes from
+ *  flymaster_backfill so restarts resume chunk-advanced instead of
+ *  replaying whole windows, and the per-group timer bounds attempts to
+ *  every 30 min. This replaces reliance on proxy spawns at config-push
+ *  time: the union-window bug there starved today's window for a full
+ *  race day (2026-12-14) while the daemon itself was healthy throughout. */
+function fmSpawnDueBackfills(SQLite3 $db, ?SQLite3 $cfgDb, array $groups, array &$nextSpawn): void {
+    $nowM = microtime(true);
+    $due = [];
+    foreach ($groups as $gid) {
+        if ($nowM >= ($nextSpawn[$gid] ?? 0.0)) $due[] = $gid;
+    }
+    if (!$due) return;
+    $windows = fmBackfillWindows($cfgDb, $due);
+    $now = time();
+    foreach ($due as $gid) {
+        $nextSpawn[$gid] = $nowM + 1800;
+        $wins = $windows[$gid] ?? [];
+        if (!$wins) continue;
+        usort($wins, static fn($a, $b) => $a[0] <=> $b[0]);
+        $frontier = 0;
+        try {
+            $frontier = (int)$db->querySingle('SELECT COALESCE(MAX(end_ts),0) FROM flymaster_backfill WHERE group_id = ' . (int)$gid);
+        } catch (Throwable $e) {}
+        foreach ($wins as [$ws, $we]) {
+            if ($now > $we + 7200) continue;
+            if ($frontier >= $we - 600) continue;
+            $chunkStart = max($ws, $frontier > 0 ? $frontier - 600 : $ws);
+            $chunkEnd = min($we, $now, $chunkStart + 21600);
+            if ($chunkEnd - $chunkStart < 60) continue;
+            $log = rtrim(sys_get_temp_dir(), '/\\') . '/flymaster-backfill.log';
+            $args = escapeshellarg(PHP_BINARY ?: 'php') . ' ' . escapeshellarg(__FILE__)
+                . ' --backfill ' . (int)$gid . ' ' . $chunkStart . ' ' . $chunkEnd;
+            fwrite(STDERR, "spawning flymaster backfill group $gid window " . gmdate('c', $chunkStart) . ' → ' . gmdate('c', $chunkEnd) . "\n");
+            @exec($args . ' >> ' . escapeshellarg($log) . ' 2>&1 &');
+            break;
+        }
+    }
+}
+
 $conns = []; // gid => ['ws','pilots','fragment','attempt','nextRetry','playDelay']
 $cleared = false;
 $nextCfgCheck = 0.0;
+$nextBfSpawn = []; // gid => microtime of next backfill spawn attempt
 while (!$stop) {
     $checkCode();
     $now = microtime(true);
@@ -883,6 +981,7 @@ while (!$stop) {
                 }
             }
             fmHealthSet($db, ['config_seen_at' => time(), 'groups' => implode(',', $desired), 'group_id' => $desired[0]]);
+            fmSpawnDueBackfills($db, $cfgDb, $desired, $nextBfSpawn);
         }
     }
     // (Re)connect due groups without blocking the others.

@@ -231,6 +231,7 @@ function fmtMs(v) { return v ? new Date(v).toISOString().slice(11, 19) : String(
 const INVARIANTS = {
   regatta: {
     clean:        { status: 'goal', tp: 4 },
+    densegoal:    { status: 'goal', tp: 4 },
     landed:       { status: 'landed', tp: 2 },
     noisyexit:    { status: 'landed', tp: 2 },
     skimdense:    { status: 'started', tp: 1 },

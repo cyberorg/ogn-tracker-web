@@ -823,6 +823,24 @@ if (isset($_GET['flymaster_config'])) {
     if ($endsAt < 0) $endsAt = 0;
     $startsAt = isset($body['starts_at']) ? (int)$body['starts_at'] : 0;
     if ($startsAt < 0) $startsAt = 0;
+    // Per-task backfill windows [{group, starts_at, ends_at}]: the global
+    // union starts_at (min across visible tasks) let an older task starve
+    // today's backfill — its window always won the spawn and the completion
+    // record then blocked every later push. Windows spawn individually.
+    $windows = [];
+    if (is_array($body['windows'] ?? null)) {
+        foreach ($body['windows'] as $w) {
+            if (!is_array($w)) continue;
+            $wg = (int)($w['group'] ?? 0);
+            if ($wg < 1 || $wg > 99999999) continue;
+            $ws = isset($w['starts_at']) ? (int)$w['starts_at'] : 0;
+            if ($ws < 0) $ws = 0;
+            $we = isset($w['ends_at']) ? (int)$w['ends_at'] : 0;
+            if ($we < 0) $we = 0;
+            $windows[] = ['group' => $wg, 'starts_at' => $ws, 'ends_at' => $we];
+            if (count($windows) >= 20) break;
+        }
+    }
     $enabled = !empty($body['enabled']) && $groups !== [];
     try {
         // open_db() is query_only; config writes need a read-write connection.
@@ -832,7 +850,7 @@ if (isset($_GET['flymaster_config'])) {
         $st->execute([':k' => 'flymaster_config', ':v' => json_encode([
             'enabled' => $enabled, 'group' => $group, 'groups' => $groups,
             'saved_at' => $enabled ? time() : 0, 'ends_at' => $enabled ? $endsAt : 0,
-            'starts_at' => $enabled ? $startsAt : 0,
+            'starts_at' => $enabled ? $startsAt : 0, 'windows' => $windows,
         ])]);
         // One-shot history replay in its own process per group: never block
         // the request or the live daemon. The backfill is idempotent
@@ -842,11 +860,24 @@ if (isset($_GET['flymaster_config'])) {
             $php = PHP_BINARY ?: 'php';
             $backfill = __DIR__ . '/tools/flymaster-daemon.php';
             $log = rtrim(sys_get_temp_dir(), '/\\') . '/flymaster-backfill.log';
-            foreach ($groups as $bfGroup) {
+            // Spawn per task window when the client sent them (deduped by
+            // group+start); legacy clients fall back to the union window.
+            $spawnWindows = [];
+            $seenWin = [];
+            foreach ($windows as $w) {
+                $wk = $w['group'] . '_' . $w['starts_at'];
+                if (isset($seenWin[$wk])) continue;
+                $seenWin[$wk] = true;
+                $spawnWindows[] = [$w['group'], $w['starts_at'], $w['ends_at']];
+            }
+            if (!$spawnWindows) {
+                foreach ($groups as $bfGroup) $spawnWindows[] = [$bfGroup, $startsAt, $endsAt];
+            }
+            foreach ($spawnWindows as [$bfGroup, $bfStart, $bfEnd]) {
                 $args = escapeshellarg($php) . ' ' . escapeshellarg($backfill)
                     . ' --backfill ' . (int)$bfGroup;
-                if ($startsAt > 0) $args .= ' ' . escapeshellarg((string)($startsAt - 1800))
-                    . ' ' . escapeshellarg((string)($endsAt > 0 ? $endsAt : time()));
+                if ($bfStart > 0) $args .= ' ' . escapeshellarg((string)($bfStart - 1800))
+                    . ' ' . escapeshellarg((string)($bfEnd > 0 ? $bfEnd : time()));
                 $cmd = $args . ' >> ' . escapeshellarg($log) . ' 2>&1 &';
                 if (function_exists('proc_open')) {
                     $pipes = [];
@@ -3744,7 +3775,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if ($saddr !== '' && (int)($sr['type'] ?? 0) > 0) $snapType[$saddr] = (int)$sr['type'];
                 }
             } catch (Throwable $e) {}
-            $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 5000');
+            // Per-alias point cap must cover dense (1 Hz Flymaster-relayed or
+            // 4 s OGN) tracks over a full race: 6 h at 1 Hz is 21,600 points,
+            // so 5000 truncated long races mid-flight in the builder while
+            // the client (no cap) scored them whole (densegoal parity
+            // fixture). 100000 matches the full-track endpoints and the
+            // 24 h retention window bounds the real count below it.
+            $stt = $db->prepare('SELECT lat,lon,alt,ts FROM tracks WHERE id = :id AND ts >= :fromTs AND ts <= :toTs ORDER BY ts ASC LIMIT 100000');
             foreach ($devices as $dev) {
                 $aid = $dev['address'];
                 $pts = [];
@@ -4140,6 +4177,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 echo json_encode(['competition' => [
                     'id' => $row['id'],
                     'expires_at' => (int)$row['expires_at'],
+                    'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
                     'pilot_overrides' => json_decode((string)($row['pilot_overrides_json'] ?: '{}'), true),
                 ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
                 exit;

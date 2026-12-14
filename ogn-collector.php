@@ -232,6 +232,7 @@ $pdo->exec('
         lat REAL NOT NULL,
         lon REAL NOT NULL,
         alt REAL,
+        type INTEGER,
         PRIMARY KEY (id, ts)
     ) WITHOUT ROWID;
     CREATE INDEX IF NOT EXISTS idx_tracks_ts ON tracks (ts);
@@ -304,6 +305,14 @@ if (!in_array('farthest_lat', $stationCols, true)) {
 }
 if (!in_array('farthest_lon', $stationCols, true)) {
     $pdo->exec('ALTER TABLE stations ADD COLUMN farthest_lon REAL;');
+}
+
+// Slice-time aircraft type per track fix: devices change type by mode
+// (e.g. FANET ground-mode id byte), so replay must not derive the type from
+// the device's current packet. NULL on rows stored before this column.
+$trackCols = array_column($pdo->query('PRAGMA table_info(tracks)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+if (!in_array('type', $trackCols, true)) {
+    $pdo->exec('ALTER TABLE tracks ADD COLUMN type INTEGER;');
 }
 
 $alertCols = array_column($pdo->query('PRAGMA table_info(alerts)')->fetchAll(PDO::FETCH_ASSOC), 'name');
@@ -841,8 +850,8 @@ $stmtUpsertHeard = $pdo->prepare('
         last_ts = excluded.last_ts
 ');
 $stmtInsertTrack = $pdo->prepare('
-    INSERT OR IGNORE INTO tracks (id, ts, lat, lon, alt)
-    VALUES (:id, :ts, :lat, :lon, :alt)
+    INSERT OR IGNORE INTO tracks (id, ts, lat, lon, alt, type)
+    VALUES (:id, :ts, :lat, :lon, :alt, :type)
 ');
 $stmtInsertThermal = $pdo->prepare('
     INSERT OR REPLACE INTO thermals (id, ts, lat, lon, intensity)
@@ -1030,6 +1039,7 @@ function flush_batch(
                 ':lat' => $t['lat'],
                 ':lon' => $t['lon'],
                 ':alt' => $t['alt'],
+                ':type' => $t['type'] ?? 0,
             ]);
         }
         foreach ($thermalBatch as $th) {
@@ -1230,6 +1240,13 @@ while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
     }
     $seedTrackAltStmt->execute([':id' => $id]);
     $seedTrack = $seedTrackAltStmt->fetch(PDO::FETCH_ASSOC);
+    // Finalize the LIMIT 1 cursor every iteration: left mid-step, this
+    // persistent statement pins a read snapshot for the whole run, and the
+    // first external commit after startup then makes every flush fail with
+    // SQLITE_BUSY_SNAPSHOT ("database is locked") until restart — the
+    // 2026-12-14 10:08 and 12:44 collector wedges (data-dependent: only
+    // when the last seed row has an alt track).
+    $seedTrackAltStmt->closeCursor();
     if ($seedTrack !== false && $seedTrack['alt'] !== null) {
         $lastTrackAlt[$id] = [
             'lat' => (float)$seedTrack['lat'],
@@ -1238,11 +1255,32 @@ while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
         ];
     }
 }
+$seedStmt->closeCursor();
 
 $lastPruneTs    = (int)$pdo->query('SELECT value FROM meta WHERE key = "last_prune_ts"')->fetchColumn();
 $lastVacuumTs   = (int)$pdo->query('SELECT value FROM meta WHERE key = "last_vacuum_ts"')->fetchColumn();
 
-while (microtime(true) < $deadline && !feof($socket)) {
+while (microtime(true) < $deadline) {
+    // APRS pool servers drop long-lived connections without ceremony;
+    // reconnect in-loop (flushing buffered batches first) instead of ending
+    // the run and waiting for the next cron launch (up to ~60 s of stale
+    // meta.updated per drop). feof() is only true once the peer has closed;
+    // plain 2 s read timeouts fall through and fgets() again.
+    if (!$socket || feof($socket)) {
+        if ($socket) {
+            fclose($socket);
+            $socket = null;
+            error_log('ogn-collector: APRS socket closed; flushing and reconnecting');
+            flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, false);
+            $lastFlush = microtime(true);
+            sleep(3);
+        }
+        $socket = connect_aprs_socket();
+        if (!$socket) {
+            sleep(5);
+            continue;
+        }
+    }
     $line = fgets($socket, 1024);
 
     if ($line !== false) {
@@ -1478,6 +1516,7 @@ while (microtime(true) < $deadline && !feof($socket)) {
                             'lat' => $lat,
                             'lon' => $lon,
                             'alt' => $alt,
+                            'type' => (int)$type,
                         ];
                         if ($alt !== null) {
                             $lastTrackAlt[$id] = ['lat' => $lat, 'lon' => $lon, 'alt' => $alt];
@@ -1598,7 +1637,7 @@ while (microtime(true) < $deadline && !feof($socket)) {
     }
 }
 
-fclose($socket);
+if ($socket) fclose($socket);
 $nowTs = time();
 $doFinalPrune = ($nowTs - $lastPruneTs) >= 3600;
 $finalStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, $doFinalPrune);
