@@ -1441,7 +1441,6 @@ $binaryTracksMulti = isset($_GET['tracks_bin']) && $_GET['tracks_bin'] === '1';
 $binaryTrackOne = isset($_GET['track_bin']) && $_GET['track_bin'] === '1';
 if ($binaryTracksMulti || $binaryTrackOne) {
     header('Content-Type: application/octet-stream');
-    header('Cache-Control: public, max-age=4');
 
     $ids = [];
     if ($binaryTrackOne) {
@@ -1474,7 +1473,13 @@ if ($binaryTracksMulti || $binaryTrackOne) {
         echo '{}';
         exit;
     }
-    if (($cached = cache_get($cacheDir, $cacheKey, 4)) !== null) {
+    // Immutable past windows (replay chunks ending >2h ago, after any
+    // Flymaster backfill has settled) get a day-long cache: the underlying
+    // tracks never change, so repeat replays/scrubs serve from disk instead
+    // of regenerating. Live fetches (no $until) keep the 4 s TTL.
+    $trackTtl = ($until > 0 && $until < $now - 7200) ? 86400 : 4;
+    header('Cache-Control: public, max-age=' . $trackTtl);
+    if (($cached = cache_get($cacheDir, $cacheKey, $trackTtl)) !== null) {
         echo $cached;
         exit;
     }
@@ -2409,9 +2414,13 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
         try { $atStamp = (int)$atPdo->query('SELECT MAX(ts_ms) FROM airtribune_tracks')->fetchColumn(); } catch (Throwable $e) {}
     }
 
-    header('Cache-Control: public, max-age=30');
+    // Slice buckets >2h in the past are immutable (backfill settled): cache
+    // them for a day. The key still carries fm/at stamps, so any late
+    // backfill arrival naturally keys fresh instead of serving stale.
+    $replayTtl = $tsBucket < time() - 7200 ? 86400 : 30;
+    header('Cache-Control: public, max-age=' . $replayTtl);
     $cacheKey = 'rpl3_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%s_fm%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $tsBucket, $followId, $fmStamp, $atStamp) . ($binaryReplay ? '_bin' : ''));
-    if (($cached = cache_get($cacheDir, $cacheKey, 30)) !== null) {
+    if (($cached = cache_get($cacheDir, $cacheKey, $replayTtl)) !== null) {
         echo $cached;
         exit;
     }
@@ -2450,10 +2459,14 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
             $params[':east'] = $e;
         }
 
+        // Slice-time type stored by the collector per fix; the column only
+        // appears after its next restart, so guard for pre-migration DBs.
+        $trackCols = array_column($pdo->query('PRAGMA table_info(tracks)')->fetchAll(PDO::FETCH_ASSOC), 'name');
+        $trackTypeExpr = in_array('type', $trackCols, true) ? 'lt.type AS track_type' : 'NULL AS track_type';
         $stmt = $pdo->prepare("
             SELECT latest.id, latest.lat, latest.lon, latest.alt, latest.ts,
                    COALESCE(n.name, pn.name) AS name, d.callsign, d.registration,
-                   a.ddb_id, a.raw, d.aircraft_type
+                   a.ddb_id, a.raw, d.aircraft_type, {$trackTypeExpr}
             FROM (
                 SELECT id, lat, lon, alt, MAX(ts) AS ts
                 FROM tracks
@@ -2463,6 +2476,7 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                 GROUP BY id
                 LIMIT 2000
             ) latest
+            LEFT JOIN tracks lt ON lt.id = latest.id AND lt.ts = latest.ts
             LEFT JOIN aircraft a ON latest.id = a.id
             LEFT JOIN names n ON latest.id = n.id
             LEFT JOIN names pn ON a.ddb_id != '' AND a.ddb_id = pn.id
@@ -2482,6 +2496,11 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                 ?: (clean_ogn_name($r['callsign'])
                 ?: (clean_ogn_name($r['registration'])
                 ?: strtoupper($entryId)));
+            // Aircraft type for the 3D marker model: the slice-time type stored
+            // with the fix wins (devices change type by mode, e.g. FANET ground
+            // id byte); current packet/DDB derivation is only the fallback for
+            // rows stored before the type column existed.
+            $storedType = (int)($r['track_type'] ?? 0);
             $entry = [
                 'id'    => $entryId,
                 'label' => $label,
@@ -2489,9 +2508,9 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                 'lon'   => (float)$r['lon'],
                 'alt'   => $r['alt'] !== null ? round((float)$r['alt']) : null,
                 'ts'    => (int)$r['ts'],
-                // Aircraft type for the 3D marker model (packet id byte first,
-                // DDB only when the packet has none).
-                'type'  => packet_aircraft_type((string)($r['raw'] ?? ''), $r['aircraft_type'] ?? ''),
+                'type'  => $storedType > 0
+                    ? $storedType
+                    : packet_aircraft_type((string)($r['raw'] ?? ''), $r['aircraft_type'] ?? ''),
             ];
             if (!isset($groups[$key])) {
                 $groups[$key] = ['entry' => null, 'ids' => []];
