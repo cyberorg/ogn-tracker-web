@@ -3444,7 +3444,7 @@ function compEssReached(p) {
 // builds did for every Flymaster pilot). Prefer a real name and fall back to
 // the live aircraft's over-the-air display name before showing an address.
 function compAddressLike(value) {
-  return /^(fly\d+_[a-z0-9]+x|[0-9a-f]{6}|unknown)$/i.test(String(value || ''));
+  return /^((?:fly|air)\d+_[a-z0-9]+x|[0-9a-f]{6}|unknown)$/i.test(String(value || ''));
 }
 // Persistent best-known pilot names (address -> name). A real name is stored
 // once seen and only replaced by another real name; an address-like fallback
@@ -3509,6 +3509,26 @@ function compDisplayName(m) {
     p?.name,
     compResultNameFor(m.address),
     live ? ctx.displayName(live) : '');
+}
+// Real pilot name for an address from comp state (participant records across
+// tasks, cached server results, remembered names), or '' when none is known.
+// Address-like values (synthetic ids, hex, "Unknown") never count as names.
+// Used by replay.js focus labels (G.compNameForAddress): an offline
+// Airtribune/Flymaster pilot has no live aircraft for displayName() to find.
+export function compNameForAddress(address) {
+  const addr = compAddr(address);
+  if (!addr) return '';
+  const candidates = [];
+  const seenEntries = new Set();
+  for (const entry of [getActiveTaskEntry(), ...visibleTaskEntries()]) {
+    if (!entry || seenEntries.has(entry.id)) continue;
+    seenEntries.add(entry.id);
+    const p = participantsFor(entry.id).get(addr);
+    if (p?.name) candidates.push(p.name);
+  }
+  candidates.push(compResultNameFor(addr));
+  const name = compBestName(addr, ...candidates);
+  return name && !compAddressLike(name) ? name : '';
 }
 
 function competitionListMembers(entry) {

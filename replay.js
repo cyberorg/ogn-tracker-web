@@ -1079,12 +1079,40 @@ export function interpolateReplayFocusPosition(tsMs) {
   };
 }
 
+// Display name for the focused replay aircraft. Live displayName alone
+// misses offline pilots (past Airtribune/Flymaster comp replays have no live
+// record, so the label fell back to e.g. "AIR6994_586X"): also consult the
+// replay slice entry (server-resolved roster/DDB label) and comp's known
+// pilot names. Address-like values (synthetic ids, hex, "Unknown") are
+// never accepted as names at any step.
 export function replayFocusLabel() {
   if (G.replaySource === 'igc' && G.replayFollowAddress && G.igcTracks.has(G.replayFollowAddress)) {
     return G.igcTracks.get(G.replayFollowAddress).label;
   }
-  const a = G.findAircraftByAddress(G.replayFollowAddress);
-  return a ? G.displayName(a) : String(G.replayFollowAddress || '').toUpperCase();
+  const addr = String(G.replayFollowAddress || '');
+  if (!addr) return '';
+  const addrKey = G.canonicalAddress?.(addr) || addr.toLowerCase();
+  const realName = (v) => {
+    const s = String(v || '').trim();
+    if (!s || s.toLowerCase() === addr.toLowerCase()) return '';
+    if (/^((?:fly|air)\d+_[a-z0-9]+x|[0-9a-f]{6}|unknown)$/i.test(s)) return '';
+    return s;
+  };
+  const live = G.findAircraftByAddress?.(addr);
+  const liveName = live ? realName(G.displayName?.(live)) : '';
+  if (liveName) return liveName;
+  for (const list of [G.replayPoints || [], G.replayAllPoints || []]) {
+    const addrLower = addr.toLowerCase();
+    let entry = list.find(p => p && String(p.id || '').toLowerCase() === addrLower);
+    if (!entry && G.canonicalAddress) entry = list.find(p => p && G.canonicalAddress(p.id) === addrKey);
+    const sliceName = realName(entry?.label);
+    if (sliceName) return sliceName;
+  }
+  try {
+    const compName = realName(G.compNameForAddress?.(addr));
+    if (compName) return compName;
+  } catch (_) {}
+  return addr.toUpperCase();
 }
 
 export function formatReplayClock(sec, compact, tz = null) {
@@ -1300,7 +1328,10 @@ export function updateReplayFocusMarker() {
   entry.course = pos.course ?? null;
   entry.noFix = !!pos.noFix;
 
-  const label = entry.label || replayFocusLabel();
+  // replayFocusLabel() consults the slice entry itself; using it directly
+  // avoids a stale synthetic entry label (uppercase id minted before the
+  // slice landed) shadowing the resolved pilot name.
+  const label = replayFocusLabel();
   const metricsText = replayFocusMetricsText(pos);
   const igcStats = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).stats : null;
   const statsText = igcStats ? ` · ${(igcStats.distanceM/1000).toFixed(1)}km` : '';
@@ -1320,6 +1351,7 @@ export function updateReplayFocusMarker() {
     }).bindTooltip(tooltip);
     G.replayFocusMarker._replayId = G.replayFollowAddress;
     G.replayFocusMarker._tooltipSig = tooltip;
+    G.replayFocusMarker._labelSig = label;
     G.replayFocusMarker._hudSig = '';
     G.replayFocusGroup.addLayer(G.replayFocusMarker);
     G.replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
@@ -1334,6 +1366,17 @@ export function updateReplayFocusMarker() {
     if (G.replayFocusMarker._tooltipSig !== tooltip) {
       G.replayFocusMarker.setTooltipContent(tooltip);
       G.replayFocusMarker._tooltipSig = tooltip;
+    }
+    // The label span is baked into the icon HTML at creation; refresh it when
+    // the resolved label improves (e.g. uppercase id -> pilot name once the
+    // slice/comp name lands), or the tag keeps the stale fallback forever.
+    if (G.replayFocusMarker._labelSig !== label) {
+      const labelEl = G.replayFocusMarker.getElement?.()?.querySelector('.glider-label');
+      const nameEl = labelEl?.querySelector('.label-name');
+      if (nameEl && nameEl.textContent !== label) nameEl.textContent = label;
+      if (labelEl) labelEl.title = label;
+      G.replayFocusMarker._labelSig = label;
+      G.scheduleMarkerLabelUpdate?.(true);
     }
     if (G.replayFocusMarker._hudSig !== hudSig) {
       applyReplayHud(G.replayFocusMarker, metricsText);
