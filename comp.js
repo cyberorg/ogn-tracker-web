@@ -2422,6 +2422,13 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
     if (inScan) compStateRestore(liveState);
     if (seq === compSnapSeq) compSnapBuilding = false;
     if (compSnapAbort === ac) compSnapAbort = null;
+    // A live rebuild deferred while this build ran (see
+    // startCompReplayRebuild): re-trigger evaluation now that the state
+    // swap is over. Deferred so the ready-store assignment below lands first.
+    if (seq === compSnapSeq && compRebuildPendingTsMs) {
+      compRebuildPendingTsMs = 0;
+      setTimeout(() => evaluateCompetitionReplay(), 0);
+    }
   }
   if (seq !== compSnapSeq) return;
   store.ready = true;
@@ -2455,7 +2462,10 @@ function compSnapshotMaybeStart() {
     if (missing.length) {
       for (const m of missing) compSnapQueued.add(compAddr(m.fetchId));
       buildCompSnapshots(entry, missing, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, compSnapStore.key, compSnapStore)
-        .catch(() => { for (const m of missing) compSnapExtraFailed.set(compAddr(m.fetchId), Date.now()); })
+        .catch(() => {
+          for (const m of missing) compSnapExtraFailed.set(compAddr(m.fetchId), Date.now());
+          if (compRebuildPendingTsMs) { compRebuildPendingTsMs = 0; setTimeout(() => evaluateCompetitionReplay(), 0); }
+        })
         .finally(() => { for (const m of missing) compSnapQueued.delete(compAddr(m.fetchId)); });
     }
     return;
@@ -2471,6 +2481,7 @@ function compSnapshotMaybeStart() {
     compSnapFailedKey = key;
     compSnapFailedAtMs = Date.now();
     compSnapBuilding = false;
+    if (compRebuildPendingTsMs) { compRebuildPendingTsMs = 0; setTimeout(() => evaluateCompetitionReplay(), 0); }
   });
 }
 
@@ -2522,6 +2533,14 @@ function startCompReplayRebuild(ts) {
   compRebuildPendingTsMs = 0;
   compRebuildAbort?.abort();
   compRebuildAbort = null;
+  // Serialize against the snapshot build: it swaps the same global comp
+  // state in/out around yields, so a concurrent live rebuild would have its
+  // results clobbered (and vice versa). Defer without resetting; the build's
+  // finally re-triggers evaluation when it finishes.
+  if (compSnapBuilding) {
+    compRebuildPendingTsMs = ts;
+    return 'async';
+  }
   const isServer = G.replaySource !== 'igc';
   const { fromSec, toSec, anchorMs, hasAnchor } = compRebuildWindow(ts);
   // At the replay-start anchor (window opening) there is nothing to rescore
