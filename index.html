@@ -220,22 +220,53 @@
             <button type="button" id="competitionsClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close competitions">×</button>
           </div>
           <div class="competitions-body">
-            <details class="comp-section" open>
-              <summary class="comp-section-title">Shared (24h)</summary>
+            <div id="sharedBlock">
+              <div class="comp-section-title" aria-hidden="true">Shared (24h)</div>
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn comp-refresh-btn" id="btnTaskRefreshShared" title="Refresh shared competitions" aria-label="Refresh shared competitions">↻</button>
                 <input id="sharedTaskLinkInput" class="comp-input" type="text" placeholder="Paste shared link or task ID" aria-label="Paste shared link or task ID" style="flex:1;min-width:0">
                 <button type="button" class="comp-btn" id="btnSharedTaskLoad">Load</button>
               </div>
               <div id="sharedTaskList" class="bookmark-list saved-airspace-list" aria-label="Shared competitions"></div>
-            </details>
-
+            </div>
+            <div class="comp-row" id="feedSourceRow">
+              <span class="airspace-setting-label">Feed source</span>
+              <div class="comp-segmented" id="feedSourceSeg" role="group" aria-label="Live feed source">
+                <button type="button" class="comp-seg" data-feed-source="none" aria-pressed="true">None</button>
+                <button type="button" class="comp-seg" data-feed-source="fly" aria-pressed="false">Flymaster</button>
+                <button type="button" class="comp-seg" data-feed-source="air" aria-pressed="false">Airtribune</button>
+              </div>
+            </div>
+            <div id="feedSourceTip" class="comp-muted comp-help" hidden></div>
+            <div id="flymasterBlock" hidden>
+              <div class="comp-row comp-row-split comp-row-split-2">
+                <label class="comp-field"><span>Group</span><input id="taskFlymasterGroup" type="text" inputmode="numeric" placeholder="8104 or bs.php?grp=8104"></label>
+                <label class="comp-field comp-check comp-switch"><span>Live feed</span><input id="taskFlymasterEnabled" type="checkbox" role="switch"></label>
+              </div>
+              <div id="taskFlymasterStatus" class="comp-muted" hidden></div>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="comp-btn" id="btnFlymasterRoster" title="Import the Flymaster pilot list for this task's group as participants (single-class roster mode)">Import pilot list</button>
+                <button type="button" class="comp-btn" id="btnFlymasterList">Load task</button>
+              </div>
+              <div id="flymasterTaskList" class="fm-task-list"></div>
+              <div id="flymasterImportHint" class="comp-muted"></div>
+            </div>
+            <div id="airtribuneBlock" hidden>
+              <div class="comp-row comp-row-split comp-row-split-2">
+                <label class="comp-field"><span>Race ID</span><input id="taskAirtribuneGroup" type="text" inputmode="numeric" placeholder="6994 or airtribune.com/play/6994/2d"></label>
+                <label class="comp-field comp-check comp-switch"><span>Live feed</span><input id="taskAirtribuneEnabled" type="checkbox" role="switch"></label>
+              </div>
+              <div id="taskAirtribuneStatus" class="comp-muted" hidden></div>
+              <div class="comp-row comp-row-actions">
+                <button type="button" class="comp-btn" id="btnAirtribuneRoster" title="Import the Airtribune pilot list for this race as participants (single-class roster mode)">Import pilot list</button>
+                <button type="button" class="comp-btn" id="btnAirtribuneTaskLoad" title="Fetch this race's task definition from Airtribune">Load task</button>
+              </div>
+              <div id="airtribuneImportHint" class="comp-muted"></div>
+            </div>
             <details class="comp-section comp-section-primary">
               <summary class="comp-section-title">Task</summary>
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
-                <button type="button" class="comp-btn" id="btnFlymasterImport" title="Fetch a task from a Flymaster group">+ From Flymaster</button>
-                <button type="button" class="comp-btn" id="btnAirtribuneImport" title="Fetch a task from an Airtribune race id">+ From Airtribune</button>
                 <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
               </div>
               <div id="taskSummary" class="comp-muted">No task loaded. Import an XCTrack .xctsk file to get started.</div>
@@ -243,15 +274,24 @@
                 <button type="button" class="comp-btn" id="btnTaskZoom" title="Zoom to active task" disabled>Zoom</button>
                 <button type="button" class="comp-btn" id="btnTaskPublish" title="Publish active task to server (24h)" disabled>Publish</button>
                 <button type="button" class="comp-btn" id="btnTaskQr" title="Share task link" disabled>Share</button>
+                <button type="button" class="comp-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
               </div>
+              <div id="taskPublishState" class="comp-muted comp-help"></div>
+              <div id="taskResultsHint" class="comp-muted comp-help"></div>
               <div id="taskTpList" class="comp-tp-list" aria-label="Task turnpoints"></div>
               <div class="comp-muted comp-help">Tip: Participants are auto detected at start time, tap 🏁 on aircraft to add/remove them.</div>
               <div id="taskActionStatus" class="comp-muted" aria-live="polite"></div>
             </details>
+            <details class="comp-section" id="pilotsSection" hidden>
+              <summary class="comp-section-title">Pilots</summary>
+              <div class="comp-row"><input id="compPilotSearch" class="comp-input" type="search" placeholder="Search pilots…" aria-label="Search pilots"></div>
+              <div id="compPilotList"></div>
+              <div class="comp-muted comp-help">Flagged and auto-detected pilots. 🏁 toggles competition membership, 🚐 marks a retrieve vehicle.</div>
+            </details>
+
             <details class="comp-section">
               <summary class="comp-section-title">More actions</summary>
               <div class="comp-row comp-row-actions">
-                <button type="button" class="comp-btn" id="btnTaskBuildResults" title="Generate standings from 24h tracks (admin token required)" disabled>Generate results</button>
                 <button type="button" class="comp-btn" id="btnTaskDownload" title="Download task as .xctsk" disabled>Download .xctsk</button>
                 <button type="button" class="comp-btn comp-btn-danger" id="btnTaskClear" title="Clear active task" disabled>Clear task</button>
               </div>
@@ -273,36 +313,6 @@
                 </div>
               </div>
             </details>
-            <details class="comp-section" id="flymasterSection">
-              <summary class="comp-section-title">Flymaster</summary>
-              <div class="comp-row comp-row-split comp-row-split-2">
-                <label class="comp-field"><span>Group</span><input id="taskFlymasterGroup" type="text" inputmode="numeric" placeholder="8104 or bs.php?grp=8104"></label>
-                <label class="comp-field comp-check comp-switch"><span>Live feed</span><input id="taskFlymasterEnabled" type="checkbox" role="switch"></label>
-              </div>
-              <div id="taskFlymasterHint" class="comp-muted comp-help" hidden>Flymaster needs a group. Enable the feed only after this task is published on lt.flymaster.net for this group — the pilot list then imports automatically (use “Import pilot list” to retry manually). Saving will publish this task so the live feed can start.</div>
-              <div id="taskFlymasterStatus" class="comp-muted" hidden></div>
-              <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnFlymasterRoster" title="Import the Flymaster pilot list for this task's group as participants (single-class roster mode)">Import pilot list</button></div>
-              <div id="flymasterImportMeta" class="comp-meta">
-                <div class="comp-subtitle">Import task from Flymaster</div>
-                <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnFlymasterList">Load tasks</button></div>
-                <div id="flymasterTaskList" class="fm-task-list"></div>
-                <div id="flymasterImportHint" class="comp-muted"></div>
-              </div>
-            </details>
-
-            <details class="comp-section" id="airtribuneSection">
-              <summary class="comp-section-title">Airtribune</summary>
-              <div class="comp-row comp-row-split comp-row-split-2">
-                <label class="comp-field"><span>Race ID</span><input id="taskAirtribuneGroup" type="text" inputmode="numeric" placeholder="6994 or airtribune.com/play/6994/2d"></label>
-                <label class="comp-field comp-check comp-switch"><span>Live feed</span><input id="taskAirtribuneEnabled" type="checkbox" role="switch"></label>
-              </div>
-              <div id="taskAirtribuneHint" class="comp-muted comp-help" hidden>Enter the race id from the Airtribune play URL (airtribune.com/play/6994/2d) — it is the only identity needed. Enable the feed and the pilot list then imports automatically (use “Import pilot list” to retry manually). Positions trail the event by a few minutes, like the Airtribune player itself.</div>
-              <div id="taskAirtribuneStatus" class="comp-muted" hidden></div>
-              <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnAirtribuneRoster" title="Import the Airtribune pilot list for this race as participants (single-class roster mode)">Import pilot list</button></div>
-              <div class="comp-row comp-row-actions"><button type="button" class="comp-btn" id="btnAirtribuneTaskLoad" title="Fetch this race's task definition from Airtribune">Load task by race ID</button></div>
-              <div id="airtribuneImportHint" class="comp-muted"></div>
-            </details>
-
             <details class="comp-section">
               <summary class="comp-section-title">Rules (auto-detected, editable)</summary>
               <div class="comp-row comp-row-split">
@@ -325,9 +335,7 @@
                 <label class="comp-field"><span>ESS TP</span><select id="taskEssSelect"></select></label>
                 <label class="comp-field"><span>Goal TP</span><select id="taskGoalSelect"></select></label>
               </div>
-              <div class="comp-row comp-row-actions">
-                <button type="button" class="comp-btn comp-btn-primary" id="btnTaskApplyRules">Apply rules</button>
-              </div>
+              <div class="comp-muted comp-help">Rules apply automatically on change (detection restarts).</div>
               <div id="taskRulesHint" class="comp-muted">Auto-filled from file where possible. Start time is the gate/SSS reference (task-local).</div>
             </details>
 
@@ -363,7 +371,7 @@
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn" id="btnCompSaveOverrides" title="Save pilot overrides to server">Save overrides</button>
               </div>
-              <div id="compOverridesStatus" class="comp-muted">Admin actions only. Uploader token is automatic on this browser.</div>
+              <div id="compOverridesStatus" class="comp-muted">Overrides auto-save and push on change — this button retries the push. Uploader token is automatic on this browser.</div>
               <div class="comp-subtitle">Flymaster override</div>
               <div class="comp-row comp-row-split comp-row-split-2">
                 <label class="comp-field"><span>Group</span><input id="flymasterAdminGroup" type="text" inputmode="numeric" placeholder="8104"></label>

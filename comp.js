@@ -678,6 +678,10 @@ let compGroupCollapsed = (() => {
 })();
 function saveCompGroupCollapsed() { try { localStorage.setItem(COMP_GROUP_COLLAPSED_KEY, JSON.stringify(compGroupCollapsed)); } catch (_) {} }
 function compGroupIsCollapsed(taskId) { return compGroupCollapsed[taskId] !== false; }
+// Multi-task (user decision Dec 14 2026): expanding the outer Competition
+// section always expands the active (primary) subsection once per expand
+// cycle; a manual collapse afterwards sticks until the next cycle.
+let compActiveAutoExpandArmed = true;
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
 const flyKeyByHex = new Map();
@@ -877,8 +881,9 @@ function checkFlymasterExpiry() {
   }
 }
 function syncFlymasterHint() {
-  const el = $('taskFlymasterHint');
-  if (el) el.hidden = !$('taskFlymasterEnabled')?.checked;
+  // Tip visibility is owned by syncFeedSourceUI (single source-aware tip).
+  feedSourceOverride = null;
+  syncFeedSourceUI();
 }
 $('taskFlymasterEnabled')?.addEventListener('change', syncFlymasterHint);
 
@@ -902,16 +907,24 @@ async function syncFlymasterStatus() {
       flymasterAdminStatusText(`Override: ${admin.enabled ? `feed ON (group ${admin.group})` : 'feed STOPPED'}${admin.ends_at ? ` · ends ${new Date(admin.ends_at * 1000).toLocaleString()}` : ''}`);
     }
     // The override can be active with no task config, so show the line then too.
-    const showDetail = !!el && !!task && (!!task?.flymaster?.enabled || !!admin);
+    const showDetail = !!el && !!task && (!!task?.flymaster?.enabled || !!admin || taskFlymasterConfig(task).group != null);
     if (!showDetail) { if (el) el.hidden = true; return; }
     el.hidden = false;
+    if (!task?.flymaster?.enabled && taskFlymasterConfig(task).group != null) {
+      el.textContent = `Flymaster: stopped · group ${taskFlymasterConfig(task).group} kept — switch on to resume.`;
+      el.classList.remove('comp-warn');
+      return;
+    }
     if (!h) { el.textContent = 'Flymaster: no feeder status yet.'; return; }
     const ago = ageSec == null ? '' : ` · last tick ${ctx.fmtAge(ageSec)}`;
     const adminTxt = admin ? ` · admin override ${admin.enabled ? 'ON' : 'STOPPED'}` : '';
     const bfList = Array.isArray(j.backfills) ? j.backfills : [];
     const bf = bfList.find(b => Number(b?.group_id) === Number(task?.flymaster?.group)) || bfList[0] || null;
     const bfTxt = bf?.done_at ? ` · backfill ${Number(bf.group_id) || ''} done ${new Date(Number(bf.done_at) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}`;
+    const fmSavedAt = Number(task?.flymaster?.savedAtMs) || 0;
+    const fmEndMs = Math.min(fmSavedAt ? fmSavedAt + 86400000 : Infinity, taskEndMs(task) || Infinity);
+    const stopTxt = task?.flymaster?.enabled && Number.isFinite(fmEndMs) ? ` · stops ${new Date(fmEndMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    el.textContent = `Flymaster: ${state}${ago}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}${stopTxt}`;
     el.classList.toggle('comp-warn', !!stalled);
   } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
 }
@@ -981,9 +994,12 @@ $('taskFlymasterEnabled')?.addEventListener('change', () => {
     if ($('taskFlymasterEnabled')) $('taskFlymasterEnabled').checked = false;
     return;
   }
+  const prevFmSavedAt = Number(task.flymaster?.savedAtMs) || 0;
   task.flymaster = {
     enabled: on, group: on ? group : taskFlymasterConfig(task).group,
-    savedAtMs: on ? (Number(task.flymaster?.savedAtMs) || Date.now()) : null,
+    // Stop/resume keeps the 24 h clock: stopping preserves savedAtMs, and
+    // resuming inside the window keeps it (only an expired clock restarts).
+    savedAtMs: on ? (prevFmSavedAt && prevFmSavedAt + 86400000 > Date.now() ? prevFmSavedAt : Date.now()) : (prevFmSavedAt || null),
     rosterOnly: !!task.flymaster?.rosterOnly
   };
   saveSavedTasks();
@@ -1226,9 +1242,62 @@ function checkAirtribuneExpiry() {
   }
 }
 function syncAirtribuneHint() {
-  const el = $('taskAirtribuneHint');
-  if (el) el.hidden = !$('taskAirtribuneEnabled')?.checked;
+  feedSourceOverride = null;
+  syncFeedSourceUI();
 }
+// Live-feed source (Dec 14 2026): one Source control at the top of the panel
+// (None / Flymaster / Airtribune — mutually exclusive per task; same-event
+// A/B coverage stays separate tasks). It drives everything source-specific:
+// which Live feed block shows, which task-import panel shows in the Task
+// section, and the per-feed switches (their change handlers keep
+// validation/auto-publish semantics). A configured source's feed is on
+// unless explicitly stopped via its switch (stop keeps id + 24 h clock).
+// feedSourceOverride keeps the chosen source visible while its id is not
+// entered yet; the hint syncs clear it on manual toggle/task sync.
+let feedSourceOverride = null;
+function syncFeedSourceUI() {
+  const seg = $('feedSourceSeg');
+  if (!seg) return;
+  const task = activeTask();
+  const flyOn = !!$('taskFlymasterEnabled')?.checked;
+  const airOn = !!$('taskAirtribuneEnabled')?.checked;
+  const flyCfgd = taskFlymasterConfig(task).group != null || !!$('taskFlymasterGroup')?.value?.trim();
+  const airCfgd = taskAirtribuneConfig(task).group != null || !!$('taskAirtribuneGroup')?.value?.trim();
+  const src = feedSourceOverride || (airOn ? 'air' : flyOn ? 'fly' : airCfgd ? 'air' : flyCfgd ? 'fly' : 'none');
+  seg.querySelectorAll('[data-feed-source]').forEach(b => b.setAttribute('aria-pressed', String(b.dataset.feedSource === src)));
+  const fb = $('flymasterBlock'), ab = $('airtribuneBlock');
+  if (fb) fb.hidden = src !== 'fly';
+  if (ab) ab.hidden = src !== 'air';
+  // Single source-aware tip (consistent structure, relevant to the selected
+  // source and its on/stopped state); hidden for None.
+  const tip = $('feedSourceTip');
+  if (tip) {
+    const stopped = src === 'fly' ? (!flyOn && flyCfgd) : src === 'air' ? (!airOn && airCfgd) : false;
+    const txt = src === 'fly'
+      ? (stopped
+        ? 'Feed stopped — group kept. Switch on to resume; the pilot list imports automatically.'
+        : 'Enter the group, then enable after this task is published on lt.flymaster.net for it — saving publishes this task so the feed can start, and the pilot list imports automatically.')
+      : src === 'air'
+        ? (stopped
+          ? 'Feed stopped — race kept. Switch on to resume; the pilot list imports automatically.'
+          : 'Enter the race id from the play URL — it is the only identity needed. Positions trail the event by a few minutes, like the Airtribune player itself.')
+        : '';
+    tip.textContent = txt;
+    tip.hidden = !txt;
+  }
+}
+$('feedSourceSeg')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-feed-source]');
+  if (!btn) return;
+  const src = btn.dataset.feedSource;
+  const setToggle = (id, on) => { const el = $(id); if (el && el.checked !== on) { el.checked = on; el.dispatchEvent(new Event('change', { bubbles: true })); } };
+  setToggle('taskAirtribuneEnabled', src === 'air');
+  setToggle('taskFlymasterEnabled', src === 'fly');
+  feedSourceOverride = src;
+  syncFeedSourceUI();
+  if (src === 'fly') $('taskFlymasterGroup')?.focus();
+  if (src === 'air') $('taskAirtribuneGroup')?.focus();
+});
 $('taskAirtribuneEnabled')?.addEventListener('change', syncAirtribuneHint);
 async function syncAirtribuneStatus() {
   const el = $('taskAirtribuneStatus');
@@ -1249,9 +1318,14 @@ async function syncAirtribuneStatus() {
     if (admin) {
       airtribuneAdminStatusText(`Override: ${admin.enabled ? `feed ON (race ${admin.race ?? admin.group})` : 'feed STOPPED'}${admin.ends_at ? ` · ends ${new Date(admin.ends_at * 1000).toLocaleString()}` : ''}`);
     }
-    const showDetail = !!el && !!task && (!!task?.airtribune?.enabled || !!admin);
+    const showDetail = !!el && !!task && (!!task?.airtribune?.enabled || !!admin || taskAirtribuneConfig(task).group != null);
     if (!showDetail) { if (el) el.hidden = true; return; }
     el.hidden = false;
+    if (!task?.airtribune?.enabled && taskAirtribuneConfig(task).group != null) {
+      el.textContent = `Airtribune: stopped · race ${taskAirtribuneConfig(task).group} kept — switch on to resume.`;
+      el.classList.remove('comp-warn');
+      return;
+    }
     if (!h) { el.textContent = 'Airtribune: no feeder status yet.'; return; }
     const pollAgo = pollAgeSec == null ? '' : ` · last poll ${ctx.fmtAge(pollAgeSec)}`;
     const dataAgo = dataAgeSec == null ? '' : ` · data ${ctx.fmtAge(dataAgeSec)}`;
@@ -1260,7 +1334,10 @@ async function syncAirtribuneStatus() {
     const bfList = Array.isArray(j.backfills) ? j.backfills : [];
     const bf = bfList.find(b => Number(b?.race_id) === Number(task?.airtribune?.group)) || bfList[0] || null;
     const bfTxt = bf?.done_at ? ` · backfill ${Number(bf.race_id) || ''} done ${new Date(Number(bf.done_at) * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
-    el.textContent = `Airtribune: ${state}${raceTxt}${pollAgo}${dataAgo}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}`;
+    const atSavedAt = Number(task?.airtribune?.savedAtMs) || 0;
+    const atEndMs = Math.min(atSavedAt ? atSavedAt + 86400000 : Infinity, taskEndMs(task) || Infinity);
+    const stopTxt = task?.airtribune?.enabled && Number.isFinite(atEndMs) ? ` · stops ${new Date(atEndMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : '';
+    el.textContent = `Airtribune: ${state}${raceTxt}${pollAgo}${dataAgo}${stalled ? ' · stalled' : ''}${adminTxt}${bfTxt}${stopTxt}`;
     el.classList.toggle('comp-warn', !!stalled);
   } catch (_) { if (el) el.hidden = true; if (dot) dot.hidden = true; }
 }
@@ -1320,9 +1397,10 @@ $('taskAirtribuneEnabled')?.addEventListener('change', () => {
     if ($('taskAirtribuneEnabled')) $('taskAirtribuneEnabled').checked = false;
     return;
   }
+  const prevAtSavedAt = Number(task.airtribune?.savedAtMs) || 0;
   task.airtribune = {
     enabled: on, group: on ? group : taskAirtribuneConfig(task).group,
-    savedAtMs: on ? (Number(task.airtribune?.savedAtMs) || Date.now()) : null,
+    savedAtMs: on ? (prevAtSavedAt && prevAtSavedAt + 86400000 > Date.now() ? prevAtSavedAt : Date.now()) : (prevAtSavedAt || null),
     rosterOnly: !!task.airtribune?.rosterOnly
   };
   saveSavedTasks();
@@ -2118,10 +2196,35 @@ function maybeRestoreCompetitionMembers() {
   ctx.restoreCompMemberPositions(addrs);
 }
 
+let compPilotSearchVal = '';
+function renderCompPilots() {
+  const sec = $('pilotsSection');
+  const el = $('compPilotList');
+  if (!sec || !el) return;
+  const entry = getActiveTaskEntry();
+  sec.hidden = !entry?.task;
+  if (!entry?.task) return;
+  const q = compPilotSearchVal.trim().toLowerCase();
+  const ov = overridesFor(entry.id);
+  const rows = competitionListMembers(entry).filter(m =>
+    !q || compDisplayName(m).toLowerCase().includes(q) || m.address.includes(q));
+  el.innerHTML = rows.map(m => {
+    const p = m.participant || {};
+    const inList = compPilotIsInListFor(entry.id, m.address);
+    const isRet = (ov.retrieve || []).includes(compAddr(m.address));
+    const km = Number(p.bestMadeKm) > 0 ? ` · ${Number(p.bestMadeKm).toFixed(1)} km` : '';
+    const nm = compDisplayName(m);
+    return `<div class="comp-pilot-row"><span class="comp-pilot-name">${ctx.esc(nm)}</span>`
+      + `<span class="comp-muted">${ctx.esc(p.status || 'armed')}${km}</span>`
+      + `<button type="button" class="buddy-btn${inList ? ' active' : ''}" data-pilot-flag="${ctx.esc(m.address)}" title="Toggle competition membership" aria-label="Toggle competition membership for ${ctx.esc(nm)}">🏁</button>`
+      + `<button type="button" class="buddy-btn comp-retrieve-btn${isRet ? ' active' : ''}" data-pilot-retrieve="${ctx.esc(m.address)}" title="Retrieve vehicle" aria-label="Toggle retrieve vehicle for ${ctx.esc(nm)}">🚐</button></div>`;
+  }).join('') || '<span class="airspace-empty">No pilots match.</span>';
+}
 function renderCompetitionParticipants() {
   renderCompLiveSummary();
   updateCompReplayTop10();
   syncCompTaskTimer();
+  renderCompPilots();
   scheduleAutoTopSync();
   maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
@@ -2278,6 +2381,7 @@ function renderSavedTasks() {
   list.innerHTML = savedTasks.map(t =>
     `<span class="bookmark-item airspace-item${t.id === activeTaskId ? '' : ' is-disabled'}">` +
     `<button type="button" class="bookmark-pill" data-task="${ctx.esc(t.id)}" title="Show ${ctx.esc(t.name)}">${ctx.esc(t.name)}</button>` +
+    `<button type="button" class="bookmark-eye${t.id === activeTaskId ? ' is-primary' : (t.visible === false ? ' is-off' : '')}" data-task-eye="${ctx.esc(t.id)}" title="${t.id === activeTaskId ? 'Primary task is always shown' : 'Toggle visibility of ' + ctx.esc(t.name)}" aria-label="Toggle visibility of ${ctx.esc(t.name)}"${t.id === activeTaskId ? ' disabled' : ''}>👁</button>` +
     `<button type="button" class="bookmark-delete icon-close" data-task-delete="${ctx.esc(t.id)}" title="Delete ${ctx.esc(t.name)}" aria-label="Delete ${ctx.esc(t.name)}">×</button>` +
     `</span>`
   ).join('');
@@ -2323,7 +2427,7 @@ function syncTaskRulesUI() {
   const opts = tps.map((tp, i) => `<option value="${i}">${i+1} ${ctx.esc(taskTpKindLabel(tp.kind, tpSeq.get(i)))} ${ctx.esc(tp.name||'')}</option>`).join('');
   if (essSel) { essSel.innerHTML = opts; essSel.value = String(Number.isInteger(task?.essIndex) ? task.essIndex : Math.max(0,tps.length-1)); essSel.disabled = !task; }
   if (goalSel) { goalSel.innerHTML = opts; goalSel.value = String(Number.isInteger(task?.goalIndex) ? task.goalIndex : Math.max(0,tps.length-1)); goalSel.disabled = !task; }
-  for (const id of ['taskDirSelect','taskStartModeSelect','taskWindowHoursInput','taskBeforeMinInput','btnTaskApplyRules']) { const el=$(id); if (el) el.disabled = !task; }
+  for (const id of ['taskDirSelect','taskStartModeSelect','taskWindowHoursInput','taskBeforeMinInput']) { const el=$(id); if (el) el.disabled = !task; }
   const hint = $('taskRulesHint');
   if (hint) {
     if (!task) { hint.textContent = 'Load a task to edit rules.'; }
@@ -2333,6 +2437,10 @@ function syncTaskRulesUI() {
         + ` · procedure ${mode?.value === 'fixed' ? 'fixed gate (no starts before SSS)' : 'regatta/window'} (${srcLabel(task?.startModeSource, ' — not in .xctsk')})`
         + ` · window -${bm?.value || 0} min (${srcLabel(task?.windowBeforeMinSource)}) to +${wh?.value || 6} h (${srcLabel(task?.windowHoursAfterSource)})`
         + ` · task-local time.`;
+      const win = taskStartWindowMs(task);
+      const fmtT = (ms) => Number.isFinite(ms) ? localTimeForEpoch(ms, task.tz) : '';
+      if (win) hint.textContent += ` Start window ${fmtT(win.start)}–${fmtT(win.end)}.`;
+      hint.textContent += ` Feeds stop ${fmtT(taskEndMs(task))}.`;
     }
   }
 }
@@ -2387,6 +2495,8 @@ function renderTaskSummary() {
   const buildBtn = $('btnTaskBuildResults');
   const qrBtn = $('btnTaskQr');
   const dlBtn = $('btnTaskDownload');
+  const pubEl = $('taskPublishState');
+  const resEl = $('taskResultsHint');
   const task = activeTask();
   if (zoomBtn) zoomBtn.disabled = !task;
   if (clearBtn) clearBtn.disabled = !task;
@@ -2398,6 +2508,8 @@ function renderTaskSummary() {
     if (el) el.textContent = 'No task loaded. Import an XCTrack .xctsk file to get started.';
     if (tpList) tpList.innerHTML = '';
     const st = $('taskActionStatus'); if (st) st.textContent = '';
+    if (pubEl) pubEl.textContent = '';
+    if (resEl) resEl.textContent = '';
     syncTaskRulesUI();
     if (!pendingTaskImport?.task) syncActiveTaskDetails(null);
     return;
@@ -2416,6 +2528,17 @@ function renderTaskSummary() {
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
   if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}` : ''}<br>${ctx.esc(rules)}</span>`;
+  if (pubEl) {
+    const entry = getActiveTaskEntry();
+    const expMs = Number(entry?.serverExpiresAt) * 1000;
+    pubEl.textContent = entry?.serverId
+      ? (expMs > Date.now() ? `Published · expires ${new Date(expMs).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}` : 'Local only (server copy expired)')
+      : 'Local only — Publish to share';
+  }
+  if (resEl) {
+    const builtAt = Number(getActiveTaskEntry()?.cachedResults?.built_at) || 0;
+    resEl.textContent = `Standings auto-refresh every ~10 min once published${builtAt ? ` · last built ${new Date(builtAt * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}` : ''}.`;
+  }
   if (tpList) {
     const tpSeq = taskTpSequence(task);
     tpList.innerHTML = (task.turnpoints || []).map((tp, i) => {
@@ -3183,12 +3306,6 @@ async function loadFlymasterTaskList() {
   }
 }
 
-$('btnFlymasterImport')?.addEventListener('click', () => {
-  const sec = $('flymasterSection');
-  if (sec) sec.open = true;
-  $('taskFlymasterGroup')?.focus();
-  loadFlymasterTaskList();
-});
 $('btnFlymasterList')?.addEventListener('click', loadFlymasterTaskList);
 $('flymasterTaskList')?.addEventListener('click', async e => {
   const btn = e.target.closest('.fm-task-btn');
@@ -3261,12 +3378,6 @@ async function loadAirtribuneTask() {
     if (hint) hint.textContent = 'Import failed. Check the race id and try again.';
   }
 }
-$('btnAirtribuneImport')?.addEventListener('click', () => {
-  const sec = $('airtribuneSection');
-  if (sec) sec.open = true;
-  $('taskAirtribuneGroup')?.focus();
-  if (airtribuneRaceFromInput($('taskAirtribuneGroup')?.value) != null) loadAirtribuneTask();
-});
 $('btnAirtribuneTaskLoad')?.addEventListener('click', () => { loadAirtribuneTask(); });
 
 $('btnTaskImport')?.addEventListener('click', () => $('taskFile')?.click());
@@ -3284,7 +3395,11 @@ $('taskFile')?.addEventListener('change', async e => {
   e.target.value = '';
 });
 $('btnTaskSave')?.addEventListener('click', finalizeTaskImport);
-$('btnTaskApplyRules')?.addEventListener('click', applyTaskRulesFromUI);
+// Rules auto-apply on change (no separate Apply click): selects/numbers/time
+// fire change on commit; applyTaskRulesFromUI persists + restarts detection.
+for (const id of ['taskDirSelect','taskStartModeSelect','taskWindowHoursInput','taskBeforeMinInput','taskEndTimeInput','taskEssSelect','taskGoalSelect']) {
+  $(id)?.addEventListener('change', () => { if (activeTask()) applyTaskRulesFromUI(); });
+}
 $('taskTpList')?.addEventListener('click', e => {
   const row = e.target.closest('[data-task-tp]');
   if (!row) return;
@@ -4128,7 +4243,10 @@ function compRowSig(a, member, offline, task, leader = null) {
 // list is uncollapsed), directly under the group head (colour dot,
 // `Name · count`). Same button on every device regardless of saved count.
 // Both paths share the [data-comp-replay] click handler ->
-// startCompReplay(taskId).
+// startCompReplay(taskId). Single-group exception (Dec 14 2026, user
+// decision): with exactly one competition there is no nested subsection —
+// the bar + cards sit directly under the outer Competition head, which
+// already carries the task name + total count.
 function makeCompGroupHead(group, isPrimary, dotIdx) {
   const collapsed = compGroupIsCollapsed(group.entry.id);
   const gh = document.createElement('button');
@@ -4182,40 +4300,6 @@ function makeCompEmptyPlaceholder() {
   empty.textContent = 'No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.';
   return empty;
 }
-// Single-task incremental path: keep/create the group head in place so the
-// unchanged-row fast path never has to rebuild the list DOM.
-function syncCompGroupHead(body, group, isPrimary) {
-  let box = body.querySelector(':scope > .comp-group');
-  if (box && box.dataset.compGroupTask !== group.entry.id) box = null;
-  if (!box) {
-    const made = makeCompGroupContainer(group, isPrimary, 0);
-    body.prepend(made.box);
-    return made.box;
-  }
-  const collapsed = compGroupIsCollapsed(group.entry.id);
-  const gh = box.querySelector(':scope > .comp-group-head');
-  if (gh) {
-    const dot = gh.querySelector('.comp-visible-dot');
-    if (dot) dot.style.background = entryCourseColor(group.entry, isPrimary, 0);
-    const title = gh.querySelector('.comp-group-title');
-    if (title) title.textContent = `${group.entry.name} · ${group.rows.length}`;
-    const caret = gh.querySelector('.comp-group-caret');
-    if (caret) caret.textContent = collapsed ? '▸' : '▾';
-    gh.setAttribute('aria-expanded', String(!collapsed));
-  }
-  const bodyEl = box.querySelector(':scope > .comp-group-body');
-  if (bodyEl) {
-    bodyEl.hidden = collapsed;
-    let bar = bodyEl.querySelector(':scope > .comp-replay-bar');
-    if (!bar) {
-      bar = makeCompReplayBar(group);
-      bodyEl.prepend(bar);
-    } else {
-      bar.dataset.compReplay = group.entry.id;
-    }
-  }
-  return box;
-}
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
   const body = $('compLiveSummary');
@@ -4260,6 +4344,15 @@ function renderCompLiveSummary() {
   const btn = $('compListToggle');
   if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
   if (!body || !task) return;
+  if (!compListCollapsed && groups.length > 1 && compActiveAutoExpandArmed) {
+    compActiveAutoExpandArmed = false;
+    if (primaryEntry && compGroupIsCollapsed(primaryEntry.id)) {
+      compGroupCollapsed[primaryEntry.id] = false;
+      saveCompGroupCollapsed();
+    }
+  } else if (compListCollapsed) {
+    compActiveAutoExpandArmed = true;
+  }
   // Empty groups render header + placeholder in both paths below (no generic
   // early return): every competition section exists even pre-start.
   // The three sidebar sections share one scroll container; keep its position
@@ -4314,14 +4407,14 @@ function renderCompLiveSummary() {
   const leader = rows[0]?.member?.participant || null;
   const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
   const buildRow = (r, i) => makeRow(groups[0], r, i, leader);
-  // Fast path only when the DOM is really this single group's (header for
-  // this entry, exactly one group head) — otherwise fall through to rebuild
-  // (covers multi->single transitions and first render).
-  const singleHeadOk = !!groups[0]
-    && body.querySelectorAll(':scope > .comp-group').length === 1
-    && body.querySelector(':scope > .comp-group')?.dataset.compGroupTask === groups[0].entry.id;
-  if (orderSig === lastCompOrderSig && singleHeadOk) {
-    syncCompGroupHead(body, groups[0], true);
+  // Fast path only when the DOM is really this single group's flat layout
+  // (no group box, replay bar for this entry) — otherwise fall through to
+  // rebuild (covers multi->single transitions and first render). The outer
+  // head (title/count/caret) is already synced above on every call.
+  const singleFlatOk = !!groups[0]
+    && !body.querySelector(':scope > .comp-group')
+    && body.querySelector(':scope > .comp-replay-bar')?.dataset.compReplay === groups[0].entry.id;
+  if (orderSig === lastCompOrderSig && singleFlatOk) {
     // Same order: only rows whose signature changed are touched.
     let changed = 0;
     for (let i = 0; i < rows.length; i++) {
@@ -4336,18 +4429,17 @@ function renderCompLiveSummary() {
   } else {
     body.innerHTML = '';
     if (groups[0]) {
-      const { box, bodyEl } = makeCompGroupContainer(groups[0], true, 0);
+      body.appendChild(makeCompReplayBar(groups[0]));
       if (!rows.length) {
-        bodyEl.appendChild(makeCompEmptyPlaceholder());
+        body.appendChild(makeCompEmptyPlaceholder());
       } else {
         const wrap = document.createElement('div');
         wrap.className = 'aircraft-list competition-list';
         wrap.setAttribute('role', 'listbox');
         wrap.setAttribute('aria-label', groups[0].entry.name);
         rows.forEach((r, i) => wrap.appendChild(buildRow(r, i)));
-        bodyEl.appendChild(wrap);
+        body.appendChild(wrap);
       }
-      body.appendChild(box);
     }
   }
   lastCompOrderSig = orderSig;
@@ -4479,6 +4571,13 @@ $('btnCompPilotRetrieve')?.addEventListener('click', () => {
   const addr = compPilotAddrInput(); if (!addr) return;
   toggleCompetitionRetrieve(addr);
 });
+$('compPilotList')?.addEventListener('click', e => {
+  const flag = e.target.closest('[data-pilot-flag]');
+  if (flag) { toggleCompetitionPilot(flag.dataset.pilotFlag); renderCompPilots(); return; }
+  const ret = e.target.closest('[data-pilot-retrieve]');
+  if (ret) { toggleCompetitionRetrieve(ret.dataset.pilotRetrieve); renderCompPilots(); }
+});
+$('compPilotSearch')?.addEventListener('input', e => { compPilotSearchVal = e.target.value || ''; renderCompPilots(); });
 $('btnCompSaveOverrides')?.addEventListener('click', async () => {
   const entry = getActiveTaskEntry();
   const serverId = entry?.serverId;
@@ -4513,6 +4612,19 @@ $('compVisibleTasks')?.addEventListener('change', e => {
 });
 
 $('savedTaskList')?.addEventListener('click', e => {
+  const eye = e.target.closest('[data-task-eye]');
+  if (eye) {
+    e.stopPropagation();
+    const id = eye.dataset.taskEye;
+    const entry = savedTasks.find(t => t.id === id);
+    if (entry && id !== activeTaskId) {
+      entry.visible = entry.visible === false;
+      saveSavedTasks();
+      syncTaskLayer();
+      renderSavedTasks();
+    }
+    return;
+  }
   const del = e.target.closest('[data-task-delete]');
   if (del) {
     e.stopPropagation();
@@ -4698,13 +4810,22 @@ function tickSharedTimers() {
 }
 async function loadSharedCompetitions() {
   const list = $('sharedTaskList');
+  const block = $('sharedBlock');
   if (list) list.innerHTML = '<span class="airspace-empty">Loading…</span>';
+  if (block) block.hidden = false;
   try {
     const res = await fetch('ogn-proxy.php?competitions=1', { cache: 'no-store' });
     const data = await res.json().catch(() => null);
     const rows = Array.isArray(data?.competitions) ? data.competitions : [];
     if (!list) return;
-    if (!rows.length) { list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>'; return; }
+    if (!rows.length) {
+      // Always-visible block, but an empty list stays compact: the block
+      // collapses to just its (non-toggle) title + loader row.
+      list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>';
+      if (block) block.hidden = true;
+      return;
+    }
+    if (block) block.hidden = false;
     const nowSec = Math.floor(Date.now() / 1000);
     list.innerHTML = rows.map(r => {
       const starts = Number(r.starts_at) || 0;
@@ -4717,6 +4838,7 @@ async function loadSharedCompetitions() {
     }).join('');
   } catch (err) {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
+    if (block) block.hidden = true;
   }
 }
 async function loadSharedCompetitionById(id, opts = {}) {

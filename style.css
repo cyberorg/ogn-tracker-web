@@ -79,6 +79,11 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-btn.fm-task-btn{text-align:left;white-space:normal;overflow-wrap:anywhere}
 .comp-subtitle{font-size:11px;font-weight:700;letter-spacing:.4px;text-transform:uppercase;color:var(--muted);margin-top:2px}
 .comp-help{font-size:11px;margin-top:2px;opacity:.9}
+/* Non-section top blocks share the section rhythm (12px vertical padding +
+   top border) so Shared/Source/feed sit consistently with the sections. */
+#sharedBlock,#feedSourceRow,#feedSourceTip,#flymasterBlock,#airtribuneBlock{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
+#sharedBlock{border-top:0;padding-top:0}
+#feedSourceRow{flex-direction:row}
 .comp-input-readonly{opacity:.65}
 /* Segmented mode switch (Flat / Volumes) */
 .comp-segmented{display:inline-flex;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
@@ -345,6 +350,8 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .comp-replay-btn{flex:none;color:var(--muted)}
 .comp-replay-btn:hover{color:var(--accent)}
 .comp-replay-bar{width:calc(100% - 16px);margin:8px 8px 2px;justify-content:center}
+.comp-pilot-row{display:flex;align-items:center;gap:8px;padding:4px 8px}
+.comp-pilot-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comp-refresh-btn{width:26px;height:26px;min-width:26px;min-height:26px;padding:0;font-size:14px;line-height:1}
 .comp-live-dot{display:inline-block;width:7px;height:7px;border-radius:50%;background:#4ade80;margin-right:5px;vertical-align:1px}
 .comp-live-dot[hidden]{display:none}
@@ -824,6 +831,9 @@ html.list-mode .list-back-to-map{display:grid}
 .bookmark-item{display:inline-flex;align-items:center;gap:2px;padding:1px 2px 1px 1px;border:1px solid var(--line);border-radius:999px;background:var(--control-bg)}
 .bookmark-pill{padding:2px 6px;border:0;border-radius:999px;background:var(--control-bg);color:var(--text);font-size:10px;line-height:1.3;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bookmark-pill:hover{color:var(--accent)}
+.bookmark-eye{background:transparent;border:0;color:var(--text);cursor:pointer;font-size:13px;line-height:1;padding:2px 4px}
+.bookmark-eye.is-off{opacity:.35}
+.bookmark-eye:disabled{opacity:.5;cursor:default}
 .bookmark-save-row{display:flex;gap:4px;margin-bottom:5px}
 .bookmark-save-row[hidden]{display:none}
 .bookmark-save-row input{flex:1;min-width:0;padding:4px 6px;font-size:12px}
