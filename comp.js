@@ -5107,7 +5107,7 @@ async function pollSharedCompOverrides() {
     if (compOverridesDirtyFor(entry.id)) continue;
     if (compServerIdExpired(entry)) { clearCompServerId(entry); continue; }
     try {
-      const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId), { cache: 'no-store' });
+      const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(entry.serverId) + '&ovr=1', { cache: 'no-store' });
       const data = await res.json().catch(() => null);
       const comp = data?.competition;
       if (!res.ok || !comp) {

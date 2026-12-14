@@ -4036,13 +4036,25 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // 200, not 404: shared tasks expire after 24h by design and
             // polling clients must not spam the console for a stale id.
             if (!$row) { echo json_encode(['error' => 'not_found']); exit; }
+            // Lightweight overrides poll (15 s per viewer): return only what
+            // the overrides poller consumes — no task/results decode and,
+            // crucially, no lazy-rebuild trigger. Full GETs (load/refresh/
+            // reconnect) remain the rebuild path.
+            if (($_GET['ovr'] ?? '') === '1') {
+                echo json_encode(['competition' => [
+                    'id' => $row['id'],
+                    'expires_at' => (int)$row['expires_at'],
+                    'pilot_overrides' => json_decode((string)($row['pilot_overrides_json'] ?: '{}'), true),
+                ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                exit;
+            }
             $task = json_decode((string)$row['task_json'], true);
             // Lazy refresh: if nobody has rebuilt the standings for over a
             // minute, recompute from the collector's tracks on read. This keeps
             // shared standings moving when the uploading client goes offline,
             // without trusting any client to push new data. Best-effort: a
             // failed scan simply returns the cached results.
-            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 600) {
+            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 1800) {
                 try {
                     // Atomic claim: only one reader rebuilds. The claim stamps
                     // built_at 5 min ahead (expiry) because a prod build can
@@ -4050,12 +4062,15 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     // poll launch an overlapping build, whose read snapshots
                     // starved the WAL writer (collector "database is locked").
                     // The builder's final UPDATE restamps built_at to its start
-                    // time on completion; the 600 s window then spaces rebuilds
-                    // ~10 min apart per task so a few tasks' builds cannot keep
+                    // time on completion; the 1800 s window then spaces rebuilds
+                    // ~30 min apart per task so a few tasks' builds cannot keep
                     // the host saturated back-to-back (loadavg ~9 incident).
+                    // Clients score live locally, so server results are only
+                    // the seed baseline — a 30 min cadence costs nothing
+                    // visible while removing most rebuild saturation.
                     $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
                     $claim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
-                    $claim->bindValue(':cutoff', $compNow - 600, SQLITE3_INTEGER);
+                    $claim->bindValue(':cutoff', $compNow - 1800, SQLITE3_INTEGER);
                     $claim->bindValue(':id', $id, SQLITE3_TEXT);
                     $claim->execute();
                     if ($db->changes() > 0) {
@@ -4992,7 +5007,13 @@ try {
     // aliases too, without requiring a manual cache purge.
     // v6 adds per-packet `received` (receipt seconds for display-age only;
     // event `timestamp` is unchanged for scoring/extrapolation).
-    $cacheKey = 'live6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmStamp, $atStamp)) . ($binaryLive ? '_bin' : '');
+    // Bucket the feeder stamps to the TTL window: exact MAX(ts_ms) changes
+    // every daemon tick (~1 s), which defeated the 4 s cache entirely and
+    // made nearly every 3 s client poll a full query+merge+encode. Bucketed
+    // to $liveTtl seconds, polls inside a bucket share one cached payload.
+    $fmBucket = intdiv((int)$fmStamp, max(1, $liveTtl) * 1000);
+    $atBucket = intdiv((int)$atStamp, max(1, $liveTtl) * 1000);
+    $cacheKey = 'live6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmBucket, $atBucket)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         echo $cached;
         exit;
