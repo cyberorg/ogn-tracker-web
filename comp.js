@@ -2222,13 +2222,17 @@ async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
   const ids = candidates.map(c => c.fetchId);
   const batches = [];
   for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
-  await Promise.all(batches.map(async batch => {
+  const settled = await Promise.allSettled(batches.map(async batch => {
     const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fromSec), until: String(toSec) });
     const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS?.fullTrack });
     if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
     const decoded = decodeTrackTransport(await res.arrayBuffer());
     for (const id of batch) { const pts = decoded.get(id); if (pts) byId.set(id, pts); }
   }));
+  // Per-batch isolation: one slow/failed batch (e.g. a 40-pilot query timing
+  // out on a loaded host) must not fail the whole fetch — callers scan what
+  // arrived and lazy-add/retry the rest. Only an all-batch failure throws.
+  if (settled.length && settled.every(r => r.status === 'rejected')) throw settled[0].reason;
   return byId;
 }
 
@@ -2623,10 +2627,29 @@ function evaluateCompetitionReplay() {
   // further backward step supersedes it instead of scoring stale state.
   const wentBackward = [...compEvalLastByTask.values()].some(lastTs => lastTs && ts < lastTs - 5000)
     || (!!compRebuildPendingTsMs && ts < compRebuildPendingTsMs - 5000);
-  if (compRebuildPendingTsMs && !wentBackward) return; // rebuild in flight; scoring resumes when it lands
-  if (wentBackward && startCompReplayRebuild(ts) === 'async') return;
+  // Forward jump: sequential slice scoring cannot credit starts/TPs that
+  // happened inside the jumped-over gap (pilots first seen outside the SSS,
+  // empty slices outside the viewport, dropped slice fetches at speed), so
+  // Top-10 freezes at pre-jump state while the slider sits at the new time.
+  // A >5min gap since the last evaluation rescores by forward-scanning
+  // tracks to the playhead, exactly like a backward scrub — unless the
+  // snapshot store already covers this moment (Top-10 lookup is then
+  // already correct and needs no rebuild).
+  const lastEvalTs = Math.max(0, ...compEvalLastByTask.values());
+  const snapCovers = compSnapStore?.ready && compSnapStore.entryId === compReplayTaskId
+    && ts >= compSnapStore.startBucket * COMP_SNAP_BUCKET_MS
+    && ts < (compSnapStore.startBucket + compSnapStore.buckets) * COMP_SNAP_BUCKET_MS;
+  const forwardGap = !!lastEvalTs && ts > lastEvalTs + 300000 && !snapCovers;
+  const needsRebuild = wentBackward || forwardGap;
+  if (compRebuildPendingTsMs && !needsRebuild) {
+    // Rebuild in flight; scoring resumes when it lands, but Top-10 must
+    // still track the slider — render from the snapshot lookup now.
+    updateCompReplayTop10();
+    return;
+  }
+  if (needsRebuild && startCompReplayRebuild(ts) === 'async') return;
   evaluateCompetitionStarts(compReplaySliceList(ts), ts, { replay: true });
-  if (wentBackward) compForceTop10Refresh();
+  if (needsRebuild) compForceTop10Refresh();
 }
 
 // The rebuild scans render standings per sample; Top-10's 250ms throttle can
