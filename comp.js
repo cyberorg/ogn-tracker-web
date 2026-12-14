@@ -715,6 +715,15 @@ let compActiveAutoExpandArmed = true;
 // All membership keys use app.js's canonical form (lower-case hex, prefixes
 // stripped) so overrides, server seeds and live aircraft addresses match.
 const flyKeyByHex = new Map();
+// Negative resolutions (pilot not in the live list — the common case during
+// replay of a past event) were never cached: every compAddr call rescanned
+// the whole aircraft array (up to 4 passes per findAircraftByAddress), and
+// evaluateTask calls compAddr many times per sample — an 80-pilot rebuild
+// scan took tens of seconds. Cache misses per aircraft-array generation:
+// app.js reassigns `aircraft` on every live rebuild, so a miss cached
+// against the previous array is dropped as soon as a new pilot appears.
+let compAddrNegGen = null;
+const compAddrNegCache = new Set();
 // Units-preference formatters via ctx (metric fallback for older app.js).
 const fmtKm = km => ctx.fmtDistanceKm ? ctx.fmtDistanceKm(km) : `${Number(km).toFixed(1)} km`;
 const fmtM = m => ctx.fmtAlt ? ctx.fmtAlt(m) : `${Math.round(Number(m) || 0)}m`;
@@ -727,6 +736,9 @@ function compAddr(value) {
   if (!direct || /^(?:fly\d+_\d+|air\d+_\d+)x$/i.test(direct)) return direct;
   const cachedFly = flyKeyByHex.get(direct);
   if (cachedFly) return cachedFly;
+  const acGen = ctx?.aircraft;
+  if (acGen !== compAddrNegGen) { compAddrNegGen = acGen; compAddrNegCache.clear(); }
+  if (compAddrNegCache.has(direct)) return direct;
   const foundAircraft = ctx?.findAircraftByAddress?.(direct);
   const ll = foundAircraft?.liveLabel || '';
   if (/^(?:fly\d+_\d+|air\d+_\d+)x$/i.test(ll)) {
@@ -736,7 +748,9 @@ function compAddr(value) {
   }
   // Definitive non-fly resolution: cache the identity so hot loops do not
   // rescan the aircraft list for ordinary OGN hex addresses on every call.
+  // Misses cache per aircraft generation (see compAddrNegCache above).
   if (foundAircraft) flyKeyByHex.set(direct, direct);
+  else compAddrNegCache.add(direct);
   return direct;
 }
 function normalizeCompOverrides(o) {
@@ -2073,9 +2087,13 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
   // Render gate must not key on the primary alone: with an empty (pre-start)
   // primary and a populated secondary, participantsFor() falls back to the
   // primary and would skip the render, leaving the secondary group stale.
-  if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
+  if (compRebuildScanDepth > 0) {
+    // Rebuild scan in progress: standings render once when the scan lands.
+    // Rendering per sample re-renders the whole sidebar/Top-10 thousands of
+    // times (measured 71s for an 80-pilot scrub-back) and blocks marker paint.
+  } else if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
   else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
-  scheduleCompetitionSnapshotPush(changed);
+  if (compRebuildScanDepth === 0) scheduleCompetitionSnapshotPush(changed);
 }
 
 function replayIgcTracksForComp() {
@@ -2124,7 +2142,12 @@ let compRebuildAbort = null;
 let compRebuildPendingTsMs = 0;
 const compRebuildTrackCache = new Map(); // key -> {fromSec,toSec,byId}
 const COMP_REBUILD_MAX_PILOTS = 240;
-const COMP_REBUILD_MAX_SAMPLES = 400;
+const COMP_REBUILD_MAX_SAMPLES = 150;
+let compRebuildScanDepth = 0;
+function withCompRebuildRenderSuppressed(fn) {
+  compRebuildScanDepth++;
+  try { return fn(); } finally { compRebuildScanDepth--; }
+}
 
 // evaluateTask clears all participants when a replay sample arrives earlier
 // than the last evaluated timestamp (backward scrub). A multi-pilot rebuild
@@ -2152,9 +2175,10 @@ function compRebuildCandidates(skipKey) {
     byKey.set(key, { fetchId, label: cleanLabel, type: Number(type) || Number(prev?.type) || 1 });
   };
   const addPrev = (id) => { const p = prevByKey.get(compAddr(id)); add(id, p?.name, p?.type); };
-  // Roster/flagged/previous participants first (the pilots Top-10 shows),
-  // then whatever the current slice holds, up to the fetch budget. One
-  // fetch id per canonical address: alias duplicates would double-scan.
+  // Roster/flagged/previous participants only (the pilots standings can
+  // show): every pilot who started before the scrub moment is a previous
+  // participant, so slice-only extras add fetch/scan cost for no standings.
+  // One fetch id per canonical address: alias duplicates would double-scan.
   const roster = compReplayRosterIds?.();
   if (roster) for (const id of roster) addPrev(id);
   for (const entry of visibleTaskEntries()) for (const id of (overridesFor(entry.id).add || [])) addPrev(id);
@@ -2162,26 +2186,22 @@ function compRebuildCandidates(skipKey) {
   if (activeEntry) for (const id of (overridesFor(activeEntry.id).add || [])) addPrev(id);
   for (const k of prevByKey.keys()) add(k, prevByKey.get(k)?.name, prevByKey.get(k)?.type);
   if (G.replayFollowAddress) add(G.replayFollowAddress, G.replayFocusLabel?.(), 0);
-  for (const p of (G.replayAllPoints || G.replayPoints || [])) {
-    if (byKey.size >= COMP_REBUILD_MAX_PILOTS) break;
-    const t = Number(p.type ?? p.aircraftType) || 0;
-    if (t === 15 || t === 16) continue;
-    add(p.id, p.label, t);
-  }
   return [...byKey.values()].slice(0, COMP_REBUILD_MAX_PILOTS);
 }
 
 function compRebuildWindow(tsMs) {
   let anchorMs = tsMs;
+  let hasAnchor = false;
   for (const entry of visibleTaskEntries()) {
     const a = taskStartWindowMs(entry.task)?.start || Number(entry.task?.sssEpochMs) || 0;
-    if (a > 0) anchorMs = Math.min(anchorMs, a);
+    if (a > 0) { anchorMs = Math.min(anchorMs, a); hasAnchor = true; }
   }
-  if (Number(G.replayCompWindow?.startMs) > 0) anchorMs = Math.min(anchorMs, G.replayCompWindow.startMs);
-  return { fromSec: Math.max(0, Math.floor(anchorMs / 1000) - 1800), toSec: Math.ceil(tsMs / 1000) + 60 };
+  if (Number(G.replayCompWindow?.startMs) > 0) { anchorMs = Math.min(anchorMs, G.replayCompWindow.startMs); hasAnchor = true; }
+  return { fromSec: Math.max(0, Math.floor(anchorMs / 1000) - 1800), toSec: Math.ceil(tsMs / 1000) + 60, anchorMs, hasAnchor };
 }
 
 function scanCompRebuildTracks(candidates, byId, untilMs) {
+  withCompRebuildRenderSuppressed(() => {
   for (const c of candidates) {
     const raw = byId.get(c.fetchId) || [];
     if (raw.length < 2) continue;
@@ -2194,6 +2214,7 @@ function scanCompRebuildTracks(candidates, byId, untilMs) {
     compRebuildResetEvalClock();
     evaluateIgcTrackAgainstTask(activeTask(), { id: c.fetchId, label: c.label, aircraftType: c.type || 1, points }, untilMs);
   }
+  });
 }
 
 async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
@@ -2211,6 +2232,280 @@ async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal) {
   return byId;
 }
 
+// Per-minute (30s bucket) snapshot store for roster-replay Top-10: built
+// once in the background at replay start by forward-scanning the candidates'
+// merged tracks through the same evaluateTask engine, recording per-bucket
+// madeKm/tpIndex/status plus scalar start/ESS/finish times. Top-10 then
+// becomes a lookup by playhead bucket — independent of slice-fetch timing,
+// so 20x-50x playback cannot skip minutes or lag Top-10. Live slice scoring
+// continues until the store is ready (and if the build fails). The scan runs
+// against swapped-out comp state (capture/restore around each yielded pilot)
+// so live playback scoring is never polluted by the background scan.
+let compSnapSeq = 0;
+let compSnapAbort = null;
+let compSnapBuilding = false;
+let compSnapFailedKey = '';
+let compSnapStore = null;
+const COMP_SNAP_BUCKET_MS = 30000;
+
+function compStateCapture() {
+  return {
+    byTask: new Map([...participantsByTask].map(([k, m]) => [k, new Map([...m].map(([a, p]) => [a, { ...p }]))])),
+    evalLast: new Map(compEvalLastByTask),
+    sightings: new Map([...compPrevSightingsByTask].map(([k, m]) => [k, new Map(m)])),
+  };
+}
+function compStateRestore(state) {
+  participantsByTask.clear();
+  for (const [k, m] of state.byTask) participantsByTask.set(k, new Map([...m].map(([a, p]) => [a, { ...p }])));
+  compEvalLastByTask.clear();
+  for (const [k, v] of state.evalLast) compEvalLastByTask.set(k, v);
+  compPrevSightingsByTask.clear();
+  for (const [k, m] of state.sightings) compPrevSightingsByTask.set(k, new Map(m));
+}
+function compSnapStatusCode(status) {
+  return status === 'goal' ? 2 : status === 'landed' ? 3 : status === 'started' ? 1 : 0;
+}
+
+function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
+  if (raw.length < 2) return;
+  const spanSec = Math.max(60, raw[raw.length - 1][3] - raw[0][3]);
+  const target = Math.min(600, Math.max(200, Math.round(spanSec / 60)));
+  let pts = raw;
+  if (raw.length > target) {
+    const stride = Math.ceil(raw.length / target);
+    pts = raw.filter((_, i) => i % stride === 0);
+  }
+  const key = compAddr(c.fetchId);
+  if (!key) return;
+  let sp = null;
+  compRebuildResetEvalClock();
+  withCompRebuildRenderSuppressed(() => {
+    for (const pt of pts) {
+      const tms = pt[3] * 1000;
+      if (tms > toMs) break;
+      evaluateCompetitionStarts([{ address: c.fetchId, displayName: c.label, lat: pt[0], lon: pt[1], altitude: pt[2], lastSeen: tms, type: c.type || 1 }], tms, { replay: true, silent: true });
+      const part = participantsFor(entry.id).get(key);
+      if (!part) continue;
+      if (!sp) {
+        sp = {
+          address: key, name: c.label, type: c.type || 1, flagged: flaggedSet.has(key),
+          made: new Float32Array(store.buckets), tp: new Uint8Array(store.buckets), status: new Uint8Array(store.buckets),
+          lastFilled: -1, prevMade: 0, prevTp: 0, prevStatus: 0,
+          startedAtMs: null, essAtMs: null, finishedAtMs: null, landedAtMs: null, bestMadeKm: 0,
+        };
+        store.pilots.set(key, sp);
+      }
+      const bi = Math.min(store.buckets - 1, Math.max(0, Math.floor(tms / COMP_SNAP_BUCKET_MS) - store.startBucket));
+      for (let m = sp.lastFilled + 1; m < bi; m++) { sp.made[m] = sp.prevMade; sp.tp[m] = sp.prevTp; sp.status[m] = sp.prevStatus; }
+      let madeVal = Number(part.madeKm) || 0;
+      if (!(madeVal > 0)) {
+        // Pre-confirmation samples (crossed but awaiting the second distinct
+        // fix) carry no madeKm yet, though the start is backdated to the
+        // crossing — record position-based progress so just-started pilots
+        // don't read 0.0 for the first buckets after their start.
+        try {
+          const prog = computeTaskProgress(entry.task, { lat: pt[0], lon: pt[1], altitude: pt[2] }, part, null);
+          if (prog && Number.isFinite(prog.madeKm)) madeVal = prog.madeKm;
+        } catch (_) {}
+      }
+      sp.made[bi] = madeVal;
+      sp.tp[bi] = Number(part.tpIndexReached) || 0;
+      sp.status[bi] = compSnapStatusCode(part.status);
+      sp.prevMade = sp.made[bi]; sp.prevTp = sp.tp[bi]; sp.prevStatus = sp.status[bi];
+      sp.lastFilled = bi;
+      if (part.name && !compAddressLike(part.name)) sp.name = part.name;
+    }
+  });
+  if (sp) {
+    const part = participantsFor(entry.id).get(key);
+    if (part) {
+      sp.startedAtMs = part.startedAtMs || null;
+      sp.essAtMs = part.essAtMs || null;
+      sp.finishedAtMs = part.finishedAtMs || null;
+      sp.landedAtMs = part.landedAtMs || null;
+      sp.bestMadeKm = Number(part.bestMadeKm) || 0;
+      if (part.type) sp.type = part.type;
+    }
+  }
+}
+
+const compSnapQueued = new Set();
+const compSnapExtraFailed = new Set();
+
+function compSnapFlaggedSet(entry) {
+  const set = new Set();
+  const roster = compReplayRosterIds?.();
+  if (roster) for (const id of roster) set.add(id);
+  for (const id of (overridesFor(entry.id).add || [])) { const k = compAddr(id); if (k) set.add(k); }
+  return set;
+}
+
+function compSnapshotCandidates(entry) {
+  const byKey = new Map();
+  const sliceByKey = new Map();
+  for (const p of (G.replayAllPoints || G.replayPoints || [])) {
+    const fetchId = String(p.id || '').trim().toLowerCase();
+    if (!fetchId || !/^[a-z0-9_-]{1,20}$/.test(fetchId)) continue;
+    const t = Number(p.type ?? p.aircraftType) || 0;
+    if (t === 15 || t === 16) continue;
+    const k = compAddr(fetchId);
+    if (k && !sliceByKey.has(k)) sliceByKey.set(k, { fetchId, label: p.label, type: t });
+  }
+  const add = (rawId) => {
+    const fetchId = String(rawId || '').trim().toLowerCase();
+    if (!fetchId || !/^[a-z0-9_-]{1,20}$/.test(fetchId)) return;
+    const key = compAddr(fetchId);
+    if (!key || byKey.has(key)) return;
+    const slice = sliceByKey.get(key);
+    const part = participantsFor(entry.id).get(key);
+    const label = [slice?.label, part?.name].find(x => x && !compAddressLike(x)) || slice?.label || part?.name || fetchId;
+    byKey.set(key, { fetchId: slice?.fetchId || fetchId, label, type: slice?.type || Number(part?.type) || 1 });
+  };
+  const roster = compReplayRosterIds?.();
+  if (roster) for (const id of roster) add(id);
+  for (const id of (overridesFor(entry.id).add || [])) add(id);
+  for (const [addr, p] of participantsFor(entry.id).entries()) if (p.startedAtMs || p.status === 'goal' || p.status === 'landed') add(addr);
+  if (G.replayFollowAddress) add(G.replayFollowAddress);
+  for (const [k, s] of sliceByKey) {
+    if (byKey.size >= COMP_REBUILD_MAX_PILOTS) break;
+    if (!byKey.has(k)) byKey.set(k, { fetchId: s.fetchId, label: s.label || k, type: s.type || 1 });
+  }
+  return [...byKey.values()].slice(0, COMP_REBUILD_MAX_PILOTS);
+}
+
+async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec, anchorMs, key, existingStore = null) {
+  const seq = ++compSnapSeq;
+  compSnapBuilding = true;
+  compSnapAbort?.abort();
+  const ac = new AbortController();
+  compSnapAbort = ac;
+  const idsKey = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
+  let byId = compRebuildTrackCache.get(idsKey);
+  if (!byId || byId.toSec < toSec) {
+    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal);
+    if (seq !== compSnapSeq) return;
+    compRebuildTrackCache.set(idsKey, { fromSec, toSec, byId });
+  } else {
+    byId = byId.byId;
+  }
+  const startBucket = Math.floor(anchorMs / COMP_SNAP_BUCKET_MS);
+  const endMs = taskEndMs(entry.task);
+  const buckets = Math.floor(endMs / COMP_SNAP_BUCKET_MS) - startBucket + 1;
+  if (!(buckets > 0) || buckets > 3000) throw new Error('snapshot window out of range');
+  if (existingStore && (existingStore.startBucket !== startBucket || existingStore.buckets !== buckets)) throw new Error('snapshot window mismatch');
+  const store = existingStore || { key, entryId: entry.id, startBucket, buckets, pilots: new Map(), ready: false };
+  let liveState = compStateCapture();
+  let scanState = { byTask: new Map(), evalLast: new Map(), sightings: new Map() };
+  let inScan = false;
+  try {
+    compStateRestore(scanState);
+    inScan = true;
+    for (const c of candidates) {
+      if (seq !== compSnapSeq || ac.signal.aborted) throw new Error('superseded');
+      scanPilotSnapshots(entry, c, byId.get(c.fetchId) || [], toSec * 1000, flaggedSet, store);
+      scanState = compStateCapture();
+      compStateRestore(liveState);
+      inScan = false;
+      await new Promise(r => setTimeout(r, 0));
+      liveState = compStateCapture();
+      if (seq !== compSnapSeq) return;
+      compStateRestore(scanState);
+      inScan = true;
+    }
+  } finally {
+    if (inScan) compStateRestore(liveState);
+    if (seq === compSnapSeq) compSnapBuilding = false;
+    if (compSnapAbort === ac) compSnapAbort = null;
+  }
+  if (seq !== compSnapSeq) return;
+  store.ready = true;
+  if (!existingStore) compSnapStore = store;
+  compForceTop10Refresh();
+}
+
+function compSnapshotMaybeStart() {
+  if (typeof G === 'undefined' || !G.replayActive || !compReplayTaskId || G.replaySource === 'igc' || compSnapBuilding) return;
+  const entry = savedTasks.find(t => t.id === compReplayTaskId);
+  if (!entry?.task || typeof G.proxyFetch !== 'function') return;
+  const playhead = Number(G.replayTsMs) || 0;
+  const { fromSec, anchorMs, hasAnchor } = compRebuildWindow(playhead);
+  if (!hasAnchor) return;
+  const toSec = Math.ceil(taskEndMs(entry.task) / 1000) + 60;
+  // Incremental adds: live scoring may enrol pilots who were not candidates
+  // at build start (unflagged auto-starters). Queue their snapshot scan so
+  // the store stays complete; Top-10 falls back to live members until the
+  // completeness gate in compSnapshotMembersAt passes again.
+  if (compSnapStore?.ready && compSnapStore.entryId === entry.id) {
+    const missing = [];
+    const ovSet = new Set((overridesFor(entry.id).add || []).map(x => compAddr(x)));
+    for (const [addr, p] of participantsFor(entry.id).entries()) {
+      const k = compAddr(addr);
+      const momentStarter = p.startedAtMs && p.startedAtMs <= playhead;
+      if (k && (momentStarter || ovSet.has(k)) && !compSnapStore.pilots.has(k) && !compSnapQueued.has(k) && !compSnapExtraFailed.has(k)) {
+        missing.push({ fetchId: k, label: p.name || k, type: p.type || 1 });
+      }
+    }
+    if (missing.length) {
+      for (const m of missing) compSnapQueued.add(compAddr(m.fetchId));
+      buildCompSnapshots(entry, missing, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, compSnapStore.key, compSnapStore)
+        .catch(() => { for (const m of missing) compSnapExtraFailed.add(compAddr(m.fetchId)); })
+        .finally(() => { for (const m of missing) compSnapQueued.delete(compAddr(m.fetchId)); });
+    }
+    return;
+  }
+  const candidates = compSnapshotCandidates(entry);
+  if (!candidates.length) return;
+  const key = entry.id + '|' + fromSec + '|' + toSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
+  if (compSnapStore?.ready && compSnapStore.key === key) return;
+  if (compSnapFailedKey === key) return;
+  compSnapQueued.clear();
+  compSnapExtraFailed.clear();
+  buildCompSnapshots(entry, candidates, compSnapFlaggedSet(entry), fromSec, toSec, anchorMs, key).catch(() => {
+    compSnapFailedKey = key;
+    compSnapBuilding = false;
+  });
+}
+
+function compSnapshotMembersAt(playhead) {
+  const s = compSnapStore;
+  if (!s?.ready || s.entryId !== compReplayTaskId || !Number.isFinite(playhead)) return null;
+  const entry = savedTasks.find(t => t.id === s.entryId);
+  const task = entry?.task;
+  if (!task) return null;
+  const gb = Math.floor(playhead / COMP_SNAP_BUCKET_MS) - s.startBucket;
+  if (gb < 0) return null;
+  // Completeness gate: while any pilot who is a starter *at the playhead*
+  // (or flagged) is missing from the store (e.g. a just-started pilot queued
+  // for an incremental add), fall back to live Top-10 rather than silently
+  // dropping them. Live-only future starters (startedAtMs after the
+  // playhead, from today's live flying during a past replay) don't block.
+  for (const m of competitionListMembers()) {
+    const lp = m.participant || {};
+    const momentStarter = lp.startedAtMs && lp.startedAtMs <= playhead;
+    if ((momentStarter || m.flagged) && !s.pilots.has(compAddr(m.address))) return null;
+  }
+  const statusNames = ['armed', 'started', 'goal', 'landed'];
+  const out = [];
+  for (const sp of s.pilots.values()) {
+    if (sp.lastFilled < 0 && !sp.flagged) continue;
+    const idx = Math.min(gb, Math.max(0, sp.lastFilled));
+    const p = {
+      address: sp.address, name: sp.name, type: sp.type,
+      status: statusNames[sp.status[idx]] || 'armed',
+      madeKm: sp.made[idx], bestMadeKm: sp.bestMadeKm, tpIndexReached: sp.tp[idx],
+      startedAtMs: sp.startedAtMs, essAtMs: sp.essAtMs, finishedAtMs: sp.finishedAtMs, landedAtMs: sp.landedAtMs,
+    };
+    const startedOk = !p.startedAtMs || p.startedAtMs <= playhead;
+    const goal = startedOk && compGoalReached(p, task) && (!p.finishedAtMs || p.finishedAtMs <= playhead);
+    const ess = startedOk && compEssReached(p) && (!p.essAtMs || p.essAtMs <= playhead);
+    const starter = startedOk && (p.status === 'goal' || p.status === 'landed' || !!p.startedAtMs);
+    if (!starter && !sp.flagged) continue;
+    out.push({ m: { address: sp.address, participant: p, flagged: sp.flagged }, p, goal, ess, starter, km: startedOk ? Math.max(0, p.madeKm || 0) : 0 });
+  }
+  return out;
+}
+
 // Reset + synchronous rebuilds (IGC tracks in memory; focused aircraft from
 // its loaded full track), then either scan the remaining server pilots from
 // cache/fetch ('async' — caller defers the slice evaluation until the scan
@@ -2221,21 +2516,28 @@ function startCompReplayRebuild(ts) {
   compRebuildAbort?.abort();
   compRebuildAbort = null;
   const isServer = G.replaySource !== 'igc';
+  const { fromSec, toSec, anchorMs, hasAnchor } = compRebuildWindow(ts);
+  // At the replay-start anchor (window opening) there is nothing to rescore
+  // yet: no scan can credit a start before the window, so skip the fetch and
+  // scans entirely — the slice evaluation at the playhead establishes the
+  // armed/sighting baseline, and playback scores starts as they happen.
+  const atWindowStart = hasAnchor && ts <= anchorMs + 60000;
   const syncFocused = isServer && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress;
-  const candidates = isServer ? compRebuildCandidates(syncFocused ? compAddr(G.replayFollowAddress) : null) : [];
+  const candidates = isServer && !atWindowStart ? compRebuildCandidates(syncFocused ? compAddr(G.replayFollowAddress) : null) : [];
   resetAllCompetitionParticipants();
-  for (const t of replayIgcTracksForComp()) {
-    compRebuildResetEvalClock();
-    evaluateIgcTrackAgainstTask(activeTask(), t, ts);
-  }
-  // Server replay: rebuild focused aircraft from loaded full track points when available.
-  if (syncFocused) {
-    const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
-    compRebuildResetEvalClock();
-    evaluateIgcTrackAgainstTask(activeTask(), pseudo, ts);
-  }
-  if (!isServer || !candidates.length || typeof G.proxyFetch !== 'function') return 'done';
-  const { fromSec, toSec } = compRebuildWindow(ts);
+  if (!atWindowStart) withCompRebuildRenderSuppressed(() => {
+    for (const t of replayIgcTracksForComp()) {
+      compRebuildResetEvalClock();
+      evaluateIgcTrackAgainstTask(activeTask(), t, ts);
+    }
+    // Server replay: rebuild focused aircraft from loaded full track points when available.
+    if (syncFocused) {
+      const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
+      compRebuildResetEvalClock();
+      evaluateIgcTrackAgainstTask(activeTask(), pseudo, ts);
+    }
+  });
+  if (!isServer || atWindowStart || !candidates.length || typeof G.proxyFetch !== 'function') return 'done';
   const key = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
   const finish = (byId) => {
     compRebuildPendingTsMs = 0;
@@ -2310,6 +2612,7 @@ function evaluateCompetitionReplay() {
   if (!G.replayActive) return;
   const ts = Number(G.replayTsMs);
   if (!Number.isFinite(ts)) return;
+  compSnapshotMaybeStart();
 
   // Backward scrub: reset and rebuild by scanning forward to this moment.
   // Per-task eval timestamps: any visible task scrubbed backward resets all.
@@ -2349,6 +2652,13 @@ export function compReplayClear() {
   compRebuildPendingTsMs = 0;
   compRebuildAbort?.abort();
   compRebuildAbort = null;
+  compSnapSeq++;
+  compSnapBuilding = false;
+  compSnapFailedKey = '';
+  compSnapQueued.clear();
+  compSnapExtraFailed.clear();
+  compSnapAbort?.abort();
+  compSnapAbort = null;
   if (typeof G !== 'undefined') G.replayCompWindow = null;
 }
 // Start a server replay anchored at the task's SSS, showing only that
@@ -2433,6 +2743,7 @@ export function startCompReplay(taskId, opts = {}) {
     }
   }
   if (entry.serverId) refreshSharedTaskState(entry);
+  compSnapshotMaybeStart();
   const n = compReplayRosterIds()?.size || 0;
   ctx.showToast(`Replaying ${entry.name} — participants only (${n})`, 2800);
   return true;
@@ -4265,7 +4576,7 @@ function updateCompReplayTop10() {
       km: startedOk && Number.isFinite(rawKm) ? Math.max(0, rawKm) : 0,
     };
   };
-  const members = competitionListMembers().map(m => ({ m, ...momentOf(m) }));
+  const members = compSnapshotMembersAt(playhead) || competitionListMembers().map(m => ({ m, ...momentOf(m) }));
   members.sort((a, b) => {
     if (a.goal !== b.goal) return a.goal ? -1 : 1;
     if (a.goal && b.goal) { const d = (a.p.finishedAtMs || 0) - (b.p.finishedAtMs || 0); if (d) return d; }
