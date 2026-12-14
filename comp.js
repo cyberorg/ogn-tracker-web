@@ -2680,6 +2680,14 @@ export function startCompReplay(taskId, opts = {}) {
     entry._ov = competitionPilotOverrides;
     resetCompetitionParticipants(entry.id);
     syncTaskLayer();
+  } else {
+    // Same-entry replay start: participants may hold seeded final standings
+    // from task load (applyCompetitionSeed freezes goal/landed km), which
+    // the anchor evaluation only clears if it happens to register as a
+    // backward scrub (fresh page: no prior eval timestamp -> no reset, and
+    // frozen finals then read as moment km in Top-10). Deterministic clean
+    // slate: replay scoring rebuilds everyone from the anchor.
+    resetCompetitionParticipants(entry.id);
   }
   const task = entry.task;
   repairTaskStartFromGate(task);
