@@ -5022,8 +5022,14 @@ try {
     // Merge recent Flymaster positions written by tools/flymaster-daemon.php.
     // They are emitted as ordinary APRS-shaped packets so the client needs no
     // changes; the daemon is the only place that talks to the Flymaster socket.
+    // Event-age window is 900 s (not 300 s): play_delay groups deliver frames
+    // 240 s behind wall clock, and a daemon falling behind the live edge
+    // (lag > ~60 s over play_delay) must not blink the whole fleet out of
+    // live — same rationale as Airtribune's 900 s window above. Receipt ages
+    // (recv_ms) still tick honestly for display.
+    $fmWindowSec = 900;
     try {
-        if ($fmStamp > ($now - 300) * 1000 && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
+        if ($fmStamp > ($now - $fmWindowSec) * 1000 && fm_has_table_pdo($fmPdo, 'flymaster_positions')) {
             $fmCols = $fmPdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
             $statusExpr = in_array('status', $fmCols, true) ? 'status' : 'NULL AS status';
             $recvExpr = in_array('recv_ms', $fmCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
@@ -5032,7 +5038,7 @@ try {
             $fmPlaceholders = implode(',', array_map(static fn($i) => ':gid' . $i, array_keys($fmGroups)));
             $fmLimit = count($fmGroups) > 1 ? 400 : 200;
             $fmSt = $fmPdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,$statusExpr,ts_ms,$recvExpr FROM flymaster_positions WHERE ts_ms >= :cut AND group_id IN ($fmPlaceholders) ORDER BY ts_ms DESC LIMIT $fmLimit");
-            $fmSt->bindValue(':cut', ($now - 300) * 1000, PDO::PARAM_INT);
+            $fmSt->bindValue(':cut', ($now - $fmWindowSec) * 1000, PDO::PARAM_INT);
             foreach ($fmGroups as $gi => $gv) $fmSt->bindValue(':gid' . $gi, $gv, PDO::PARAM_INT);
             $fmSt->execute();
             $fmRows = $fmSt->fetchAll(PDO::FETCH_ASSOC);

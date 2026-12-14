@@ -935,7 +935,24 @@ while (!$stop) {
                     if (getenv('OGN_FLYMASTER_DEBUG')) fwrite(STDERR, 'msg ' . (string)($msg['type'] ?? '?') . ' bytes=' . strlen($payload) . "\n");
                     fmStore($db, $msg, $st['pilots'], $gid, $st['playDelay']);
                     if (($msg['type'] ?? '') === 'tick' && is_array($msg['markers'] ?? null)) {
-                        fmHealthTick($db, (int)($msg['tstamp'] ?? 0), count($msg['markers']), $st['playDelay']);
+                        $tickFm = (int)($msg['tstamp'] ?? 0);
+                        fmHealthTick($db, $tickFm, count($msg['markers']), $st['playDelay']);
+                        // Lag watchdog: under host load this process can fall
+                        // behind the live edge (tick tstamp lag grows past
+                        // play_delay + 180s; Porterville 8106 drifted to
+                        // 447s vs the 241s live edge, which also aged every
+                        // position out of the proxy merge window). Reconnect
+                        // with d=0 to resync to the live edge; stored
+                        // positions/tracks are kept and dedup makes any
+                        // overlap harmless.
+                        $lagSec = $tickFm > 0 ? (time() - 946684800) - $tickFm : 0;
+                        if ($lagSec > (int)($st['playDelay'] ?? 240) + 180) {
+                            fwrite(STDERR, "flymaster group $gid tick lag {$lagSec}s exceeds play_delay+180s; reconnecting at live edge\n");
+                            if ($st['ws']) $st['ws']->close();
+                            $st['ws'] = null;
+                            $st['fragment'] = '';
+                            break 2;
+                        }
                     }
                 }
                 if (count($st['pilots']) !== $pilotsBefore) fwrite(STDERR, "pilots group $gid: " . count($st['pilots']) . "\n");
