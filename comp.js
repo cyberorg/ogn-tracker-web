@@ -1163,14 +1163,24 @@ async function maybeAutoImportFlymasterRoster() {
       // imported earlier under a numeric/address-like placeholder (the
       // device-form pilot_list frame arrived first; Porterville 8106).
       const rosterName = String(p?.name || '').trim();
+      // Judge the CURRENT display name (best-known incl. remembered), not
+      // the raw record: a live tick may have rewritten the raw name back to
+      // a numeric placeholder while the remembered real name already healed
+      // the display — that must not retrigger an import (toast loop).
       const needsName = !!cur && rosterName !== '' && !compAddressLike(rosterName)
-        && compAddressLike(cur.name);
+        && compAddressLike(compBestName(addr, cur.name));
       return needsName || !overridesFor().add.includes(addr) || !participantsFor().has(addr)
         || !cur?.type;
     });
     if (!missing.length) return;
+    // Toast only for genuinely new pilots — a pure name/type refresh of
+    // already-imported pilots applies silently.
+    const hasNew = missing.some(p => {
+      const addr = compAddr(p?.address);
+      return !!addr && (!participantsFor().has(addr) || !overridesFor().add.includes(addr));
+    });
     const imported = await applyFlymasterRoster(rows, group);
-    if (imported > 0) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
+    if (imported > 0 && hasNew) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
   } catch (_) {}
   finally { fmRosterAutoInFlight = false; }
 }
@@ -1743,7 +1753,13 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // Normalise here so crossing interpolation and lastSeenMs stay consistent.
     const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp || a.receivedAtMs) || now;
     sightingsNow.set(compAddr(a.address), { inside, tsMs: seenMs, distM });
-    const name = aircraftNameForComp(a);
+    const liveName = aircraftNameForComp(a);
+    // Never let an address-like live name (numeric Flymaster device-form
+    // frame or synthetic address) overwrite a real participant name — that
+    // revert looped the roster auto-import into re-importing + toasting on
+    // every status poll (Porterville 8106).
+    const name = (prev && String(prev.name || '').trim() !== '' && !compAddressLike(prev.name)
+      && (String(liveName || '').trim() === '' || compAddressLike(liveName))) ? prev.name : liveName;
     // Carry the latest raw packet + resolved type on the participant record
     // so offline cards/popups (synthetic aircraft) can show them too.
     if (prev && a.aprsPacket) prev.aprsPacket = a.aprsPacket;
