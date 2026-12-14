@@ -8512,6 +8512,10 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
     poseAlt = prev.alt;
     if (prev.alt != null && targetAlt != null) corrAltM = Math.max(-80, Math.min(80, targetAlt - prev.alt));
+    // A pose seeded before any altitude was known (altitude-less packet at
+    // creation) would keep corrAltM at 0 forever and render at the ground;
+    // snap it to the first finite packet altitude instead.
+    else if (prev.alt == null && targetAlt != null) poseAlt = targetAlt;
   }
   item._liveExtrap = {
     lat: poseLat,
@@ -8552,6 +8556,7 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   if (!s || replayActive) return null;
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
+  if (s.alt == null && Number.isFinite(s.lastPacketAlt)) s.alt = s.lastPacketAlt;
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
     const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
     if (s.alt == null) s.alt = s.lastPacketAlt;
@@ -11033,6 +11038,10 @@ function stepLiveFollowSmooth(nowMs) {
       // could only speed up, so an overshoot never recovered.
       s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
       s.corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
+      // Snap a null pose alt (follow started on an altitude-less packet) to
+      // the first finite packet altitude; corrAltM alone would stay 0 and
+      // the marker would render at the ground indefinitely.
+      if (s.alt == null && targetAlt != null) s.alt = targetAlt;
       s.corrAltM = (s.alt != null && targetAlt != null) ? Math.max(-80, Math.min(80, targetAlt - s.alt)) : 0;
     }
   }
@@ -16622,10 +16631,16 @@ function syncLiveMarkers(visible, keep, now) {
           // raw fix here made the line jump ahead of the marker. Keep the raw
           // timestamp for dt/window math; only the position is the held pose.
           const ex = m._liveExtrap;
+          // While followed, m._liveExtrap is never stepped (the marker is
+          // drawn from liveFollowSmooth), so its pose stays frozen at the
+          // first seed and every appended fix would repeat that stale point.
+          // Take the fix from the follow pose instead.
+          const fp = (followedAddress && canonicalAddress(followedAddress) === key)
+            ? liveFollowDisplayPos(key) : null;
           const fix = [
-            Number.isFinite(ex?.lat) ? ex.lat : a.lat,
-            Number.isFinite(ex?.lon) ? ex.lon : a.lon,
-            Number.isFinite(ex?.alt) ? ex.alt : a.altitude,
+            Number.isFinite(fp?.lat) ? fp.lat : (Number.isFinite(ex?.lat) ? ex.lat : a.lat),
+            Number.isFinite(fp?.lon) ? fp.lon : (Number.isFinite(ex?.lon) ? ex.lon : a.lon),
+            Number.isFinite(fp?.alt) ? fp.alt : (Number.isFinite(ex?.alt) ? ex.alt : a.altitude),
             Math.floor(a.receivedAtMs / 1000),
           ];
           trackEntry.points.push(fix);
