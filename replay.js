@@ -1930,16 +1930,44 @@ export function maybeUpdateReplayTrackLine(wallNow) {
 // "the request failed" look exactly like "no aircraft in the sky". Log them,
 // and tell the user (throttled — scrubbing can retry every few seconds).
 let replayFetchWarnAt = 0;
+let replayFetchIssueEl = null;
+let replayFetchIssueTimer = 0;
+function showReplayFetchIssue(busy) {
+  if (!replayFetchIssueEl) {
+    const el = document.createElement('div');
+    el.id = 'replayFetchIssue';
+    Object.assign(el.style, {
+      position: 'fixed', bottom: '76px', left: '50%', transform: 'translateX(-50%)',
+      zIndex: '1200', padding: '6px 10px', borderRadius: '8px',
+      background: busy ? 'rgba(140,40,30,.94)' : 'rgba(90,90,90,.94)',
+      color: '#fff', fontSize: '12px', pointerEvents: 'none', boxShadow: '0 2px 10px rgba(0,0,0,.4)',
+    });
+    (document.body || document.documentElement).appendChild(el);
+    replayFetchIssueEl = el;
+  }
+  replayFetchIssueEl.style.background = busy ? 'rgba(140,40,30,.94)' : 'rgba(90,90,90,.94)';
+  replayFetchIssueEl.textContent = busy ? 'Server busy — retrying replay data…' : 'Replay data failed — retrying…';
+  replayFetchIssueEl.hidden = false;
+  clearTimeout(replayFetchIssueTimer);
+  replayFetchIssueTimer = setTimeout(() => { replayFetchIssueEl.hidden = true; }, 6000);
+}
+function clearReplayFetchIssue() {
+  clearTimeout(replayFetchIssueTimer);
+  if (replayFetchIssueEl) replayFetchIssueEl.hidden = true;
+}
 function warnReplayFetch(kind, err) {
   // Supersede aborts (scrub/focus races replacing the in-flight request) are
   // not failures: proxyFetch turns timeouts into a plain Error, so any
   // AbortError reaching here is a supersede — skip the log/toast for those.
   if (err?.name === 'AbortError') return;
   console.warn(`replay ${kind} failed`, err);
+  const message = String(err?.message || err || '');
+  const busy = /timed out|timeout|503|502|504|service unavailable|bad gateway|gateway timeout|http 5\d\d/i.test(message);
   const now = Date.now();
   if (now - replayFetchWarnAt > 30000) {
     replayFetchWarnAt = now;
-    try { G.showToast?.('Replay data failed to load — retrying on the next update', 2600); } catch {}
+    showReplayFetchIssue(busy);
+    try { G.showToast?.(busy ? 'Server busy — replay data will retry.' : 'Replay data failed to load — retrying on the next update', 2600); } catch {}
   }
 }
 
@@ -1990,6 +2018,7 @@ export async function loadReplayTrack() {
         .slice()
         .sort((a, b) => a[3] - b[3]);
     }
+    clearReplayFetchIssue();
     G.replayTrackSegments = computeReplayTrackSegments(fixes, true);
     G.replayTrackPoints = G.replayTrackSegments.flatMap(s => s.points);
     G.replayRenderSegments = computeReplayRenderSegments(G.replayTrackPoints);
@@ -2106,6 +2135,7 @@ export async function loadReplaySlice() {
       data = await jsonRes.json();
     }
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
+    clearReplayFetchIssue();
   } catch (e) {
     // A newer scrub/focus request (or replay exit) superseded this one; its
     // abort can surface as a timeout plain Error, which is not a failure.
@@ -2541,6 +2571,7 @@ export function setReplayMode(on, opts = {}) {
     stopReplayPlayback();
     if (G.replaySliceAbort) { G.replaySliceAbort.abort(); G.replaySliceAbort = null; }
     if (G.replayTrackAbort) { G.replayTrackAbort.abort(); G.replayTrackAbort = null; }
+    clearReplayFetchIssue();
     G.replaySliceSeq++;
     G.replayTrackSeq++;
     resetReplayFieldTracks();
