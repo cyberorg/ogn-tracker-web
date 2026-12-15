@@ -308,6 +308,7 @@ const INVARIANTS = {
     landed:       { status: 'landed', tp: 2 },
     noisyexit:    { status: 'landed', tp: 2 },
     skimdense:    { status: 'started', tp: 1 },
+    highland:     { status: 'landed', tp: 2 },
     skimsparse:   { status: 'landed', tp: 3 },
     earlyexit:    { status: 'started', tp: 2 },
     ground:       null,

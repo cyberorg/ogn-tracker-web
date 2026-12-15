@@ -3063,7 +3063,7 @@ function renderCachedCompetitionResults(results) {
   const el = $('compPilotDetails');
   if (!el || !results || !Array.isArray(results.rows)) return;
   const rows = results.rows.slice(0, 30);
-  const meta = `Cached results (unofficial) · built ${results.built_at ? new Date(results.built_at*1000).toLocaleString() : '—'} · tracks ${results.track_count ?? 0}`;
+  const meta = `${results.final ? 'Final results' : 'Cached results (unofficial)'} · built ${results.built_at ? new Date(results.built_at*1000).toLocaleString() : '—'} · tracks ${results.track_count ?? 0}`;
   const body = rows.map((r,i)=>`<tr><td>${i+1}</td><td>${ctx.esc(r.name||r.address||'')}</td><td>${ctx.esc(r.status||'')}</td><td>${Number.isFinite(r.bestMadeKm)?r.bestMadeKm.toFixed(1)+'km':(Number.isFinite(r.madeKm)?r.madeKm.toFixed(1)+'km':'')}</td><td>${r.startedAtMs?new Date(r.startedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td><td>${r.finishedAtMs?new Date(r.finishedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td></tr>`).join('');
   el.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(meta)}</div><div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>SSS</th><th>Goal</th></tr></thead><tbody>${body || '<tr><td colspan="6">No results</td></tr>'}</tbody></table></div>`;
 }
@@ -5333,8 +5333,8 @@ function makeCompGroupHead(group, isPrimary, dotIdx) {
 function compReplayReady(entry) {
   const task = entry?.task;
   if (!task || !entry) return false;
-  const end = taskEndMs(task);
-  if (!Number.isFinite(end) || Date.now() <= end) return false;
+  // Available as soon as server results exist — mid-race replay of the
+  // participants so far is legitimate; no need to wait for task end.
   return (Number(entry.cachedResults?.built_at) || 0) > 0;
 }
 function makeCompReplayBar(group) {

@@ -3218,7 +3218,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         // Server-side standings scan, shared by the manual rebuild endpoint and
         // the automatic build that runs when a task is published.
-        $buildCompetitionResults = function(array $task, int $startsAt, string $id) use ($db, $fmDb3, $atDb3, $compNow): array {
+        $buildCompetitionResults = function(array $task, int $startsAt, string $id, string $source = 'manual') use ($db, $fmDb3, $atDb3, $compNow): array {
             $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
             if (count($tps) < 2) throw new RuntimeException('invalid_task');
             // Mirror comp-scoring.js: sub-30 s elapsed means broken start/stop
@@ -3969,6 +3969,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (count($pts) < 5) continue;
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $lastSeqMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
+                $stillAnchor=null; $stillAltMin=null;
                 $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
                 $snapMadeArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0.0) : [];
                 $snapTpArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0) : [];
@@ -4075,12 +4076,20 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         }
                     }
                     // Landing proxy: genuinely stationary for >=60 s at the
-                    // aircraft's lowest observed altitude (+/-10 m). AGL is not
-                    // stored in tracks, so absolute altitude near the airfield
-                    // elevation is the closest available proxy. Compare speed
-                    // over the sample interval, not just a 30 m step: a slowly
-                    // circling or paused fix at 1 Hz used to satisfy the old
-                    // step test and mark still-flying pilots landed.
+                    // altitude where it stopped (+/-10 m of the minimum
+                    // altitude seen since stillness began). AGL is not
+                    // stored in tracks, so absolute altitude near the
+                    // landing elevation is the closest available proxy.
+                    // Two detection refinements (Porterville T3,
+                    // 2026-12-15): the altitude gate uses the since-anchor
+                    // minimum, not the track-global one (a pilot who flew
+                    // a low valley at 111 m and lands at 144 m never
+                    // passed the global gate), and stillness is
+                    // anchor-drift based (hasn't left a 30 m radius for
+                    // >=60 s with >=4 samples) instead
+                    // of per-step speed (dense 1-2 s GPS jitter around a
+                    // fixed point kept resetting the old counter, while
+                    // circling/walking still drift out of the radius).
                     // Detect it BEFORE the TP loop: once landed, later fixes
                     // must not tag gates or raise the high-water — a pilot who
                     // lands before entering the goal cylinder is not a goal,
@@ -4094,15 +4103,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $stepSec = $lastPt ? $ts - (int)$lastPt['ts'] : 0;
                     $stepSpeed = ($stepSec > 0 && $stepSec <= 120) ? $stepM / $stepSec : 999.0;
                     if ($startedAt !== null && $reached < $goalIndex) {
-                        if ($stepSpeed > 1.5 || $stepM > 30.0) {
-                            $stillSince = null; $stillSamples = 0;
-                        } elseif ($stillSince === null && $lastPt !== null && $stepSec > 0) {
-                            $stillSince = (int)$lastPt['ts']; $stillSamples = 1;
+                        if ($stillSince === null) {
+                            if ($lastPt !== null && $stepSec > 0 && $stepM <= 30.0 && $stepSpeed <= 1.5) {
+                                $stillSince = (int)$lastPt['ts']; $stillSamples = 1;
+                                $stillAnchor = [(float)$lastPt['lat'], (float)$lastPt['lon']];
+                                $stillAltMin = (float)($lastPt['alt'] ?? $altVal);
+                            }
                         } else {
-                            $stillSamples++;
+                            $driftM = $distKm($stillAnchor[0], $stillAnchor[1], $lat, $lon) * 1000.0;
+                            if ($altVal < $stillAltMin) $stillAltMin = $altVal;
+                            if ($driftM > 30.0) {
+                                $stillSince = null; $stillSamples = 0; $stillAnchor = null; $stillAltMin = null;
+                            } else {
+                                $stillSamples++;
+                            }
                         }
                         if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
-                            $stillSamples >= 4 && abs($altVal - $minAlt) <= 10.0) {
+                            $stillSamples >= 4 && abs($altVal - $stillAltMin) <= 10.0) {
                             $landedTs = $stillSince; $landedReached = $reached;
                         }
                     }
@@ -4397,7 +4414,22 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 } catch (Throwable $e) { $snapBlob = null; }
             }
-            $payload = ['unofficial'=>true,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>$rowsOut];
+            // Final = an AUTO (lazy) build in which every participant is
+            // marked goal/landed by the scoring landed detection itself
+            // (stationary-at-min-altitude proxy; ground movement after
+            // that is frozen out). Manual mid-race generates therefore
+            // never stamp final; the first lazy build after everyone is
+            // down does, and the GET claim below then stops rebuilding
+            // (manual Generate still can).
+            $final = false;
+            if ($source === 'lazy' && $validResults) {
+                $final = true;
+                foreach ($validResults as $r) {
+                    $st = (string)($r['status'] ?? '');
+                    if ($st !== 'goal' && $st !== 'landed') { $final = false; break; }
+                }
+            }
+            $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>$rowsOut];
             $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, snapshot_bin=:snap WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
@@ -4442,7 +4474,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // shared standings moving when the uploading client goes offline,
             // without trusting any client to push new data. Best-effort: a
             // failed scan simply returns the cached results.
-            if (is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 1800) {
+            // A final payload (lazy-built with every participant terminal)
+            // is frozen: serve it as-is instead of rebuilding on the claim
+            // cadence. Manual Generate can still supersede it.
+            $cachedFinal = strpos((string)($row['results_json'] ?? ''), '"final":true') !== false;
+            if (!$cachedFinal && is_array($task) && ($compNow - (int)($row['results_built_at'] ?? 0)) > 1800) {
                 try {
                     // Atomic claim: only one reader rebuilds. The claim stamps
                     // built_at 5 min ahead (expiry) because a prod build can
@@ -4462,7 +4498,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $claim->bindValue(':id', $id, SQLITE3_TEXT);
                     $claim->execute();
                     if ($db->changes() > 0) {
-                        $built = $buildCompetitionResults($task, (int)$row['starts_at'], $id);
+                        $built = $buildCompetitionResults($task, (int)$row['starts_at'], $id, 'lazy');
                         $row['results_json'] = json_encode($built, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
                         $row['results_built_at'] = $built['built_at'];
                     }
@@ -4655,7 +4691,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // after the event it is the final cached result from recent tracks.
             // Best-effort — a failed scan must not fail the publish itself.
             $resultsPayload = null; $resultsError = null;
-            try { $resultsPayload = $buildCompetitionResults($task, $startsAt, $id); }
+            try { $resultsPayload = $buildCompetitionResults($task, $startsAt, $id, 'publish'); }
             catch (Throwable $e) { $resultsError = 'results_generation_failed'; }
             echo json_encode([
                 'competition' => ['id'=>$id,'name'=>$name,'starts_at'=>$startsAt,'expires_at'=>$expiresAt],
