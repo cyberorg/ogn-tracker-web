@@ -475,6 +475,8 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 .glider-wrap.emergency svg{fill:#ff6b6b;stroke:#ffe0e0}
 @keyframes emergency-pulse{0%{box-shadow:0 0 0 0 rgba(240,120,120,.85)}70%{box-shadow:0 0 0 14px rgba(240,120,120,0)}100%{box-shadow:0 0 0 0 rgba(240,120,120,0)}}
 .ogn-cluster{background:transparent;border:0}.ogn-cluster div{width:34px;height:34px;border-radius:50%;background:#10212dee;border:2px solid var(--yellow);color:var(--text);font:700 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 2px 10px #000a}
+.ogn-cluster-car{background:transparent;border:0}.ogn-cluster-car-inner{position:relative;width:34px;height:34px;display:grid;place-items:center}.ogn-cluster-car-inner svg{width:30px;height:30px;fill:var(--yellow);stroke:#10212d;stroke-width:.7;filter:drop-shadow(0 2px 6px #000a)}
+.car-count-badge{position:absolute;left:50%;top:50%;transform:translate(3px,-15px);min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--yellow);color:#14181f;font:700 10px/16px system-ui,sans-serif;text-align:center;border:1px solid #10212d;box-shadow:0 1px 4px #000a;pointer-events:none;z-index:3;box-sizing:border-box}
 .task-bulk-spot-icon{background:transparent;border:0}.task-bulk-spot{width:34px;height:34px;border-radius:50%;border:2px solid #0b121a;font:700 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 2px 10px #000a;pointer-events:none}
 .leaflet-control-attribution{font-size:10px!important;background:var(--control-bg)!important;color:var(--muted)!important;padding:2px 6px!important;border-radius:6px 0 0 0}
 .leaflet-control-attribution a{color:var(--accent)!important}
@@ -536,6 +538,10 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
    at the aircraft (generic .glider-label rules). The metric HUD stays below
    the marker. Offset clears the halo ring. */
 .ogn-3d-dom-marker .glider-label{top:auto;bottom:calc(50% + var(--halo-px, calc(var(--marker-px, 72px) * 1.45 * var(--marker-scale, 1))) / 2 + 12px);transform:translateX(-50%);opacity:0;visibility:hidden}
+/* Car markers have no model/halo to clear (--halo-px is only set for modeled
+   markers): hang the name tag over the svg itself, mirroring the 2D offset
+   (label bottom 25px above the marker centre). */
+.ogn-3d-dom-marker.s3d-car-marker .glider-label{bottom:calc(50% + 25px)}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
 .ogn-3d-bulk-label-pane{position:absolute;inset:0;z-index:4;overflow:hidden;background:transparent!important;pointer-events:none}
