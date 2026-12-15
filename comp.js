@@ -3203,8 +3203,8 @@ function renderCompetitionParticipants() {
       const madeKmShown = p.status === 'goal' && Number.isFinite(p.bestMadeKm) ? p.bestMadeKm : p.madeKm;
       const made = Number.isFinite(madeKmShown) ? `${madeKmShown.toFixed(1)}km` : (p.status==='armed'?'in SSS':'—');
       const avg = (Number.isFinite(p.avgKmh) && p.status !== 'armed') ? `${p.avgKmh.toFixed(0)}km/h` : '';
-      const startedTxt = p.startedAtMs ? new Date(p.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
-      const finishedTxt = p.finishedAtMs ? new Date(p.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+      const startedTxt = p.startedAtMs ? new Date(compEpochMs(p.startedAtMs) || p.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
+      const finishedTxt = p.finishedAtMs ? new Date(compEpochMs(p.finishedAtMs) || p.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
       const meta = p.status === 'goal' && p.finishedAtMs && p.startedAtMs
         ? `${ctx.fmtAge(Math.max(0, Math.round((p.finishedAtMs - p.startedAtMs)/1000)))}${avg?` · ${avg}`:''}`
         : (p.status === 'started' || p.status === 'landed') && p.startedAtMs
@@ -3225,9 +3225,9 @@ function renderCompetitionParticipants() {
       const hits = detail.tpReachedAtMs || {};
       const lines = [];
       lines.push(`Pilot: ${detail.name || detail.address}`);
-      if (detail.startedAtMs) lines.push(`SSS: ${new Date(detail.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
-      if (detail.essAtMs && detail.essAtMs !== detail.finishedAtMs) lines.push(`ESS: ${new Date(detail.essAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
-      if (detail.finishedAtMs) lines.push(`Goal: ${new Date(detail.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (detail.startedAtMs) lines.push(`SSS: ${new Date(compEpochMs(detail.startedAtMs) || detail.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (detail.essAtMs && detail.essAtMs !== detail.finishedAtMs) lines.push(`ESS: ${new Date(compEpochMs(detail.essAtMs) || detail.essAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
+      if (detail.finishedAtMs) lines.push(`Goal: ${new Date(compEpochMs(detail.finishedAtMs) || detail.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
       if (Number.isFinite(detail.madeKm)) lines.push(`Made: ${(detail.status === 'goal' && Number.isFinite(detail.bestMadeKm) ? detail.bestMadeKm : detail.madeKm).toFixed(2)} km / ${((Number(detail.totalKm)||0) + taskEssGoalSliceKm(t)).toFixed(2)} km`);
       if (Number.isFinite(detail.avgKmh)) lines.push(`Avg: ${detail.avgKmh.toFixed(1)} km/h`);
 
@@ -3237,7 +3237,7 @@ function renderCompetitionParticipants() {
         if (!hits[i]) continue;
         const tp = tps[i];
         const label = taskTpKindLabel(tp.kind, splitSeq.get(i));
-        const tm = new Date(hits[i]).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
+        const tm = new Date(compEpochMs(hits[i]) || hits[i]).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'});
         const prevT = (i>0 && hits[i-1]) ? hits[i-1] : (detail.startedAtMs || null);
         const split = prevT ? ctx.fmtAge(Math.max(0, Math.round((hits[i]-prevT)/1000))) : '';
         splitRows.push(`<tr><td>${ctx.esc(label)}</td><td>${ctx.esc(tm)}</td><td>${ctx.esc(split)}</td></tr>`);
@@ -4818,7 +4818,14 @@ function compGapToLeaderHtml(rank, p, leader) {
     txt = fmtGap(finGap ?? essGap);
     tip = 'Behind leader at ESS';
   } else {
-    const dKm = (Number(leader.bestMadeKm) || 0) - (Number(p.bestMadeKm) || 0);
+    // Distance behind the leader is measured to the GOAL when the leader
+    // has made goal (their bestMadeKm in some seeds is still on the
+    // SSS→ESS basis) — an ESS-only pilot then shows the ESS→goal slice
+    // as still behind, not zero.
+    const leaderKm = compGoalReached(leader, task)
+      ? Math.max(Number(leader.bestMadeKm) || 0, (Number(leader.totalKm) || 0) + taskEssGoalSliceKm(task))
+      : (Number(leader.bestMadeKm) || 0);
+    const dKm = leaderKm - (Number(p.bestMadeKm) || 0);
     if (dKm > 0.05) { txt = `-${dKm.toFixed(1)} km`; tip = 'Distance behind leader'; }
   }
   return txt ? `<span class="comp-gap" title="${ctx.esc(tip)}">${ctx.esc(txt)}</span>` : '';
@@ -5238,13 +5245,18 @@ function compFinishMetaHtml(p) {
     return v ? ` (${ctx.esc(v)})` : '';
   };
   const status = String(p.status || '');
+  // Display-layer unit guard: a seconds-valued timestamp seeded before
+  // the seed-time normalisation (or pushed by an old client) must not
+  // render as a 1970 time-of-day.
   if (status === 'goal' && p.finishedAtMs) {
-    const t = new Date(p.finishedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<span class="comp-finish">Finish ${ctx.esc(t)}${taskLocal(p.finishedAtMs)}</span>`;
+    const finMs = compEpochMs(p.finishedAtMs) || p.finishedAtMs;
+    const t = new Date(finMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `<span class="comp-finish">Finish ${ctx.esc(t)}${taskLocal(finMs)}</span>`;
   }
   if (status === 'landed' && p.landedAtMs) {
-    const t = new Date(p.landedAtMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-    return `<span class="comp-finish">Landed ${ctx.esc(t)}${taskLocal(p.landedAtMs)}</span>`;
+    const landMs = compEpochMs(p.landedAtMs) || p.landedAtMs;
+    const t = new Date(landMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+    return `<span class="comp-finish">Landed ${ctx.esc(t)}${taskLocal(landMs)}</span>`;
   }
   return '';
 }

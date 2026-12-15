@@ -16880,7 +16880,7 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
     : [a.speed != null ? fmtWindSpeed(a.speed) : '', a.climb != null ? fmtClimb(a.climb) : ''].filter(Boolean);
   const wxListHtml = wxCompactHtml ? `<span class="wx-line">💨 ${wxCompactHtml}</span>` : '';
   const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
-  const statusHtml = statusText ? `<br><span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
+  const statusHtml = statusText ? ` · <span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
   const trackDotHtml = trackEntry
     ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(trackEntryKey)}" value="${esc(trackEntry.color)}" title="Change aircraft and track colour" aria-label="Change colour for ${nameText}">`
