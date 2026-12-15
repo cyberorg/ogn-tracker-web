@@ -636,19 +636,30 @@ function activeTask() {
   return savedTasks.find(t => t.id === activeTaskId)?.task || null;
 }
 
-// MT-2: participants/overrides are per task. `participantsByTask` maps
-// entry id -> Map(address -> participant record). Ambient helpers
-// (participantsFor()/overridesFor()/compIsRemoved/...) resolve against
-// `compTaskCtx` — the entry id currently being scored/seeded/rendered —
-// falling back to the primary (active) task. Every entry-scoped function
-// MUST set compTaskCtx (and restore it) around map access; primary-only
-// paths can rely on the fallback.
-const participantsByTask = new Map();
+// MT-2: participants/overrides are per task. Each task has two ISOLATED
+// participant stores: `live` (live scoring + server seeds, read by the
+// Competition sidebar and Pilots panel) and `replay` (replay scoring, read by
+// the Top-10 panel). Replay must never overwrite the live standings (user
+// decision Dec 15 2026), and the live feed keeps updating the sidebar while a
+// replay plays. Ambient helpers resolve against compStoreScope, which is
+// 'live' except inside replay scoring/rebuild blocks, and against compTaskCtx
+// (the entry id currently being scored/seeded/rendered), falling back to the
+// primary task.
+const liveCompStore = { participants: new Map(), prevSightings: new Map(), evalLast: new Map() };
+const replayCompStore = { participants: new Map(), prevSightings: new Map(), evalLast: new Map() };
+let compStoreScope = 'live';
+function compStoreFor(scope) { return scope === 'replay' ? replayCompStore : liveCompStore; }
+function withCompStoreScope(scope, fn) {
+  const prev = compStoreScope;
+  compStoreScope = scope === 'replay' ? 'replay' : 'live';
+  try { return fn(); } finally { compStoreScope = prev; }
+}
 let compTaskCtx = null;
-function participantsFor(taskId) {
+function participantsFor(taskId, scope) {
   const id = taskId ?? compTaskCtx ?? activeTaskId ?? '__none__';
-  let m = participantsByTask.get(id);
-  if (!m) { m = new Map(); participantsByTask.set(id, m); }
+  const store = compStoreFor(scope || compStoreScope);
+  let m = store.participants.get(id);
+  if (!m) { m = new Map(); store.participants.set(id, m); }
   return m;
 }
 function withCompTask(taskId, fn) {
@@ -656,25 +667,14 @@ function withCompTask(taskId, fn) {
   compTaskCtx = taskId;
   try { return fn(); } finally { compTaskCtx = prev; }
 }
-// Previous evaluate-call sightings per task identity (address ->
-// {inside,tsMs,distM}). Pilots first seen OUTSIDE the SSS get no participant
-// record (membership must not include them), so without this baseline an
-// ENTER crossing (outside -> inside) is undetectable in the live engine.
-const compPrevSightingsByTask = new Map();
-const compEvalLastByTask = new Map();
 // Roster-only replay (section banner button): entry id whose participants
 // the replay slice is filtered to. Cleared on replay exit (compReplayClear,
 // called from replay.js setReplayMode(false)).
 let compReplayTaskId = null;
 // Stable roster used to filter the displayed replay slice. rebuild resets the
-// live participants map on every slider jump, so a filter derived only from
+// replay participants map on every slider jump, so a filter derived only from
 // that map would blank the field whenever a pilot had no manual 🏁 flag.
 let compReplayRosterSnapshot = null;
-// Sidebar standings frozen at replay start (user decision Dec 15 2026): replay
-// scoring rewrites the very participants map the live cards read, so without
-// this the sidebar rewinds/reorders with the playhead. Only the compact Top-10
-// panel follows replay time. Map<taskId, Map<addr, participant copy>>.
-let compReplaySidebarFrozen = null;
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
 function overridesFor(taskId) {
   const id = taskId ?? compTaskCtx ?? activeTaskId;
@@ -1717,14 +1717,30 @@ function isAircraftLandedForComp(a, prev, now) {
   // landed heuristic: seen recently but slow/low for a while (tracked via prev)
   return slow && (low || !Number.isFinite(agl)) && age < 10*60*1000;
 }
-function resetCompetitionParticipants(taskId) {
+function resetCompStoreScope(scope, taskId) {
+  const store = compStoreFor(scope);
   const id = taskId ?? activeTaskId;
-  if (id) { participantsByTask.delete(id); compEvalLastByTask.delete(id); }
-  else { participantsByTask.clear(); compEvalLastByTask.clear(); compPrevSightingsByTask.clear(); }
+  if (id) { store.participants.delete(id); store.evalLast.delete(id); }
+  else { store.participants.clear(); store.evalLast.clear(); store.prevSightings.clear(); }
+}
+function resetCompetitionParticipants(taskId) {
+  // Task lifecycle reset (load/delete/clear): drop both stores for the id so a
+  // stale replay map can never leak into a later replay.
+  const id = taskId ?? activeTaskId;
+  resetCompStoreScope('live', id);
+  resetCompStoreScope('replay', id);
+  if (!id) { liveCompStore.prevSightings.clear(); replayCompStore.prevSightings.clear(); }
+  renderCompetitionParticipants();
+}
+function resetReplayCompetitionParticipants(taskId) {
+  const id = taskId ?? compTaskCtx ?? activeTaskId;
+  resetCompStoreScope('replay', id);
+  replayCompStore.prevSightings.clear();
   renderCompetitionParticipants();
 }
 function resetAllCompetitionParticipants() {
-  participantsByTask.clear(); compEvalLastByTask.clear(); compPrevSightingsByTask.clear();
+  // Replay rebuild: only the replay store resets; live standings stay live.
+  replayCompStore.participants.clear(); replayCompStore.evalLast.clear(); replayCompStore.prevSightings.clear();
   renderCompetitionParticipants();
 }
 function upsertCompetitionParticipant(address, patch) {
@@ -1747,14 +1763,15 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   // bogus elapsed time. Replay uses task-relative timestamps and is unaffected.
   if (win && !replayMode && now > win.end) return false;
   const sightingsTaskKey = `${entry.id}|${task.name || ''}|${task.sssEpochMs || ''}|${sss.tp.lat},${sss.tp.lon},${sss.tp.radiusM}`;
-  const lastTs = compEvalLastByTask.get(entry.id) || 0;
+  const store = compStoreFor(compStoreScope);
+  const lastTs = store.evalLast.get(entry.id) || 0;
   if (replayMode && lastTs && now < lastTs - 5000) {
     // scrub backward: reset derived state so standings reflect "as it happened"
     participantsFor(entry.id).clear();
-    compPrevSightingsByTask.delete(sightingsTaskKey);
+    store.prevSightings.delete(sightingsTaskKey);
   }
-  compEvalLastByTask.set(entry.id, now);
-  const prevSightings = compPrevSightingsByTask.get(sightingsTaskKey) || null;
+  store.evalLast.set(entry.id, now);
+  const prevSightings = store.prevSightings.get(sightingsTaskKey) || null;
   const sightingsNow = new Map();
   const taskAirRace = compTaskAirRace(task, entry.id);
   let changed = false;
@@ -2068,7 +2085,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     }
   }
 
-  compPrevSightingsByTask.set(sightingsTaskKey, sightingsNow);
+  store.prevSightings.set(sightingsTaskKey, sightingsNow);
 
   // Competition members stay in the standings regardless of how long ago they
   // were seen — the Active-window preference must not expire their cards.
@@ -2081,28 +2098,32 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   return changed;
 }
 function evaluateCompetitionStarts(list, nowMs, opts = {}) {
-  const entries = visibleTaskEntries().filter(e => e?.task);
-  if (!entries.length) {
-    if (participantsFor().size) { participantsFor().clear(); renderCompetitionParticipants(); }
-    return;
-  }
-  let changed = false;
-  for (const entry of entries) {
-    const prevCtx = compTaskCtx;
-    compTaskCtx = entry.id;
-    try { if (evaluateTask(entry, list, nowMs, opts)) changed = true; } finally { compTaskCtx = prevCtx; }
-  }
-  compTaskCtx = null;
-  // Render gate must not key on the primary alone: with an empty (pre-start)
-  // primary and a populated secondary, participantsFor() falls back to the
-  // primary and would skip the render, leaving the secondary group stale.
-  if (compRebuildScanDepth > 0) {
-    // Rebuild scan in progress: standings render once when the scan lands.
-    // Rendering per sample re-renders the whole sidebar/Top-10 thousands of
-    // times (measured 71s for an 80-pilot scrub-back) and blocks marker paint.
-  } else if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
-  else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
-  if (compRebuildScanDepth === 0) scheduleCompetitionSnapshotPush(changed);
+  const scope = opts.replay ? 'replay' : 'live';
+  return withCompStoreScope(scope, () => {
+    const entries = visibleTaskEntries().filter(e => e?.task);
+    if (!entries.length) {
+      if (participantsFor().size) { participantsFor().clear(); renderCompetitionParticipants(); }
+      return;
+    }
+    let changed = false;
+    for (const entry of entries) {
+      const prevCtx = compTaskCtx;
+      compTaskCtx = entry.id;
+      try { if (evaluateTask(entry, list, nowMs, opts)) changed = true; } finally { compTaskCtx = prevCtx; }
+    }
+    compTaskCtx = null;
+    // Render gate must not key on the primary alone: with an empty (pre-start)
+    // primary and a populated secondary, participantsFor() falls back to the
+    // primary and would skip the render, leaving the secondary group stale.
+    if (compRebuildScanDepth > 0) {
+      // Rebuild scan in progress: standings render once when the scan lands.
+      // Rendering per sample re-renders the whole sidebar/Top-10 thousands of
+      // times (measured 71s for an 80-pilot scrub-back) and blocks marker paint.
+    } else if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
+    else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
+    // Replay scoring must never publish a shared live snapshot.
+    if (compRebuildScanDepth === 0 && compStoreScope === 'live') scheduleCompetitionSnapshotPush(changed);
+  });
 }
 
 function replayIgcTracksForComp() {
@@ -2162,12 +2183,12 @@ function withCompRebuildRenderSuppressed(fn) {
 // scans pilots sequentially, each restarting at the window start — without
 // clearing the eval clock between pilots, each pilot's first sample would
 // wipe the pilots scanned before it. Call before every pilot scan.
-function compRebuildResetEvalClock() { compEvalLastByTask.clear(); }
+function compRebuildResetEvalClock() { replayCompStore.evalLast.clear(); }
 
 function compRebuildCandidates(skipKey) {
   const byKey = new Map(); // canonical compAddr -> {fetchId,label,type}
   const prevByKey = new Map();
-  for (const m of participantsByTask.values()) {
+  for (const m of [...replayCompStore.participants.values(), ...liveCompStore.participants.values()]) {
     for (const [addr, p] of m.entries()) {
       const k = compAddr(addr);
       if (k && !prevByKey.has(k)) prevByKey.set(k, p);
@@ -2255,19 +2276,21 @@ const COMP_SNAP_BUCKET_MS = 30000;
 const COMP_SNAP_YIELD_BATCH = 12;
 
 function compStateCapture() {
+  const store = replayCompStore;
   return {
-    byTask: new Map([...participantsByTask].map(([k, m]) => [k, new Map([...m].map(([a, p]) => [a, { ...p }]))])),
-    evalLast: new Map(compEvalLastByTask),
-    sightings: new Map([...compPrevSightingsByTask].map(([k, m]) => [k, new Map(m)])),
+    byTask: new Map([...store.participants].map(([k, m]) => [k, new Map([...m].map(([a, p]) => [a, { ...p }]))])),
+    evalLast: new Map(store.evalLast),
+    sightings: new Map([...store.prevSightings].map(([k, m]) => [k, new Map(m)])),
   };
 }
 function compStateRestore(state) {
-  participantsByTask.clear();
-  for (const [k, m] of state.byTask) participantsByTask.set(k, new Map([...m].map(([a, p]) => [a, { ...p }])));
-  compEvalLastByTask.clear();
-  for (const [k, v] of state.evalLast) compEvalLastByTask.set(k, v);
-  compPrevSightingsByTask.clear();
-  for (const [k, m] of state.sightings) compPrevSightingsByTask.set(k, new Map(m));
+  const store = replayCompStore;
+  store.participants.clear();
+  for (const [k, m] of state.byTask) store.participants.set(k, new Map([...m].map(([a, p]) => [a, { ...p }])));
+  store.evalLast.clear();
+  for (const [k, v] of state.evalLast) store.evalLast.set(k, v);
+  store.prevSightings.clear();
+  for (const [k, m] of state.sightings) store.prevSightings.set(k, new Map(m));
 }
 function compSnapStatusCode(status) {
   return status === 'goal' ? 2 : status === 'landed' ? 3 : status === 'started' ? 1 : 0;
@@ -2291,7 +2314,7 @@ function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
       const tms = pt[3] * 1000;
       if (tms > toMs) break;
       evaluateCompetitionStarts([{ address: c.fetchId, displayName: c.label, lat: pt[0], lon: pt[1], altitude: pt[2], lastSeen: tms, type: c.type || 1 }], tms, { replay: true, silent: true });
-      const part = participantsFor(entry.id).get(key);
+      const part = participantsFor(entry.id, 'replay').get(key);
       if (!part) continue;
       if (!sp) {
         sp = {
@@ -2324,7 +2347,7 @@ function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
     }
   });
   if (sp) {
-    const part = participantsFor(entry.id).get(key);
+    const part = participantsFor(entry.id, 'replay').get(key);
     if (part) {
       sp.startedAtMs = part.startedAtMs || null;
       sp.essAtMs = part.essAtMs || null;
@@ -2364,14 +2387,18 @@ function compSnapshotCandidates(entry) {
     const key = compAddr(fetchId);
     if (!key || byKey.has(key)) return;
     const slice = sliceByKey.get(key);
-    const part = participantsFor(entry.id).get(key);
+    const part = participantsFor(entry.id, 'replay').get(key) || participantsFor(entry.id, 'live').get(key);
     const label = [slice?.label, part?.name].find(x => x && !compAddressLike(x)) || slice?.label || part?.name || fetchId;
     byKey.set(key, { fetchId: slice?.fetchId || fetchId, label, type: slice?.type || Number(part?.type) || 1 });
   };
   const roster = compReplayRosterIds?.();
   if (roster) for (const id of roster) add(id);
   for (const id of (overridesFor(entry.id).add || [])) add(id);
-  for (const [addr, p] of participantsFor(entry.id).entries()) if (p.startedAtMs || p.status === 'goal' || p.status === 'landed') add(addr);
+  for (const store of [replayCompStore, liveCompStore]) {
+    for (const [addr, p] of (store.participants.get(entry.id) || new Map()).entries()) {
+      if (p.startedAtMs || p.status === 'goal' || p.status === 'landed') add(addr);
+    }
+  }
   if (G.replayFollowAddress) add(G.replayFollowAddress);
   for (const [k, s] of sliceByKey) {
     if (byKey.size >= COMP_REBUILD_MAX_PILOTS) break;
@@ -2444,7 +2471,7 @@ function compSnapshotMaybeStart() {
   if (compSnapStore?.ready && compSnapStore.entryId === entry.id) {
     const missing = [];
     const ovSet = new Set((overridesFor(entry.id).add || []).map(x => compAddr(x)));
-    for (const [addr, p] of participantsFor(entry.id).entries()) {
+    for (const [addr, p] of participantsFor(entry.id, 'replay').entries()) {
       const k = compAddr(addr);
       const momentStarter = p.startedAtMs && p.startedAtMs <= playhead;
       const extraCooling = k && compSnapExtraFailed.has(k) && Date.now() - compSnapExtraFailed.get(k) < 60000;
@@ -2498,7 +2525,7 @@ function compSnapshotMembersAt(playhead) {
   // whole field and resolves every display name on each Top-10 render, just
   // to answer a yes/no membership question.
   const flagged = new Set((overridesFor(entry.id).add || []).map(x => compAddr(x)).filter(Boolean));
-  for (const [addr, part] of participantsFor(entry.id).entries()) {
+  for (const [addr, part] of participantsFor(entry.id, 'replay').entries()) {
     const k = compAddr(addr);
     const momentStarter = part.startedAtMs && part.startedAtMs <= playhead;
     if ((momentStarter || flagged.has(k)) && !s.pilots.has(k)) return null;
@@ -2509,8 +2536,14 @@ function compSnapshotMembersAt(playhead) {
   for (const sp of s.pilots.values()) {
     if (sp.lastFilled < 0 && !sp.flagged) continue;
     const idx = Math.min(gb, Math.max(0, sp.lastFilled));
+    // Snapshot builds can start before replay scoring has learnt the pilot's
+    // real name (candidates fall back to the address); prefer any real name
+    // known now (replay participant / cached results) over the stored label.
+    const curPart = participantsFor(entry.id, 'replay').get(sp.address);
     const p = {
-      address: sp.address, name: sp.name, type: sp.type,
+      address: sp.address,
+      name: compBestName(sp.address, curPart?.name, sp.name, compResultNameFor(sp.address)),
+      type: sp.type,
       status: statusNames[sp.status[idx]] || 'armed',
       madeKm: sp.made[idx], bestMadeKm: sp.bestMadeKm, tpIndexReached: sp.tp[idx],
       startedAtMs: sp.startedAtMs, essAtMs: sp.essAtMs, finishedAtMs: sp.finishedAtMs, landedAtMs: sp.landedAtMs,
@@ -2641,9 +2674,6 @@ function evaluateCompetitionReplay(opts = {}) {
   if (!G.replayActive) return;
   const ts = Number(G.replayTsMs);
   if (!Number.isFinite(ts)) return;
-  // Sidebar cards must not follow replay time; freeze them at the state that
-  // was on screen before the first replay tick scored anything.
-  captureCompReplaySidebar();
   if (opts.throttled) {
     const wall = performance.now();
     const bucket = Math.floor(ts / COMP_SNAP_BUCKET_MS);
@@ -2657,7 +2687,7 @@ function evaluateCompetitionReplay(opts = {}) {
   // Per-task eval timestamps: any visible task scrubbed backward resets all.
   // A pending async rebuild counts as the last evaluated moment too, so a
   // further backward step supersedes it instead of scoring stale state.
-  const wentBackward = [...compEvalLastByTask.values()].some(lastTs => lastTs && ts < lastTs - 5000)
+  const wentBackward = [...replayCompStore.evalLast.values()].some(lastTs => lastTs && ts < lastTs - 5000)
     || (!!compRebuildPendingTsMs && ts < compRebuildPendingTsMs - 5000);
   // Forward jump: sequential slice scoring cannot credit starts/TPs that
   // happened inside the jumped-over gap (pilots first seen outside the SSS,
@@ -2667,7 +2697,7 @@ function evaluateCompetitionReplay(opts = {}) {
   // tracks to the playhead, exactly like a backward scrub — unless the
   // snapshot store already covers this moment (Top-10 lookup is then
   // already correct and needs no rebuild).
-  const lastEvalTs = Math.max(0, ...compEvalLastByTask.values());
+  const lastEvalTs = Math.max(0, ...replayCompStore.evalLast.values());
   const snapCovers = compSnapStore?.ready && compSnapStore.entryId === compReplayTaskId
     && ts >= compSnapStore.startBucket * COMP_SNAP_BUCKET_MS
     && ts < (compSnapStore.startBucket + compSnapStore.buckets) * COMP_SNAP_BUCKET_MS;
@@ -2702,42 +2732,9 @@ export function compReplayRosterIds() {
   // Monotonic: the snapshot survives rebuild resets; newly detected pilots
   // are added as scoring enrols them during playback.
   const set = new Set(compReplayRosterSnapshot || []);
-  for (const a of participantsFor(entry.id).keys()) { const k = compAddr(a); if (k) set.add(k); }
+  for (const a of participantsFor(entry.id, 'replay').keys()) { const k = compAddr(a); if (k) set.add(k); }
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
-}
-// Snapshot every saved task's standings so the sidebar keeps showing the
-// pre-replay state while replay scoring mutates the live participants map.
-// Only the compact Top-10 panel follows replay time (user decision Dec 2026).
-function captureCompReplaySidebar() {
-  if (compReplaySidebarFrozen) return;
-  const snap = new Map();
-  for (const entry of savedTasks) {
-    if (!entry?.task) continue;
-    const copy = new Map();
-    const src = participantsByTask.get(entry.id);
-    if (src) for (const [addr, p] of src.entries()) copy.set(addr, { ...p });
-    snap.set(entry.id, copy);
-  }
-  compReplaySidebarFrozen = snap;
-}
-
-// Replay exit: replay scoring rewrote the live participants, so put the
-// pre-replay standings back and let the server results re-seed on top (the
-// snapshot must not outlive the replay or the cards freeze forever).
-function restoreCompReplaySidebar(replayEntryId) {
-  const snap = compReplaySidebarFrozen;
-  compReplaySidebarFrozen = null;
-  if (!snap) return;
-  for (const [id, map] of snap.entries()) {
-    participantsByTask.set(id, new Map(map));
-    compEvalLastByTask.delete(id);
-  }
-  compPrevSightingsByTask.clear();
-  applyCompetitionOverrides();
-  renderCompetitionParticipants();
-  const entry = replayEntryId ? savedTasks.find(t => t.id === replayEntryId) : null;
-  if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: true }).catch(() => {});
 }
 export function compReplayClear() {
   const replayEntryId = compReplayTaskId;
@@ -2759,7 +2756,9 @@ export function compReplayClear() {
   compSnapAbort?.abort();
   compSnapAbort = null;
   if (typeof G !== 'undefined') G.replayCompWindow = null;
-  restoreCompReplaySidebar(replayEntryId);
+  // Replay-only store is dropped; the live store was never touched, so the
+  // sidebar keeps its realtime standings on exit (no restore/re-seed needed).
+  resetReplayCompetitionParticipants(replayEntryId);
 }
 // Start a server replay anchored at the task's SSS, showing only that
 // task's roster. The task becomes primary first so scoring, labels and the
@@ -2769,15 +2768,12 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
-  // Freeze the sidebar cards at their pre-replay standings before the reset
-  // below wipes the replayed task's participants.
-  if (typeof G !== 'undefined' && !G.replayActive) captureCompReplaySidebar();
-  // Capture the display roster before the reset below. Server-seeded or
+  // Capture the display roster before the replay reset below. Server-seeded or
   // auto-detected pilots have no 🏁 flag, so the live participants map alone
   // would leave the replay with an empty filter after the first jump.
   const roster = new Set();
   for (const r of (entry.cachedResults?.rows || [])) { const k = compAddr(r?.address); if (k) roster.add(k); }
-  for (const a of participantsFor(entry.id).keys()) { const k = compAddr(a); if (k) roster.add(k); }
+  for (const a of participantsFor(entry.id, 'live').keys()) { const k = compAddr(a); if (k) roster.add(k); }
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) roster.add(k); }
   compReplayRosterSnapshot = roster;
   if (activeTaskId !== entry.id) {
@@ -2785,16 +2781,13 @@ export function startCompReplay(taskId, opts = {}) {
     saveActiveTaskId();
     competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
     entry._ov = competitionPilotOverrides;
-    resetCompetitionParticipants(entry.id);
+    // Only the replay store resets: live standings stay realtime.
+    resetReplayCompetitionParticipants(entry.id);
     syncTaskLayer();
   } else {
-    // Same-entry replay start: participants may hold seeded final standings
-    // from task load (applyCompetitionSeed freezes goal/landed km), which
-    // the anchor evaluation only clears if it happens to register as a
-    // backward scrub (fresh page: no prior eval timestamp -> no reset, and
-    // frozen finals then read as moment km in Top-10). Deterministic clean
-    // slate: replay scoring rebuilds everyone from the anchor.
-    resetCompetitionParticipants(entry.id);
+    // Same-entry replay start: replay scoring always starts from a clean
+    // replay slate (seeded finals/live progress never leak into Top-10).
+    resetReplayCompetitionParticipants(entry.id);
   }
   const task = entry.task;
   repairTaskStartFromGate(task);
@@ -2819,8 +2812,8 @@ export function startCompReplay(taskId, opts = {}) {
   G.replayCompWindow = compEndMs > anchorMs ? { startMs: anchorMs, endMs: compEndMs } : null;
   G.setReplayMode(true);
   compReplayTaskId = entry.id;
-  // Replay is now active: repaint the sidebar from the frozen pre-replay copy
-  // (the reset above rendered while replayActive was still false).
+  // Replay is now active: sidebar stays live, Top-10 repaints from the empty
+  // replay store at the anchor.
   renderCompetitionParticipants();
   G.replayWindowStartMs = winStartMs;
   G.replayRangeIndex = rangeIdx;
@@ -2905,7 +2898,7 @@ function maybeRestoreCompetitionMembers() {
   if (!ctx?.restoreCompMemberPositions) return;
   const addrSet = new Set();
   for (const e of visibleTaskEntries()) {
-    for (const a of participantsFor(e.id).keys()) addrSet.add(compAddr(a));
+    for (const a of participantsFor(e.id, 'live').keys()) addrSet.add(compAddr(a));
     for (const a of (overridesFor(e.id).add || [])) addrSet.add(compAddr(a));
   }
   const addrs = [...addrSet].filter(a => a && compPilotIsInList(a)).map(String).sort();
@@ -2925,7 +2918,7 @@ function renderCompPilots() {
   if (!entry?.task) return;
   const q = compPilotSearchVal.trim().toLowerCase();
   const ov = overridesFor(entry.id);
-  const rows = competitionListMembers(entry).filter(m =>
+  const rows = competitionListMembers(entry, participantsFor(entry.id, 'live')).filter(m =>
     !q || compDisplayName(m).toLowerCase().includes(q) || m.address.includes(q));
   el.innerHTML = rows.map(m => {
     const p = m.participant || {};
@@ -2948,7 +2941,7 @@ function renderCompetitionParticipants() {
   maybeRestoreCompetitionMembers();
   const el = $('compParticipantsList');
   const count = $('compParticipantsCount');
-  const rows = [...participantsFor().values()];
+  const rows = [...participantsFor(undefined, 'live').values()];
   const sortTask = activeTask();
   rows.sort((a,b) => {
     const ga = compGoalReached(a, sortTask), gb = compGoalReached(b, sortTask);
@@ -4260,7 +4253,7 @@ export function compNameForAddress(address) {
   for (const entry of [getActiveTaskEntry(), ...visibleTaskEntries()]) {
     if (!entry || seenEntries.has(entry.id)) continue;
     seenEntries.add(entry.id);
-    const p = participantsFor(entry.id).get(addr);
+    const p = participantsFor(entry.id, 'live').get(addr) || participantsFor(entry.id, 'replay').get(addr);
     if (p?.name) candidates.push(p.name);
   }
   candidates.push(compResultNameFor(addr));
@@ -4275,7 +4268,7 @@ function competitionListMembers(entry, partsOverride) {
   if (compTaskCtx !== ent.id) return withCompTask(ent.id, () => competitionListMembers(ent, partsOverride));
   // Sidebar replay freeze passes the pre-replay copy; scoring/Top-10 use the
   // live map.
-  const parts = partsOverride || participantsFor();
+  const parts = partsOverride || participantsFor(undefined, 'live');
   const seen = new Set();
   const out = [];
   const push = (address, flagged) => {
@@ -4719,7 +4712,10 @@ function updateCompReplayTop10() {
       km: startedOk && Number.isFinite(rawKm) ? Math.max(0, rawKm) : 0,
     };
   };
-  const members = compSnapshotMembersAt(playhead) || competitionListMembers().map(m => ({ m, ...momentOf(m) }));
+  const replayTaskEntry = savedTasks.find(t => t.id === compReplayTaskId) || null;
+  const replayParts = participantsFor(compReplayTaskId || activeTaskId, 'replay');
+  const members = compSnapshotMembersAt(playhead)
+    || competitionListMembers(replayTaskEntry, replayParts).map(m => ({ m, ...momentOf(m) }));
   const nameCache = new Map();
   const nameOf = (m) => {
     let n = nameCache.get(m.address);
@@ -5063,11 +5059,9 @@ function renderCompLiveSummary() {
   const groups = sidebarEntries.map(entry => {
     const seenLive = new Set();
     const rows = [];
-    // Competition replay: cards stay at their pre-replay standings (the
-    // replay's own scoring only drives the Top-10 panel).
-    const frozen = compReplaySidebarFrozen && typeof G !== 'undefined' && G.replayActive
-      ? compReplaySidebarFrozen.get(entry.id) : null;
-    for (const m of competitionListMembers(entry, frozen || undefined)) {
+    // Sidebar cards always render the live store (realtime data); replay
+    // scoring lives in its isolated store and only drives the Top-10 panel.
+    for (const m of competitionListMembers(entry, participantsFor(entry.id, 'live'))) {
       const live = ctx.findAircraftByAddress(m.address);
       const a = live || offlineCompAircraft(m, entry.task);
       if (!a || seenLive.has(a.address)) continue;
@@ -5649,21 +5643,14 @@ async function loadSharedCompetitionById(id, opts = {}) {
     syncAirtribuneConfig();
   } catch (err) { console.warn('load competition failed', err); ctx.showToast('Could not load competition.', 2600); }
 }
-// Seed the participants map from server-built result rows (backfill for a task
-// published mid-race). Only started/goal/landed rows; 'armed' is live territory.
-// During a roster replay of an entry, its participants are owned by replay
-// scoring (slices + snapshot store). Server seeds carry FINAL standings —
-// landing one mid-replay overwrites moment participants with final madeKm
-// (goal/landed rows even get frozenMadeKm), so Top-10 reads final km from
-// the first minutes and never progresses. Cached results (names) still
-// update; reseeding resumes on replay exit / next refresh.
-function compReplaySeedBlocked(entryId) {
-  return typeof G !== 'undefined' && G.replayActive && compReplayTaskId && compReplayTaskId === (entryId || compTaskCtx || activeTaskId);
-}
-
+// Seed the LIVE participants store from server-built result rows (backfill for
+// a task published mid-race). Only started/goal/landed rows; 'armed' is live
+// territory. Replay scoring has its own isolated store (replayCompStore), so
+// seeding the live store during a replay can never overwrite the replay moment
+// (Top-10 reads only the replay store; the sidebar reads live).
 function seedCompetitionFromResults(rows, force = false, entryId = null) {
-  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionFromResults(rows, force, null));
-  if (compReplaySeedBlocked(entryId)) return 0;
+  if (entryId != null && compTaskCtx !== entryId) return withCompStoreScope('live', () => withCompTask(entryId, () => seedCompetitionFromResults(rows, force, null)));
+  if (compStoreScope !== 'live') return withCompStoreScope('live', () => seedCompetitionFromResults(rows, force, entryId));
   if (!Array.isArray(rows)) return 0;
   let n = 0;
   for (const r of rows) {
@@ -5746,8 +5733,8 @@ function recomputeSeededProgress(task, p) {
 }
 // Seed participants from a server snapshot (last-writer-wins baseline for refresh).
 function seedCompetitionParticipants(list, entryId = null) {
-  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => seedCompetitionParticipants(list, null));
-  if (compReplaySeedBlocked(entryId)) return 0;
+  if (entryId != null && compTaskCtx !== entryId) return withCompStoreScope('live', () => withCompTask(entryId, () => seedCompetitionParticipants(list, null)));
+  if (compStoreScope !== 'live') return withCompStoreScope('live', () => seedCompetitionParticipants(list, entryId));
   if (!Array.isArray(list)) return 0;
   const seedTask = (entryId ? savedTasks.find(t => t.id === entryId)?.task : null) || activeTask();
   let n = 0;
@@ -5785,10 +5772,9 @@ const compOverridesDirtyTasks = new Set();
 function compOverridesDirtyFor(taskId) { return compOverridesDirtyTasks.has(taskId ?? activeTaskId); }
 const compSnapshotSessionStartMs = Date.now();
 function scheduleCompetitionSnapshotPush(soon = false) {
-  // Never publish replay scoring: during a replay the participants map holds
-  // the replayed moment, so a push would overwrite the shared standings.
-  if (typeof G !== 'undefined' && G.replayActive) return;
-  const anyPushable = visibleTaskEntries().some(e => e?.serverId && participantsFor(e.id).size);
+  // Pushes read the live store only (replay scoring has its own isolated
+  // store), so live snapshots may publish while a replay is playing.
+  const anyPushable = visibleTaskEntries().some(e => e?.serverId && participantsFor(e.id, 'live').size);
   if (!anyPushable) return;
   if (compSnapshotPushTimer) return;
   const anchors = [...compSnapshotLastPushByTask.values()];
@@ -5800,19 +5786,17 @@ function scheduleCompetitionSnapshotPush(soon = false) {
   }, Math.min(wait, 30000));
 }
 async function pushCompetitionSnapshot() {
-  // A timer armed before the replay started must not publish replayed state.
-  if (typeof G !== 'undefined' && G.replayActive) return;
-  // MT-2: push every visible published task's snapshot under its own token.
+  // MT-2: push every visible published task's live snapshot under its token.
   const entries = visibleTaskEntries().filter(e => e?.serverId);
   for (const entry of entries) {
     const serverId = entry.serverId;
     const token = compCurrentAuthToken(serverId);
     if (!token) { compOverridesDirtyTasks.delete(entry.id); continue; } // viewer: server stays authoritative
-    const captured = withCompTask(entry.id, () => ({
+    const captured = withCompStoreScope('live', () => withCompTask(entry.id, () => ({
       participants: [...participantsFor(entry.id).values()]
         .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) })),
       pilot_overrides: overridesFor(entry.id),
-    }));
+    })));
     if (!captured.participants.length) { compOverridesDirtyTasks.delete(entry.id); continue; }
     compSnapshotLastPushByTask.set(entry.id, Date.now());
     try {
@@ -5878,8 +5862,8 @@ async function pollSharedCompOverrides() {
 // participants map. The server is authoritative for starts/progress; the client
 // continues live scoring from this baseline.
 function applyCompetitionSeed(seed, entryId = null) {
-  if (entryId != null && compTaskCtx !== entryId) return withCompTask(entryId, () => applyCompetitionSeed(seed, null));
-  if (compReplaySeedBlocked(entryId)) return 0;
+  if (entryId != null && compTaskCtx !== entryId) return withCompStoreScope('live', () => withCompTask(entryId, () => applyCompetitionSeed(seed, null)));
+  if (compStoreScope !== 'live') return withCompStoreScope('live', () => applyCompetitionSeed(seed, entryId));
   const pilots = seed?.pilots;
   if (!pilots || typeof pilots !== 'object') return 0;
   let n = 0;
@@ -5949,14 +5933,14 @@ async function refreshSharedTaskState(entry, opts = {}) {
     if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
     if (comp.pilot_overrides && !compOverridesDirtyFor(entry.id)) {
       setOverridesFor(entry.id, comp.pilot_overrides);
-      withCompTask(entry.id, () => applyCompetitionOverrides());
+      withCompStoreScope('live', () => withCompTask(entry.id, () => applyCompetitionOverrides()));
     }
     if (comp.results) {
       const newHash = String(comp.results.results_hash || '');
       const oldHash = String(entry.cachedResults?.results_hash || '');
       if (!newHash || !oldHash || newHash !== oldHash) entry.cachedResults = comp.results;
     }
-    if (!compReplaySeedBlocked(entry.id)) withCompTask(entry.id, () => {
+    withCompStoreScope('live', () => withCompTask(entry.id, () => {
     if (Array.isArray(comp.participants) && comp.participants.length) {
       if (!participantsFor(entry.id).size) {
         seedCompetitionParticipants(comp.participants, entry.id);
@@ -5999,7 +5983,7 @@ async function refreshSharedTaskState(entry, opts = {}) {
       seedCompetitionFromResults(comp.results.rows, true, entry.id);
       if (comp.results?.seed) applyCompetitionSeed(comp.results.seed, entry.id);
     }
-    });
+    }));
     saveSavedTasks();
     renderTaskSummary();
     renderCompetitionParticipants();

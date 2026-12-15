@@ -6885,19 +6885,20 @@ function s3dBuildAirspaceVolumes(fc) {
       }
       if (!ok) continue;
 
-      // walls
+      // walls: indexed strip (shared bot/top vertices) with smooth normals,
+      // no per-quad facet seams — same treatment as task cylinder volumes.
       const wallPos = [];
+      for (let i = 0; i < n; i++) wallPos.push(bot[i][0], bot[i][1], bot[i][2]);
+      for (let i = 0; i < n; i++) wallPos.push(top[i][0], top[i][1], top[i][2]);
+      const wallIdx = [];
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
-        const b0 = bot[i], b1 = bot[j], t1 = top[j], t0 = top[i];
-        wallPos.push(
-          b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2],
-          b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2]
-        );
+        wallIdx.push(i, j, n + j, i, n + j, n + i);
       }
       if (wallPos.length) {
         const wallGeom = new THREE.BufferGeometry();
         wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+        wallGeom.setIndex(wallIdx);
         wallGeom.computeVertexNormals();
         const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.7, side: THREE.DoubleSide, depthWrite: false });
         const wallMesh = new THREE.Mesh(wallGeom, wallMat);
@@ -6940,11 +6941,7 @@ function s3dBuildAirspaceVolumes(fc) {
         outlinePos.push(top[i][0],top[i][1],top[i][2], top[j][0],top[j][1],top[j][2]);
         outlinePos.push(bot[i][0],bot[i][1],bot[i][2], bot[j][0],bot[j][1],bot[j][2]);
       }
-      // vertical edges at a few points
-      const edgeStep = Math.max(1, Math.floor(n / 8));
-      for (let i = 0; i < n; i += edgeStep) {
-        outlinePos.push(bot[i][0],bot[i][1],bot[i][2], top[i][0],top[i][1],top[i][2]);
-      }
+      // No vertical outline edges (same as task volumes): rims only.
       if (outlinePos.length) {
         const lineGeom = new THREE.BufferGeometry();
         lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
@@ -18480,7 +18477,9 @@ function scheduleDeferredLiveRender() {
 }
 
 async function fetchLive(force = false) {
-  if (replayActive || fetching || (document.hidden && !force)) return;
+  // Keep polling live data during replay: the Competition sidebar must show
+  // realtime standings while replay scoring only drives the Top-10 panel.
+  if (fetching || (document.hidden && !force)) return;
   const nowAttemptMs = Date.now();
   if (!force && nowAttemptMs < nextLivePollAtMs) return;
   nextLivePollAtMs = nowAttemptMs + livePollIntervalMs(currentViewArea());
@@ -18723,7 +18722,11 @@ async function fetchLive(force = false) {
 
     try {
       rebuildAircraftArray();
-      if (!force && cameraMovingNow()) scheduleDeferredLiveRender();
+      if (replayActive) {
+        // Replay owns the map/markers/clock; only the live competition
+        // standings (sidebar/Pilots) update from the fresh live packets.
+        evaluateCompetitionStarts(aircraft, nowTick);
+      } else if (!force && cameraMovingNow()) scheduleDeferredLiveRender();
       else render();
     } catch (err) {
       console.error('ogn-tracker render error', err);
