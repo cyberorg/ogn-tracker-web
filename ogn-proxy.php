@@ -1084,17 +1084,15 @@ function flymasterLatest(PDO $pdo, string $id): ?array {
         if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='flymaster_positions'")->fetchColumn()) return null;
         $fmCols = $pdo->query('PRAGMA table_info(flymaster_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
         $recvExpr = in_array('recv_ms', $fmCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
-        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,$recvExpr FROM flymaster_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
-        $candidates = [strtolower($id)];
+        $candidates = [$id];
         foreach (feeder_addresses_for_hex($id, $pdo, null) as $fa) {
             if (str_starts_with($fa, 'fly')) $candidates[] = $fa;
         }
-        $r = null;
-        foreach (array_unique($candidates) as $cand) {
-            $st->execute([':id' => $cand]);
-            $r = $st->fetch(PDO::FETCH_ASSOC);
-            if ($r) break;
-        }
+        $vals = feeder_address_variants($candidates);
+        $ph = implode(',', array_fill(0, count($vals), '?'));
+        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,agl,speed,bearing,vario,status,ts_ms,$recvExpr FROM flymaster_positions WHERE address IN ($ph) ORDER BY ts_ms DESC LIMIT 1");
+        $st->execute($vals);
+        $r = $st->fetch(PDO::FETCH_ASSOC);
         if (!$r) return null;
         $r = flymaster_row_icon($r, flymaster_pilot_icons($pdo));
         return ['id' => strtolower((string)$r['address']), 'raw' => flymasterAprsLine($r),
@@ -1150,6 +1148,28 @@ function feeder_addresses_for_hex(string $hex, ?PDO $fmPdo, ?PDO $atPdo): array 
         }
         if (($atByHex[$hex] ?? null)) $out = array_merge($out, $atByHex[$hex]);
     } catch (Throwable $e) {}
+    return array_values(array_unique($out));
+}
+
+/** Exact-case address variants for feeder track/position lookups.
+ *  The daemons store synthetic addresses as fly<gid>_<sn>X / air<race>_<n>X
+ *  (uppercase X) while clients send them lowercase. Querying
+ *  `lower(address) IN (...)` defeated the (address, ts_ms) indexes, so every
+ *  id in a 30-minute replay chunk scanned the whole time range for all pilots
+ *  (20-30 s per batch on prod, over the client's 25 s fetch timeout -> frozen
+ *  replay markers). Exact IN (...) lists keep the address index usable; both
+ *  cases are included for legacy rows. */
+function feeder_address_variants(array $ids): array {
+    $out = [];
+    foreach ($ids as $raw) {
+        $id = trim((string)$raw);
+        if ($id === '') continue;
+        $out[] = $id;
+        $out[] = strtolower($id);
+        if (preg_match('/^(fly\d+_[a-z0-9]+|air\d+_\d+)x$/i', $id, $m)) {
+            $out[] = strtolower($m[1]) . 'X';
+        }
+    }
     return array_values(array_unique($out));
 }
 
@@ -1222,17 +1242,15 @@ function airtribuneLatest(PDO $pdo, string $id): ?array {
         if (!$pdo->query("SELECT 1 FROM sqlite_master WHERE type='table' AND name='airtribune_positions'")->fetchColumn()) return null;
         $atCols = $pdo->query('PRAGMA table_info(airtribune_positions)')->fetchAll(PDO::FETCH_COLUMN, 1);
         $recvExpr = in_array('recv_ms', $atCols, true) ? 'recv_ms' : 'NULL AS recv_ms';
-        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,$recvExpr FROM airtribune_positions WHERE lower(address) = :id ORDER BY ts_ms DESC LIMIT 1");
-        $candidates = [strtolower($id)];
+        $candidates = [$id];
         foreach (feeder_addresses_for_hex($id, null, $pdo) as $fa) {
             if (str_starts_with($fa, 'air')) $candidates[] = $fa;
         }
-        $r = null;
-        foreach (array_unique($candidates) as $cand) {
-            $st->execute([':id' => $cand]);
-            $r = $st->fetch(PDO::FETCH_ASSOC);
-            if ($r) break;
-        }
+        $vals = feeder_address_variants($candidates);
+        $ph = implode(',', array_fill(0, count($vals), '?'));
+        $st = $pdo->prepare("SELECT address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,$recvExpr FROM airtribune_positions WHERE address IN ($ph) ORDER BY ts_ms DESC LIMIT 1");
+        $st->execute($vals);
+        $r = $st->fetch(PDO::FETCH_ASSOC);
         if (!$r) return null;
         return ['id' => strtolower((string)$r['address']), 'raw' => airtribuneAprsLine($r),
             'timestamp' => (int)intdiv((int)$r['ts_ms'], 1000),
@@ -1393,8 +1411,10 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
     $fmStamp = 0;
     if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
         try {
-            $fmSt = $fmPdo->prepare('SELECT MAX(ts_ms) FROM flymaster_tracks WHERE lower(address) = :id');
-            $fmSt->execute([':id' => $id]);
+            $vals = feeder_address_variants([$id]);
+            $ph = implode(',', array_fill(0, count($vals), '?'));
+            $fmSt = $fmPdo->prepare("SELECT MAX(ts_ms) FROM flymaster_tracks WHERE address IN ($ph)");
+            $fmSt->execute($vals);
             $fmStamp = (int)$fmSt->fetchColumn();
         } catch (Throwable $e) {}
     }
@@ -1402,8 +1422,10 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
     $atStamp = 0;
     if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
         try {
-            $atSt = $atPdo->prepare('SELECT MAX(ts_ms) FROM airtribune_tracks WHERE lower(address) = :id');
-            $atSt->execute([':id' => $id]);
+            $vals = feeder_address_variants([$id]);
+            $ph = implode(',', array_fill(0, count($vals), '?'));
+            $atSt = $atPdo->prepare("SELECT MAX(ts_ms) FROM airtribune_tracks WHERE address IN ($ph)");
+            $atSt->execute($vals);
             $atStamp = (int)$atSt->fetchColumn();
         } catch (Throwable $e) {}
     }
@@ -1475,13 +1497,14 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         }
         if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
             try {
-                $fmPh = implode(',', array_fill(0, count($fmIds), '?'));
+                $fmVals = feeder_address_variants($fmIds);
+                $fmPh = implode(',', array_fill(0, count($fmVals), '?'));
                 $fmTracks = $fmPdo->prepare('
                     SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                    WHERE lower(address) IN (' . $fmPh . ') AND ts_ms >= ?
+                    WHERE address IN (' . $fmPh . ') AND ts_ms >= ?
                     ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');
-                $fmTracks->execute(array_merge($fmIds, [$cutoff * 1000]));
+                $fmTracks->execute(array_merge($fmVals, [$cutoff * 1000]));
                 while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
                     $ts = intdiv((int)$fmRow['ts_ms'], 1000);
                     if ($ts < $cutoff) continue;
@@ -1498,13 +1521,14 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         // Airtribune points live in their own DB, merged the same way.
         if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
             try {
-                $atPh = implode(',', array_fill(0, count($atIds), '?'));
+                $atVals = feeder_address_variants($atIds);
+                $atPh = implode(',', array_fill(0, count($atVals), '?'));
                 $atTracks = $atPdo->prepare('
                     SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
-                    WHERE lower(address) IN (' . $atPh . ') AND ts_ms >= ?
+                    WHERE address IN (' . $atPh . ') AND ts_ms >= ?
                     ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                 ');
-                $atTracks->execute(array_merge($atIds, [$cutoff * 1000]));
+                $atTracks->execute(array_merge($atVals, [$cutoff * 1000]));
                 while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
                     $ts = intdiv((int)$atRow['ts_ms'], 1000);
                     if ($ts < $cutoff) continue;
@@ -1650,13 +1674,14 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             }
             if ($fmPdo && fm_has_table_pdo($fmPdo, 'flymaster_tracks')) {
                 try {
-                    $fmPh = implode(',', array_fill(0, count($fmIds), '?'));
+                    $fmVals = feeder_address_variants($fmIds);
+                    $fmPh = implode(',', array_fill(0, count($fmVals), '?'));
                     $fmTracks = $fmPdo->prepare('
                         SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                        WHERE lower(address) IN (' . $fmPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
+                        WHERE address IN (' . $fmPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
                         ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                     ');
-                    $fmTracks->execute(array_merge($fmIds, [$cutoff * 1000], $until ? [$until * 1000] : []));
+                    $fmTracks->execute(array_merge($fmVals, [$cutoff * 1000], $until ? [$until * 1000] : []));
                     while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
                         $ts = intdiv((int)$fmRow['ts_ms'], 1000);
                         if ($ts < $cutoff) continue;
@@ -1672,13 +1697,14 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             }
             if ($atPdo && at_has_table_pdo($atPdo, 'airtribune_tracks')) {
                 try {
-                    $atPh = implode(',', array_fill(0, count($atIds), '?'));
+                    $atVals = feeder_address_variants($atIds);
+                    $atPh = implode(',', array_fill(0, count($atVals), '?'));
                     $atTracks = $atPdo->prepare('
                         SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
-                        WHERE lower(address) IN (' . $atPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
+                        WHERE address IN (' . $atPh . ') AND ts_ms >= ?' . ($until ? ' AND ts_ms <= ?' : '') . '
                         ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
                     ');
-                    $atTracks->execute(array_merge($atIds, [$cutoff * 1000], $until ? [$until * 1000] : []));
+                    $atTracks->execute(array_merge($atVals, [$cutoff * 1000], $until ? [$until * 1000] : []));
                     while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
                         $ts = intdiv((int)$atRow['ts_ms'], 1000);
                         if ($ts < $cutoff) continue;
@@ -2676,7 +2702,15 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                     $fmParams[':feast'] = $e;
                 }
                 $fmIdClause = '';
-                if ($followId !== '') { $fmIdClause = ' AND lower(address) = :ffid'; $fmParams[':ffid'] = $followId; }
+                if ($followId !== '') {
+                    $ffNames = [];
+                    foreach (feeder_address_variants([$followId]) as $i => $v) {
+                        $name = ':ffid' . $i;
+                        $ffNames[] = $name;
+                        $fmParams[$name] = $v;
+                    }
+                    $fmIdClause = ' AND address IN (' . implode(',', $ffNames) . ')';
+                }
                 $fmStmt = $fmPdo->prepare("
                     SELECT address, lat, lon, alt, MAX(ts_ms) AS ts_ms
                     FROM flymaster_tracks
@@ -2737,7 +2771,15 @@ if ($binaryReplay || (isset($_GET['replay']) && $_GET['replay'] === '1')) {
                     $atParams[':aeast'] = $e;
                 }
                 $atIdClause = '';
-                if ($followId !== '') { $atIdClause = ' AND lower(address) = :afid'; $atParams[':afid'] = $followId; }
+                if ($followId !== '') {
+                    $afNames = [];
+                    foreach (feeder_address_variants([$followId]) as $i => $v) {
+                        $name = ':afid' . $i;
+                        $afNames[] = $name;
+                        $atParams[$name] = $v;
+                    }
+                    $atIdClause = ' AND address IN (' . implode(',', $afNames) . ')';
+                }
                 $atStmt = $atPdo->prepare("
                     SELECT address, lat, lon, alt, MAX(ts_ms) AS ts_ms
                     FROM airtribune_tracks
