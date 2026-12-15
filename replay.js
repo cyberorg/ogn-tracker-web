@@ -14,7 +14,16 @@ const REPLAY_FIELD_CHUNK_SEC = 1800;
 const REPLAY_FIELD_MAX_CHUNKS = 8; // per pilot, ~4 hours of history
 const replayFieldTracks = new Map();
 const replayFieldChunks = new Map(); // id -> kept chunk indexes (oldest first)
-let replayFieldLoading = false;
+// Chunks currently being fetched. Keyed per chunk (not a single flag) so a
+// forward jump starts immediately instead of queueing behind a slow batch for
+// the chunk the playhead just left.
+const replayFieldLoadingChunks = new Set();
+// `${id}|${chunk}` -> wall ms before which the chunk must not be re-requested,
+// plus the consecutive failure count that produced the backoff.
+const replayFieldRetryAt = new Map();
+const replayFieldFailures = new Map();
+const REPLAY_FIELD_RETRY_MIN_MS = 4000;
+const REPLAY_FIELD_RETRY_MAX_MS = 45000;
 let replayFieldWindowSec = -1;
 let replayFieldAbort = null;
 let replayFieldSeq = 0;
@@ -733,7 +742,12 @@ export function wrapReplayLon(lon) {
   return v;
 }
 
-/** Coarse course from the fix pair bracketing a replay time, or null on a jump. */
+/**
+ * Course at a replay time: interpolated between the bracketing segment's
+ * bearing and the next segment's, weighted by progress through the segment,
+ * so the focus heading rotates continuously through turns instead of
+ * stepping at each fix. Null on a jump/implausible hop.
+ */
 export function replayCourseAt(tsSec) {
   const pts = G.replayTrackPoints;
   const n = pts.length;
@@ -759,7 +773,24 @@ export function replayCourseAt(tsSec) {
   if (!(dt > 0)) return null;
   const speed = G.distMeters(a[0], a[1], b[0], b[1]) / dt;
   if (!Number.isFinite(speed) || speed > G.REPLAY_MAX_INTERP_SPEED_MS) return null;
-  return G.bearingDeg(a[0], a[1], b[0], b[1]);
+  const course0 = G.bearingDeg(a[0], a[1], b[0], b[1]);
+  if (!Number.isFinite(course0)) return course0;
+  const c = pts[i1 + 1];
+  if (c) {
+    const dt2 = c[3] - b[3];
+    if (dt2 > 0) {
+      const speed2 = G.distMeters(b[0], b[1], c[0], c[1]) / dt2;
+      if (Number.isFinite(speed2) && speed2 <= G.REPLAY_MAX_INTERP_SPEED_MS) {
+        const course1 = G.bearingDeg(b[0], b[1], c[0], c[1]);
+        if (Number.isFinite(course1)) {
+          const alpha = Math.max(0, Math.min(1, (tsSec - a[3]) / dt));
+          const dCourse = ((course1 - course0 + 540) % 360) - 180;
+          return ((course0 + dCourse * alpha) % 360 + 360) % 360;
+        }
+      }
+    }
+  }
+  return course0;
 }
 
 /**
@@ -1001,11 +1032,30 @@ export function interpolateTrackPointsAt(pts, tsMs, opts) {
   if (m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS) return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
   const alpha = (t - p0[3]) / dt;
   const alt = (p0[2] != null && p1[2] != null) ? p0[2] + (p1[2] - p0[2]) * alpha : (p0[2] ?? p1[2] ?? null);
+  // Heading interpolated toward the next segment's bearing by alpha, so yaw
+  // rotates continuously through turns instead of stepping at each fix.
+  let course = skipMetrics ? null : G.bearingDeg(p0[0], p0[1], p1[0], p1[1]);
+  if (!skipMetrics && Number.isFinite(course)) {
+    const p2 = pts[hi + 1];
+    if (p2) {
+      const dt2 = p2[3] - p1[3];
+      if (dt2 > 0) {
+        const speed2 = G.distMeters(p1[0], p1[1], p2[0], p2[1]) / dt2;
+        if (Number.isFinite(speed2) && speed2 <= G.REPLAY_MAX_INTERP_SPEED_MS) {
+          const course1 = G.bearingDeg(p1[0], p1[1], p2[0], p2[1]);
+          if (Number.isFinite(course1)) {
+            const dCourse = ((course1 - course + 540) % 360) - 180;
+            course = ((course + dCourse * alpha) % 360 + 360) % 360;
+          }
+        }
+      }
+    }
+  }
   return {
     lat: p0[0] + (p1[0] - p0[0]) * alpha,
     lon: wrapReplayLon(p0[1] + wrapReplayLon(p1[1] - p0[1]) * alpha),
     alt, ts: t, ...m,
-    course: skipMetrics ? null : G.bearingDeg(p0[0], p0[1], p1[0], p1[1]),
+    course,
     noFix: false, status: 'fix', interpolated: alpha > 0 && alpha < 1
   };
 }
@@ -1401,8 +1451,32 @@ function resetReplayFieldTracks() {
   replayFieldAbort = null;
   replayFieldTracks.clear();
   replayFieldChunks.clear();
-  replayFieldLoading = false;
+  replayFieldLoadingChunks.clear();
+  replayFieldRetryAt.clear();
+  replayFieldFailures.clear();
   replayFieldWindowSec = -1;
+}
+
+// A chunk fetch that FAILED must leave the chunk uncovered. Recording it as
+// covered (what used to happen) makes ensureReplayFieldTracks skip that pilot
+// for the rest of the 30-minute chunk: its marker then sits frozen at the last
+// slice position while the clock keeps running. Retry with a bounded backoff
+// instead, so a transient 503/timeout heals within seconds.
+function noteReplayFieldChunkFailure(id, chunk) {
+  const key = `${id}|${chunk}`;
+  const fails = (replayFieldFailures.get(key) || 0) + 1;
+  replayFieldFailures.set(key, fails);
+  const delay = Math.min(REPLAY_FIELD_RETRY_MAX_MS,
+    REPLAY_FIELD_RETRY_MIN_MS * 2 ** Math.min(4, fails - 1));
+  replayFieldRetryAt.set(key, performance.now() + delay);
+}
+
+function replayFieldRetryBlocked(id, chunk, nowMs) {
+  const at = replayFieldRetryAt.get(`${id}|${chunk}`);
+  if (at == null) return false;
+  if (nowMs < at) return true;
+  replayFieldRetryAt.delete(`${id}|${chunk}`);
+  return false;
 }
 
 // Fallback for a host without the binary endpoint: one JSON request per pilot,
@@ -1414,7 +1488,7 @@ async function fetchFieldTrackJson(id, signal, seq, startSec, endSec) {
       `ogn-proxy.php?track=1&id=${encodeURIComponent(id)}&since=${startSec}`,
       { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
     );
-    if (!res.ok) { mergeReplayFieldChunk(id, chunk, []); return; }
+    if (!res.ok) { noteReplayFieldChunkFailure(id, chunk); return; }
     const data = await res.json();
     if (seq !== replayFieldSeq || !G.replayActive) return;
     const pts = (Array.isArray(data.points) ? data.points : [])
@@ -1423,14 +1497,18 @@ async function fetchFieldTrackJson(id, signal, seq, startSec, endSec) {
       .sort((a, b) => a[3] - b[3]);
     mergeReplayFieldChunk(id, chunk, pts);
   } catch (e) {
-    if (e?.name !== 'AbortError') mergeReplayFieldChunk(id, chunk, []);
+    if (e?.name !== 'AbortError') noteReplayFieldChunkFailure(id, chunk);
   }
 }
 
 /** Fetch fix arrays for the field in one compact binary request. */
 // Merge one fetched chunk into a pilot's fix array, dropping the oldest chunk
-// once the per-pilot budget is full.
+// once the per-pilot budget is full. Only called for a RESPONSE (even an empty
+// one) — never for a failed fetch.
 function mergeReplayFieldChunk(id, chunk, pts) {
+  const key = `${id}|${chunk}`;
+  replayFieldRetryAt.delete(key);
+  replayFieldFailures.delete(key);
   const lo = chunk * REPLAY_FIELD_CHUNK_SEC;
   const hi = lo + REPLAY_FIELD_CHUNK_SEC;
   const chunks = replayFieldChunks.get(id) || [];
@@ -1455,7 +1533,7 @@ function mergeReplayFieldChunk(id, chunk, pts) {
 
 /** Fetch fix arrays for the field, one aligned time chunk at a time. */
 function ensureReplayFieldTracks() {
-  if (!G.replayActive || G.replaySource === 'igc' || G.replayOnlyFocus || replayFieldLoading) return;
+  if (!G.replayActive || G.replaySource === 'igc' || G.replayOnlyFocus) return;
   const startSec = Math.floor(replayWindow().start / 1000);
   if (startSec !== replayFieldWindowSec) {
     resetReplayFieldTracks();
@@ -1463,11 +1541,13 @@ function ensureReplayFieldTracks() {
   }
   if (!Number.isFinite(G.replayTsMs)) return;
   const chunk = Math.floor((G.replayTsMs / 1000) / REPLAY_FIELD_CHUNK_SEC);
+  if (replayFieldLoadingChunks.has(chunk)) return;
   const chunkStart = chunk * REPLAY_FIELD_CHUNK_SEC;
   const chunkEnd = chunkStart + REPLAY_FIELD_CHUNK_SEC - 1;
   if (!replayFieldAbort) replayFieldAbort = new AbortController();
   const signal = replayFieldAbort.signal;
   const seq = replayFieldSeq;
+  const retryNow = performance.now();
   const focusId = String(G.replayFollowAddress || '').toLowerCase();
   const ids = [];
   const seen = new Set();
@@ -1476,29 +1556,33 @@ function ensureReplayFieldTracks() {
     const id = String(p.id).toLowerCase();
     if (!id || id === focusId || seen.has(id)) continue;
     seen.add(id);
-    if (!replayFieldChunks.get(id)?.includes(chunk)) ids.push(id);
+    if (!replayFieldChunks.get(id)?.includes(chunk) && !replayFieldRetryBlocked(id, chunk, retryNow)) ids.push(id);
     if (ids.length >= REPLAY_FIELD_MAX_TRACKS) break;
   }
   if (!ids.length) return;
-  replayFieldLoading = true;
+  replayFieldLoadingChunks.add(chunk);
   // Older host / failed batch: per-pilot JSON fallback for just the ids the
-  // shared store could not supply, with bounded concurrency.
-  const fallback = (list) => {
+  // shared store could not supply, with bounded concurrency. Resolves when the
+  // whole batch has settled so the chunk stays single-flight meanwhile.
+  const fallback = (list) => new Promise((resolve) => {
+    if (!list.length) return resolve();
     let running = 0;
     let next = 0;
+    let settled = 0;
     const pump = () => {
       while (running < REPLAY_FIELD_CONCURRENCY && next < list.length) {
         const id = list[next++];
         running++;
         fetchFieldTrackJson(id, signal, seq, chunkStart, chunkEnd).finally(() => {
           running--;
+          settled++;
           pump();
-          if (!running) updateReplayFieldMarkers(G.replayTsMs);
+          if (settled >= list.length) resolve();
         });
       }
     };
     pump();
-  };
+  });
   (async () => {
     try {
       // Shared with comp scoring: fixes already fetched for the task window
@@ -1511,13 +1595,15 @@ function ensureReplayFieldTracks() {
         if (pts && pts.length) mergeReplayFieldChunk(id, chunk, pts);
         else missing.push(id);
       }
-      if (missing.length) fallback(missing);
-      else updateReplayFieldMarkers(G.replayTsMs);
+      if (missing.length) await fallback(missing);
+      if (seq !== replayFieldSeq || !G.replayActive) return;
+      updateReplayFieldMarkers(G.replayTsMs);
     } catch (e) {
-      if (e?.name === 'AbortError') return;
-      fallback(ids);
+      // The shared store already isolates per-batch failures; a throw here is
+      // unexpected, so back off instead of firing a per-pilot request storm.
+      if (e?.name !== 'AbortError') for (const id of ids) noteReplayFieldChunkFailure(id, chunk);
     } finally {
-      replayFieldLoading = false;
+      replayFieldLoadingChunks.delete(chunk);
     }
   })();
 }
