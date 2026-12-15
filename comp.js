@@ -379,7 +379,13 @@ function normalizeTaskTurnpoint(raw, index) {
   if (kind === 'GO') kind = 'GOAL'; // Volandoo XCTSK exports spell the goal type "GO"
   if (!kind) kind = 'TP';
   const name = String(wp.name || wp.description || raw?.name || kind || ('TP' + (index+1))).trim().slice(0, 60);
-  return { kind, name, lat, lon, radiusM, altM: Number.isFinite(altM) ? altM : null };
+  // Explicit per-TP tag direction when the source carries one (Airtribune
+  // checked_on via the proxy converter); renormalizeTaskDistances derives
+  // the enter→exit sequence for repeated same-waypoint TPs on top of this.
+  const rawDir = String(raw?.direction || raw?.dir || raw?.checkedOn || raw?.checked_on || wp.direction || wp.checkedOn || wp.checked_on || '').toUpperCase();
+  const direction = rawDir === 'EXIT' ? 'EXIT' : rawDir === 'ENTER' ? 'ENTER'
+    : (raw?.exit === true || wp.exit === true ? 'EXIT' : raw?.enter === true || wp.enter === true ? 'ENTER' : null);
+  return { kind, name, lat, lon, radiusM, altM: Number.isFinite(altM) ? altM : null, ...(direction ? { direction } : {}) };
 }
 function deriveTaskKind(tps) {
   // Ensure sensible kinds if missing: first TAKEOFF, last GOAL, keep SSS/ESS where present.

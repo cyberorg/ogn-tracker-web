@@ -3772,13 +3772,24 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             };
             // Closest approach of the previous→current segment to a gate
             // centre — point-only checks miss crossings between sparse fixes.
+            // Per-TP tag direction (mirrors comp-scoring.js taskTpDirection):
+            // consecutive TP-kind entries at ~the same centre are an
+            // enter→exit sequence (first ENTER, rest EXIT); an explicit
+            // direction is honoured otherwise; EXIT only for TP gates.
+            $tpDir = static function(array $tp, ?array $prevTp) use ($distKm): string {
+                $kind = strtoupper((string)($tp['kind'] ?? ''));
+                if ($kind === 'TP' && $prevTp && strtoupper((string)($prevTp['kind'] ?? '')) === 'TP'
+                    && $distKm((float)$tp['lat'], (float)$tp['lon'], (float)$prevTp['lat'], (float)$prevTp['lon']) * 1000.0 < 50.0) return 'EXIT';
+                if ($kind !== 'TP') return 'ENTER';
+                return strtoupper((string)($tp['direction'] ?? '')) === 'EXIT' ? 'EXIT' : 'ENTER';
+            };
             // Distance still to a TP edge, mirroring comp-scoring.js's
             // taskTpRemainingM() (line gates use the perpendicular/along-track
             // residual). Used for the distance-to-goal high-water mark below.
-            $remainingToTpM = static function(array $fix, array $tp, ?array $prevTp, bool $line) use ($distKm, $optBrg, $R): float {
+            $remainingToTpM = static function(array $fix, array $tp, ?array $prevTp, bool $line) use ($distKm, $optBrg, $R, $tpDir): float {
                 $r = max(1.0, (float)($tp['radiusM'] ?? 400));
                 $d = $distKm((float)$fix['lat'], (float)$fix['lon'], (float)$tp['lat'], (float)$tp['lon']) * 1000.0;
-                if (!$line || !$prevTp) return max(0.0, $d - $r);
+                if (!$line || !$prevTp) return $tpDir($tp, $prevTp) === 'EXIT' ? max(0.0, $r - $d) : max(0.0, $d - $r);
                 $brg = deg2rad($optBrg($prevTp, $tp));
                 $mPerDeg = $R * 1000.0 * M_PI / 180.0;
                 $dNorth = ((float)$fix['lat'] - (float)$tp['lat']) * $mPerDeg;
@@ -4071,6 +4082,11 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                 $along = $dNorth*cos($brg)+$dEast*sin($brg);
                                 $cross = -$dNorth*sin($brg)+$dEast*cos($brg);
                                 $tagged = abs($cross) <= $r && abs($along) <= max($r, 1000.0);
+                            } elseif ($tpDir($tp, $i > 0 ? $tps[$i-1] : null) === 'EXIT') {
+                                // EXIT gate (repeated same-waypoint sequence):
+                                // credited outside the cylinder (current point
+                                // distance, not segment closest approach).
+                                $tagged = $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0 > $r + $allow;
                             } else {
                                 $dM = $lastPt ? $segDistKm($lastPt, $p, $tp)*1000.0
                                               : $distKm($lat,$lon,(float)$tp['lat'],(float)$tp['lon'])*1000.0;
@@ -4835,7 +4851,7 @@ if (isset($_GET['airtribune_task'])) {
         foreach ($task['checkpoints'] as $cp) {
             if (!is_array($cp)) continue;
             $kind = $kindMap[strtolower((string)($cp['type'] ?? ''))] ?? 'TP';
-            $turnpoints[] = [
+            $tpArr = [
                 'type' => $kind,
                 'radius' => (int)($cp['radius'] ?? 400),
                 'waypoint' => [
@@ -4845,6 +4861,12 @@ if (isset($_GET['airtribune_task'])) {
                     'altSmoothed' => (float)($cp['alt'] ?? 0),
                 ],
             ];
+            // Preserve Airtribune's per-checkpoint checked_on so the client
+            // import carries explicit tag directions (repeated same-waypoint
+            // TPs are re-derived as an enter→exit sequence in scoring).
+            $cpDir = strtoupper((string)($cp['checked_on'] ?? ''));
+            if ($cpDir === 'ENTER' || $cpDir === 'EXIT') $tpArr['direction'] = $cpDir;
+            $turnpoints[] = $tpArr;
             if ($kind === 'TAKEOFF' && $toCp === null) $toCp = $cp;
             if ($kind === 'SSS' && $sssCp === null) $sssCp = $cp;
             if ($kind === 'ESS' && $essCp === null) $essCp = $cp;

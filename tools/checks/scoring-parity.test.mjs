@@ -342,6 +342,11 @@ const INVARIANTS = {
   gokind: {
     clean:        { status: 'goal', tp: 4 },
   },
+  repeatxit: {
+    clean:        { status: 'goal', tp: 6 },
+    stallinside:  { status: 'started', tp: 2 },
+    grazeonly:    { status: 'started', tp: 1 },
+  },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },
     'fly7198_222x': null,

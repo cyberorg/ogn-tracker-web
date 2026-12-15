@@ -333,6 +333,17 @@ export function renormalizeTaskDistances(task) {
   if (goalKindIdx >= 0) task.goalIndex = goalKindIdx;
   const essKindIdx = (task?.turnpoints || []).findIndex(tp => tp.kind === 'ESS' || tp.kind === 'FINISH');
   if (essKindIdx >= 0) task.essIndex = essKindIdx;
+  // Persist per-TP tag directions: repeated same-waypoint TP checkpoints
+  // form an enter→exit sequence (see taskTpDirection). Scoring also
+  // derives them when absent, so older stored tasks heal here on load.
+  {
+    const all = task?.turnpoints || [];
+    for (let i = 0; i < all.length; i++) {
+      if (String(all[i]?.kind || '').toUpperCase() === 'TP') {
+        all[i].direction = taskTpDirection(all[i], i > 0 ? all[i - 1] : null);
+      }
+    }
+  }
   // Repair regatta windows stored by the pre-fix parser: when sss.timeClose
   // was absent it derived windowHoursAfter from the bare gate spread,
   // clobbering the deadline-derived/default value (e.g. Volandoo exports:
@@ -423,6 +434,25 @@ export function taskTpIsLine(tp) {
   const t = String(tp?.shape || tp?.type || tp?.kind || '').toUpperCase();
   return t.includes('LINE');
 }
+// Per-turnpoint tag direction (mirrored in ogn-proxy.php's builder):
+// ENTER = credited inside the cylinder, EXIT = credited outside it.
+// Repeated same-waypoint TP checkpoints (consecutive TP-kind entries at
+// ~the same centre, e.g. XH2012 at 29/36/31 km radii on Porterville
+// Task 3) form an enter→exit sequence in Airtribune/Flymaster live
+// scoring: the first entry credits on entry, subsequent entries only on
+// exit — entering the inner cylinder must not chain-credit the outer
+// ones. An explicit tp.direction is honoured otherwise; EXIT only ever
+// applies to TP-kind gates (SSS direction is separate via
+// taskStartDirection; ESS/GOAL stay entry).
+export function taskTpDirection(tp, prevTp) {
+  const kind = String(tp?.kind || '').toUpperCase();
+  if (kind === 'TP' && prevTp && String(prevTp?.kind || '').toUpperCase() === 'TP'
+      && Number.isFinite(Number(tp?.lat)) && Number.isFinite(Number(tp?.lon))
+      && Number.isFinite(Number(prevTp?.lat)) && Number.isFinite(Number(prevTp?.lon))
+      && taskPointDistanceM(tp, prevTp, null) < 50) return 'EXIT';
+  if (kind !== 'TP') return 'ENTER';
+  return String(tp?.direction || '').toUpperCase() === 'EXIT' ? 'EXIT' : 'ENTER';
+}
 // TP tag tolerance (mirrored in ogn-proxy.php's results builder): a small
 // fixed allowance covers GPS/sample noise; a long sample gap (>=20 s) earns
 // up to 300 m from the step length — sparse fixes span hundreds of metres,
@@ -465,7 +495,10 @@ export function taskTpAllowanceM(cur, prevSample, tp, prevTp, nextTp, task) {
 export function taskTpReached(a, tp, prevTp, task, opts = {}) {
   const r = Math.max(1, Number(tp?.radiusM) || 400);
   const d = taskPointDistanceM(a, tp, task);
-  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return d <= r + (Number(opts.allowance) || 0);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) {
+    const rr = r + (Number(opts.allowance) || 0);
+    return taskTpDirection(tp, prevTp) === 'EXIT' ? d > rr : d <= rr;
+  }
   // Goal/line gate: within half-width (radius) of centerline perpendicular to inbound leg,
   // and not absurdly far along-track (use radius as along-track tolerance too).
   const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
@@ -479,7 +512,10 @@ export function taskTpReached(a, tp, prevTp, task, opts = {}) {
 export function taskTpRemainingM(a, tp, prevTp, task) {
   const r = Math.max(1, Number(tp?.radiusM) || 400);
   const d = taskPointDistanceM(a, tp, task);
-  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) return Math.max(0, d - r);
+  if (!taskTpIsLine(tp) || !prevTp || !Number.isFinite(prevTp.lat) || !Number.isFinite(prevTp.lon)) {
+    // EXIT gate: still to fly is the distance out to the boundary (0 once outside).
+    return taskTpDirection(tp, prevTp) === 'EXIT' ? Math.max(0, r - d) : Math.max(0, d - r);
+  }
   const brg = taskBearingDeg(prevTp.lat, prevTp.lon, tp.lat, tp.lon) * Math.PI / 180;
   const mPerDeg = taskEarthRadiusKm(task) * 1000 * Math.PI / 180;
   const dNorth = (a.lat - tp.lat) * mPerDeg;
@@ -556,7 +592,13 @@ export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
     const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
     const tagged = taskTpIsLine(tp)
       ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
-      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+      : taskTpDirection(tp, prevTp) === 'EXIT'
+        // EXIT gate (repeated same-waypoint sequence): credit on being
+        // outside the cylinder — segment closest approach is the wrong
+        // measure here (a segment leaving the cylinder still passes near
+        // the centre), so use the current point distance.
+        ? taskPointDistanceM(a, tp, task) > Math.max(1, Number(tp.radiusM) || 400) + allow
+        : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
     if (tagged) reached = i;
     else break; // sequential; stop at first not reached
   }
@@ -568,7 +610,13 @@ export function computeTaskProgress(task, a, prev, prevSampleOverride = null) {
     const segM = taskSegmentDistanceM(prevSample || a, a, tp, task);
     const tagged = taskTpIsLine(tp)
       ? taskTpReached(a, tp, prevTp, task, { allowance: allow })
-      : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
+      : taskTpDirection(tp, prevTp) === 'EXIT'
+        // EXIT gate (repeated same-waypoint sequence): credit on being
+        // outside the cylinder — segment closest approach is the wrong
+        // measure here (a segment leaving the cylinder still passes near
+        // the centre), so use the current point distance.
+        ? taskPointDistanceM(a, tp, task) > Math.max(1, Number(tp.radiusM) || 400) + allow
+        : segM <= Math.max(1, Number(tp.radiusM) || 400) + allow;
     if (tagged) reached = i; else break;
   }
 
