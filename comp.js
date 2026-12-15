@@ -83,6 +83,7 @@ function readActiveTaskId() {
   } catch (_) { return null; }
 }
 let activeTaskId = readActiveTaskId();
+applyPrimaryOnlyVisibility();
 // Multi-tab sync: another tab's saves used to be silently overwritten by
 // this tab's stale in-memory savedTasks on its next save (new tasks created
 // in tab B vanished when tab A next saved). Re-read on storage events;
@@ -109,6 +110,7 @@ try {
       const id = readActiveTaskId();
       if (id === activeTaskId) return;
       activeTaskId = id;
+      applyPrimaryOnlyVisibility();
       const entry = getActiveTaskEntry();
       competitionPilotOverrides = normalizeCompOverrides(entry?.pilotOverrides || { add: [], remove: [], retrieve: [] });
       resetCompetitionParticipants();
@@ -152,11 +154,26 @@ function setEntryVisible(id, on) {
 }
 // Panel selection (saved/shared pill): the picked competition becomes the
 // sole visible task; every other entry is deactivated (visible=false) until
-// re-checked in Display. ?task= link loads, replay links and .xctsk imports
-// do NOT call this (keep-both-visible behaviour).
+// re-checked in Display.
 function deactivateOtherEntries(selectedId) {
   for (const t of savedTasks) t.visible = (t.id === selectedId);
   saveSavedTasks();
+}
+// Primary-only by default (user decision Dec 15 2026): the map draws only
+// the active/primary task unless the user explicitly re-checks a variant in
+// Display. Boot/import/link-load activation paths previously left a prior
+// primary's persisted visible=true in place, drawing yesterday's task
+// underneath today's. Clears visible on every non-primary entry; Display
+// re-checks (setEntryVisible) re-show a variant until the next primary
+// change/boot. No-op without a valid active entry.
+function applyPrimaryOnlyVisibility() {
+  if (!activeTaskId || !savedTasks.some(t => t.id === activeTaskId)) return;
+  let changed = false;
+  for (const t of savedTasks) {
+    const should = t.id === activeTaskId;
+    if (!!t.visible !== should) { t.visible = should; changed = true; }
+  }
+  if (changed) saveSavedTasks();
 }
 let pendingTaskImport = null; // { task, nameMissing, timeMissing }
 
@@ -2909,6 +2926,7 @@ export function startCompReplay(taskId, opts = {}) {
   if (activeTaskId !== entry.id) {
     activeTaskId = entry.id;
     saveActiveTaskId();
+    applyPrimaryOnlyVisibility();
     competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
     entry._ov = competitionPilotOverrides;
     // Only the replay store resets: live standings stay realtime.
@@ -3815,12 +3833,11 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
         }
       }
     } catch (_) {}
-    // outline: top rim depth-tested; bottom rim additionally gets a faint
-    // depthTest:false ghost pass. At z8/grazing angles the 1px base line
-    // loses the depth test against terrain facets in patches and breaks up
-    // or vanishes (user report); the ghost keeps occluded stretches
-    // continuously visible from any angle, visible stretches draw both.
-    // No vertical outline edges (user request): rims only, walls stay clean.
+    // outline: top rim is a 1px depth-tested line; bottom rim is a 2px
+    // depth-tested tube — fat enough in world units at z8 to stay
+    // continuous at grazing angles, and correctly occluded by aircraft
+    // models/terrain. (A depthTest:false ghost pass was tried and removed:
+    // it painted over 3D markers.) No vertical edges: rims only.
     const topPos = [], botPos = [];
     for (let k = 0; k < n; k++) { const j = (k + 1) % n; topPos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); botPos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
     const tpProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
@@ -3835,24 +3852,15 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     }
     if (botPos.length) {
       // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines in
-      // app.js): solid depth-tested pass + faint x-ray ghost pass, so the
-      // rim stays clearly visible at z8 from any angle. Falls back to 1px
-      // lines when the tube cannot be built (no ctx helper / degenerate).
+      // app.js), depth-tested. Falls back to a 1px line when the tube
+      // cannot be built (no ctx helper / degenerate).
       const tubeData = ctx.s3dVolumeBaseTubeGeom?.(THREE, bot, tp.lat, tp.lon);
       if (tubeData) {
-        // Solid + ghost share one tube geometry (and lineGeom info; zoom
-        // rescaling from basePositions is idempotent per mesh).
         const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }));
         botTube.renderOrder = -0.4 + roOff;
         botTube.userData.taskProps = tpProps;
         botTube.userData.lineGeom = tubeData.info;
         sub.add(botTube);
-        const ghost = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false, side: THREE.DoubleSide }));
-        ghost.renderOrder = 4 + roOff;
-        ghost.userData.taskProps = tpProps;
-        ghost.userData.taskBaseGhost = true;
-        ghost.userData.lineGeom = tubeData.info;
-        sub.add(ghost);
       } else {
         const botGeom = new THREE.BufferGeometry();
         botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
@@ -3861,14 +3869,6 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
         botLine.renderOrder = -0.4 + roOff;
         botLine.userData.taskProps = tpProps;
         sub.add(botLine);
-        const ghostGeom = new THREE.BufferGeometry();
-        ghostGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
-        const ghostMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false });
-        const ghost = new THREE.LineSegments(ghostGeom, ghostMat);
-        ghost.renderOrder = 4 + roOff;
-        ghost.userData.taskProps = tpProps;
-        ghost.userData.taskBaseGhost = true;
-        sub.add(ghost);
       }
     }
   }
@@ -4161,6 +4161,7 @@ function finalizeTaskImport() {
     savedTasks.push(entry);
     activeTaskId = id;
     saveActiveTaskId();
+    applyPrimaryOnlyVisibility();
     competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
     saveSavedTasks();
     showTaskImportMeta(null);
@@ -4782,7 +4783,7 @@ function compGapToLeaderHtml(rank, p, leader) {
   }
   return txt ? `<span class="comp-gap" title="${ctx.esc(tip)}">${ctx.esc(txt)}</span>` : '';
 }
-function compCardStatsHtml(rank, p, leader = null) {
+function compCardStatsHtml(rank, p, leader = null, aircraft = null) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
   // Show the same high-water mark the sidebar sorts by: current madeKm can
   // drop when a pilot turns away from the course, while the rank does not.
@@ -4790,7 +4791,16 @@ function compCardStatsHtml(rank, p, leader = null) {
   // A goal-maker's bestMadeKm includes the ESS→goal slice on top of totalKm.
   const effTotal = Math.max(total, made);
   const pct = effTotal > 0 ? Math.max(0, Math.min(100, Math.round(made / effTotal * 100))) : 0;
-  const label = total > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} km` : `${made.toFixed(1)} km`;
+  // Third figure: distance still to goal on the same best-made basis, so the
+  // three numbers always add up (made / total / remaining).
+  const remaining = Math.max(0, effTotal - made);
+  const label = total > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${remaining.toFixed(1)} km` : `${made.toFixed(1)} km`;
+  // Current instrument climb from the live packet (the same source the HUD
+  // uses); omitted when unavailable or for offline cards (stale by definition).
+  const climbRaw = aircraft?.climb;
+  const climbVal = (climbRaw == null || climbRaw === '') ? NaN : Number(climbRaw);
+  const climbTxt = Number.isFinite(climbVal) ? (G.fmtClimb ? G.fmtClimb(climbRaw) : `${climbVal.toFixed(1)} m/s`) : '';
+  const climbHtml = climbTxt ? `<span class="comp-climb" title="Current climb">${ctx.esc(climbTxt)}</span>` : '';
   const avg = Number(p?.avgKmh);
   const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
   const tpInfo = compTpInfo(p, activeTask());
@@ -4801,7 +4811,7 @@ function compCardStatsHtml(rank, p, leader = null) {
     + `<span class="comp-km">${ctx.esc(label)}</span>`
     + compGapToLeaderHtml(rank, p, leader)
 
-    + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
+    + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span>${climbHtml}</span>`;
 }
 
 // Small floating clock on the map, visible only while the active task area is
@@ -5197,6 +5207,9 @@ function compRowSig(a, member, offline, task, leader = null) {
     Number(p.bestMadeKm) || 0,
     compIsRetrieve(a.address) ? 1 : 0,
     Number(p.avgKmh) || 0,
+    // Live packet climb shown in the stats row ('' vs 0 matters: null omits
+    // the span, a real 0.0 renders it).
+    (a.climb == null || a.climb === '') ? '' : Number(a.climb),
     p.finishedAtMs || 0,
     p.landedAtMs || 0,
     p.lastSeenMs || 0,
@@ -5362,7 +5375,7 @@ function renderCompLiveSummary() {
   const now = ctx.serverNow();
   const makeRow = (group, { a, member, offline }, i, leader) => {
     const html = ctx.buildRowHtml(a, now,
-      compCardStatsHtml(i + 1, member.participant, leader) + compFinishMetaHtml(member.participant),
+      compCardStatsHtml(i + 1, member.participant, leader, offline ? null : a) + compFinishMetaHtml(member.participant),
       compRankHtml(i + 1, member.participant, group.task),
       { compactAge: true, afterAgeHtml: offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : '' });
     const tmp = document.createElement('div');
@@ -5884,6 +5897,7 @@ async function loadSharedCompetitionById(id, opts = {}) {
     savedTasks.push(entry);
     activeTaskId = entry.id;
     saveActiveTaskId();
+    applyPrimaryOnlyVisibility();
     competitionPilotOverrides = normalizeCompOverrides(comp.pilot_overrides);
     saveSavedTasks();
     // Panel pill selection only (opts.sole): deactivate every other task.

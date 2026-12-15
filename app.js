@@ -2733,7 +2733,7 @@ const S3D_TRACK_SPLINE_MAX_DEVIATION_M = 20; // reject smooth curves that knot b
 const S3D_TRACK_CORNER_TRIM_PX = 10;         // visible corner rounding at any zoom
 const S3D_TRACK_CORNER_TRIM_MIN_M = 5;
 const S3D_TRACK_CORNER_TRIM_MAX_M = 400;
-const S3D_TRACK_MARKER_GAP_PX = 40;          // screen-px gap between 3D marker and track endpoint
+const S3D_TRACK_MARKER_GAP_PX = 40;          // screen-px gap between 3D marker and track endpoint (scaled by marker size factor in trimTrackEndByPx)
 
 function trackMetersPerPixel(lat, zoom) {
   return 40075016.686 * Math.cos((Number.isFinite(lat) ? lat : 0) * Math.PI / 180) /
@@ -2746,7 +2746,7 @@ function trackCornerTrimMeters(lat, zoom, trimPx = S3D_TRACK_CORNER_TRIM_PX) {
     Math.min(S3D_TRACK_CORNER_TRIM_MAX_M, meters));
 }
 
-function trimTrackEndByPx(points, gapPx = S3D_TRACK_MARKER_GAP_PX) {
+function trimTrackEndByPx(points, gapPx = S3D_TRACK_MARKER_GAP_PX * s3dMarkerSizeFactor()) {
   if (!Array.isArray(points) || points.length < 2 || !(gapPx > 0)) return points;
   const zoom = (typeof s3dTerrainZoomBucket === 'function')
     ? s3dTerrainZoomBucket()
@@ -7231,11 +7231,11 @@ function s3dBuildAirspaceVolumes(fc) {
         }
       } catch (_) {}
 
-      // outline (top and bottom). The bottom rim also gets a faint
-      // depthTest:false ghost pass (same as task volumes): at z8/grazing
-      // angles the 1px base line loses the depth test against terrain
-      // facets in patches and breaks up; the ghost stays visible anywhere.
-      // No vertical outline edges (same as task volumes): rims only.
+      // outline (top and bottom). The bottom rim is a 2px depth-tested tube
+      // (same as task volumes) — fat enough in world units at z8 to stay
+      // continuous, and correctly occluded by aircraft models/terrain. (A
+      // depthTest:false ghost pass was tried and removed: it painted over
+      // 3D markers.) No vertical outline edges: rims only.
       const topPos = [], botPos = [];
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
@@ -7252,26 +7252,16 @@ function s3dBuildAirspaceVolumes(fc) {
         group.add(line);
       }
       if (botPos.length) {
-        // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines);
-        // solid depth-tested pass + faint x-ray ghost pass. Falls back to
-        // 1px lines when a tube cannot be built.
+        // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines),
+        // depth-tested. Falls back to a 1px line when a tube cannot be built.
         const tubeData = s3dVolumeBaseTubeGeom(THREE, bot, ring[0][1], ring[0][0]);
         if (tubeData) {
-          // Solid + ghost share one tube geometry (and its lineGeom info;
-          // zoom rescaling from basePositions is idempotent per mesh).
           const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false, side: THREE.DoubleSide }));
           botTube.renderOrder = -0.4;
           botTube.userData.airspaceProps = props;
           botTube.userData.airspaceKind = 'base';
           botTube.userData.lineGeom = tubeData.info;
           group.add(botTube);
-          const ghost = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: Math.min(0.55, outlineAlpha * 0.65), depthWrite: false, depthTest: false, side: THREE.DoubleSide }));
-          ghost.renderOrder = 4;
-          ghost.userData.airspaceProps = props;
-          ghost.userData.airspaceKind = 'base';
-          ghost.userData.airspaceBaseGhost = true;
-          ghost.userData.lineGeom = tubeData.info;
-          group.add(ghost);
         } else {
           const botGeom = new THREE.BufferGeometry();
           botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
@@ -7280,14 +7270,6 @@ function s3dBuildAirspaceVolumes(fc) {
           botLine.renderOrder = -0.4;
           botLine.userData.airspaceProps = props;
           group.add(botLine);
-          const ghostGeom = new THREE.BufferGeometry();
-          ghostGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
-          const ghostMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: Math.min(0.55, outlineAlpha * 0.65), depthWrite: false, depthTest: false });
-          const ghost = new THREE.LineSegments(ghostGeom, ghostMat);
-          ghost.renderOrder = 4;
-          ghost.userData.airspaceProps = props;
-          ghost.userData.airspaceBaseGhost = true;
-          group.add(ghost);
         }
       }
       if (count >= maxFeatures) break;
@@ -12701,6 +12683,7 @@ function setS3dMarkerSize(size) {
   s3dTrueScaleEnabled = size === 'true';
   saveMenuPrefs();
   syncS3dMarkerPrefs();
+  if (map3dActive) sync3DTracks();
   if (s3dTrueScaleEnabled && (!map || map.getZoom() < 15)) showToast('True scale on: aircraft are real-size — zoom in to 16+ to see them.', 3600);
 }
 
@@ -16931,7 +16914,7 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
     <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
-    <div class="meta">${esc([f.registration, f.model, typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${metricsHtml}${wxListHtml}${inferredHtml}${extraMetaHtml || ''}</div></div>
+    <div class="meta">${esc([f.registration, f.model, typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${inferredHtml}${metricsHtml}${wxListHtml}${extraMetaHtml || ''}</div></div>
     <div class="${altClass}">${rightColHtml}</div>
   </div>`;
 }
