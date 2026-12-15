@@ -147,6 +147,49 @@ function cache_set(string $cacheDir, string $key, string $payload): void {
     // (prune_proxy_cache()); do not scan the directory on viewer requests.
 }
 
+// --- Connected-client heartbeats (footer "N connected") ---
+// Every live/live_bin poll appends "ts sha256(ip)[:16]" to a tiny log in
+// the cache dir; the live payload builder counts distinct hashes seen in
+// the last CLIENTS_WINDOW_SEC and reports it as clients_connected. No raw
+// IPs are stored. NAT collapses viewers behind one address, so the
+// figure is approximate by design.
+const CLIENTS_WINDOW_SEC = 90;
+function clientHeartbeatFile(string $cacheDir): string {
+    return rtrim($cacheDir, '/\\') . '/clients_hb.log';
+}
+function recordClientHeartbeat(string $cacheDir): void {
+    $ip = (string)($_SERVER['REMOTE_ADDR'] ?? '');
+    if ($ip === '') return;
+    @file_put_contents(clientHeartbeatFile($cacheDir), time() . ' ' . substr(hash('sha256', $ip), 0, 16) . "\n", FILE_APPEND | LOCK_EX);
+}
+function clientsConnectedCount(string $cacheDir, int $windowSec = CLIENTS_WINDOW_SEC): int {
+    $file = clientHeartbeatFile($cacheDir);
+    if (!is_readable($file)) return 0;
+    $raw = @file_get_contents($file);
+    if ($raw === false || $raw === '') return 0;
+    $cutoff = time() - $windowSec;
+    $lines = explode("\n", $raw);
+    $seen = [];
+    foreach ($lines as $ln) {
+        if ($ln === '') continue;
+        $sp = strpos($ln, ' ');
+        if ($sp === false) continue;
+        if ((int)substr($ln, 0, $sp) > $cutoff) $seen[substr($ln, $sp + 1)] = true;
+    }
+    // Prune occasionally so the file stays tiny (a heartbeat appended
+    // concurrently with the rewrite may be lost — harmless).
+    if (count($lines) > 4000) {
+        $keep = [];
+        foreach ($lines as $ln) {
+            if ($ln === '') continue;
+            $sp = strpos($ln, ' ');
+            if ($sp !== false && (int)substr($ln, 0, $sp) > $cutoff) $keep[] = $ln;
+        }
+        @file_put_contents($file, $keep ? implode("\n", $keep) . "\n" : '', LOCK_EX);
+    }
+    return count($seen);
+}
+
 function clean_ogn_name($value): string {
     // Flymaster pilot_list names can contain literal tabs between given/family
     // names; fold those into spaces before the control-byte rejection below.
@@ -5304,6 +5347,8 @@ if (!$bounds) {
     exit;
 }
 [$south, $north, $w, $e, $fullWorld] = $bounds;
+// Record this poller before the cache lookup so cache-hit polls count too.
+recordClientHeartbeat($cacheDir);
 
 $window = filter_input(INPUT_GET, 'window', FILTER_VALIDATE_INT);
 if ($window === false || $window === null) $window = 900;
@@ -5937,6 +5982,7 @@ try {
         'station_weather' => $stationWeather ?: new stdClass(),
         'station_stats'   => $stationStats ?: new stdClass(),
         'alerts_24h'      => $alerts24h,
+        'clients_connected' => clientsConnectedCount($cacheDir),
     ];
     if ($includeMeta) {
         $out['names'] = $names ?: new stdClass();

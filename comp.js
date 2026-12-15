@@ -4,7 +4,7 @@
 // through the ctx object passed to initCompetitions(); app.js keeps only the
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
-import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
+import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
 import { trackStoreGet, trackStoreReset } from './track-store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1979,8 +1979,31 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
       // Frozen pilots keep their last known position and score; live packets
       // only refresh the age indicator, never the card/marker position.
       const frozenPilot = cur.status === 'landed' || cur.status === 'goal' || cur.frozen;
+      // Derived climb fallback for cards/HUD parity: many OGN/FANET packets
+      // carry no fpm vario, so estimate climb from successive altitude fixes
+      // (event-time dt, EMA τ≈10 s like the HUD average). Packet climb still
+      // wins on the card; this only fills the gap. Distinct fixes only
+      // (seenMs must advance), frozen pilots excluded.
+      if (!frozenPilot) {
+        const altNow = Number(a.altitude);
+        const prevAlt = Number(cur.lastAltM);
+        const prevMs = Number(cur.lastSampleMs);
+        if (Number.isFinite(altNow) && Number.isFinite(prevAlt) && Number.isFinite(prevMs) && prevMs > 0 && seenMs > prevMs) {
+          const dtSec = (seenMs - prevMs) / 1000;
+          if (dtSec >= 2 && dtSec <= 120) {
+            const rawClimb = (altNow - prevAlt) / dtSec;
+            if (Number.isFinite(rawClimb) && Math.abs(rawClimb) <= 15) {
+              const prevDerived = Number(cur.derivedClimbMps);
+              cur.derivedClimbMps = Number.isFinite(prevDerived)
+                ? prevDerived + (rawClimb - prevDerived) * (dtSec / (dtSec + 10))
+                : rawClimb;
+            }
+          }
+        }
+      }
       if (!frozenPilot) {
         cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
+        if (Number.isFinite(Number(a.altitude))) cur.lastAltM = Number(a.altitude);
       }
       // A grounded pilot stays frozen: no further progress, no clock, no
       // unfreeze on a later moving packet (user decision). Landing before
@@ -3041,7 +3064,7 @@ function renderCachedCompetitionResults(results) {
   if (!el || !results || !Array.isArray(results.rows)) return;
   const rows = results.rows.slice(0, 30);
   const meta = `Cached results (unofficial) · built ${results.built_at ? new Date(results.built_at*1000).toLocaleString() : '—'} · tracks ${results.track_count ?? 0}`;
-  const body = rows.map((r,i)=>`<tr><td>${i+1}</td><td>${ctx.esc(r.name||r.address||'')}</td><td>${ctx.esc(r.status||'')}</td><td>${Number.isFinite(r.madeKm)?r.madeKm.toFixed(1)+'km':''}</td><td>${r.startedAtMs?new Date(r.startedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td><td>${r.finishedAtMs?new Date(r.finishedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td></tr>`).join('');
+  const body = rows.map((r,i)=>`<tr><td>${i+1}</td><td>${ctx.esc(r.name||r.address||'')}</td><td>${ctx.esc(r.status||'')}</td><td>${Number.isFinite(r.bestMadeKm)?r.bestMadeKm.toFixed(1)+'km':(Number.isFinite(r.madeKm)?r.madeKm.toFixed(1)+'km':'')}</td><td>${r.startedAtMs?new Date(r.startedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td><td>${r.finishedAtMs?new Date(r.finishedAtMs).toLocaleTimeString([],{hour:'2-digit',minute:'2-digit'}):''}</td></tr>`).join('');
   el.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(meta)}</div><div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>SSS</th><th>Goal</th></tr></thead><tbody>${body || '<tr><td colspan="6">No results</td></tr>'}</tbody></table></div>`;
 }
 // A reload drops the in-memory live cache, so members whose last packet is
@@ -3177,7 +3200,8 @@ function renderCompetitionParticipants() {
       if (p.status === 'goal') { label = 'GOAL'; cls = 'is-goal'; }
       else if (p.status === 'started') { label = 'RACE'; cls = 'is-started'; }
       else if (p.status === 'landed') { label = 'LAND'; cls = 'is-landed'; }
-      const made = Number.isFinite(p.madeKm) ? `${p.madeKm.toFixed(1)}km` : (p.status==='armed'?'in SSS':'—');
+      const madeKmShown = p.status === 'goal' && Number.isFinite(p.bestMadeKm) ? p.bestMadeKm : p.madeKm;
+      const made = Number.isFinite(madeKmShown) ? `${madeKmShown.toFixed(1)}km` : (p.status==='armed'?'in SSS':'—');
       const avg = (Number.isFinite(p.avgKmh) && p.status !== 'armed') ? `${p.avgKmh.toFixed(0)}km/h` : '';
       const startedTxt = p.startedAtMs ? new Date(p.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
       const finishedTxt = p.finishedAtMs ? new Date(p.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit'}) : '';
@@ -3204,7 +3228,7 @@ function renderCompetitionParticipants() {
       if (detail.startedAtMs) lines.push(`SSS: ${new Date(detail.startedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
       if (detail.essAtMs && detail.essAtMs !== detail.finishedAtMs) lines.push(`ESS: ${new Date(detail.essAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
       if (detail.finishedAtMs) lines.push(`Goal: ${new Date(detail.finishedAtMs).toLocaleTimeString([], {hour:'2-digit',minute:'2-digit',second:'2-digit'})}`);
-      if (Number.isFinite(detail.madeKm)) lines.push(`Made: ${detail.madeKm.toFixed(2)} km / ${(Number(detail.totalKm)||0).toFixed(2)} km`);
+      if (Number.isFinite(detail.madeKm)) lines.push(`Made: ${(detail.status === 'goal' && Number.isFinite(detail.bestMadeKm) ? detail.bestMadeKm : detail.madeKm).toFixed(2)} km / ${((Number(detail.totalKm)||0) + taskEssGoalSliceKm(t)).toFixed(2)} km`);
       if (Number.isFinite(detail.avgKmh)) lines.push(`Avg: ${detail.avgKmh.toFixed(1)} km/h`);
 
       const splitRows = [];
@@ -3218,9 +3242,10 @@ function renderCompetitionParticipants() {
         const split = prevT ? ctx.fmtAge(Math.max(0, Math.round((hits[i]-prevT)/1000))) : '';
         splitRows.push(`<tr><td>${ctx.esc(label)}</td><td>${ctx.esc(tm)}</td><td>${ctx.esc(split)}</td></tr>`);
       }
-      const maxKm = Math.max(1, ...rows.map(r => Number(r.madeKm)||0));
+      const shownKm = r => (r.status === 'goal' && Number.isFinite(r.bestMadeKm)) ? Number(r.bestMadeKm) : (Number(r.madeKm)||0);
+      const maxKm = Math.max(1, ...rows.map(r => shownKm(r)));
       const chart = rows.slice(0,6).map(r => {
-        const km = Number(r.madeKm)||0;
+        const km = shownKm(r);
         const pct = Math.max(0, Math.min(100, (km / maxKm) * 100));
         return `<div style="display:flex;gap:6px;align-items:center;margin:2px 0"><span style="width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc((r.name||r.address).slice(0,12))}</span><span style="flex:1;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><span style="display:block;height:8px;width:${pct.toFixed(1)}%;background:var(--accent)"></span></span><span style="width:52px;text-align:right">${km.toFixed(1)}km</span></div>`;
       }).join('');
@@ -4625,7 +4650,9 @@ function compTpInfo(p, task) {
     dist += Number(leg.distKm) || 0;
     cumulative.set(leg.to, dist);
   }
-  const totalKm = Math.max(0.001, Number(task?.scoringKm) || dist || 1);
+  // Ticks sit on the goal-distance basis (scoringKm + ESS→goal slice):
+  // ESS tick at ~97%, GOAL at 100%, matching the card figures.
+  const totalKm = Math.max(0.001, (Number(task?.scoringKm) || 0) + taskEssGoalSliceKm(task) || dist || 1);
   const span = Math.max(1, goalIdx - startIdx);
   const out = [];
   for (let i = startIdx; i <= goalIdx && i < tps.length; i++) {
@@ -4789,27 +4816,42 @@ function compGapToLeaderHtml(rank, p, leader) {
   }
   return txt ? `<span class="comp-gap" title="${ctx.esc(tip)}">${ctx.esc(txt)}</span>` : '';
 }
-function compCardStatsHtml(rank, p, leader = null, aircraft = null) {
+function compCardStatsHtml(rank, p, leader = null, aircraft = null, task = null) {
   const total = Math.max(0, Number(p?.totalKm) || 0);
   // Show the same high-water mark the sidebar sorts by: current madeKm can
   // drop when a pilot turns away from the course, while the rank does not.
   const made = Math.max(0, Number(p?.bestMadeKm) || 0);
-  // A goal-maker's bestMadeKm includes the ESS→goal slice on top of totalKm.
-  const effTotal = Math.max(total, made);
+  // Denominator is the distance up to GOAL tagging (scoringKm + ESS→goal
+  // slice), not SSS→ESS: an ESS finisher reads 50.7/52.3/1.6 and only a
+  // goal-maker reads 52.3/52.3/0 — while their time still stops at ESS.
+  const effTotal = Math.max(total + taskEssGoalSliceKm(task || activeTask()), made);
   const pct = effTotal > 0 ? Math.max(0, Math.min(100, Math.round(made / effTotal * 100))) : 0;
   // Third figure: distance still to goal on the same best-made basis, so the
   // three numbers always add up (made / total / remaining).
   const remaining = Math.max(0, effTotal - made);
   const label = total > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${remaining.toFixed(1)} km` : `${made.toFixed(1)} km`;
-  // Current instrument climb from the live packet (the same source the HUD
-  // uses); omitted when unavailable or for offline cards (stale by definition).
+  // Current climb: live-packet instrument climb first (the same source the
+  // HUD uses); when the packet carries none, fall back to the participant's
+  // altitude-derived climb — but only while the pilot was actually seen
+  // recently (receipt age < 3 min), so stale/offline rows never show an old
+  // value as current.
   const climbRaw = aircraft?.climb;
   const climbVal = (climbRaw == null || climbRaw === '') ? NaN : Number(climbRaw);
-  const climbTxt = Number.isFinite(climbVal) ? (G.fmtClimb ? G.fmtClimb(climbRaw) : `${climbVal.toFixed(1)} m/s`) : '';
-  const climbHtml = climbTxt ? `<span class="comp-climb" title="Current climb">${ctx.esc(climbTxt)}</span>` : '';
+  let climbTxt = Number.isFinite(climbVal) ? (G.fmtClimb ? G.fmtClimb(climbRaw) : `${climbVal.toFixed(1)} m/s`) : '';
+  let climbDerived = false;
+  if (!climbTxt) {
+    const derivedVal = Number(p?.derivedClimbMps);
+    const receiptMs = Number(p?.lastReceiptMs) || Number(p?.lastSeenMs) || 0;
+    const receiptAgeMs = receiptMs > 0 ? ctx.serverNow() - receiptMs : Infinity;
+    if (Number.isFinite(derivedVal) && receiptAgeMs >= -60000 && receiptAgeMs < 180000) {
+      climbTxt = G.fmtClimb ? G.fmtClimb(derivedVal) : `${derivedVal.toFixed(1)} m/s`;
+      climbDerived = true;
+    }
+  }
+  const climbHtml = climbTxt ? `<span class="comp-climb" title="${climbDerived ? 'Current climb (derived from altitude fixes)' : 'Current climb'}">${ctx.esc(climbTxt)}</span>` : '';
   const avg = Number(p?.avgKmh);
   const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
-  const tpInfo = compTpInfo(p, activeTask());
+  const tpInfo = compTpInfo(p, task || activeTask());
   const marks = tpInfo.map(t => `<span class="comp-tp-mark${t.state}" style="left:${t.pct}%" data-num="${t.label}" title="${t.tip}"></span>`).join('');
   return `<span class="comp-card-stats${tpInfo.length > 5 ? ' comp-tp-dense' : ''}" title="Rank ${rank} · best ${made.toFixed(1)}/${effTotal.toFixed(1)} km · avg ${avgTxt}">`
     + `<span class="comp-progress" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="${pct}" aria-label="Distance to goal">`
@@ -5216,6 +5258,8 @@ function compRowSig(a, member, offline, task, leader = null) {
     // Live packet climb shown in the stats row ('' vs 0 matters: null omits
     // the span, a real 0.0 renders it).
     (a.climb == null || a.climb === '') ? '' : Number(a.climb),
+    // Derived-climb fallback shown when the packet has no vario.
+    Math.round((Number(p.derivedClimbMps) || 0) * 10) / 10,
     p.finishedAtMs || 0,
     p.landedAtMs || 0,
     p.lastSeenMs || 0,
@@ -5381,7 +5425,7 @@ function renderCompLiveSummary() {
   const now = ctx.serverNow();
   const makeRow = (group, { a, member, offline }, i, leader) => {
     const html = ctx.buildRowHtml(a, now,
-      compCardStatsHtml(i + 1, member.participant, leader, offline ? null : a) + compFinishMetaHtml(member.participant),
+      compCardStatsHtml(i + 1, member.participant, leader, offline ? null : a, group.task) + compFinishMetaHtml(member.participant),
       compRankHtml(i + 1, member.participant, group.task),
       { compactAge: true, afterAgeHtml: offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : '' });
     const tmp = document.createElement('div');

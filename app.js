@@ -14970,7 +14970,7 @@ function parseAprsLine(line, timestampMs) {
   if ([4, 6, 7, 13].includes(type) && ((altitude != null && altitude > 10000) || (speed != null && speed > 250))) return null;
   if (type === 1 && ((altitude != null && altitude > 16000) || (speed != null && speed > 400))) return null;
 
-  const fpmMatch = line.match(/\s([-+]\d+)fpm\b/);
+  const fpmMatch = line.match(/(?:^|[^0-9A-Za-z])([-+]\d+)fpm\b/);
   if (fpmMatch) climb = parseInt(fpmMatch[1], 10) * 0.00508;
   // OGN trackers and the Flymaster feeder both report AGL as "<n>mAGL".
   // Keep it on the packet so HUD/popups use the device value instead of the
@@ -18973,6 +18973,7 @@ async function fetchLive(force = false) {
     }
 
     if (payload.server_time) serverClockOffsetMs = (Number(payload.server_time) * 1000) - Date.now();
+    syncClientsConnected(payload.clients_connected);
     const nowTick = serverNow();
 
     let nameChanged = false;
@@ -20296,6 +20297,17 @@ function buildStampInfo() {
   const id = /^\d{6}[a-z]+$/.test(BUILD_ID) ? BUILD_ID : null;
   return { raw: v || 'unknown', date, id };
 }
+let lastClientsConnected = null;
+function syncClientsConnected(n) {
+  const count = Number(n);
+  if (!Number.isFinite(count) || count < 0) return;
+  lastClientsConnected = Math.round(count);
+  const el = $('clientsConnected');
+  if (!el) return;
+  el.textContent = ` · ${lastClientsConnected} connected`;
+  el.title = 'Distinct networks polling live in the last 90 s (approximate: shared NAT counts once, background tabs may drop out)';
+  el.hidden = false;
+}
 function syncBuildStamp() {
   const el = $('buildStamp');
   if (!el) return;
@@ -20318,7 +20330,7 @@ function collectDiagnostics() {
     `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
     `sw: ${('serviceWorker' in navigator) ? (navigator.serviceWorker.controller ? 'active' : 'none') : 'unsupported'}`,
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
-    `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures}`,
+    `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
     `url: ${location.href}`,
     `ua: ${navigator.userAgent}`
