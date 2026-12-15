@@ -23,7 +23,7 @@ This codebase is **fully vibe-coded using Gemini and Opencode**.
 - **Save places and aircraft.** Save your favourite locations and star aircraft you want to keep an eye on.
 - **Use it on your phone.** The map works well on mobile, and you can add it to your home screen for a quick app-like experience. On Android, tap **Install**; on iPhone/iPad, use **Add to Home Screen**.
 - **Share what you’re looking at.** The link keeps your map view and selected aircraft, so it’s easy to send to someone else.
-- **Run competitions.** Import an XCTrack task, watch live standings (GOAL → ESS → furthest distance covered), share/publish the task, and optionally feed Flymaster targets into the same board.
+- **Run competitions.** Import an XCTrack task, watch live standings (GOAL → ESS → furthest distance covered), share/publish the task, and optionally feed Flymaster or Airtribune targets into the same board.
 
 ---
 
@@ -33,7 +33,7 @@ The 3D view lets you see flights over real terrain. It’s great for getting a f
 
 ## 3D controls
 
-- **Map button:** Switch between `2D` and `3D`. When you zoom far out in 3D, the map can switch to a globe view; tap the button to go back to 2D.
+- **Map button:** Switch between `2D` and `3D`. In 3D, zooming far out morphs the map into a globe (zooming back in returns to the terrain view automatically); the button itself only toggles 2D ↔ 3D.
 - **Compass:** Tap the compass to point north again and level the view.
 - **Replay:** Replay works in both 2D and 3D, with a chase view available in 3D.
 
@@ -43,7 +43,7 @@ Open the 🏆 menu to import an XCTrack `.xctsk` / `.xctskz` task (or a JSON tas
 
 Standings are a **live estimate, not official scoring**: finishers first (earliest goal time), then ESS crossings (earliest ESS time), then `bestMadeKm` — the furthest distance-to-goal a pilot has reached on any fix. Landed pilots freeze at their last moving fix. The current top three are auto-selected with their tracks and HUD. A competition card shows rank, the high-water km, and finish/landed times, with the task-location local time in brackets when it differs from your own.
 
-A per-task Flymaster feeder is optional: it merges a Flymaster group's positions into the live map and standings, expires after 24 hours or at the task end, and requires Flymaster's permission for any redistribution of its data.
+A per-task Flymaster feeder is optional: it merges a Flymaster group's positions into the live map and standings, expires after 24 hours or at the task end, and requires Flymaster's permission for any redistribution of its data. An optional Airtribune feeder works the same way for a race (enter the race ID or its play URL in the Competitions panel): its pilots' positions merge into the live map and standings with the same expiry, via Airtribune's player feed — organizer permission is still needed for redistribution.
 
 ## Wind aloft
 
@@ -81,7 +81,7 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
    Browser-triggered regeneration with `insights.php?fresh=1` is **disabled by default**. It is only intended for testing on a private instance: set `INSIGHTS_ALLOW_WEB_REFRESH` to `true` near the top of `insights.php` to enable it. Leave it `false` in production and use the cron job above. When disabled, `?fresh=1` is ignored and the cached snapshot is served as usual. A forced browser refresh snapshots the database and can scan 24 hours of tracks, so an unauthenticated public refresh endpoint would be an availability risk.
 
-6. Optional Flymaster feeder: copy `tools/flymaster-daemon.php`, set `OGN_FLYMASTER_DB` to a writable database path outside the web root, choose the group in the Competitions panel, and run the daemon as the collector's OS user (a 1-minute cron re-launch plus `@reboot` is fine — `flock` prevents duplicates). `OGN_FLYMASTER_DEBUG` enables verbose logging. The daemon writes only to its own Flymaster database; the collector remains the only writer of the live DB.
+6. Optional Flymaster feeder: copy `tools/flymaster-daemon.php`, set `OGN_FLYMASTER_DB` to a writable database path outside the web root, choose the group in the Competitions panel, and run the daemon as the collector's OS user (a 1-minute cron re-launch plus `@reboot` is fine — `flock` prevents duplicates). `OGN_FLYMASTER_DEBUG` enables verbose logging. The daemon writes only to its own Flymaster database; the collector remains the only writer of the live DB. The optional Airtribune feeder works the same way with `tools/airtribune-daemon.php` (its own database outside the web root; choose the race in the Competitions panel).
 
 ---
 
@@ -138,6 +138,7 @@ Responses are cached by endpoint and viewport size (a few seconds up to 10 minut
 | [OpenStreetMap / OpenFreeMap / Esri / OpenTopoMap](https://www.openstreetmap.org/copyright) | 2D and 3D basemap layers |
 | [Mapterhorn](https://mapterhorn.com/) | 3D elevation, hillshade and AGL terrain sampling (Terrarium-encoded WebP tiles; global Copernicus GLO-30 with regional high-resolution sources — full credits in the in-app attribution panel) |
 | [Flymaster](https://www.flymaster.net/) (optional, local) | Per-task pilot positions fed into the live map and competition standings; redistribution of third-party data requires Flymaster's permission |
+| [Airtribune](https://airtribune.com/) (optional, local) | Per-race pilot positions fed into the live map and competition standings (via the player feed); redistribution requires the organizer's permission |
 
 All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory above the app (outside the web root — it is never web-downloadable). Normal page loads do not query upstream services.
 
@@ -161,6 +162,7 @@ All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory a
 | `tz-lookup.js` | Browser timezone lookup for local timestamps (also used for task-location finish times) |
 | `tools/checks/` | Pre-push/CI gates: `G` bridge check, JS/PHP syntax lint, replay unit tests, scoring parity |
 | `tools/flymaster-daemon.php` | Optional feeder daemon for Flymaster targets (writes its own SQLite database) |
+| `tools/airtribune-daemon.php` | Optional feeder daemon for Airtribune race targets (writes its own SQLite database) |
 | `guide/`, `guide/screenshots/` | In-app pilot's guide and screenshots |
 | `.htaccess` | Defense-in-depth: denies direct access to any sqlite/lock files left inside the app directory (the database itself lives outside the web root). Note some hosts ignore `.htaccess` — keep the database above the web root regardless |
 
