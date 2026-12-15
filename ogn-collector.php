@@ -1175,7 +1175,7 @@ function connect_aprs_socket() {
         $s = @stream_socket_client("tcp://$host:14580", $errno, $errstr, 3, STREAM_CLIENT_CONNECT);
         if (!$s) continue;
         stream_set_timeout($s, 2);
-        $banner = fgets($s, 1024);
+        $banner = fgets($s, 4096);
         if ($banner !== false && preg_match('/\b(full|busy|maximum|limit|denied|refused)\b/i', $banner)) {
             fclose($s);
             continue;
@@ -1281,7 +1281,7 @@ while (microtime(true) < $deadline) {
             continue;
         }
     }
-    $line = fgets($socket, 1024);
+    $line = fgets($socket, 4096);
 
     if ($line !== false) {
         $line = trim($line);
@@ -1623,12 +1623,20 @@ while (microtime(true) < $deadline) {
             $stmtMetaKey = $pdo->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
             $stmtMetaKey->execute([':k' => 'last_prune_ts', ':v' => (string)$nowTs]);
             $deletedRows = (int)($flushStats['deleted_rows'] ?? 0);
-            if ($deletedRows > 0 && ($nowTs - $lastVacuumTs) >= 21600) {
+            if ($deletedRows > 0) {
                 try {
-                    $pdo->exec('PRAGMA incremental_vacuum(500);');
-                    $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE);');
-                    $lastVacuumTs = $nowTs;
-                    $stmtMetaKey->execute([':k' => 'last_vacuum_ts', ':v' => (string)$nowTs]);
+                    // Vacuum every prune, sized to the actual freelist (capped):
+                    // the old 500-page/6h gate fell behind hourly deletions and
+                    // left the DB ~56% freelist on 2026-12-14. The TRUNCATE
+                    // checkpoint stays on the 6 h cadence.
+                    $freePages = (int)$pdo->query('PRAGMA freelist_count')->fetchColumn();
+                    $vacuumPages = min(5000, $freePages);
+                    if ($vacuumPages > 0) $pdo->exec('PRAGMA incremental_vacuum(' . $vacuumPages . ');');
+                    if (($nowTs - $lastVacuumTs) >= 21600) {
+                        $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE);');
+                        $lastVacuumTs = $nowTs;
+                        $stmtMetaKey->execute([':k' => 'last_vacuum_ts', ':v' => (string)$nowTs]);
+                    }
                 } catch (Throwable $e) {
                 }
             }
@@ -1647,12 +1655,18 @@ if ($doFinalPrune) {
     $stmtMetaKey->execute([':k' => 'last_prune_ts', ':v' => (string)$nowTs]);
     $lastPruneTs = $nowTs;
     $deletedRows = (int)($finalStats['deleted_rows'] ?? 0);
-    if ($deletedRows > 0 && ($nowTs - $lastVacuumTs) >= 21600) {
+    if ($deletedRows > 0) {
         try {
-            $pdo->exec('PRAGMA incremental_vacuum(500);');
-            $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE);');
-            $stmtMetaKey->execute([':k' => 'last_vacuum_ts', ':v' => (string)$nowTs]);
-            $lastVacuumTs = $nowTs;
+            // Vacuum every prune, sized to the actual freelist (capped) —
+            // see the in-loop prune block. TRUNCATE stays on the 6 h cadence.
+            $freePages = (int)$pdo->query('PRAGMA freelist_count')->fetchColumn();
+            $vacuumPages = min(5000, $freePages);
+            if ($vacuumPages > 0) $pdo->exec('PRAGMA incremental_vacuum(' . $vacuumPages . ');');
+            if (($nowTs - $lastVacuumTs) >= 21600) {
+                $pdo->exec('PRAGMA wal_checkpoint(TRUNCATE);');
+                $stmtMetaKey->execute([':k' => 'last_vacuum_ts', ':v' => (string)$nowTs]);
+                $lastVacuumTs = $nowTs;
+            }
         } catch (Throwable $e) {
         }
     }

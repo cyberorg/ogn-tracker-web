@@ -432,6 +432,12 @@ function fmPruneTracks(SQLite3 $db): void {
     $lastPrune = time();
     $db->exec('DELETE FROM flymaster_tracks WHERE ts_ms < ' . (($lastPrune - 86400) * 1000));
     $db->exec('DELETE FROM flymaster_tick_minute WHERE minute < ' . (intdiv($lastPrune, 60) - 1440));
+    // Reclaim WAL space periodically: autocheckpoint resets frames but the
+    // file only shrinks on TRUNCATE, and the 2026-12-14 backfill burst left
+    // a 514 MB high-water WAL. PASSIVE first (cheap when caught up);
+    // TRUNCATE is a no-op while proxy readers hold snapshots.
+    $db->exec('PRAGMA wal_checkpoint(PASSIVE);');
+    $db->exec('PRAGMA wal_checkpoint(TRUNCATE);');
 }
 
 /** One-shot historical backfill. Separate process so the live feed is never
@@ -556,6 +562,7 @@ function fmBackfill(int $groupId, $startArg = null, $endArg = null): int {
         $done->bindValue(':e', $end, SQLITE3_INTEGER);
         $done->bindValue(':d', time(), SQLITE3_INTEGER);
         $done->execute();
+        @$db->exec('PRAGMA wal_checkpoint(TRUNCATE);');
         fwrite(STDERR, "backfill done: $ticks ticks\n");
         return 0;
     } finally {

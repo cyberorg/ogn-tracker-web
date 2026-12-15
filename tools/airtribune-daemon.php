@@ -188,6 +188,10 @@ function atPrune(SQLite3 $db): void {
     $lastPrune = time();
     $db->exec('DELETE FROM airtribune_tracks WHERE ts_ms < ' . (($lastPrune - AT_TRACK_KEEP_SEC) * 1000));
     $db->exec('DELETE FROM airtribune_poll_minute WHERE minute < ' . (intdiv($lastPrune, 60) - 1440));
+    // Reclaim WAL space periodically (see fmPruneTracks in the Flymaster
+    // daemon): PASSIVE checkpoint, then TRUNCATE when no reader blocks it.
+    $db->exec('PRAGMA wal_checkpoint(PASSIVE);');
+    $db->exec('PRAGMA wal_checkpoint(TRUNCATE);');
 }
 
 function atCheckpoint(SQLite3 $db): void {
@@ -672,6 +676,7 @@ function atBackfill(int $raceId, $startArg = null, $endArg = null): int {
         $doneSet->bindValue(':r', $raceId, SQLITE3_INTEGER);
         $doneSet->bindValue(':s', $start, SQLITE3_INTEGER);
         $doneSet->execute();
+        @$db->exec('PRAGMA wal_checkpoint(TRUNCATE);');
         fwrite(STDERR, "backfill done: race $raceId\n");
         return 0;
     } finally {
