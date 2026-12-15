@@ -3062,7 +3062,35 @@ function renderCompPilots() {
       + `<button type="button" class="buddy-btn comp-retrieve-btn${isRet ? ' active' : ''}" data-pilot-retrieve="${ctx.esc(m.address)}" title="Retrieve vehicle" aria-label="Toggle retrieve vehicle for ${ctx.esc(nm)}">🚐</button></div>`;
   }).join('') || '<span class="airspace-empty">No pilots match.</span>';
 }
+// Same camera-move deferral as app.js render(): the live summary rebuild is
+// one of the expensive renders and must not land mid-pan. A 1.5 s timer
+// bounds staleness under continuous camera motion (chase/FPV/replay follow).
+let compParticipantsPending = false;
+let compParticipantsTimer = null;
+let compParticipantsForce = false;
+function flushCompParticipantsRender(force = false) {
+  if (!compParticipantsPending) return;
+  compParticipantsPending = false;
+  if (force) compParticipantsForce = true;
+  renderCompetitionParticipants();
+}
 function renderCompetitionParticipants() {
+  if (!compParticipantsForce && ctx?.cameraMoving) {
+    compParticipantsPending = true;
+    if (compParticipantsTimer == null) {
+      compParticipantsTimer = setTimeout(() => {
+        compParticipantsTimer = null;
+        flushCompParticipantsRender(true);
+      }, 1500);
+    }
+    return;
+  }
+  compParticipantsForce = false;
+  compParticipantsPending = false;
+  if (compParticipantsTimer != null) {
+    clearTimeout(compParticipantsTimer);
+    compParticipantsTimer = null;
+  }
   renderCompLiveSummary();
   updateCompReplayTop10();
   syncCompTaskTimer();
@@ -3471,6 +3499,17 @@ function taskGeoJSONOpts(item) {
 const taskBulkLayer = L.layerGroup();
 let lastTaskBulk2d = null;
 let taskBulkSpotSig = '';
+// Signature guard for sync3DTask: rebuilds only when inputs actually change
+// (entries/geometry, prefs, terrain version + cull bucket in volumes mode,
+// arrow-layer identity for style-swap recreation). Zoom changes alone are
+// handled by tube rescaling + the bulk-spot path above.
+let task3dSyncSig = '';
+let task3dSyncLayer = null;
+function task3dEntrySig(item) {
+  const t = item?.entry?.task || {};
+  const tps = (t.turnpoints || []).map(tp => [tp.lat, tp.lon, tp.radiusM, tp.kind, tp.altM, tp.shape, tp.name].map(v => v ?? '').join(',')).join(' ');
+  return [item?.entry?.id, item?.color, t.name, tps].join(':');
+}
 function taskBulkBounds(task) {
   const b = taskBounds(task);
   if (b) return b;
@@ -3685,6 +3724,7 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   sub.name = 'task-' + (taskId ?? 'primary');
   group.add(sub);
   const roOff = (Number(orderIdx) || 0) * 0.02;
+  const cullBounds = ctx.s3dVolumeCullBounds?.() || null;
   const tps = (task.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon));
   const tpSeq = taskTpSequence(task);
   const tpNumLabels = taskTpNumberLabels(task);
@@ -3703,6 +3743,13 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     const numLabel = tpNumLabels[origIndex] ?? null;
     const color = new THREE.Color(ctx.s3dResolveColor(taskColor(kind), ctx.THEME.yellow));
     const radiusM = Math.max(1, Number(tp.radiusM) || 400);
+    // Viewport culling: skip cylinders outside the expanded view bounds
+    // (course legs/arrows in the flat layers are unaffected).
+    if (cullBounds) {
+      const dLatC = radiusM / 111320;
+      const dLonC = radiusM / (111320 * Math.max(0.2, Math.cos(tp.lat * Math.PI / 180)));
+      if (tp.lon + dLonC < cullBounds.west || tp.lon - dLonC > cullBounds.east || tp.lat + dLatC < cullBounds.south || tp.lat - dLatC > cullBounds.north) continue;
+    }
     // cylinder polygon ring (128 segments: smooth silhouette, no facet chords)
     let ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 128);
     const floorRef = 'GND';
@@ -3793,17 +3840,18 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
       // lines when the tube cannot be built (no ctx helper / degenerate).
       const tubeData = ctx.s3dVolumeBaseTubeGeom?.(THREE, bot, tp.lat, tp.lon);
       if (tubeData) {
-        const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false }));
+        // Solid + ghost share one tube geometry (and lineGeom info; zoom
+        // rescaling from basePositions is idempotent per mesh).
+        const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }));
         botTube.renderOrder = -0.4 + roOff;
         botTube.userData.taskProps = tpProps;
         botTube.userData.lineGeom = tubeData.info;
         sub.add(botTube);
-        const ghostGeom = tubeData.geom.clone();
-        const ghost = new THREE.Mesh(ghostGeom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false }));
+        const ghost = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false, side: THREE.DoubleSide }));
         ghost.renderOrder = 4 + roOff;
         ghost.userData.taskProps = tpProps;
         ghost.userData.taskBaseGhost = true;
-        ghost.userData.lineGeom = { centers: tubeData.info.centers, basePositions: Float32Array.from(ghostGeom.attributes.position.array), baseRadius: tubeData.info.baseRadius, currentRadius: tubeData.info.currentRadius, baseZoom: tubeData.info.baseZoom, ringStride: tubeData.info.ringStride };
+        ghost.userData.lineGeom = tubeData.info;
         sub.add(ghost);
       } else {
         const botGeom = new THREE.BufferGeometry();
@@ -3831,6 +3879,8 @@ function sync3DTask() {
   const ordered = orderedVisibleEntries();
   const active = ordered.length > 0 && ctx.map.hasLayer(taskLayer);
   if (!active) {
+    task3dSyncSig = '';
+    task3dSyncLayer = null;
     ctx.s3dSetData(ctx.S3D_TASK, ctx.S3D_EMPTY_FC);
     s3dClearTaskGroup();
     s3dTaskClearLabels();
@@ -3857,9 +3907,20 @@ function sync3DTask() {
     s3dClearTaskGroup();
     s3dTaskClearLabels();
     s3dCloseTaskPopup();
+    task3dSyncSig = '';
     return;
   }
   taskBulkSpotSig = '';
+  {
+    const modeNow = taskPrefs.mode3d === 'flat' ? 'flat' : 'volumes';
+    const layerNow = ctx.s3dArrowLayer || null;
+    const sigParts = [modeNow, taskPrefs.fillOpacity, taskPrefs.showLabels, ctx.autoGlobeActive ? 1 : 0, ordered.map(task3dEntrySig).join(';')];
+    if (modeNow === 'volumes') sigParts.push(ctx.s3dTerrainVersion ?? 0, ctx.s3dVolumeBoundsKey?.() || 'all');
+    const sigNow = sigParts.join('|');
+    if (sigNow === task3dSyncSig && layerNow === task3dSyncLayer) return;
+    task3dSyncSig = sigNow;
+    task3dSyncLayer = layerNow;
+  }
   // MT-1: merge every visible task into the one flat source (features carry
   // __taskId; course __color is per-task). Primary is ordered last (on top).
   // TP diamond points ride the same source for the ogn-3d-task-point symbol
@@ -3892,6 +3953,7 @@ function sync3DTask() {
   } else {
     const canBuild = !!(ctx.s3dThree() && window.maplibregl?.MercatorCoordinate && ctx.s3dArrowLayer?.taskGroup);
     if (!canBuild) {
+      task3dSyncSig = '';
       ctx.s3dSetData(ctx.S3D_TASK, mergedFC(false));
     } else {
       // Cylinders become Three.js volumes; legs/arrows/TP points keep the
@@ -5531,6 +5593,21 @@ $('btnCompSaveOverrides')?.addEventListener('click', async () => {
 });
 $('taskModeFlat')?.addEventListener('click', () => { taskPrefs.mode3d = 'flat'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
 $('taskModeVolumes')?.addEventListener('click', () => { taskPrefs.mode3d = 'volumes'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
+// Opacity slider live update without rebuilding volume geometry (the
+// sig-guarded sync3DTask rebuilds once on the next structural sync).
+function applyTaskOpacityLive() {
+  const baseAlpha = Math.max(0.02, Math.min(1, Number(taskPrefs.fillOpacity) || 0.18));
+  const wallAlpha = baseAlpha * (0.45 + 0.55 * baseAlpha);
+  const walk = o => (o?.children || []).forEach(c => {
+    if (c.isMesh && c.material) {
+      if (c.userData.taskKind === 'wall') c.material.opacity = wallAlpha;
+      else if (c.userData.taskKind === 'cap') c.material.opacity = baseAlpha;
+    }
+    walk(c);
+  });
+  try { walk(ctx.s3dArrowLayer?.taskGroup); } catch (_) {}
+  try { if (ctx.map3d?.getLayer('ogn-3d-task-fill')) ctx.map3d.setPaintProperty('ogn-3d-task-fill', 'fill-opacity', Math.max(0, taskPrefs.fillOpacity)); } catch (_) {}
+}
 $('taskOpacity')?.addEventListener('input', e => {
   taskPrefs.fillOpacity = Math.max(0, Math.min(1, Number(e.target.value) / 100));
   saveTaskPrefs();
@@ -5541,7 +5618,7 @@ $('taskOpacity')?.addEventListener('input', e => {
     if (p.__featureType === 'cylinder') return { color: p.__color || '#f5c451', weight: 2, opacity: 0.9, fillColor: p.__color || '#f5c451', fillOpacity: taskPrefs.fillOpacity };
     return { color: p.__color || '#fff', weight: 1, opacity: 0.8 };
   });
-  sync3DTask();
+  applyTaskOpacityLive();
 });
 $('taskShowLabels')?.addEventListener('change', e => { taskPrefs.showLabels = !!e.target.checked; saveTaskPrefs(); syncTaskLayer(); });
 $('compVisibleTasks')?.addEventListener('change', e => {
