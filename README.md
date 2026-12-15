@@ -136,7 +136,7 @@ Responses are cached by endpoint and viewport size (a few seconds up to 10 minut
 | [OGN Devices Database](https://ddb.glidernet.org/) | Callsigns, registrations, models and aircraft types |
 | [PureTrack](https://puretrack.io/) | User-assigned pilot/device labels |
 | [OpenStreetMap / OpenFreeMap / Esri / OpenTopoMap](https://www.openstreetmap.org/copyright) | 2D and 3D basemap layers |
-| [AWS Terrain Tiles](https://registry.opendata.aws/terrain-tiles/) | 3D elevation and hillshade |
+| [Mapterhorn](https://mapterhorn.com/) | 3D elevation, hillshade and AGL terrain sampling (Terrarium-encoded WebP tiles; global Copernicus GLO-30 with regional high-resolution sources — full credits in the in-app attribution panel) |
 | [Flymaster](https://www.flymaster.net/) (optional, local) | Per-task pilot positions fed into the live map and competition standings; redistribution of third-party data requires Flymaster's permission |
 
 All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory above the app (outside the web root — it is never web-downloadable). Normal page loads do not query upstream services.
