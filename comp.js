@@ -670,6 +670,11 @@ let compReplayTaskId = null;
 // live participants map on every slider jump, so a filter derived only from
 // that map would blank the field whenever a pilot had no manual 🏁 flag.
 let compReplayRosterSnapshot = null;
+// Sidebar standings frozen at replay start (user decision Dec 15 2026): replay
+// scoring rewrites the very participants map the live cards read, so without
+// this the sidebar rewinds/reorders with the playhead. Only the compact Top-10
+// panel follows replay time. Map<taskId, Map<addr, participant copy>>.
+let compReplaySidebarFrozen = null;
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
 function overridesFor(taskId) {
   const id = taskId ?? compTaskCtx ?? activeTaskId;
@@ -2636,6 +2641,9 @@ function evaluateCompetitionReplay(opts = {}) {
   if (!G.replayActive) return;
   const ts = Number(G.replayTsMs);
   if (!Number.isFinite(ts)) return;
+  // Sidebar cards must not follow replay time; freeze them at the state that
+  // was on screen before the first replay tick scored anything.
+  captureCompReplaySidebar();
   if (opts.throttled) {
     const wall = performance.now();
     const bucket = Math.floor(ts / COMP_SNAP_BUCKET_MS);
@@ -2698,7 +2706,41 @@ export function compReplayRosterIds() {
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
 }
+// Snapshot every saved task's standings so the sidebar keeps showing the
+// pre-replay state while replay scoring mutates the live participants map.
+// Only the compact Top-10 panel follows replay time (user decision Dec 2026).
+function captureCompReplaySidebar() {
+  if (compReplaySidebarFrozen) return;
+  const snap = new Map();
+  for (const entry of savedTasks) {
+    if (!entry?.task) continue;
+    const copy = new Map();
+    const src = participantsByTask.get(entry.id);
+    if (src) for (const [addr, p] of src.entries()) copy.set(addr, { ...p });
+    snap.set(entry.id, copy);
+  }
+  compReplaySidebarFrozen = snap;
+}
+
+// Replay exit: replay scoring rewrote the live participants, so put the
+// pre-replay standings back and let the server results re-seed on top (the
+// snapshot must not outlive the replay or the cards freeze forever).
+function restoreCompReplaySidebar(replayEntryId) {
+  const snap = compReplaySidebarFrozen;
+  compReplaySidebarFrozen = null;
+  if (!snap) return;
+  for (const [id, map] of snap.entries()) {
+    participantsByTask.set(id, new Map(map));
+    compEvalLastByTask.delete(id);
+  }
+  compPrevSightingsByTask.clear();
+  applyCompetitionOverrides();
+  renderCompetitionParticipants();
+  const entry = replayEntryId ? savedTasks.find(t => t.id === replayEntryId) : null;
+  if (entry?.serverId) refreshSharedTaskState(entry, { forceResults: true }).catch(() => {});
+}
 export function compReplayClear() {
+  const replayEntryId = compReplayTaskId;
   compReplayTaskId = null;
   compReplayRosterSnapshot = null;
   trackStoreReset();
@@ -2717,6 +2759,7 @@ export function compReplayClear() {
   compSnapAbort?.abort();
   compSnapAbort = null;
   if (typeof G !== 'undefined') G.replayCompWindow = null;
+  restoreCompReplaySidebar(replayEntryId);
 }
 // Start a server replay anchored at the task's SSS, showing only that
 // task's roster. The task becomes primary first so scoring, labels and the
@@ -2726,6 +2769,9 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
+  // Freeze the sidebar cards at their pre-replay standings before the reset
+  // below wipes the replayed task's participants.
+  if (typeof G !== 'undefined' && !G.replayActive) captureCompReplaySidebar();
   // Capture the display roster before the reset below. Server-seeded or
   // auto-detected pilots have no 🏁 flag, so the live participants map alone
   // would leave the replay with an empty filter after the first jump.
@@ -2773,6 +2819,9 @@ export function startCompReplay(taskId, opts = {}) {
   G.replayCompWindow = compEndMs > anchorMs ? { startMs: anchorMs, endMs: compEndMs } : null;
   G.setReplayMode(true);
   compReplayTaskId = entry.id;
+  // Replay is now active: repaint the sidebar from the frozen pre-replay copy
+  // (the reset above rendered while replayActive was still false).
+  renderCompetitionParticipants();
   G.replayWindowStartMs = winStartMs;
   G.replayRangeIndex = rangeIdx;
   G.syncReplayRangeButton?.();
@@ -3517,8 +3566,8 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     const numLabel = tpNumLabels[origIndex] ?? null;
     const color = new THREE.Color(ctx.s3dResolveColor(taskColor(kind), ctx.THEME.yellow));
     const radiusM = Math.max(1, Number(tp.radiusM) || 400);
-    // cylinder polygon ring
-    const ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 48);
+    // cylinder polygon ring (128 segments: smooth silhouette, no facet chords)
+    const ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 128);
     const n = ring.length - 1;
     if (n < 3) continue;
     const floorRef = 'GND';
@@ -3536,15 +3585,20 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
       top[k] = [mcT.x, mcT.y, mcT.z];
     }
     if (!ok) continue;
+    // Indexed wall strip (shared bot/top vertices): smooth normals around
+    // the ring and no per-quad seams, unlike the old flat-shaded quads.
     const wallPos = [];
+    for (let k = 0; k < n; k++) wallPos.push(bot[k][0], bot[k][1], bot[k][2]);
+    for (let k = 0; k < n; k++) wallPos.push(top[k][0], top[k][1], top[k][2]);
+    const wallIdx = [];
     for (let k = 0; k < n; k++) {
       const j = (k + 1) % n;
-      const b0 = bot[k], b1 = bot[j], t1 = top[j], t0 = top[k];
-      wallPos.push(b0[0],b0[1],b0[2], b1[0],b1[1],b1[2], t1[0],t1[1],t1[2], b0[0],b0[1],b0[2], t1[0],t1[1],t1[2], t0[0],t0[1],t0[2]);
+      wallIdx.push(k, j, n + j, k, n + j, n + k);
     }
     if (wallPos.length) {
       const wallGeom = new THREE.BufferGeometry();
       wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+      wallGeom.setIndex(wallIdx);
       wallGeom.computeVertexNormals();
       const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.45, side: THREE.DoubleSide, depthWrite: false });
       const wallMesh = new THREE.Mesh(wallGeom, wallMat);
@@ -3576,8 +3630,7 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     // outline
     const outlinePos = [];
     for (let k = 0; k < n; k++) { const j = (k + 1) % n; outlinePos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); outlinePos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
-    const edgeStep = Math.max(1, Math.floor(n / 8));
-    for (let k = 0; k < n; k += edgeStep) outlinePos.push(bot[k][0],bot[k][1],bot[k][2], top[k][0],top[k][1],top[k][2]);
+    // No vertical outline edges (user request): rims only, walls stay clean.
     if (outlinePos.length) {
       const lineGeom = new THREE.BufferGeometry();
       lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
@@ -4215,23 +4268,26 @@ export function compNameForAddress(address) {
   return name && !compAddressLike(name) ? name : '';
 }
 
-function competitionListMembers(entry) {
+function competitionListMembers(entry, partsOverride) {
   const ent = entry || getActiveTaskEntry();
   const task = ent?.task;
   if (!task) return [];
-  if (compTaskCtx !== ent.id) return withCompTask(ent.id, () => competitionListMembers(ent));
+  if (compTaskCtx !== ent.id) return withCompTask(ent.id, () => competitionListMembers(ent, partsOverride));
+  // Sidebar replay freeze passes the pre-replay copy; scoring/Top-10 use the
+  // live map.
+  const parts = partsOverride || participantsFor();
   const seen = new Set();
   const out = [];
   const push = (address, flagged) => {
     const addr = compAddr(address);
     if (!addr || seen.has(addr) || compIsRemoved(addr)) return;
     seen.add(addr);
-    out.push({ address: addr, participant: participantsFor().get(addr) || null, flagged });
+    out.push({ address: addr, participant: parts.get(addr) || null, flagged });
   };
   // Curated (flagged) and auto-detected pilots share one list, ordered by live
   // competition standing with the same keys as the panel leaderboard.
   for (const addr of (overridesFor().add || [])) push(addr, true);
-  for (const addr of participantsFor().keys()) push(addr, compOverrideHas(overridesFor().add, addr));
+  for (const addr of parts.keys()) push(addr, compOverrideHas(overridesFor().add, addr));
   // Sort comparators call this O(n log n) times per rebuild; cache names for
   // one pass (compDisplayName can scan cached results + the live list).
   const nameMemo = new Map();
@@ -5007,7 +5063,11 @@ function renderCompLiveSummary() {
   const groups = sidebarEntries.map(entry => {
     const seenLive = new Set();
     const rows = [];
-    for (const m of competitionListMembers(entry)) {
+    // Competition replay: cards stay at their pre-replay standings (the
+    // replay's own scoring only drives the Top-10 panel).
+    const frozen = compReplaySidebarFrozen && typeof G !== 'undefined' && G.replayActive
+      ? compReplaySidebarFrozen.get(entry.id) : null;
+    for (const m of competitionListMembers(entry, frozen || undefined)) {
       const live = ctx.findAircraftByAddress(m.address);
       const a = live || offlineCompAircraft(m, entry.task);
       if (!a || seenLive.has(a.address)) continue;
@@ -5725,6 +5785,9 @@ const compOverridesDirtyTasks = new Set();
 function compOverridesDirtyFor(taskId) { return compOverridesDirtyTasks.has(taskId ?? activeTaskId); }
 const compSnapshotSessionStartMs = Date.now();
 function scheduleCompetitionSnapshotPush(soon = false) {
+  // Never publish replay scoring: during a replay the participants map holds
+  // the replayed moment, so a push would overwrite the shared standings.
+  if (typeof G !== 'undefined' && G.replayActive) return;
   const anyPushable = visibleTaskEntries().some(e => e?.serverId && participantsFor(e.id).size);
   if (!anyPushable) return;
   if (compSnapshotPushTimer) return;
@@ -5737,6 +5800,8 @@ function scheduleCompetitionSnapshotPush(soon = false) {
   }, Math.min(wait, 30000));
 }
 async function pushCompetitionSnapshot() {
+  // A timer armed before the replay started must not publish replayed state.
+  if (typeof G !== 'undefined' && G.replayActive) return;
   // MT-2: push every visible published task's snapshot under its own token.
   const entries = visibleTaskEntries().filter(e => e?.serverId);
   for (const entry of entries) {

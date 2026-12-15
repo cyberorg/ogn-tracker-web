@@ -1603,7 +1603,9 @@ function ensureReplayFieldTracks() {
       // unexpected, so back off instead of firing a per-pilot request storm.
       if (e?.name !== 'AbortError') for (const id of ids) noteReplayFieldChunkFailure(id, chunk);
     } finally {
-      replayFieldLoadingChunks.delete(chunk);
+      // resetReplayFieldTracks() bumps the sequence; a stale response from the
+      // previous sequence must not delete the chunk key of a newer request.
+      if (seq === replayFieldSeq) replayFieldLoadingChunks.delete(chunk);
     }
   })();
 }
