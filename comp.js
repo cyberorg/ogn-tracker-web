@@ -4794,21 +4794,26 @@ function compRankHtml(rank, participant = null, task = null) {
 function compGapToLeaderHtml(rank, p, leader) {
   if (rank <= 1 || !p || !leader || leader === p) return '';
   const task = activeTask();
+  // Compact gap format: +M:SS under an hour, +H:MM:SS above. Only applied
+  // to plausible diffs (<24 h) — a seconds/ms unit mix in seeded state
+  // otherwise renders as a five-figure hour count (session bug 2026-12-15).
   const fmtGap = (ms) => {
     const s = Math.max(0, Math.round(ms / 1000));
     const pad = n => String(n).padStart(2, '0');
-    return `+${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
+    const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = s % 60;
+    return hh > 0 ? `+${hh}:${pad(mm)}:${pad(ss)}` : `+${mm}:${pad(ss)}`;
+  };
+  const plausibleGapMs = (a, b) => {
+    const d = Number(a) - Number(b);
+    return Number.isFinite(d) && d > 0 && d < 24 * 3600 * 1000 ? d : null;
   };
   let txt = '', tip = '';
-  if (compGoalReached(p, task) && compGoalReached(leader, task)
-      && Number.isFinite(Number(p.finishedAtMs)) && Number.isFinite(Number(leader.finishedAtMs))
-      && Number(p.finishedAtMs) > Number(leader.finishedAtMs)) {
-    txt = fmtGap(Number(p.finishedAtMs) - Number(leader.finishedAtMs));
-    tip = 'Behind leader at ESS';
-  } else if (compEssReached(p) && compEssReached(leader)
-      && Number.isFinite(Number(p.essAtMs)) && Number.isFinite(Number(leader.essAtMs))
-      && Number(p.essAtMs) > Number(leader.essAtMs)) {
-    txt = fmtGap(Number(p.essAtMs) - Number(leader.essAtMs));
+  const finGap = (compGoalReached(p, task) && compGoalReached(leader, task))
+    ? plausibleGapMs(p.finishedAtMs, leader.finishedAtMs) : null;
+  const essGap = (!finGap && compEssReached(p) && compEssReached(leader))
+    ? plausibleGapMs(p.essAtMs, leader.essAtMs) : null;
+  if (finGap != null || essGap != null) {
+    txt = fmtGap(finGap ?? essGap);
     tip = 'Behind leader at ESS';
   } else {
     const dKm = (Number(leader.bestMadeKm) || 0) - (Number(p.bestMadeKm) || 0);
@@ -6011,7 +6016,7 @@ function seedCompetitionFromResults(rows, force = false, entryId = null) {
       if (!ahead) continue;
     }
     participantsFor().set(addr, {
-      ...r,
+      ...compNormaliseSeedTimes({ ...r }),
       name: compBestName(addr, r.name, prev?.name),
       // Preserve live-resolved type/packet when the row lacks them (older
       // server builds emit typeless rows; wiping type reset every seeded
@@ -6063,6 +6068,23 @@ function recomputeSeededProgress(task, p) {
   } catch (_) {}
   return p;
 }
+// Seed payloads mix epoch seconds (older snapshot pushes) and ms —
+// normalise every timestamp field once at the seeding boundary so
+// displays/comparisons never subtract seconds from ms (the +498761h
+// gap-to-leader bug, Porterville Task 3 on a phone client 2026-12-15).
+function compNormaliseSeedTimes(p) {
+  if (!p || typeof p !== 'object') return p;
+  for (const f of ['startedAtMs', 'essAtMs', 'finishedAtMs', 'landedAtMs', 'armedAtMs', 'lastSeenMs', 'lastReceiptMs']) {
+    if (p[f] != null && Number(p[f]) > 0) p[f] = compEpochMs(p[f]) || p[f];
+  }
+  if (p.tpReachedAtMs && typeof p.tpReachedAtMs === 'object') {
+    for (const k of Object.keys(p.tpReachedAtMs)) {
+      const v = Number(p.tpReachedAtMs[k]);
+      if (v > 0) p.tpReachedAtMs[k] = compEpochMs(v) || v;
+    }
+  }
+  return p;
+}
 // Seed participants from a server snapshot (last-writer-wins baseline for refresh).
 function seedCompetitionParticipants(list, entryId = null) {
   if (entryId != null && compTaskCtx !== entryId) return withCompStoreScope('live', () => withCompTask(entryId, () => seedCompetitionParticipants(list, null)));
@@ -6082,13 +6104,13 @@ function seedCompetitionParticipants(list, entryId = null) {
       // not shadow the snapshot's started/progress state — otherwise
       // snapshot-started pilots stay invisible in the standings after reload.
       if (existing.status === 'armed' && p.status && p.status !== 'armed') {
-        const row = recomputeSeededProgress(seedTask, { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source });
+        const row = recomputeSeededProgress(seedTask, compNormaliseSeedTimes({ ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || existing.source }));
         participantsFor().set(addr, row);
         n++;
       }
       continue;
     }
-    const row = recomputeSeededProgress(seedTask, { ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' });
+    const row = recomputeSeededProgress(seedTask, compNormaliseSeedTimes({ ...p, name: compBestName(addr, p.name), address: addr, lastInside: p.lastInside ?? null, source: p.source || 'auto' }));
     participantsFor().set(addr, row);
     n++;
   }
@@ -6227,6 +6249,7 @@ function applyCompetitionSeed(seed, entryId = null) {
       patch.lastSampleMs = Number(s.lastSeenMs) || patch.lastSeenMs || Date.now();
       patch.lastSeenMs = Math.max(prev.lastSeenMs || 0, patch.lastSampleMs);
     }
+    compNormaliseSeedTimes(patch);
     participantsFor().set(addr, patch);
     n++;
   }
