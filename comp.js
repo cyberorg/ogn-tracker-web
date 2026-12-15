@@ -4794,14 +4794,16 @@ function compRankHtml(rank, participant = null, task = null) {
 function compGapToLeaderHtml(rank, p, leader) {
   if (rank <= 1 || !p || !leader || leader === p) return '';
   const task = activeTask();
-  // Compact gap format: +M:SS under an hour, +H:MM:SS above. Only applied
-  // to plausible diffs (<24 h) — a seconds/ms unit mix in seeded state
-  // otherwise renders as a five-figure hour count (session bug 2026-12-15).
+  // Compact gap format with the unit at the back so the magnitude is
+  // never ambiguous: +40s / +3:22m / +1:30h (seconds dropped in the
+  // hours form). Only applied to plausible diffs (<24 h) — a seconds/ms
+  // unit mix in seeded state otherwise renders as a five-figure hour
+  // count (session bug 2026-12-15).
   const fmtGap = (ms) => {
     const s = Math.max(0, Math.round(ms / 1000));
     const pad = n => String(n).padStart(2, '0');
     const hh = Math.floor(s / 3600), mm = Math.floor(s / 60) % 60, ss = s % 60;
-    return hh > 0 ? `+${hh}:${pad(mm)}:${pad(ss)}` : `+${mm}:${pad(ss)}`;
+    return hh > 0 ? `+${hh}:${pad(mm)}h` : (mm > 0 ? `+${mm}:${pad(ss)}m` : `+${ss}s`);
   };
   const plausibleGapMs = (a, b) => {
     const d = Number(a) - Number(b);
