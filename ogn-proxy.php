@@ -3088,7 +3088,7 @@ if (isset($_GET['airtribune_admin'])) {
 }
 
 // --- Competitions (thin shared task store, 24h) ---
-if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GET['competition_publish']) || isset($_GET['competition_update']) || isset($_GET['competition_delete']) || isset($_GET['competition_build_results'])) {
+if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GET['competition_snapshot']) || isset($_GET['competition_publish']) || isset($_GET['competition_update']) || isset($_GET['competition_delete']) || isset($_GET['competition_build_results'])) {
     header('Cache-Control: no-store');
     $compAdminToken = ogn_admin_token();
     $compNow = time();
@@ -3105,7 +3105,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $pragma = $db->query('PRAGMA table_info(competitions)');
             while ($pragma && ($col = $pragma->fetchArray(SQLITE3_ASSOC))) $compCols[$col['name']] = true;
         } catch (Throwable $e) {}
-        if (!$compCols || array_diff_key(array_flip(['results_json', 'results_built_at', 'participants_json', 'seed_json']), $compCols)) {
+        if (!$compCols || array_diff_key(array_flip(['results_json', 'results_built_at', 'participants_json', 'seed_json', 'snapshot_bin']), $compCols)) {
             $db->exec('CREATE TABLE IF NOT EXISTS competitions (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -3131,6 +3131,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN seed_json TEXT'); } catch (Throwable $e) {}
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN snapshot_bin BLOB'); } catch (Throwable $e) {}
         }
         // Purge expired only when at least one row qualifies — otherwise skip
         // the write transaction entirely.
@@ -3822,6 +3823,39 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 }
                 return $allow;
             };
+            // --- Replay snapshot series (30 s buckets) ---
+            // Recorded during the per-fix scan below (made/tp/status at each
+            // bucket boundary, fill-forward between fixes) and packed into a
+            // binary blob served once to replay clients at
+            // ?competition_snapshot=1, replacing each client's own
+            // full-window fetch + scan. Best-effort: any failure leaves
+            // snapshot_bin NULL and clients fall back to the client build.
+            // Anchor mirrors the client (compRebuildWindow/startCompReplay):
+            // fixed -> gate, regatta -> gate - windowBefore, elapsed -> SSS.
+            $snapAnchorSec = 0;
+            try {
+                if ($startMode === 'fixed') $snapAnchorSec = (int)($gatesMs[0] ?? $startsAt);
+                elseif ($startMode === 'elapsed') $snapAnchorSec = (int)round(((float)($task['sssEpochMs'] ?? 0)) / 1000.0) ?: (int)$startsAt;
+                else $snapAnchorSec = (int)(($gatesMs[0] ?? $startsAt) - $beforeMin * 60);
+            } catch (Throwable $e) { $snapAnchorSec = (int)$startsAt; }
+            $snapStartBucket = $snapAnchorSec > 0 ? intdiv($snapAnchorSec, 30) : 0;
+            $snapEndSec = $taskEndSec > $snapAnchorSec ? $taskEndSec : $snapAnchorSec + 6 * 3600;
+            $snapBuckets = $snapStartBucket > 0 ? (intdiv($snapEndSec, 30) - $snapStartBucket + 1) : 0;
+            if ($snapBuckets <= 0 || $snapBuckets > 3000) $snapBuckets = 0;
+            $snapHeadPilots = []; $snapMadeParts = []; $snapTpParts = []; $snapStParts = [];
+            $snapFlaggedKeys = [];
+            try {
+                $ovSt = $db->prepare('SELECT pilot_overrides_json FROM competitions WHERE id = :id LIMIT 1');
+                $ovSt->bindValue(':id', $id, SQLITE3_TEXT);
+                $ovRow = $ovSt->execute()->fetchArray(SQLITE3_ASSOC);
+                $ovDec = json_decode((string)($ovRow['pilot_overrides_json'] ?? ''), true);
+                if (is_array($ovDec) && is_array($ovDec['add'] ?? null)) {
+                    foreach ($ovDec['add'] as $oa) {
+                        $ok = strtolower(trim((string)$oa));
+                        if ($ok !== '') $snapFlaggedKeys[$ok] = true;
+                    }
+                }
+            } catch (Throwable $e) {}
             // Landed client snapshots refine the server's own track-based
             // detection; they are never required for it (pilots can be offline).
             $snapLanded = []; $snapType = [];
@@ -3882,6 +3916,10 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $lastSeqMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
                 $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
+                $snapMadeArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0.0) : [];
+                $snapTpArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0) : [];
+                $snapStArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0) : [];
+                $snapLastFilled = -1; $snapPrevMade = 0.0; $snapPrevTp = 0; $snapPrevSt = 0;
                 $gateAfterMs = max(0.5,$afterH)*3600;
                 $gateIndexFor = static function(int $ms) use ($gatesMs,$gateAfterMs): int {
                     foreach ($gatesMs as $gi => $gm) { if ($ms >= $gm && $ms <= $gm + $gateAfterMs) return $gi; }
@@ -4101,6 +4139,27 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         }
                         if ($tagged) { $reached = $goalIndex; $bestReached = $goalIndex; $tpHits[$goalIndex] = $ts; }
                     }
+                    // Record the bucket series (fill-forward between fixes).
+                    // Runs after tagging + landed freeze so values match the
+                    // final-row semantics ($lastSeqMade freezes at landing).
+                    if ($snapBuckets > 0) {
+                        try {
+                            $sbi = intdiv($ts, 30) - $snapStartBucket;
+                            if ($sbi < 0) $sbi = 0;
+                            if ($sbi > $snapBuckets - 1) $sbi = $snapBuckets - 1;
+                            $sStatus = ($reached >= $goalIndex) ? 2 : ($landedTs !== null ? 3 : ($startedAt !== null ? 1 : 0));
+                            // Mirror the final-row made semantics below: a goal
+                            // tag credits the full total even when it arrived via
+                            // the false-freeze guard ($lastSeqMade stays stale).
+                            $sMade = ($startedAt !== null) ? round($reached >= $goalIndex ? $total : $lastSeqMade, 2) : 0.0;
+                            for ($m = $snapLastFilled + 1; $m < $sbi; $m++) {
+                                $snapMadeArr[$m] = $snapPrevMade; $snapTpArr[$m] = $snapPrevTp; $snapStArr[$m] = $snapPrevSt;
+                            }
+                            $snapMadeArr[$sbi] = $sMade; $snapTpArr[$sbi] = (int)$reached; $snapStArr[$sbi] = $sStatus;
+                            $snapPrevMade = $sMade; $snapPrevTp = (int)$reached; $snapPrevSt = $sStatus;
+                            $snapLastFilled = $sbi;
+                        } catch (Throwable $e) {}
+                    }
                     $insidePrev = $inside; $lastPt=$p;
                 }
                 if ($landedTs !== null && $landedReached !== null && $reached < $landedReached) $reached = $landedReached;
@@ -4156,6 +4215,25 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     'madeKm'=>round($made,2),'bestMadeKm'=>round($bestMade,2),'totalKm'=>round($total,2),'avgKmh'=>$avg?round($avg,1):null,
                     'tpIndexReached'=>$reached,'tpReachedAtMs'=>$tpHits
                 ];
+                // Pack this pilot's snapshot planes (best-effort; a failure
+                // here must never fail the results build).
+                if ($snapBuckets > 0 && count($snapHeadPilots) < 1000) {
+                    try {
+                        $snapKey = strtolower(trim((string)$aid));
+                        $snapHeadPilots[] = [
+                            'k' => $snapKey, 'n' => $name, 't' => (int)($rowType ?? 0),
+                            'f' => isset($snapFlaggedKeys[$snapKey]) ? 1 : 0,
+                            's' => $startedAt ? (int)$startedAt * 1000 : null,
+                            'e' => $essAt ? (int)$essAt * 1000 : null,
+                            'g' => $finishedAt ? (int)$finishedAt * 1000 : null,
+                            'l' => $landedTs ? (int)$landedTs * 1000 : null,
+                            'b' => round($bestMade, 2), 'lf' => (int)$snapLastFilled,
+                        ];
+                        $snapMadeParts[] = $snapMadeArr ? pack('g*', ...$snapMadeArr) : '';
+                        $snapTpParts[] = $snapTpArr ? pack('C*', ...$snapTpArr) : '';
+                        $snapStParts[] = $snapStArr ? pack('C*', ...$snapStArr) : '';
+                    } catch (Throwable $e) {}
+                }
             }
             usort($results, function($a,$b){
                 $goal = static fn($r) => ($r['status'] ?? '')==='goal' || ($r['finishedAtMs'] ?? 0) > 0;
@@ -4243,10 +4321,28 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $seedUp->execute();
                 } catch (Throwable $e) {}
             }
+            // Pack the replay snapshot blob (header + pilot planes). Written
+            // to its own column alongside results — never inside the JSON
+            // payload, which is json_encoded by several callers.
+            $snapBlob = null;
+            if ($snapBuckets > 0 && !empty($snapHeadPilots)) {
+                try {
+                    $snapHeader = json_encode([
+                        'v' => 1, 'id' => $id, 'hash' => $resultsHash,
+                        'startBucket' => $snapStartBucket, 'buckets' => $snapBuckets,
+                        'flagged' => array_keys($snapFlaggedKeys), 'pilots' => $snapHeadPilots,
+                    ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                    if (is_string($snapHeader)) {
+                        $snapBlob = pack('V', strlen($snapHeader)) . $snapHeader
+                            . implode('', $snapMadeParts) . implode('', $snapTpParts) . implode('', $snapStParts);
+                    }
+                } catch (Throwable $e) { $snapBlob = null; }
+            }
             $payload = ['unofficial'=>true,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>$rowsOut];
-            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t WHERE id=:id');
+            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, snapshot_bin=:snap WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
+            $st->bindValue(':snap', $snapBlob, $snapBlob === null ? SQLITE3_NULL : SQLITE3_BLOB);
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->execute();
             return $payload;
@@ -4346,6 +4442,31 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
                 'created_at' => (int)$row['created_at'], 'expires_at' => (int)$row['expires_at'],
             ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+            exit;
+        }
+
+        if (isset($_GET['competition_snapshot'])) {
+            $id = trim((string)$_GET['competition_snapshot']);
+            $st = $db->prepare('SELECT snapshot_bin, ends_at FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
+            $st->bindValue(':id', $id, SQLITE3_TEXT);
+            $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
+            $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
+            if (!$row || $row['snapshot_bin'] === null || $row['snapshot_bin'] === '') {
+                http_response_code(404);
+                echo json_encode(['error' => 'not_found']);
+                exit;
+            }
+            $blob = (string)$row['snapshot_bin'];
+            $etag = '';
+            if (strlen($blob) > 4) {
+                $hlen = unpack('V', substr($blob, 0, 4))[1];
+                $hdr = json_decode(substr($blob, 4, (int)$hlen), true);
+                if (is_array($hdr) && !empty($hdr['hash'])) $etag = '"' . preg_replace('/[^a-z0-9]/i', '', (string)$hdr['hash']) . '"';
+            }
+            header('Content-Type: application/octet-stream');
+            header('Cache-Control: ' . (!empty($row['ends_at']) && $compNow > (int)$row['ends_at'] ? 'public, max-age=86400' : 'no-cache'));
+            if ($etag !== '') header('ETag: ' . $etag);
+            echo $blob;
             exit;
         }
 
@@ -4557,7 +4678,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($participantsJson === false || strlen($participantsJson) > 400000) $participantsJson = ($row['participants_json'] ?? null);
             }
             $expiresAt = max($startsAt, (int)$row['created_at'], $compNow) + 24*3600;
-            $st = $db->prepare('UPDATE competitions SET name=:name, starts_at=:starts_at, expires_at=:expires_at, pilot_overrides_json=:pilot_overrides_json, task_json=:task_json, participants_json=:participants_json WHERE id=:id');
+            // A changed task geometry invalidates the replay snapshot blob;
+            // override/participant-only pushes keep it (clients fill any
+            // newly flagged pilots with empty entries at adoption time).
+            $updSql = 'UPDATE competitions SET name=:name, starts_at=:starts_at, expires_at=:expires_at, pilot_overrides_json=:pilot_overrides_json, task_json=:task_json, participants_json=:participants_json'
+                . (($taskJson !== (string)$row['task_json']) ? ', snapshot_bin=NULL' : '') . ' WHERE id=:id';
+            $st = $db->prepare($updSql);
             $st->bindValue(':name', $name, SQLITE3_TEXT);
             $st->bindValue(':starts_at', $startsAt, SQLITE3_INTEGER);
             $st->bindValue(':expires_at', $expiresAt, SQLITE3_INTEGER);

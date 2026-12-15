@@ -23,7 +23,7 @@ import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 import {
   compEpochMs, compElapsedHours, compPlausibleKmh, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
-  taskPointDistanceM, taskTpReached, taskTpRemainingM, computeTaskProgress, renormalizeTaskDistances,
+  taskPointDistanceM, taskTpReached, taskTpRemainingM, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs,
 } from '../../comp-scoring.js';
 
 const require = createRequire(import.meta.url);
@@ -57,7 +57,7 @@ check('avg guards: absurd speed rejected, normal kept', compPlausibleKmh(10135.8
 // the PHP engine): TP-hit times use the tagging sample's timestamp (no
 // interpolation), and the SSS line gate keeps the sample time as the pending
 // start (no signed-distance interpolation) — exactly what ogn-proxy.php does.
-function scoreClientTrack(task, samples, address = '', rosterSet = null) {
+function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx = null) {
   const sss = taskSssTurnpoint(task);
   const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
   const lineStart = taskTpIsLine(sss.tp);
@@ -74,6 +74,13 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
     tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
     frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0, minAlt: null,
   };
+  // Snapshot bucket series (mirrors comp.js scanPilotSnapshots recording at
+  // full sample rate when snapCtx is given): fill-forward between fixes.
+  const series = snapCtx ? {
+    made: new Float32Array(snapCtx.buckets), tp: new Uint8Array(snapCtx.buckets), st: new Uint8Array(snapCtx.buckets),
+    lastFilled: -1, prevMade: 0, prevTp: 0, prevSt: 0,
+  } : null;
+  st.series = series;
   // Roster-only mode (mirrors the comp.js evaluateCompetitionStarts guard):
   // non-roster pilots are never scored.
   if (task.flymaster?.rosterOnly && rosterSet && !rosterSet.has(String(address).toLowerCase())) return st;
@@ -214,6 +221,25 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null) {
         }
       }
     }
+    if (series) {
+      let bi = Math.floor(now / 30000) - snapCtx.startBucket;
+      if (bi < 0) bi = 0;
+      if (bi > snapCtx.buckets - 1) bi = snapCtx.buckets - 1;
+      let madeVal = Number(st.madeKm) || 0;
+      if (!(madeVal > 0)) {
+        try {
+          const progFb = computeTaskProgress(task, a, st, prevLandingSample);
+          if (progFb && Number.isFinite(progFb.madeKm)) madeVal = progFb.madeKm;
+        } catch (_) {}
+      }
+      const stCode = st.status === 'goal' ? 2 : st.status === 'landed' ? 3 : st.status === 'started' ? 1 : 0;
+      for (let m = series.lastFilled + 1; m < bi; m++) {
+        series.made[m] = series.prevMade; series.tp[m] = series.prevTp; series.st[m] = series.prevSt;
+      }
+      series.made[bi] = madeVal; series.tp[bi] = st.tpIndexReached; series.st[bi] = stCode;
+      series.prevMade = madeVal; series.prevTp = st.tpIndexReached; series.prevSt = stCode;
+      series.lastFilled = bi;
+    }
     if (!st.frozen) { st.lastSampleMs = now; st.lastDistM = distM; st.lastLat = a.lat; st.lastLon = a.lon; }
     st.lastInside = inside;
   }
@@ -227,11 +253,27 @@ function jsResults(taskKey) {
   const rosterSet = task.flymaster?.rosterOnly
     ? new Set((fx.roster?.[taskKey]?.addresses || []).map(a => String(a).toLowerCase()))
     : null;
+  // Snapshot anchor/buckets mirror the builder (ogn-proxy.php): fixed ->
+  // gate, regatta -> gate - windowBefore, elapsed -> SSS epoch; end =
+  // endEpochMs (or anchor + 6h), buckets of 30 s capped at 3000.
+  const gatesSec = (task.timeGatesMs || []).map(v => v > 100000000000 ? Math.round(v / 1000) : v);
+  const mode = String(task.startMode || 'regatta').toLowerCase();
+  const sssSec = Math.floor(taskSssEpochMs(task) / 1000) || 0;
+  let anchorSec;
+  if (mode === 'fixed') anchorSec = gatesSec[0] ?? sssSec;
+  else if (mode === 'elapsed') anchorSec = sssSec;
+  else anchorSec = (gatesSec[0] ?? sssSec) - (task.windowBeforeMin != null ? Math.max(0, Number(task.windowBeforeMin)) : 90) * 60;
+  const startBucket = anchorSec > 0 ? Math.floor(anchorSec / 30) : 0;
+  let endSec = Math.floor((Number(task.endEpochMs) || 0) / 1000);
+  if (!(endSec > anchorSec)) endSec = anchorSec + 6 * 3600;
+  let buckets = startBucket > 0 ? Math.floor(endSec / 30) - startBucket + 1 : 0;
+  if (!(buckets > 0) || buckets > 3000) buckets = 0;
+  const snapCtx = buckets > 0 ? { startBucket, buckets } : null;
   for (const [addr, samples] of Object.entries(fx.tracks[taskKey])) {
-    const st = scoreClientTrack(task, samples, addr, rosterSet);
+    const st = scoreClientTrack(task, samples, addr, rosterSet, snapCtx);
     if (st.status === 'started' || st.status === 'goal' || st.status === 'landed') out[addr] = st;
   }
-  return { task, out };
+  return { task, out, snapCtx };
 }
 
 function phpResults(taskKey) {
@@ -245,11 +287,15 @@ function phpResults(taskKey) {
   }
   let body = res.stdout;
   if (body.length > 2 && body[0] === 0x1f && body[1] === 0x8b) body = zlib.gunzipSync(body);
-  const data = JSON.parse(body.toString('utf8'));
-  if (!data?.ok || !data?.results?.rows) throw new Error('unexpected php harness response: ' + body.toString('utf8').slice(0, 200));
+  const text = body.toString('utf8');
+  const [jsonPart, snapPart] = text.split('\n__SNAPSHOT_JSON__\n');
+  const data = JSON.parse(jsonPart);
+  if (!data?.ok || !data?.results?.rows) throw new Error('unexpected php harness response: ' + text.slice(0, 200));
+  let snapshot = null;
+  try { snapshot = snapPart ? JSON.parse(snapPart.trim()) : null; } catch (_) { snapshot = null; }
   const rows = {};
   for (const r of data.results.rows) rows[String(r.address)] = r;
-  return { payload: data.results, rows };
+  return { payload: data.results, rows, snapshot };
 }
 
 function fmtMs(v) { return v ? new Date(v).toISOString().slice(11, 19) : String(v); }
@@ -316,6 +362,41 @@ for (const taskKey of Object.keys(fx.tasks)) {
   check(`${taskKey}: scoringKm (client renormalised) vs server totalKm`,
     Object.values(php.rows).every(r => Math.abs(Number(r.totalKm) - js.task.scoringKm) <= 0.05),
     `scoringKm=${js.task.scoringKm?.toFixed(3)} server=${php.rows[Object.keys(php.rows)[0]]?.totalKm}`);
+
+  // --- server snapshot series vs client scan series -------------------------
+  const snap = php.snapshot;
+  check(`${taskKey}: snapshot present`, !!snap?.present, snap?.error || 'missing marker');
+  if (snap?.present) {
+    check(`${taskKey}: snapshot anchor bucket`, snap.startBucket === js.snapCtx?.startBucket,
+      `server=${snap.startBucket} client=${js.snapCtx?.startBucket}`);
+    check(`${taskKey}: snapshot buckets`, snap.buckets === js.snapCtx?.buckets,
+      `server=${snap.buckets} client=${js.snapCtx?.buckets}`);
+    const snapKeys = Object.keys(snap.pilots || {}).sort();
+    const rowKeys = Object.keys(php.rows).sort();
+    check(`${taskKey}: snapshot pilot keys == results rows`, JSON.stringify(snapKeys) === JSON.stringify(rowKeys),
+      `snap=[${snapKeys}] rows=[${rowKeys}]`);
+    for (const addr of snapKeys) {
+      const sp = snap.pilots[addr];
+      const cj = js.out[addr];
+      if (!cj?.series) {
+        check(`${taskKey}/${addr}: snapshot client series exists`, false, 'client driver produced none');
+        continue;
+      }
+      const fb = Math.min(Number(sp.h.lf) || 0, cj.series.lastFilled);
+      if (fb < 0) continue;
+      check(`${taskKey}/${addr}: snapshot final tp/status`,
+        sp.tp[fb] === cj.series.tp[fb] && sp.st[fb] === cj.series.st[fb],
+        `server tp${sp.tp[fb]}/st${sp.st[fb]} client tp${cj.series.tp[fb]}/st${cj.series.st[fb]} @bucket ${fb}`);
+      const goal = cj.status === 'goal';
+      check(`${taskKey}/${addr}: snapshot final made`,
+        Math.abs(Number(sp.made[fb]) - cj.series.made[fb]) <= (goal ? 0.05 : 1.0),
+        `server=${sp.made[fb]} client=${cj.series.made[fb]?.toFixed(2)}`);
+      const sb = Math.min(fb, Math.max(0, Math.floor((cj.startedAtMs || 0) / 30000) - snap.startBucket));
+      check(`${taskKey}/${addr}: snapshot start-bucket tp ±1`,
+        Math.abs(Number(sp.tp[sb]) - cj.series.tp[sb]) <= 1,
+        `server tp${sp.tp[sb]} client tp${cj.series.tp[sb]} @bucket ${sb}`);
+    }
+  }
 
   const addrs = new Set([...Object.keys(js.out), ...Object.keys(php.rows)]);
   for (const addr of new Set([...Object.keys(fx.tracks[taskKey]), ...addrs])) {

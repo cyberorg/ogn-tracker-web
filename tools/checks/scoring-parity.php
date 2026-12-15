@@ -118,6 +118,41 @@ $st->bindValue(':expires', time() + 86400, SQLITE3_INTEGER);
 $st->execute();
 $db->close();
 
+// After the endpoint exits, dump the snapshot blob from the scratch DB as a
+// second JSON line (marker-separated) for the node-side series comparison.
+register_shutdown_function(static function () use ($dbPath, $taskKey) {
+    try {
+        $c = new SQLite3($dbPath, SQLITE3_OPEN_READONLY);
+        $st = $c->prepare("SELECT snapshot_bin FROM competitions WHERE id = :id LIMIT 1");
+        $st->bindValue(':id', 'parity-' . $taskKey, SQLITE3_TEXT);
+        $blob = $st->execute()->fetchArray(SQLITE3_ASSOC)['snapshot_bin'] ?? null;
+        if (!is_string($blob) || strlen($blob) < 4) {
+            echo "\n__SNAPSHOT_JSON__\n" . json_encode(['present' => false]) . "\n";
+            return;
+        }
+        $hlen = (int)unpack('V', substr($blob, 0, 4))[1];
+        $hdr = json_decode(substr($blob, 4, $hlen), true);
+        $B = (int)($hdr['buckets'] ?? 0);
+        $P = count($hdr['pilots'] ?? []);
+        $base = 4 + $hlen;
+        $pilots = [];
+        foreach (($hdr['pilots'] ?? []) as $i => $h) {
+            $pilots[(string)$h['k']] = [
+                'h' => $h,
+                'made' => array_values(unpack('g*', substr($blob, $base + $i * $B * 4, $B * 4))),
+                'tp' => array_values(unpack('C*', substr($blob, $base + $P * $B * 4 + $i * $B, $B))),
+                'st' => array_values(unpack('C*', substr($blob, $base + $P * $B * 5 + $i * $B, $B))),
+            ];
+        }
+        echo "\n__SNAPSHOT_JSON__\n" . json_encode([
+            'present' => true, 'startBucket' => $hdr['startBucket'] ?? null, 'buckets' => $B,
+            'flagged' => $hdr['flagged'] ?? [], 'pilots' => $pilots,
+        ]) . "\n";
+    } catch (Throwable $e) {
+        echo "\n__SNAPSHOT_JSON__\n" . json_encode(['present' => false, 'error' => $e->getMessage()]) . "\n";
+    }
+});
+
 $_SERVER['REQUEST_METHOD'] = 'POST';
 $_GET = ['competition_build_results' => '1', 'id' => $id, 'token' => 'parity-admin-token'];
 chdir($scratch . '/app');

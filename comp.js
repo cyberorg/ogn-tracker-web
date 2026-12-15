@@ -2149,12 +2149,12 @@ function evaluateIgcTrackAgainstTask(task, track, untilMs) {
     const tms = Number(p.ts) * 1000;
     if (!Number.isFinite(tms) || tms > untilMs) break;
     last = p;
-    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: p.lat, lon: p.lon, altitude: p.alt, speed: p.speed, course: p.course, lastSeen: tms, type: track.aircraftType || 1 }], tms, { replay: true, silent: true });
+    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: p.lat, lon: p.lon, altitude: p.alt, speed: p.speed, course: p.course, lastSeen: tms, receivedAtMs: tms, type: track.aircraftType || 1 }], tms, { replay: true, silent: true });
   }
   // ensure exact final position at untilMs
   const pos = (typeof G.interpolateTrackPointsAt === 'function') ? G.interpolateTrackPointsAt(pts, untilMs) : last;
   if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
-    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: pos.lat, lon: pos.lon, altitude: pos.alt, speed: pos.speed, course: pos.course, lastSeen: untilMs, type: track.aircraftType || 1 }], untilMs, { replay: true, silent: true });
+    evaluateCompetitionStarts([{ address: addr, displayName: name, lat: pos.lat, lon: pos.lon, altitude: pos.alt, speed: pos.speed, course: pos.course, lastSeen: untilMs, receivedAtMs: untilMs, type: track.aircraftType || 1 }], untilMs, { replay: true, silent: true });
   }
 }
 
@@ -2269,11 +2269,17 @@ let compSnapBuilding = false;
 let compSnapFailedKey = '';
 let compSnapFailedAtMs = 0;
 let compSnapStore = null;
+// Server-generated snapshot (ogn-proxy competition_snapshot): tried once per
+// entry+results_hash; any failure falls back to the client-side build below.
+const compSnapServerTried = new Set();
+let compSnapServerInFlight = false;
+let compSnapServerSeq = 0;
 const COMP_SNAP_BUCKET_MS = 30000;
 // Yield to the event loop once per batch of pilots, not per pilot: the
 // capture/restore around each yield clones every participant record, so a
-// per-pilot yield made an 80-pilot build O(N²) in object copies.
-const COMP_SNAP_YIELD_BATCH = 12;
+// per-pilot yield made an 80-pilot build O(N²) in object copies. Batch of 3
+// pilots ≈ 4500 sample evaluations (~0.5 s) at full server density.
+const COMP_SNAP_YIELD_BATCH = 3;
 
 function compStateCapture() {
   const store = replayCompStore;
@@ -2297,34 +2303,54 @@ function compSnapStatusCode(status) {
 }
 
 function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
-  if (raw.length < 2) return;
-  const spanSec = Math.max(60, raw[raw.length - 1][3] - raw[0][3]);
-  const target = Math.min(600, Math.max(200, Math.round(spanSec / 60)));
+  const key = compAddr(c.fetchId);
+  if (!key) return;
+  // Represent every candidate in the store up front, even with no usable
+  // fixes (roster pilots who never flew, phantom serials): the snapshot
+  // completeness gate requires every flagged candidate to be present, and
+  // an absent entry would block snapshot Top-10 for the whole task forever
+  // (Porterville Task 2: three flagged pilots with zero track points).
+  // Empty entries read as armed/0 km in compSnapshotMembersAt.
+  let sp = {
+    address: key, name: c.label, type: c.type || 1, flagged: flaggedSet.has(key),
+    made: new Float32Array(store.buckets), tp: new Uint8Array(store.buckets), status: new Uint8Array(store.buckets),
+    lastFilled: -1, prevMade: 0, prevTp: 0, prevStatus: 0,
+    startedAtMs: null, essAtMs: null, finishedAtMs: null, landedAtMs: null, bestMadeKm: 0,
+  };
+  store.pilots.set(key, sp);
+  if (!Array.isArray(raw) || raw.length < 2) return;
+  // Use every fetched point up to the server's own thinning density
+  // (non-full tracks_bin returns <=1500/pilot, ~12 s spacing on a 6 h
+  // flight). The former second decimation to ~200-600 samples (~60 s
+  // spacing) broke sequential TP tagging — segment chords at that spacing
+  // miss cylinders and stall goal pilots mid-course (measured on
+  // Porterville Task 2: Charly Pons stalled at 8.3 km decimated vs GOAL
+  // 75.8 km at full server density).
+  const target = 1500;
   let pts = raw;
   if (raw.length > target) {
     const stride = Math.ceil(raw.length / target);
     pts = raw.filter((_, i) => i % stride === 0);
   }
-  const key = compAddr(c.fetchId);
-  if (!key) return;
-  let sp = null;
   compRebuildResetEvalClock();
   withCompRebuildRenderSuppressed(() => {
+    let prevPt = null;
     for (const pt of pts) {
       const tms = pt[3] * 1000;
       if (tms > toMs) break;
-      evaluateCompetitionStarts([{ address: c.fetchId, displayName: c.label, lat: pt[0], lon: pt[1], altitude: pt[2], lastSeen: tms, type: c.type || 1 }], tms, { replay: true, silent: true });
+      // Carry speed (km/h, derived from the step) and receivedAtMs like live
+      // packets: without them the fixed-gate outside-start path never fires
+      // and taskTpAllowanceM sees NaN dt (75 m base tolerance only, never
+      // the sparse-gap allowance).
+      const sample = { address: c.fetchId, displayName: c.label, lat: pt[0], lon: pt[1], altitude: pt[2], lastSeen: tms, receivedAtMs: tms, type: c.type || 1 };
+      if (prevPt) {
+        const dtSec = pt[3] - prevPt[3];
+        if (dtSec > 0) sample.speed = ctx.haversineKm(prevPt[0], prevPt[1], pt[0], pt[1]) * 1000 / dtSec * 3.6;
+      }
+      prevPt = pt;
+      evaluateCompetitionStarts([sample], tms, { replay: true, silent: true });
       const part = participantsFor(entry.id, 'replay').get(key);
       if (!part) continue;
-      if (!sp) {
-        sp = {
-          address: key, name: c.label, type: c.type || 1, flagged: flaggedSet.has(key),
-          made: new Float32Array(store.buckets), tp: new Uint8Array(store.buckets), status: new Uint8Array(store.buckets),
-          lastFilled: -1, prevMade: 0, prevTp: 0, prevStatus: 0,
-          startedAtMs: null, essAtMs: null, finishedAtMs: null, landedAtMs: null, bestMadeKm: 0,
-        };
-        store.pilots.set(key, sp);
-      }
       const bi = Math.min(store.buckets - 1, Math.max(0, Math.floor(tms / COMP_SNAP_BUCKET_MS) - store.startBucket));
       for (let m = sp.lastFilled + 1; m < bi; m++) { sp.made[m] = sp.prevMade; sp.tp[m] = sp.prevTp; sp.status[m] = sp.prevStatus; }
       let madeVal = Number(part.madeKm) || 0;
@@ -2334,7 +2360,7 @@ function scanPilotSnapshots(entry, c, raw, toMs, flaggedSet, store) {
         // crossing — record position-based progress so just-started pilots
         // don't read 0.0 for the first buckets after their start.
         try {
-          const prog = computeTaskProgress(entry.task, { lat: pt[0], lon: pt[1], altitude: pt[2] }, part, null);
+          const prog = computeTaskProgress(entry.task, { lat: pt[0], lon: pt[1], altitude: pt[2], receivedAtMs: tms }, part, null);
           if (prog && Number.isFinite(prog.madeKm)) madeVal = prog.madeKm;
         } catch (_) {}
       }
@@ -2456,10 +2482,111 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
   compForceTop10Refresh();
 }
 
+// Decode a server snapshot blob (uint32 header len + JSON header +
+// per-pilot Float32 made / Uint8 tp / Uint8 status planes) into the same
+// store shape buildCompSnapshots produces, so compSnapshotMembersAt and the
+// incremental-add path work unchanged on adopted stores.
+function decodeCompSnapshot(buf) {
+  try {
+    if (!buf || buf.byteLength < 4) return null;
+    const dv = new DataView(buf);
+    const hlen = dv.getUint32(0, true);
+    if (!(hlen > 0) || 4 + hlen > buf.byteLength) return null;
+    const header = JSON.parse(new TextDecoder().decode(new Uint8Array(buf, 4, hlen)));
+    const buckets = Number(header?.buckets) || 0;
+    const pilotsHead = Array.isArray(header?.pilots) ? header.pilots : null;
+    if (header?.v !== 1 || !(buckets > 0) || buckets > 3000 || !pilotsHead) return null;
+    const P = pilotsHead.length;
+    const base = 4 + hlen;
+    const tpBase = base + P * buckets * 4;
+    const stBase = tpBase + P * buckets;
+    if (stBase + P * buckets > buf.byteLength) return null;
+    const pilots = new Map();
+    for (let i = 0; i < P; i++) {
+      const h = pilotsHead[i] || {};
+      const key = String(h.k || '').trim().toLowerCase();
+      if (!key) continue;
+      const made = new Float32Array(buckets);
+      const mo = base + i * buckets * 4;
+      for (let b = 0; b < buckets; b++) made[b] = dv.getFloat32(mo + b * 4, true);
+      const tp = new Uint8Array(buf.slice(tpBase + i * buckets, tpBase + (i + 1) * buckets));
+      const status = new Uint8Array(buf.slice(stBase + i * buckets, stBase + (i + 1) * buckets));
+      const lf = Math.max(-1, Math.min(buckets - 1, Number(h.lf) || 0));
+      pilots.set(key, {
+        address: key, name: h.n || key, type: Number(h.t) || 0, flagged: !!h.f,
+        made, tp, status, lastFilled: lf,
+        prevMade: lf >= 0 ? made[lf] : 0, prevTp: lf >= 0 ? tp[lf] : 0, prevStatus: lf >= 0 ? status[lf] : 0,
+        startedAtMs: h.s || null, essAtMs: h.e || null, finishedAtMs: h.g || null, landedAtMs: h.l || null,
+        bestMadeKm: Number(h.b) || 0,
+      });
+    }
+    return { header, pilots };
+  } catch (_) { return null; }
+}
+// The completeness gate requires every flagged pilot present in the store;
+// the server excludes never-started devices from its rows, so seed empty
+// (armed/0 km) entries for flagged pilots the blob does not carry.
+function compSnapFillFlagged(store, entryId) {
+  const addEmpty = raw => {
+    const k = compAddr(raw);
+    if (!k || store.pilots.has(k)) return;
+    store.pilots.set(k, {
+      address: k, name: k, type: 0, flagged: true,
+      made: new Float32Array(store.buckets), tp: new Uint8Array(store.buckets), status: new Uint8Array(store.buckets),
+      lastFilled: -1, prevMade: 0, prevTp: 0, prevStatus: 0,
+      startedAtMs: null, essAtMs: null, finishedAtMs: null, landedAtMs: null, bestMadeKm: 0,
+    });
+  };
+  for (const a of (overridesFor(entryId).add || [])) addEmpty(a);
+  for (const a of (store.flaggedKeys || [])) addEmpty(a);
+}
+// Fetch the server-generated snapshot once per entry+results_hash. Returns
+// true when a fetch was launched (caller waits); on any failure the next
+// evaluate falls through to the client-side build.
+function compSnapshotFetchServer(entry) {
+  const srvKey = entry.id + '|' + (entry.cachedResults?.results_hash || '');
+  if (compSnapServerTried.has(srvKey) || compSnapServerInFlight) return false;
+  if (compSnapStore?.ready && compSnapStore.entryId === entry.id) return false;
+  compSnapServerTried.add(srvKey);
+  compSnapServerInFlight = true;
+  const seq = ++compSnapServerSeq;
+  (async () => {
+    try {
+      const res = await G.proxyFetch(`ogn-proxy.php?competition_snapshot=${encodeURIComponent(entry.serverId)}`, { timeoutMs: G.PROXY_TIMEOUT_MS?.fullTrack || 25000 });
+      if (!res?.ok) throw new Error('snapshot http ' + (res?.status || 0));
+      const dec = decodeCompSnapshot(await res.arrayBuffer());
+      if (!dec) throw new Error('snapshot decode');
+      if (seq !== compSnapServerSeq || typeof G === 'undefined' || !G.replayActive || compReplayTaskId !== entry.id) return;
+      const wantHash = entry.cachedResults?.results_hash;
+      if (wantHash && dec.header.hash && dec.header.hash !== wantHash) return; // stale vs results: client build below
+      compSnapSeq++;
+      compSnapBuilding = false;
+      compSnapAbort?.abort();
+      compSnapAbort = null;
+      const store = {
+        key: entry.id + '|server|' + (dec.header.hash || ''),
+        entryId: entry.id, startBucket: Number(dec.header.startBucket) || 0, buckets: dec.header.buckets,
+        pilots: dec.pilots, ready: true, flaggedKeys: Array.isArray(dec.header.flagged) ? dec.header.flagged : [],
+      };
+      compSnapFillFlagged(store, entry.id);
+      compSnapStore = store;
+      compForceTop10Refresh();
+    } catch (_) {
+      // Fall through: next evaluate starts the client-side build.
+    } finally {
+      if (seq === compSnapServerSeq) compSnapServerInFlight = false;
+    }
+  })();
+  return true;
+}
 function compSnapshotMaybeStart() {
   if (typeof G === 'undefined' || !G.replayActive || !compReplayTaskId || G.replaySource === 'igc' || compSnapBuilding) return;
   const entry = savedTasks.find(t => t.id === compReplayTaskId);
   if (!entry?.task || typeof G.proxyFetch !== 'function') return;
+  // Server snapshot first (published tasks); wait for its outcome before
+  // spending a client-side build, then fall back to it on any failure.
+  if (entry.serverId && compSnapshotFetchServer(entry)) return;
+  if (compSnapServerInFlight) return;
   const playhead = Number(G.replayTsMs) || 0;
   const { fromSec, anchorMs, hasAnchor } = compRebuildWindow(playhead);
   if (!hasAnchor) return;
@@ -2641,7 +2768,7 @@ function compReplaySliceList(ts) {
       altitude: Number.isFinite(p.alt) ? p.alt : null,
       speed: Number.isFinite(p.speed) ? p.speed : null,
       course: Number.isFinite(p.course) ? p.course : null,
-      lastSeen: ts,
+      lastSeen: ts, receivedAtMs: ts,
       type: p.aircraftType || 0
     });
   }
@@ -2649,7 +2776,7 @@ function compReplaySliceList(ts) {
   if (!list.length && G.replayFollowAddress && G.replayFocusMarker) {
     const ll = G.replayFocusMarker.getLatLng?.();
     if (ll && Number.isFinite(ll.lat) && Number.isFinite(ll.lng)) {
-      list.push({ address: G.replayFollowAddress, displayName: G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress, lat: ll.lat, lon: ll.lng, lastSeen: ts, type: 0 });
+      list.push({ address: G.replayFollowAddress, displayName: G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress, lat: ll.lat, lon: ll.lng, lastSeen: ts, receivedAtMs: ts, type: 0 });
     }
   }
   // include visible IGC tracks even when no replayPoints entry was created
@@ -2658,7 +2785,7 @@ function compReplaySliceList(ts) {
       if (list.some(x => x.address === t.id)) continue;
       const pos = (typeof G.igcEffectivePoint === 'function') ? G.igcEffectivePoint(t, ts) : null;
       if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
-      list.push({ address: t.id, displayName: t.label || t.name || t.id, lat: pos.lat, lon: pos.lon, altitude: pos.alt ?? null, speed: pos.speed ?? null, course: pos.course ?? null, lastSeen: ts, type: t.aircraftType || 1 });
+      list.push({ address: t.id, displayName: t.label || t.name || t.id, lat: pos.lat, lon: pos.lon, altitude: pos.alt ?? null, speed: pos.speed ?? null, course: pos.course ?? null, lastSeen: ts, receivedAtMs: ts, type: t.aircraftType || 1 });
     }
   }
   return list;
@@ -2755,6 +2882,9 @@ export function compReplayClear() {
   compSnapExtraFailed.clear();
   compSnapAbort?.abort();
   compSnapAbort = null;
+  compSnapServerSeq++;
+  compSnapServerInFlight = false;
+  compSnapServerTried.clear();
   if (typeof G !== 'undefined') G.replayCompWindow = null;
   // Replay-only store is dropped; the live store was never touched, so the
   // sidebar keeps its realtime standings on exit (no restore/re-seed needed).
@@ -3538,6 +3668,7 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   const group = ctx.s3dArrowLayer?.taskGroup;
   if (!THREE || !Mc || !group) return;
   if (!task) return;
+  ctx.s3dVolumeBuildBegin?.();
   // One subgroup per visible task (MT-1); caller clears the parent group.
   // renderOrder offsets keep nested variant cylinders sorting consistently.
   const sub = new THREE.Group();
@@ -3560,11 +3691,15 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     const color = new THREE.Color(ctx.s3dResolveColor(taskColor(kind), ctx.THEME.yellow));
     const radiusM = Math.max(1, Number(tp.radiusM) || 400);
     // cylinder polygon ring (128 segments: smooth silhouette, no facet chords)
-    const ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 128);
-    const n = ring.length - 1;
-    if (n < 3) continue;
+    let ring = taskCircleCoords(tp.lat, tp.lon, radiusM, 128);
     const floorRef = 'GND';
     const floorM = 0;
+    // Drape the base onto terrain (same densification as airspace volumes):
+    // large-radius cylinders otherwise cut straight through ridges between
+    // ring vertices and the bottom rim breaks up against the terrain.
+    ring = ctx.s3dDensifyVolumeRing?.(ring, floorM, floorRef) || ring;
+    const n = ring.length - 1;
+    if (n < 3) continue;
     const top = new Array(n), bot = new Array(n);
     let ok = true;
     for (let k = 0; k < n; k++) {
@@ -3634,6 +3769,7 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
       sub.add(line);
     }
   }
+  ctx.s3dVolumeBuildEnd?.();
 }
 function sync3DTask() {
   if (!ctx.map3dReady) return;
