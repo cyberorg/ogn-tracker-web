@@ -3590,10 +3590,15 @@ function s3dCreateArrowLayer() {
         // Coordinated turn: tan φ = v·ω / g. Tighter turns and higher
         // speeds bank steeper, exactly like a real aircraft; atan
         // saturates instead of snapping and slow aircraft stay flat.
+        // The ×1.5 gain on tan φ is visual: paragliders/hang gliders bank
+        // well past the coordinated φ in a thermal (brake + pendulum), and
+        // at ~10 m/s the pure formula only reaches ~20° — too flat to read.
+        // Fast types are already near their caps, so the gain just
+        // saturates them smoothly instead of exaggerating.
         const turnRateRad = (item._bankRateSmooth || 0) * Math.PI / 180;
         const vBank = Number.isFinite(speedMs) ? speedMs : 0;
         const bankCap = s3dBankCapRad(type);
-        const bankTarget = Math.max(-bankCap, Math.min(bankCap, Math.atan2(vBank * turnRateRad, 9.81)));
+        const bankTarget = Math.max(-bankCap, Math.min(bankCap, Math.atan2(vBank * turnRateRad * 1.5, 9.81)));
         item._pitchSmooth = (item._pitchSmooth || 0) + (pitchTarget - (item._pitchSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.45));
         item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.8));
 
