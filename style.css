@@ -992,6 +992,7 @@ html.list-mode .list-back-to-map{display:grid}
   .map-wrap.has-emergency .measure-readout{top:88px}
   .map-filter-panel select{height:28px;font-size:12px}
   .scroll-to-list-btn{display:grid}
+  .status-row{cursor:pointer}
   .scroll-list-top-btn{position:fixed;right:16px;bottom:18px;z-index:950}
   :root{--header-h:44px}
   html,body{height:auto;min-height:100%}

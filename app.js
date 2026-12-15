@@ -19852,6 +19852,17 @@ $('scrollToListBtn')?.addEventListener('click', () => {
   revealAircraftList($('aircraftSidebar'));
 });
 
+// Mobile: the status row is the strip peeking below the map — tapping it
+// opens the aircraft list, same as the down-arrow button. Desktop taps are
+// ignored (the list is already on screen), and in list mode the row holds
+// the up-arrow back-to-map button, whose clicks must not re-open the list
+// (its handler clears listMode before this bubble-phase handler runs).
+document.querySelector('.status-row')?.addEventListener('click', e => {
+  if (!compactMenuQuery.matches || listMode) return;
+  if (e.target instanceof Element && e.target.closest('#listBackToMap')) return;
+  revealAircraftList($('aircraftSidebar'));
+});
+
 const appRoot = document.querySelector('.app');
 const siteHeader = $('siteHeader');
 const HEADER_AUTO_CLOSE_MS = 5000;
