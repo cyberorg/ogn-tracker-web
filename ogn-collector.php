@@ -1199,14 +1199,6 @@ function connect_aprs_socket() {
     return null;
 }
 
-$socket = connect_aprs_socket();
-if (!$socket) {
-    clog('ogn-collector: no OGN APRS server accepted a connection');
-    flock($lockFp, LOCK_UN);
-    fclose($lockFp);
-    exit(1);
-}
-
 $deadline  = microtime(true) + RUN_SECONDS;
 $lastFlush = microtime(true);
 
@@ -1228,16 +1220,20 @@ $lastValidAlt   = [];
 $lastTrackAlt   = [];
 
 // Seed continuity tracking from recent last-known positions so the jump guards also
-// cover the first packet of each 1-minute collector run.
-$seedStmt = $pdo->prepare('SELECT id, lat, lon, timestamp, raw FROM aircraft WHERE timestamp >= :cutoff');
-$seedStmt->execute([':cutoff' => time() - POS_SEED_MAX_AGE]);
-$seedTrackAltStmt = $pdo->prepare('
-    SELECT lat, lon, alt
-    FROM tracks
-    WHERE id = :id AND alt IS NOT NULL
-    ORDER BY ts DESC
-    LIMIT 1
+// cover the first packet of each 1-minute collector run. One joined query fetches
+// each aircraft's latest non-null-alt track row (was a per-row prepare/execute
+// loop, which made startup N+1 slow under host load — and its persistent cursor
+// pinned a read snapshot when left mid-step, the 2026-12-14 wedge).
+$seedStmt = $pdo->prepare('
+    SELECT a.id, a.lat, a.lon, a.timestamp, a.raw,
+           t.lat AS track_lat, t.lon AS track_lon, t.alt AS track_alt
+    FROM aircraft a
+    LEFT JOIN tracks t ON t.id = a.id AND t.ts = (
+        SELECT MAX(t2.ts) FROM tracks t2 WHERE t2.id = a.id AND t2.alt IS NOT NULL
+    )
+    WHERE a.timestamp >= :cutoff
 ');
+$seedStmt->execute([':cutoff' => time() - POS_SEED_MAX_AGE]);
 while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
     $id = (string)$r['id'];
     $lastValidPos[$id] = [
@@ -1251,20 +1247,11 @@ while ($r = $seedStmt->fetch(PDO::FETCH_ASSOC)) {
             $lastValidAlt[$id] = ['alt' => $seedAlt, 'ts' => (int)$r['timestamp']];
         }
     }
-    $seedTrackAltStmt->execute([':id' => $id]);
-    $seedTrack = $seedTrackAltStmt->fetch(PDO::FETCH_ASSOC);
-    // Finalize the LIMIT 1 cursor every iteration: left mid-step, this
-    // persistent statement pins a read snapshot for the whole run, and the
-    // first external commit after startup then makes every flush fail with
-    // SQLITE_BUSY_SNAPSHOT ("database is locked") until restart — the
-    // 2026-12-14 10:08 and 12:44 collector wedges (data-dependent: only
-    // when the last seed row has an alt track).
-    $seedTrackAltStmt->closeCursor();
-    if ($seedTrack !== false && $seedTrack['alt'] !== null) {
+    if ($r['track_alt'] !== null) {
         $lastTrackAlt[$id] = [
-            'lat' => (float)$seedTrack['lat'],
-            'lon' => (float)$seedTrack['lon'],
-            'alt' => (float)$seedTrack['alt'],
+            'lat' => (float)$r['track_lat'],
+            'lon' => (float)$r['track_lon'],
+            'alt' => (float)$r['track_alt'],
         ];
     }
 }
@@ -1277,13 +1264,27 @@ if ($prevUpdatedTs > 0) {
     $startGap = time() - $prevUpdatedTs;
     if ($startGap >= 20) clog("ogn-collector: starting after a {$startGap}s data gap");
 }
+// Advance meta.updated immediately so a slow connect/seed does not extend the
+// gap seen by the app's feed-status banner.
+flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, false);
+$lastFlush = microtime(true);
 
+$socket = connect_aprs_socket();
+if (!$socket) {
+    clog('ogn-collector: no OGN APRS server accepted a connection');
+    flock($lockFp, LOCK_UN);
+    fclose($lockFp);
+    exit(1);
+}
+
+$lastReconnectLogTs = 0;
 while (microtime(true) < $deadline) {
     // APRS pool servers drop long-lived connections without ceremony;
     // reconnect in-loop (flushing buffered batches first) instead of ending
     // the run and waiting for the next cron launch (up to ~60 s of stale
     // meta.updated per drop). feof() is only true once the peer has closed;
     // plain 2 s read timeouts fall through and fgets() again.
+    $line = false;
     if (!$socket || feof($socket)) {
         if ($socket) {
             fclose($socket);
@@ -1295,11 +1296,17 @@ while (microtime(true) < $deadline) {
         }
         $socket = connect_aprs_socket();
         if (!$socket) {
-            sleep(5);
-            continue;
+            // Do NOT skip the periodic flush block below: while APRS is
+            // unreachable meta.updated must keep advancing or the app's
+            // "Collector looks paused" banner fires after 2 minutes.
+            $nowFail = time();
+            if ($nowFail - $lastReconnectLogTs >= 60) {
+                clog('ogn-collector: APRS reconnect failed; retrying');
+                $lastReconnectLogTs = $nowFail;
+            }
         }
     }
-    $line = fgets($socket, 4096);
+    if ($socket) $line = fgets($socket, 4096);
 
     if ($line !== false) {
         $line = trim($line);
@@ -1661,6 +1668,7 @@ while (microtime(true) < $deadline) {
         }
         $lastFlush = microtime(true);
     }
+    if (!$socket) sleep(5);
 }
 
 if ($socket) fclose($socket);

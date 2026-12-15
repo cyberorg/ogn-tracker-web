@@ -304,6 +304,7 @@ let lastFetchOkAtMs = 0;
 let lastFetchAttemptAtMs = 0;
 let feedDataUpdatedMs = 0;   // newest timestamp actually stored by the collector
 let feedResumePending = false; // hide "collector paused" until the first poll after a resume/online event
+let feedPausedConfirmPolls = 0; // consecutive successful polls reporting >120 s stale collector data
 let lastStatusKind = 'connecting';
 let lastStatusText = 'Connecting…';
 let hashLookupMessageUntilMs = 0;
@@ -3528,36 +3529,73 @@ function s3dCreateArrowLayer() {
         const rot = Number.isFinite(course) ? -course * Math.PI / 180 : 0;
 
         // Attitude: nose up/down from climb vs ground speed, bank from the
-        // smoothed heading's turn rate. Both are rate-limited so packet noise
-        // cannot flip the model.
+        // turn rate estimated over a trailing heading window. The window is
+        // in track time (replayTsMs in replay, wall time live) so it always
+        // spans several fixes at any playback speed: replay heading is
+        // piecewise-constant between fixes, and differentiating it frame by
+        // frame pulsed the bank between the cap and flat while circling.
+        // The windowed rate is pre-smoothed (like the FPV bank) and the
+        // output smoothed again, so entry/exit rolls in over ~1-2 s while a
+        // sustained turn holds a steady bank.
         const climbMs = Number(item.popupData?.climb);
         const speedKmh = Number(item.popupData?.speed);
         const speedMs = Number.isFinite(speedKmh) ? Math.max(1, speedKmh / 3.6) : null;
         const nowA = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        const dtAtt = Math.max(0.016, Math.min(0.2, (nowA - (item._attAt || nowA)) / 1000));
+        item._attAt = nowA;
         let pitchTarget = 0;
         if (Number.isFinite(climbMs) && Number.isFinite(speedMs)) {
           pitchTarget = Math.max(-0.22, Math.min(0.22, Math.atan2(climbMs, speedMs)));
         }
-        let bankTarget = 0;
-        if (Number.isFinite(course)) {
-          if (Number.isFinite(item._bankCourse)) {
-            const dtB = Math.max(0.05, Math.min(0.8, (nowA - (item._bankAt || nowA)) / 1000));
-            const dB = ((course - item._bankCourse + 540) % 360) - 180;
-            // Coordinated turn: tan φ = v·ω / g. Tighter turns and higher
-            // speeds bank steeper, exactly like a real aircraft; atan
-            // saturates instead of snapping and slow aircraft stay flat.
-            const turnRateRad = (dB / dtB) * Math.PI / 180;
-            const v = Number.isFinite(speedMs) ? speedMs : 0;
-            const cap = s3dBankCapRad(type);
-            bankTarget = Math.max(-cap, Math.min(cap, Math.atan2(v * turnRateRad, 9.81)));
+        const BANK_WINDOW_MS = 6000;
+        const bankStamp = replayActive ? replayTsMs : nowA;
+        let rateTrackDegS = 0;
+        if (Number.isFinite(course) && Number.isFinite(bankStamp)) {
+          const gapWallMs = Number.isFinite(item._bankSampleAt) ? nowA - item._bankSampleAt : Infinity;
+          let resetBank = !Array.isArray(item._bankHist) || !item._bankHist.length || !Number.isFinite(item._bankSampleCourse) || gapWallMs > 1500;
+          if (!resetBank && replayActive && Number.isFinite(item._bankSampleStamp)) {
+            const expected = replayRafId !== null ? gapWallMs * replaySpeed() * replayDirection : 0;
+            if (Math.abs((bankStamp - item._bankSampleStamp) - expected) > 2500) resetBank = true;
           }
-          item._bankCourse = course;
-          item._bankAt = nowA;
+          const stampDelta = Number.isFinite(item._bankSampleStamp) ? Math.abs(bankStamp - item._bankSampleStamp) : Infinity;
+          if (resetBank || gapWallMs >= 100 || stampDelta >= 1500) {
+            if (resetBank) {
+              item._bankHist = [[bankStamp, course]];
+              item._bankUnwrapped = course;
+            } else {
+              const dU = ((course - item._bankSampleCourse + 540) % 360) - 180;
+              item._bankUnwrapped = (Number.isFinite(item._bankUnwrapped) ? item._bankUnwrapped : course) + dU;
+              const h = item._bankHist;
+              const lastEntry = h[h.length - 1];
+              if (lastEntry && lastEntry[0] === bankStamp) lastEntry[1] = item._bankUnwrapped;
+              else h.push([bankStamp, item._bankUnwrapped]);
+              while (h.length > 1 && Math.abs(bankStamp - h[0][0]) > BANK_WINDOW_MS) h.shift();
+              while (h.length > 300) h.shift();
+            }
+            item._bankSampleCourse = course;
+            item._bankSampleAt = nowA;
+            item._bankSampleStamp = bankStamp;
+          }
+          const hNow = item._bankHist;
+          if (Array.isArray(hNow) && hNow.length > 1) {
+            const spanSec = (hNow[hNow.length - 1][0] - hNow[0][0]) / 1000;
+            if (Math.abs(spanSec) >= 0.3) rateTrackDegS = (hNow[hNow.length - 1][1] - hNow[0][1]) / spanSec;
+          }
+          const dtRate = Math.max(0.016, Math.min(0.2, (nowA - (item._bankRateAt || nowA)) / 1000));
+          item._bankRateSmooth = (item._bankRateSmooth || 0) + (rateTrackDegS - (item._bankRateSmooth || 0)) * (1 - Math.exp(-dtRate / 1.2));
+        } else {
+          item._bankRateSmooth = (item._bankRateSmooth || 0) * Math.exp(-dtAtt / 1.2);
         }
-        const dtAtt = Math.max(0.016, Math.min(0.2, (nowA - (item._attAt || nowA)) / 1000));
-        item._attAt = nowA;
+        item._bankRateAt = nowA;
+        // Coordinated turn: tan φ = v·ω / g. Tighter turns and higher
+        // speeds bank steeper, exactly like a real aircraft; atan
+        // saturates instead of snapping and slow aircraft stay flat.
+        const turnRateRad = (item._bankRateSmooth || 0) * Math.PI / 180;
+        const vBank = Number.isFinite(speedMs) ? speedMs : 0;
+        const bankCap = s3dBankCapRad(type);
+        const bankTarget = Math.max(-bankCap, Math.min(bankCap, Math.atan2(vBank * turnRateRad, 9.81)));
         item._pitchSmooth = (item._pitchSmooth || 0) + (pitchTarget - (item._pitchSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.45));
-        item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.35));
+        item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.8));
 
         const m = this._scratchMatrix
           .makeTranslation(mc.x, mc.y, mc.z)
@@ -9335,7 +9373,7 @@ function renderFeedStatusBanner() {
   } else if (dataAgeSec === null) {
     title = 'Feed status unknown';
     detail = 'Waiting for the first successful proxy response.';
-  } else if (dataAgeSec > 120) {
+  } else if (dataAgeSec > 120 && feedPausedConfirmPolls >= 2) {
     kind = 'error';
     title = 'Collector looks paused';
     detail = 'No new positions have been stored for over two minutes. Existing aircraft may be stale.';
@@ -18665,6 +18703,12 @@ async function fetchLive(force = false) {
     const updatedMs = (Number(payload.updated) || 0) * 1000;
     feedDataUpdatedMs = updatedMs || 0;
     collectorPaused = !updatedMs || (nowTick - updatedMs) > 120000;
+    // Require two consecutive successful polls with stale collector data
+    // before raising the red "Collector looks paused" banner; a single stale
+    // poll (e.g. a delayed hourly collector restart) only shows the yellow
+    // "Feed running slow" state.
+    feedPausedConfirmPolls = updatedMs && (nowTick - updatedMs) > 120000
+      ? feedPausedConfirmPolls + 1 : 0;
 
     // The payload is already cached here. A rendering failure must not be
     // reported as a live-data disconnect.
