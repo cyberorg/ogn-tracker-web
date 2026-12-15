@@ -20810,7 +20810,150 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     ]));
     return new Blob([header, segment], { type: 'video/webm' });
   };
-  const pickMime = () => ['video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm', 'video/mp4']
+  // Minimal buffered MP4 muxer for AVC VideoEncoder output (Annex-B samples are
+  // converted to AVCC here; AVCC samples pass through with the encoder-supplied
+  // avcC description). Samples are already fully buffered, so moov goes before
+  // mdat with exact chunk offsets and a true duration in mvhd/tkhd/mdhd.
+  const mp4U16 = v => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v); return b; };
+  const mp4U32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0); return b; };
+  const mp4Str = s => new TextEncoder().encode(s);
+  const mp4Box = (type, ...parts) => {
+    let len = 8; for (const p of parts) len += p.length;
+    const out = new Uint8Array(len);
+    new DataView(out.buffer).setUint32(0, len); out.set(mp4Str(type), 4);
+    let off = 8; for (const p of parts) { out.set(p, off); off += p.length; }
+    return out;
+  };
+  const splitAnnexB = (data) => {
+    const starts = [];
+    for (let i = 0; i + 2 < data.length;) {
+      if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) { starts.push({ sc: i, at: i + 3 }); i += 3; }
+      else if (i + 3 < data.length && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) { starts.push({ sc: i, at: i + 4 }); i += 4; }
+      else i++;
+    }
+    const nals = [];
+    for (let k = 0; k < starts.length; k++) {
+      const end = k + 1 < starts.length ? starts[k + 1].sc : data.length;
+      if (end > starts[k].at) nals.push(data.subarray(starts[k].at, end));
+    }
+    return nals;
+  };
+  const muxMp4 = (samples, w, h, fps, annexb) => {
+    const spsList = [], ppsList = [];
+    let desc = null;
+    const tracks = [];
+    const addNal = (list, nal) => {
+      for (const x of list) if (x.length === nal.length && x.every((v, i) => v === nal[i])) return;
+      list.push(Uint8Array.from(nal));
+    };
+    for (const s of samples) {
+      if (s.desc && !desc) desc = Uint8Array.from(s.desc);
+      let data = s.data;
+      if (annexb) {
+        const parts = [];
+        for (const nal of splitAnnexB(s.data)) {
+          const type = nal[0] & 31;
+          if (type === 7) addNal(spsList, nal);
+          else if (type === 8) addNal(ppsList, nal);
+          else if (type === 1 || type === 5) parts.push(mp4U32(nal.length), nal);
+        }
+        if (!parts.length) continue;
+        data = concatBytes(parts);
+      }
+      tracks.push({ data, key: !!s.key, tsUs: s.tsUs });
+    }
+    if (!tracks.length) throw new Error('mp4 mux: no samples');
+    let avcC;
+    if (annexb) {
+      if (!spsList.length || !ppsList.length) throw new Error('mp4 mux: no SPS/PPS in stream');
+      const sps = spsList[0];
+      const parts = [Uint8Array.from([1, sps[1], sps[2], sps[3], 0xff, 0xe0 | spsList.length])];
+      for (const s of spsList) parts.push(mp4U16(s.length), s);
+      parts.push(Uint8Array.from([ppsList.length]));
+      for (const p of ppsList) parts.push(mp4U16(p.length), p);
+      avcC = mp4Box('avcC', concatBytes(parts));
+    } else {
+      if (!desc || desc.length < 7) throw new Error('mp4 mux: no avcC description from encoder');
+      avcC = mp4Box('avcC', desc);
+    }
+    const TS = 90000;
+    const frameUnits = Math.max(1, Math.round(TS / fps));
+    const durs = tracks.map((t, i) => {
+      if (i + 1 >= tracks.length) return frameUnits;
+      const d = Math.round((tracks[i + 1].tsUs - t.tsUs) * TS / 1e6);
+      return d > 0 && d < frameUnits * 5 ? d : frameUnits;
+    });
+    const totalUnits = durs.reduce((a, b) => a + b, 0);
+    const sttsEntries = [];
+    for (const d of durs) {
+      const last = sttsEntries[sttsEntries.length - 1];
+      if (last && last[1] === d) last[0]++; else sttsEntries.push([1, d]);
+    }
+    const keyIdx = tracks.map((t, i) => t.key ? i + 1 : 0).filter(Boolean);
+    const now1904 = (Math.floor(Date.now() / 1000) + 2082844800) >>> 0;
+    const matrix = concatBytes([
+      mp4U32(0x00010000), mp4U32(0), mp4U32(0),
+      mp4U32(0), mp4U32(0x00010000), mp4U32(0),
+      mp4U32(0), mp4U32(0), mp4U32(0x40000000),
+    ]);
+    const buildMoov = (offsets) => {
+      const mvhd = mp4Box('mvhd', concatBytes([
+        mp4U32(0), mp4U32(now1904), mp4U32(now1904), mp4U32(TS), mp4U32(totalUnits),
+        mp4U32(0x00010000), mp4U16(0x0100), mp4U16(0), new Uint8Array(8), matrix, new Uint8Array(24), mp4U32(2),
+      ]));
+      const tkhd = mp4Box('tkhd', concatBytes([
+        mp4U32(0x000007), mp4U32(now1904), mp4U32(now1904), mp4U32(1), mp4U32(0), mp4U32(totalUnits),
+        new Uint8Array(8), mp4U16(0), mp4U16(0), mp4U16(0), mp4U16(0), matrix,
+        mp4U32(w << 16), mp4U32(h << 16),
+      ]));
+      const mdhd = mp4Box('mdhd', concatBytes([
+        mp4U32(0), mp4U32(now1904), mp4U32(now1904), mp4U32(TS), mp4U32(totalUnits),
+        mp4U16(0x55c4), mp4U16(0),
+      ]));
+      const hdlr = mp4Box('hdlr', concatBytes([mp4U32(0), mp4U32(0), mp4Str('vide'), new Uint8Array(12), mp4Str('VideoHandler\0')]));
+      const vmhd = mp4Box('vmhd', concatBytes([mp4U32(1), mp4U16(0), mp4U16(0), mp4U16(0), mp4U16(0)]));
+      const dinf = mp4Box('dinf', mp4Box('dref', concatBytes([mp4U32(0), mp4U32(1)]), mp4Box('url ', mp4U32(1))));
+      const avc1 = mp4Box('avc1', concatBytes([
+        new Uint8Array(6), mp4U16(1), mp4U16(0), mp4U16(0), new Uint8Array(12),
+        mp4U16(w), mp4U16(h), mp4U32(0x00480000), mp4U32(0x00480000), mp4U32(0),
+        mp4U16(1), new Uint8Array(32), mp4U16(0x0018), mp4U16(0xffff),
+      ]), avcC);
+      const stsd = mp4Box('stsd', concatBytes([mp4U32(0), mp4U32(1), avc1]));
+      const sttsParts = [mp4U32(0), mp4U32(sttsEntries.length)];
+      for (const [c, d] of sttsEntries) sttsParts.push(mp4U32(c), mp4U32(d));
+      const stts = mp4Box('stts', concatBytes(sttsParts));
+      let stss = null;
+      if (keyIdx.length && keyIdx.length < tracks.length) {
+        const p = [mp4U32(0), mp4U32(keyIdx.length)];
+        for (const k of keyIdx) p.push(mp4U32(k));
+        stss = mp4Box('stss', concatBytes(p));
+      }
+      const stsc = mp4Box('stsc', concatBytes([mp4U32(0), mp4U32(1), mp4U32(1), mp4U32(1), mp4U32(1)]));
+      const stszParts = [mp4U32(0), mp4U32(0), mp4U32(tracks.length)];
+      for (const t of tracks) stszParts.push(mp4U32(t.data.length));
+      const stsz = mp4Box('stsz', concatBytes(stszParts));
+      const stcoParts = [mp4U32(0), mp4U32(tracks.length)];
+      for (const o of offsets) stcoParts.push(mp4U32(o));
+      const stco = mp4Box('stco', concatBytes(stcoParts));
+      const stbl = mp4Box('stbl', stsd, stts, ...(stss ? [stss] : []), stsc, stsz, stco);
+      const minf = mp4Box('minf', vmhd, dinf, stbl);
+      const mdia = mp4Box('mdia', mdhd, hdlr, minf);
+      const trak = mp4Box('trak', tkhd, mdia);
+      return mp4Box('moov', mvhd, trak);
+    };
+    const ftyp = mp4Box('ftyp', mp4Str('isom'), mp4U32(0x00000200), mp4Str('isomiso2avc1mp41'));
+    let moov = buildMoov(tracks.map(() => 0));
+    const offsets = [];
+    let off = ftyp.length + moov.length + 8;
+    for (const t of tracks) { offsets.push(off); off += t.data.length; }
+    moov = buildMoov(offsets);
+    const mdat = mp4Box('mdat', ...tracks.map(t => t.data));
+    return new Blob([ftyp, moov, mdat], { type: 'video/mp4' });
+  };
+  // MP4/H.264 first: streamed MediaRecorder WebM carries no duration (players
+  // show an endless slider), and plain 'video/mp4' is VP9-in-MP4 in Chrome, so
+  // the avc1 variants come first and plain mp4 (e.g. Safari) after them.
+  const pickMime = () => ['video/mp4;codecs=avc1.640028', 'video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp8', 'video/webm;codecs=vp9', 'video/webm']
     .find(m => { try { return MediaRecorder.isTypeSupported(m); } catch (_) { return false; } });
   // Wake Lock must never block export start (it can hang in headless/denied
   // contexts): race it with a short timeout; a late lock is released if the
@@ -20937,10 +21080,28 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       const outScale = Math.min(1, 1280 / (canvas.width || 1280));
       const outW = Math.max(2, Math.round((canvas.width || 1280) * outScale / 2) * 2);
       const outH = Math.max(2, Math.round((canvas.height || 720) * outScale / 2) * 2);
-      let wcOk = false;
+      // Prefer AVC -> MP4 (plays everywhere, exact duration); VP8/WebM stays
+      // the fallback where no AVC encoder config is supported.
+      let encCfg = null, encIsAvc = false;
       if (typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
-        try { wcOk = !!(await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported; } catch (_) {}
+        const avcCandidates = [
+          { codec: 'avc1.640028', avc: { format: 'annexb' } },
+          { codec: 'avc1.640028' },
+          { codec: 'avc1.42001f', avc: { format: 'annexb' } },
+          { codec: 'avc1.42001f' },
+        ];
+        for (const c of avcCandidates) {
+          try {
+            if ((await VideoEncoder.isConfigSupported({ ...c, width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported) { encCfg = c; encIsAvc = true; break; }
+          } catch (_) {}
+        }
+        if (!encCfg) {
+          try {
+            if ((await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported) encCfg = { codec: 'vp8' };
+          } catch (_) {}
+        }
       }
+      const wcOk = !!encCfg;
       if (wcOk) {
         // WebCodecs path: synthetic frame timestamps -> true realtime-duration
         // playback no matter how fast capture runs. Frames are drawn inside
@@ -20950,14 +21111,19 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         const samples = [];
         let encErr = null;
         const encoder = new VideoEncoder({
-          output: (chunk) => {
+          output: (chunk, metadata) => {
             const data = new Uint8Array(chunk.byteLength);
             chunk.copyTo(data);
-            samples.push({ data, tsUs: chunk.timestamp, key: chunk.type === 'key' });
+            let desc = null;
+            try {
+              const d = metadata?.decoderConfig?.description;
+              if (d) desc = ArrayBuffer.isView(d) ? Uint8Array.from(new Uint8Array(d.buffer, d.byteOffset, d.byteLength)) : Uint8Array.from(new Uint8Array(d));
+            } catch (_) {}
+            samples.push({ data, tsUs: chunk.timestamp, key: chunk.type === 'key', desc });
           },
           error: e => { encErr = e; }
         });
-        encoder.configure({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS });
+        encoder.configure({ ...encCfg, width: outW, height: outH, bitrate: 3000000, framerate: FPS });
         // Burn the focused aircraft's vertical name tag into the capture
         // (DOM labels are not part of the WebGL canvas): dark tag above the
         // projected marker, accent tick + pointer, name reading bottom-to-top,
@@ -21044,14 +21210,14 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         try { encoder.close(); } catch (_) {}
         if (encErr) throw encErr;
         if (samples.length) {
-          const blob = muxWebm(samples, outW, outH, FPS);
+          const blob = encIsAvc ? muxMp4(samples, outW, outH, FPS, encCfg.avc?.format === 'annexb') : muxWebm(samples, outW, outH, FPS);
           const url = URL.createObjectURL(blob);
           const a = document.createElement('a');
           a.href = url;
-          a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.webm`;
+          a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.${encIsAvc ? 'mp4' : 'webm'}`;
           document.body.appendChild(a); a.click(); a.remove();
           setTimeout(() => URL.revokeObjectURL(url), 30000);
-          showToast(`Replay video exported (${fmtDur(frame / FPS)} at ${speedupWc}x${frame < totalFrames ? ', partial' : ''}).`, 3200);
+          showToast(`Replay video exported (${encIsAvc ? 'MP4' : 'WebM'}, ${fmtDur(frame / FPS)} at ${speedupWc}x${frame < totalFrames ? ', partial' : ''}).`, 3200);
         } else if (exportStop) {
           showToast('Video export cancelled.', 2200);
         }
