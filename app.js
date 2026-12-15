@@ -1607,14 +1607,14 @@ const MAP3D_BASE_STYLES = {
         type: 'raster',
         tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
         tileSize: 256,
-        maxzoom: 19,
+        maxzoom: 18,
         attribution: 'Tiles &copy; Esri'
       },
       esriLabels: {
         type: 'raster',
         tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
         tileSize: 256,
-        maxzoom: 19,
+        maxzoom: 18,
         attribution: 'Labels &copy; Esri'
       }
     },
