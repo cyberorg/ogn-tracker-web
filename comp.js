@@ -666,6 +666,10 @@ const compEvalLastByTask = new Map();
 // the replay slice is filtered to. Cleared on replay exit (compReplayClear,
 // called from replay.js setReplayMode(false)).
 let compReplayTaskId = null;
+// Stable roster used to filter the displayed replay slice. rebuild resets the
+// live participants map on every slider jump, so a filter derived only from
+// that map would blank the field whenever a pilot had no manual 🏁 flag.
+let compReplayRosterSnapshot = null;
 let competitionPilotOverrides = { add: [], remove: [], retrieve: [] };
 function overridesFor(taskId) {
   const id = taskId ?? compTaskCtx ?? activeTaskId;
@@ -2687,13 +2691,16 @@ export function compReplayRosterIds() {
   if (!compReplayTaskId || typeof G === 'undefined' || !G.replayActive) return null;
   const entry = savedTasks.find(t => t.id === compReplayTaskId);
   if (!entry) return null;
-  const set = new Set();
+  // Monotonic: the snapshot survives rebuild resets; newly detected pilots
+  // are added as scoring enrols them during playback.
+  const set = new Set(compReplayRosterSnapshot || []);
   for (const a of participantsFor(entry.id).keys()) { const k = compAddr(a); if (k) set.add(k); }
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
 }
 export function compReplayClear() {
   compReplayTaskId = null;
+  compReplayRosterSnapshot = null;
   trackStoreReset();
   compReplayLastEvalWallMs = 0;
   compReplayLastBucket = -1;
@@ -2719,6 +2726,14 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
+  // Capture the display roster before the reset below. Server-seeded or
+  // auto-detected pilots have no 🏁 flag, so the live participants map alone
+  // would leave the replay with an empty filter after the first jump.
+  const roster = new Set();
+  for (const r of (entry.cachedResults?.rows || [])) { const k = compAddr(r?.address); if (k) roster.add(k); }
+  for (const a of participantsFor(entry.id).keys()) { const k = compAddr(a); if (k) roster.add(k); }
+  for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) roster.add(k); }
+  compReplayRosterSnapshot = roster;
   if (activeTaskId !== entry.id) {
     activeTaskId = entry.id;
     saveActiveTaskId();
