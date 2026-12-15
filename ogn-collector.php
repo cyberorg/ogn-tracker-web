@@ -3,8 +3,12 @@
  * Global OGN APRS-IS + DDB Cron Collector -> SQLite (Shared Hosting)
  * Run via 1-minute cron:
  *   * * * * * /usr/bin/php /path/to/public_html/ogn-collector.php >/dev/null 2>&1
- * Long-running: each run collects for RUN_SECONDS (59 min) then exits for a
+ * Long-running: each run collects for RUN_SECONDS (~58.5 min) then exits for a
  * fresh reconnect; overlapping cron launches flock-skip while one is alive.
+ * RUN_SECONDS is deliberately NOT a whole number of minutes: an integer-minute
+ * run exits right around the cron minute boundary, so the tick lands while the
+ * old process still holds the lock, gets skipped, and leaves a ~60 s gap every
+ * hour. Exiting mid-minute (~:30) means the next cron tick is ≤30 s away.
  * (The old 55 s runs left ~65-70 s flush gaps every cycle, tripping the
  * app's 60 s/120 s "feed slow/paused" banners routinely.)
  */
@@ -15,8 +19,14 @@ if (PHP_SAPI !== 'cli') {
     exit('CLI only.');
 }
 
-const RUN_SECONDS          = 3540; // 59 min per run, hourly reconnect; 1-min cron flock-skips while alive
+const RUN_SECONDS          = 3510; // 58m30s per run: exits mid-minute so the next 1-min cron tick (≤30 s) relaunches; flock-skips while alive
 const EXPIRE_SECONDS       = 86400; // 24 hours for last-known aircraft positions, alerts & station stats
+/** Runtime log line with a UTC timestamp. This log is appended by cron and has
+ *  no other time context, so gap / flush / socket diagnostics need their own. */
+function clog(string $msg): void {
+    error_log(gmdate('Y-m-d\TH:i:s\Z') . ' ' . $msg);
+}
+
 const TRACK_EXPIRE_SECONDS    = 86400; // 24 hours for flight tracks
 const TRACK_MIN_INTERVAL       = 15;    // Min seconds between track points for other types
 const TRACK_MIN_INTERVAL_GLIDER = 1;    // Max 1 track point per second for glider/hang glider/paraglider
@@ -1047,6 +1057,9 @@ function flush_batch(
             if ($allowed === null) {
                 $stmtThermalAllowed->execute([':id' => $th['id']]);
                 $allowed = (bool)$stmtThermalAllowed->fetchColumn();
+                // Finalize the cursor: a persistent statement left mid-step can
+                // pin a snapshot across the next external commit (SQLITE_BUSY_SNAPSHOT).
+                $stmtThermalAllowed->closeCursor();
             }
             if (!$allowed) continue;
             $stmtInsertThermal->execute([
@@ -1128,7 +1141,7 @@ function flush_batch(
         $stationStatsDirty = [];
     } catch (Throwable $e) {
         if ($pdo->inTransaction()) $pdo->rollBack();
-        error_log('ogn-collector flush failed: ' . $e->getMessage());
+        clog('ogn-collector flush failed: ' . $e->getMessage());
     }
 
     // Only drop the batches on a committed flush: on failure (e.g.
@@ -1188,7 +1201,7 @@ function connect_aprs_socket() {
 
 $socket = connect_aprs_socket();
 if (!$socket) {
-    error_log('ogn-collector: no OGN APRS server accepted a connection');
+    clog('ogn-collector: no OGN APRS server accepted a connection');
     flock($lockFp, LOCK_UN);
     fclose($lockFp);
     exit(1);
@@ -1259,6 +1272,11 @@ $seedStmt->closeCursor();
 
 $lastPruneTs    = (int)$pdo->query('SELECT value FROM meta WHERE key = "last_prune_ts"')->fetchColumn();
 $lastVacuumTs   = (int)$pdo->query('SELECT value FROM meta WHERE key = "last_vacuum_ts"')->fetchColumn();
+$prevUpdatedTs  = (int)$pdo->query('SELECT value FROM meta WHERE key = "updated"')->fetchColumn();
+if ($prevUpdatedTs > 0) {
+    $startGap = time() - $prevUpdatedTs;
+    if ($startGap >= 20) clog("ogn-collector: starting after a {$startGap}s data gap");
+}
 
 while (microtime(true) < $deadline) {
     // APRS pool servers drop long-lived connections without ceremony;
@@ -1270,7 +1288,7 @@ while (microtime(true) < $deadline) {
         if ($socket) {
             fclose($socket);
             $socket = null;
-            error_log('ogn-collector: APRS socket closed; flushing and reconnecting');
+            clog('ogn-collector: APRS socket closed; flushing and reconnecting');
             flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, false);
             $lastFlush = microtime(true);
             sleep(3);
