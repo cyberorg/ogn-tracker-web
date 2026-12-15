@@ -7304,6 +7304,14 @@ function s3dBuildAirspaceVolumes(fc) {
 // style-swap recreation.
 let s3dAirspaceSyncSig = '';
 let s3dAirspaceSyncLayer = null;
+// Pre-signature checked BEFORE building the filtered GeoJSON (the fc build
+// itself iterates every airspace feature, so the full-sig check below alone
+// still paid that per moveend/zoomend). Covers everything the fc depends
+// on besides geometry: mode, outline/fill prefs, the class+altitude
+// visibility prefs, and the airspace data version (bumped in
+// renderAirspaceLayer, the single choke point for data changes).
+let s3dAirspaceDataVersion = 0;
+let s3dAirspacePreSig = '';
 function s3dAirspaceFcSig(fc) {
   const parts = [];
   for (const f of fc?.features || []) {
@@ -7324,13 +7332,22 @@ function sync3DAirspace() {
   if (!active) {
     s3dAirspaceSyncSig = '';
     s3dAirspaceSyncLayer = null;
+    s3dAirspacePreSig = '';
     s3dSetData(S3D_AIRSPACE, S3D_EMPTY_FC);
     s3dClearAirspaceGroup();
     return;
   }
-  const fc = airspaceFilteredGeoJSON();
   const mode = airspacePrefs.mode3d === 'flat' ? 'flat' : 'volumes';
   const layerNow = s3dArrowLayer || null;
+  {
+    const visKey = JSON.stringify([airspacePrefs.groups, airspacePrefs.classes, airspacePrefs.minAltM, airspacePrefs.maxAltM]);
+    const preSig = mode === 'flat'
+      ? ['flat', airspacePrefs.fillOpacity, airspacePrefs.outlineOpacity, airspacePrefs.outlineWidth, s3dAirspaceDataVersion, visKey].join('|')
+      : ['vol', airspacePrefs.fillOpacity, airspacePrefs.outlineOpacity, airspacePrefs.outlineWidth, s3dAirspaceDataVersion, visKey, s3dTerrainVersion, s3dVolumeBoundsKey()].join('|');
+    if (preSig === s3dAirspacePreSig && layerNow === s3dAirspaceSyncLayer) return;
+    s3dAirspacePreSig = preSig;
+  }
+  const fc = airspaceFilteredGeoJSON();
   const fcSig = s3dAirspaceFcSig(fc);
   const sig = mode === 'flat'
     ? ['flat', airspacePrefs.fillOpacity, airspacePrefs.outlineOpacity, airspacePrefs.outlineWidth, fcSig].join('|')
@@ -7351,6 +7368,7 @@ function sync3DAirspace() {
     if (!canBuild) {
       // Fallback to flat if three.js layer not ready.
       s3dAirspaceSyncSig = '';
+      s3dAirspacePreSig = '';
       s3dSetData(S3D_AIRSPACE, fc);
       try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-opacity', Math.max(0, airspacePrefs.fillOpacity)); } catch(_) {}
       try { if (map3d.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-color', ['coalesce', ['get','__color'], THEME.yellow]); } catch(_) {}
@@ -20713,6 +20731,7 @@ function airspaceVisibleFeatureCollection(geojson) {
 }
 
 function renderAirspaceLayer(opts = {}) {
+  s3dAirspaceDataVersion++;
   airspaceLayer.clearLayers();
   const enabledEntries = savedAirspaces.filter(a => a && a.enabled !== false);
   for (const entry of enabledEntries) airspaceLayer.addData(airspaceVisibleFeatureCollection(entry.geojson));
