@@ -3391,16 +3391,26 @@ function renderTaskSummary() {
   const tpCount = (task.turnpoints || []).length;
   let when = [task.date, task.sssTime].filter(Boolean).join(' ');
   const epoch = taskSssEpochMs(task);
+  const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || '';
+  const tz = compTaskLocationTz(task) || task.tz || browserTz;
+  let tzAlt = '';
   if (Number.isFinite(epoch)) {
     const d = new Date(epoch);
-    when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+    try {
+      when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit', timeZone: tz || undefined});
+    } catch (_) {
+      when = d.toLocaleString([], {year:'numeric',month:'short',day:'2-digit',hour:'2-digit',minute:'2-digit'});
+    }
+    if (tz && tz !== browserTz) {
+      const browserClock = compTimeHm(epoch, browserTz);
+      if (browserClock && browserClock !== compTimeHm(epoch, tz)) tzAlt = ` · ${browserClock} your time`;
+    }
   }
-  const tz = task.tz || Intl.DateTimeFormat().resolvedOptions().timeZone || '';
   const mode = String(task.startMode||'regatta') === 'fixed' ? 'Fixed gate'
     : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
-  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}` : ''}<br>${ctx.esc(rules)}</span>`;
+  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
   if (pubEl) {
     const entry = getActiveTaskEntry();
     const expMs = Number(entry?.serverExpiresAt) * 1000;
