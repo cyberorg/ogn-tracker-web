@@ -112,6 +112,28 @@ function encode_replay_transport(int $ts, array $aircraft): string {
     return $blob;
 }
 
+/** Refresh the collector timestamps in a payload served from the short disk
+ *  cache, so `updated`/`server_time` describe NOW rather than when the cache
+ *  entry was written. Both encodings start the JSON header with
+ *  {"server_time":N,"updated":N, (the binary one after a uint32 length prefix),
+ *  so patch those bytes instead of decoding/re-encoding the whole payload. */
+function patch_cached_live_timestamps(string $blob, int $now, int $updated): string {
+    $replace = '{"server_time":' . $now . ',"updated":' . $updated . ',';
+    $pattern = '/\A\{"server_time":\d+,"updated":\d+,/';
+    if (strncmp($blob, '{"server_time":', 15) === 0) {
+        $patched = preg_replace($pattern, $replace, $blob, 1);
+        return $patched === null ? $blob : $patched;
+    }
+    if (strlen($blob) < 4) return $blob;
+    $hdrLen = unpack('V', substr($blob, 0, 4))[1];
+    if ($hdrLen <= 0 || strlen($blob) < 4 + $hdrLen) return $blob;
+    $hdr = substr($blob, 4, $hdrLen);
+    if (strncmp($hdr, '{"server_time":', 15) !== 0) return $blob;
+    $patched = preg_replace($pattern, $replace, $hdr, 1);
+    if ($patched === null) return $blob;
+    return pack('V', strlen($patched)) . $patched . substr($blob, 4 + $hdrLen);
+}
+
 function cache_set(string $cacheDir, string $key, string $payload): void {
     if (!is_dir($cacheDir)) {
         @mkdir($cacheDir, 0755, true);
@@ -5115,7 +5137,11 @@ if ($fullWorld || $viewArea >= 2000) {
 }
 
 $noCache = isset($_GET['nc']) && $_GET['nc'] !== '';
-header($noCache ? 'Cache-Control: no-store' : 'Cache-Control: public, max-age=' . $liveTtl);
+// Live payloads are short-lived and their `updated`/`server_time` fields are
+// what the client's feed-health banner reads. Browser HTTP caching would stack
+// another TTL of staleness on top of the server-side disk cache, making a
+// healthy collector look paused; the disk cache below still absorbs load.
+header('Cache-Control: no-store');
 
 if (!is_file($dbFile)) {
     $empty = [
@@ -5184,7 +5210,9 @@ try {
     $atBucket = intdiv((int)$atStamp, max(1, $liveTtl) * 1000);
     $cacheKey = 'live6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmBucket, $atBucket)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
-        echo $cached;
+        // Keep the collector clock honest on cache hits: a cached payload can be
+        // up to $liveTtl old, which used to age the banner by another full TTL.
+        echo patch_cached_live_timestamps($cached, $now, $updated);
         exit;
     }
 
