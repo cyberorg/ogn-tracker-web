@@ -5,7 +5,7 @@
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
 import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
-import { decodeTrackTransport } from './track-transport.js';
+import { trackStoreGet, trackStoreReset } from './track-store.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -2140,17 +2140,6 @@ function evaluateIgcTrackAgainstTask(task, track, untilMs) {
 let compRebuildSeq = 0;
 let compRebuildAbort = null;
 let compRebuildPendingTsMs = 0;
-const compRebuildTrackCache = new Map(); // key -> {fromSec,toSec,byId}
-// Each entry holds a full-window binary payload per pilot; an unbounded map
-// accumulates ~MBs across replays. Keep the few most recent windows.
-const COMP_REBUILD_CACHE_MAX = 6;
-function compRebuildCacheSet(key, value) {
-  compRebuildTrackCache.delete(key); // refresh insertion order for the LRU
-  compRebuildTrackCache.set(key, value);
-  while (compRebuildTrackCache.size > COMP_REBUILD_CACHE_MAX) {
-    compRebuildTrackCache.delete(compRebuildTrackCache.keys().next().value);
-  }
-}
 const COMP_REBUILD_MAX_PILOTS = 240;
 const COMP_REBUILD_MAX_SAMPLES = 150;
 let compRebuildScanDepth = 0;
@@ -2227,43 +2216,12 @@ function scanCompRebuildTracks(candidates, byId, untilMs) {
   });
 }
 
-async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal, timeoutMs, existing = null) {
-  const byId = new Map();
-  const ids = candidates.map(c => c.fetchId);
-  // A forward scrub extends the same fromSec/candidate window. Reuse the
-  // cached fixes and ask only for the uncovered tail instead of re-downloading
-  // the whole window (a cold 40-pilot full-window batch takes ~29s on prod).
-  const reuse = existing && existing.fromSec === fromSec ? existing : null;
-  if (reuse) for (const id of ids) {
-    const pts = reuse.byId.get(id);
-    if (pts) byId.set(id, pts.slice());
-  }
-  const fetchFrom = reuse ? Math.max(fromSec, reuse.toSec) : fromSec;
-  if (!reuse || fetchFrom <= toSec) {
-    const batches = [];
-    for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
-    const settled = await Promise.allSettled(batches.map(async batch => {
-      const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fetchFrom), until: String(toSec) });
-      const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: timeoutMs ?? G.PROXY_TIMEOUT_MS?.fullTrack });
-      if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
-      const decoded = decodeTrackTransport(await res.arrayBuffer());
-      for (const id of batch) {
-        const fresh = decoded.get(id);
-        if (!fresh || !fresh.length) continue;
-        const prev = byId.get(id);
-        if (!prev || !prev.length) { byId.set(id, fresh); continue; }
-        const merged = new Map();
-        for (const pt of prev) merged.set(pt[3], pt);
-        for (const pt of fresh) merged.set(pt[3], pt);
-        byId.set(id, [...merged.values()].sort((a, b) => a[3] - b[3]));
-      }
-    }));
-    // Per-batch isolation: one slow/failed batch (e.g. a 40-pilot query timing
-    // out on a loaded host) must not fail the whole fetch — callers scan what
-    // arrived and lazy-add/retry the rest. Only an all-batch failure throws.
-    if (settled.length && settled.every(r => r.status === 'rejected')) throw settled[0].reason;
-  }
-  return byId;
+// The shared store deduplicates against the replay field's own track fetches
+// and only downloads uncovered time gaps. `signal` is kept for call-site
+// compatibility; shared in-flight jobs are not aborted by one superseding
+// caller (another path may still need them) — callers check their own seq.
+async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal, timeoutMs) {
+  return trackStoreGet(candidates.map(c => c.fetchId), fromSec, toSec, { timeoutMs });
 }
 
 // Per-minute (30s bucket) snapshot store for roster-replay Top-10: built
@@ -2419,19 +2377,12 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
   compSnapAbort?.abort();
   const ac = new AbortController();
   compSnapAbort = ac;
-  const idsKey = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
-  const cachedTracks = compRebuildTrackCache.get(idsKey);
-  let byId;
-  if (cachedTracks && cachedTracks.toSec >= toSec) {
-    byId = cachedTracks.byId;
-  } else {
-    // Full-window snapshot fetch: a cold 40-pilot batch measured 29s on prod
-    // (> the 25s fullTrack budget), so allow 60s here; rebuild fetches
-    // (shorter windows) keep the default budget.
-    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, 60000, cachedTracks);
-    if (seq !== compSnapSeq) return;
-    compRebuildCacheSet(idsKey, { fromSec, toSec, byId });
-  }
+  // Full-window snapshot fetch: a cold 40-pilot batch measured 29s on prod
+  // (> the 25s fullTrack budget), so allow 60s here; rebuild fetches
+  // (shorter windows) keep the default budget. The shared store reuses any
+  // fixes already fetched by the replay field path.
+  const byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, 60000);
+  if (seq !== compSnapSeq) return;
   const startBucket = Math.floor(anchorMs / COMP_SNAP_BUCKET_MS);
   const endMs = taskEndMs(entry.task);
   const buckets = Math.floor(endMs / COMP_SNAP_BUCKET_MS) - startBucket + 1;
@@ -2608,7 +2559,6 @@ function startCompReplayRebuild(ts) {
     }
   });
   if (!isServer || atWindowStart || !candidates.length || typeof G.proxyFetch !== 'function') return 'done';
-  const key = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
   const finish = (byId) => {
     compRebuildPendingTsMs = 0;
     compRebuildAbort = null;
@@ -2617,21 +2567,14 @@ function startCompReplayRebuild(ts) {
     evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
     compForceTop10Refresh();
   };
-  const cached = compRebuildTrackCache.get(key);
-  if (cached && cached.fromSec === fromSec && cached.toSec >= toSec) {
-    const seq = ++compRebuildSeq;
-    compRebuildPendingTsMs = ts;
-    setTimeout(() => { if (seq === compRebuildSeq && G.replayActive) finish(cached.byId); }, 0);
-    return 'async';
-  }
   const seq = ++compRebuildSeq;
   compRebuildPendingTsMs = ts;
   const ac = new AbortController();
   compRebuildAbort = ac;
-  const reuse = cached && cached.fromSec === fromSec ? cached : null;
-  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, undefined, reuse).then(byId => {
+  // trackStoreGet resolves immediately when the window is already covered, so
+  // repeated scrub steps cost no network without needing a second cache here.
+  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal).then(byId => {
     if (seq !== compRebuildSeq || !G.replayActive) return;
-    compRebuildCacheSet(key, { fromSec, toSec, byId });
     finish(byId);
   }).catch(err => {
     if (seq !== compRebuildSeq) return;
@@ -2751,6 +2694,7 @@ export function compReplayRosterIds() {
 }
 export function compReplayClear() {
   compReplayTaskId = null;
+  trackStoreReset();
   compReplayLastEvalWallMs = 0;
   compReplayLastBucket = -1;
   compRebuildSeq++;
@@ -4981,11 +4925,24 @@ function makeCompGroupHead(group, isPrimary, dotIdx) {
   gh.appendChild(title);
   return gh;
 }
+// Replay is a post-race view: offer it only once the task is over and the
+// server has built its results/replay cache (cachedResults.built_at). A live
+// task has no stable standings yet, and its replay data may still be arriving.
+function compReplayReady(entry) {
+  const task = entry?.task;
+  if (!task || !entry) return false;
+  const end = taskEndMs(task);
+  if (!Number.isFinite(end) || Date.now() <= end) return false;
+  return (Number(entry.cachedResults?.built_at) || 0) > 0;
+}
 function makeCompReplayBar(group) {
   const bar = document.createElement('button');
   bar.type = 'button';
   bar.className = 'comp-btn comp-replay-bar';
   bar.dataset.compReplay = group.entry.id;
+  const ready = compReplayReady(group.entry);
+  bar.hidden = !ready;
+  bar.style.display = ready ? '' : 'none';
   bar.title = 'Replay this task (participants only)';
   bar.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
   bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
@@ -5071,6 +5028,15 @@ function renderCompLiveSummary() {
   // stable across the 5-second rebuilds.
   const scroller = body.closest('.sidebar-sections');
   const scrollTop = scroller ? scroller.scrollTop : 0;
+  // The incremental single-task path only replaces changed rows, so keep the
+  // post-race replay bars in sync here as results/task end become available.
+  body.querySelectorAll('[data-comp-replay]').forEach(el => {
+    const entry = savedTasks.find(t => t.id === el.dataset.compReplay);
+    if (!entry) return;
+    const ready = compReplayReady(entry);
+    el.hidden = !ready;
+    el.style.display = ready ? '' : 'none';
+  });
   const now = ctx.serverNow();
   const makeRow = (group, { a, member, offline }, i, leader) => {
     const html = ctx.buildRowHtml(a, now,
