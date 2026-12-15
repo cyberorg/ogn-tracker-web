@@ -1288,14 +1288,14 @@ export function replayFocusFallbackPosition() {
 // The focused G.aircraft gets its own marker so it can move smoothly even when
 // the 1-minute slice has no fix for it yet. G.replayPoints still carries one
 // synthetic entry so G.centerOnFollowed() can track it.
-export function updateReplayFocusMarker() {
+export function updateReplayFocusMarker(opts = {}) {
   if (!G.replayActive || !G.replayFollowAddress || !G.replayTsMs) {
     if (G.replayFocusMarker) {
       G.replayFocusGroup.clearLayers();
       G.replayFocusMarker = null;
     }
     G.sync3DReplayFocus(null);
-    G.evaluateCompetitionReplay?.();
+    G.evaluateCompetitionReplay?.(opts);
     updateReplayFieldMarkers(G.replayTsMs);
     return;
   }
@@ -1390,7 +1390,7 @@ export function updateReplayFocusMarker() {
   // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
-  G.evaluateCompetitionReplay?.();
+  G.evaluateCompetitionReplay?.(opts);
   updateReplayFieldMarkers(G.replayTsMs);
 }
 
@@ -1620,7 +1620,7 @@ export function startReplayPlayback() {
     updateReplaySliderFromTs();
     updateReplayTimeReadout(G.replayTsMs);
     maybeUpdateReplayTrackLine(wallNow);
-    updateReplayFocusMarker();
+    updateReplayFocusMarker({ throttled: true });
     G.updateVarioAudio?.(wallNow);
     G.syncRecenterButton();
     // Chase/FPV: update every frame for fluid camera; normal replay throttled.

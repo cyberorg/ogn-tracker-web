@@ -2141,6 +2141,16 @@ let compRebuildSeq = 0;
 let compRebuildAbort = null;
 let compRebuildPendingTsMs = 0;
 const compRebuildTrackCache = new Map(); // key -> {fromSec,toSec,byId}
+// Each entry holds a full-window binary payload per pilot; an unbounded map
+// accumulates ~MBs across replays. Keep the few most recent windows.
+const COMP_REBUILD_CACHE_MAX = 6;
+function compRebuildCacheSet(key, value) {
+  compRebuildTrackCache.delete(key); // refresh insertion order for the LRU
+  compRebuildTrackCache.set(key, value);
+  while (compRebuildTrackCache.size > COMP_REBUILD_CACHE_MAX) {
+    compRebuildTrackCache.delete(compRebuildTrackCache.keys().next().value);
+  }
+}
 const COMP_REBUILD_MAX_PILOTS = 240;
 const COMP_REBUILD_MAX_SAMPLES = 150;
 let compRebuildScanDepth = 0;
@@ -2217,22 +2227,42 @@ function scanCompRebuildTracks(candidates, byId, untilMs) {
   });
 }
 
-async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal, timeoutMs) {
+async function fetchCompRebuildTracks(candidates, fromSec, toSec, signal, timeoutMs, existing = null) {
   const byId = new Map();
   const ids = candidates.map(c => c.fetchId);
-  const batches = [];
-  for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
-  const settled = await Promise.allSettled(batches.map(async batch => {
-    const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fromSec), until: String(toSec) });
-    const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: timeoutMs ?? G.PROXY_TIMEOUT_MS?.fullTrack });
-    if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
-    const decoded = decodeTrackTransport(await res.arrayBuffer());
-    for (const id of batch) { const pts = decoded.get(id); if (pts) byId.set(id, pts); }
-  }));
-  // Per-batch isolation: one slow/failed batch (e.g. a 40-pilot query timing
-  // out on a loaded host) must not fail the whole fetch — callers scan what
-  // arrived and lazy-add/retry the rest. Only an all-batch failure throws.
-  if (settled.length && settled.every(r => r.status === 'rejected')) throw settled[0].reason;
+  // A forward scrub extends the same fromSec/candidate window. Reuse the
+  // cached fixes and ask only for the uncovered tail instead of re-downloading
+  // the whole window (a cold 40-pilot full-window batch takes ~29s on prod).
+  const reuse = existing && existing.fromSec === fromSec ? existing : null;
+  if (reuse) for (const id of ids) {
+    const pts = reuse.byId.get(id);
+    if (pts) byId.set(id, pts.slice());
+  }
+  const fetchFrom = reuse ? Math.max(fromSec, reuse.toSec) : fromSec;
+  if (!reuse || fetchFrom <= toSec) {
+    const batches = [];
+    for (let i = 0; i < ids.length; i += 40) batches.push(ids.slice(i, i + 40));
+    const settled = await Promise.allSettled(batches.map(async batch => {
+      const params = new URLSearchParams({ tracks_bin: '1', ids: batch.join(','), since: String(fetchFrom), until: String(toSec) });
+      const res = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: timeoutMs ?? G.PROXY_TIMEOUT_MS?.fullTrack });
+      if (!res.ok) throw new Error(`tracks_bin HTTP ${res.status}`);
+      const decoded = decodeTrackTransport(await res.arrayBuffer());
+      for (const id of batch) {
+        const fresh = decoded.get(id);
+        if (!fresh || !fresh.length) continue;
+        const prev = byId.get(id);
+        if (!prev || !prev.length) { byId.set(id, fresh); continue; }
+        const merged = new Map();
+        for (const pt of prev) merged.set(pt[3], pt);
+        for (const pt of fresh) merged.set(pt[3], pt);
+        byId.set(id, [...merged.values()].sort((a, b) => a[3] - b[3]));
+      }
+    }));
+    // Per-batch isolation: one slow/failed batch (e.g. a 40-pilot query timing
+    // out on a loaded host) must not fail the whole fetch — callers scan what
+    // arrived and lazy-add/retry the rest. Only an all-batch failure throws.
+    if (settled.length && settled.every(r => r.status === 'rejected')) throw settled[0].reason;
+  }
   return byId;
 }
 
@@ -2252,6 +2282,10 @@ let compSnapFailedKey = '';
 let compSnapFailedAtMs = 0;
 let compSnapStore = null;
 const COMP_SNAP_BUCKET_MS = 30000;
+// Yield to the event loop once per batch of pilots, not per pilot: the
+// capture/restore around each yield clones every participant record, so a
+// per-pilot yield made an 80-pilot build O(N²) in object copies.
+const COMP_SNAP_YIELD_BATCH = 12;
 
 function compStateCapture() {
   return {
@@ -2386,16 +2420,17 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
   const ac = new AbortController();
   compSnapAbort = ac;
   const idsKey = fromSec + '|' + candidates.map(c => c.fetchId).sort().join(',');
-  let byId = compRebuildTrackCache.get(idsKey);
-  if (!byId || byId.toSec < toSec) {
+  const cachedTracks = compRebuildTrackCache.get(idsKey);
+  let byId;
+  if (cachedTracks && cachedTracks.toSec >= toSec) {
+    byId = cachedTracks.byId;
+  } else {
     // Full-window snapshot fetch: a cold 40-pilot batch measured 29s on prod
     // (> the 25s fullTrack budget), so allow 60s here; rebuild fetches
     // (shorter windows) keep the default budget.
-    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, 60000);
+    byId = await fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, 60000, cachedTracks);
     if (seq !== compSnapSeq) return;
-    compRebuildTrackCache.set(idsKey, { fromSec, toSec, byId });
-  } else {
-    byId = byId.byId;
+    compRebuildCacheSet(idsKey, { fromSec, toSec, byId });
   }
   const startBucket = Math.floor(anchorMs / COMP_SNAP_BUCKET_MS);
   const endMs = taskEndMs(entry.task);
@@ -2407,19 +2442,21 @@ async function buildCompSnapshots(entry, candidates, flaggedSet, fromSec, toSec,
   let scanState = { byTask: new Map(), evalLast: new Map(), sightings: new Map() };
   let inScan = false;
   try {
-    compStateRestore(scanState);
-    inScan = true;
-    for (const c of candidates) {
+    for (let i = 0; i < candidates.length; i += COMP_SNAP_YIELD_BATCH) {
       if (seq !== compSnapSeq || ac.signal.aborted) throw new Error('superseded');
-      scanPilotSnapshots(entry, c, byId.get(c.fetchId) || [], toSec * 1000, flaggedSet, store);
+      compStateRestore(scanState);
+      inScan = true;
+      const batchEnd = Math.min(i + COMP_SNAP_YIELD_BATCH, candidates.length);
+      for (let j = i; j < batchEnd; j++) {
+        if (seq !== compSnapSeq || ac.signal.aborted) throw new Error('superseded');
+        scanPilotSnapshots(entry, candidates[j], byId.get(candidates[j].fetchId) || [], toSec * 1000, flaggedSet, store);
+      }
       scanState = compStateCapture();
       compStateRestore(liveState);
       inScan = false;
       await new Promise(r => setTimeout(r, 0));
       liveState = compStateCapture();
       if (seq !== compSnapSeq) return;
-      compStateRestore(scanState);
-      inScan = true;
     }
   } finally {
     if (inScan) compStateRestore(liveState);
@@ -2497,11 +2534,16 @@ function compSnapshotMembersAt(playhead) {
   // for an incremental add), fall back to live Top-10 rather than silently
   // dropping them. Live-only future starters (startedAtMs after the
   // playhead, from today's live flying during a past replay) don't block.
-  for (const m of competitionListMembers()) {
-    const lp = m.participant || {};
-    const momentStarter = lp.startedAtMs && lp.startedAtMs <= playhead;
-    if ((momentStarter || m.flagged) && !s.pilots.has(compAddr(m.address))) return null;
+  // Scan the raw records instead of competitionListMembers(): that sorts the
+  // whole field and resolves every display name on each Top-10 render, just
+  // to answer a yes/no membership question.
+  const flagged = new Set((overridesFor(entry.id).add || []).map(x => compAddr(x)).filter(Boolean));
+  for (const [addr, part] of participantsFor(entry.id).entries()) {
+    const k = compAddr(addr);
+    const momentStarter = part.startedAtMs && part.startedAtMs <= playhead;
+    if ((momentStarter || flagged.has(k)) && !s.pilots.has(k)) return null;
   }
+  for (const k of flagged) if (!s.pilots.has(k)) return null;
   const statusNames = ['armed', 'started', 'goal', 'landed'];
   const out = [];
   for (const sp of s.pilots.values()) {
@@ -2586,9 +2628,10 @@ function startCompReplayRebuild(ts) {
   compRebuildPendingTsMs = ts;
   const ac = new AbortController();
   compRebuildAbort = ac;
-  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal).then(byId => {
+  const reuse = cached && cached.fromSec === fromSec ? cached : null;
+  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal, undefined, reuse).then(byId => {
     if (seq !== compRebuildSeq || !G.replayActive) return;
-    compRebuildTrackCache.set(key, { fromSec, toSec, byId });
+    compRebuildCacheSet(key, { fromSec, toSec, byId });
     finish(byId);
   }).catch(err => {
     if (seq !== compRebuildSeq) return;
@@ -2636,10 +2679,23 @@ function compReplaySliceList(ts) {
   return list;
 }
 
-function evaluateCompetitionReplay() {
+// The replay rAF calls this on every frame (~60Hz on hardware). Standings only
+// need scoring at the bucket cadence the snapshot store already uses; explicit
+// callers (slice load, scrub, rebuild landing) pass no options and stay exact.
+const COMP_REPLAY_EVAL_MIN_MS = 250;
+let compReplayLastEvalWallMs = 0;
+let compReplayLastBucket = -1;
+function evaluateCompetitionReplay(opts = {}) {
   if (!G.replayActive) return;
   const ts = Number(G.replayTsMs);
   if (!Number.isFinite(ts)) return;
+  if (opts.throttled) {
+    const wall = performance.now();
+    const bucket = Math.floor(ts / COMP_SNAP_BUCKET_MS);
+    if (wall - compReplayLastEvalWallMs < COMP_REPLAY_EVAL_MIN_MS && bucket === compReplayLastBucket) return;
+    compReplayLastEvalWallMs = wall;
+    compReplayLastBucket = bucket;
+  }
   compSnapshotMaybeStart();
 
   // Backward scrub: reset and rebuild by scanning forward to this moment.
@@ -2695,6 +2751,8 @@ export function compReplayRosterIds() {
 }
 export function compReplayClear() {
   compReplayTaskId = null;
+  compReplayLastEvalWallMs = 0;
+  compReplayLastBucket = -1;
   compRebuildSeq++;
   compRebuildPendingTsMs = 0;
   compRebuildAbort?.abort();
@@ -4215,7 +4273,14 @@ function competitionListMembers(entry) {
   // competition standing with the same keys as the panel leaderboard.
   for (const addr of (overridesFor().add || [])) push(addr, true);
   for (const addr of participantsFor().keys()) push(addr, compOverrideHas(overridesFor().add, addr));
-  const nameOf = (m) => compDisplayName(m);
+  // Sort comparators call this O(n log n) times per rebuild; cache names for
+  // one pass (compDisplayName can scan cached results + the live list).
+  const nameMemo = new Map();
+  const nameOf = (m) => {
+    let n = nameMemo.get(m.address);
+    if (n === undefined) { n = compDisplayName(m); nameMemo.set(m.address, n); }
+    return n;
+  };
   const validStarter = m => {
     const p = m.participant;
     if (!p) return false;
@@ -4499,6 +4564,7 @@ function expandCompTop10() {
   const toggle = $('compTop10Toggle');
   if (toggle) { toggle.textContent = '▾'; toggle.setAttribute('aria-expanded', 'true'); toggle.setAttribute('aria-label', 'Collapse top-10 panel'); }
   compTop10Sig = '';
+  compTop10LastMs = 0;
   updateCompReplayTop10();
 }
 // Collapsed launcher: a Leaflet corner button (bottom-right stack, like the
@@ -4614,6 +4680,12 @@ function updateCompReplayTop10() {
   }
   el.hidden = compTop10Collapsed;
   syncCompTop10Launcher(compTop10Collapsed);
+  // Cheap gates first: a collapsed panel and the 250ms render throttle used to
+  // sit AFTER the full member computation (sort + name lookups), so a hidden
+  // or throttled panel still rebuilt the standings on every scoring tick.
+  if (compTop10Collapsed) return;
+  const nowMs = performance.now();
+  if (nowMs - compTop10LastMs < 250) return;
   // Ranking at the replay moment: current madeKm at the playhead (not the
   // best-ever high-water), with goal/ESS tiers by their moment times. Seed
   // fields dated after the playhead (final standings loaded before the
@@ -4633,6 +4705,12 @@ function updateCompReplayTop10() {
     };
   };
   const members = compSnapshotMembersAt(playhead) || competitionListMembers().map(m => ({ m, ...momentOf(m) }));
+  const nameCache = new Map();
+  const nameOf = (m) => {
+    let n = nameCache.get(m.address);
+    if (n === undefined) { n = compDisplayName(m); nameCache.set(m.address, n); }
+    return n;
+  };
   members.sort((a, b) => {
     if (a.goal !== b.goal) return a.goal ? -1 : 1;
     if (a.goal && b.goal) { const d = (a.p.finishedAtMs || 0) - (b.p.finishedAtMs || 0); if (d) return d; }
@@ -4643,14 +4721,11 @@ function updateCompReplayTop10() {
     if (Math.abs(dm) > 0.01) return dm;
     const dt = (a.p.startedAtMs || a.p.armedAtMs || 0) - (b.p.startedAtMs || b.p.armedAtMs || 0);
     if (dt) return dt;
-    return compDisplayName(a.m).localeCompare(compDisplayName(b.m), undefined, { sensitivity: 'base', numeric: true });
+    return nameOf(a.m).localeCompare(nameOf(b.m), undefined, { sensitivity: 'base', numeric: true });
   });
   const sig = members.map(x => `${x.m.address}|${x.km.toFixed(1)}|${x.p.status || ''}|${x.p.finishedAtMs || 0}|${x.p.essAtMs || 0}`).join(';');
-  const nowMs = performance.now();
-  if (!el.hidden && sig === compTop10Sig && nowMs - compTop10LastMs < 1000) return;
-  if (!el.hidden && sig !== compTop10Sig && nowMs - compTop10LastMs < 250) return;
+  if (sig === compTop10Sig && nowMs - compTop10LastMs < 1000) return;
   compTop10Sig = sig; compTop10LastMs = nowMs;
-  if (compTop10Collapsed) return;
   const unitEl = $('compTop10Unit');
   if (unitEl) unitEl.textContent = fmtKm(1).split(' ').pop() || 'km';
   const listEl = $('compTop10List');

@@ -303,6 +303,7 @@ let collectorPaused = false;
 let lastFetchOkAtMs = 0;
 let lastFetchAttemptAtMs = 0;
 let feedDataUpdatedMs = 0;   // newest timestamp actually stored by the collector
+let feedResumePending = false; // hide "collector paused" until the first poll after a resume/online event
 let lastStatusKind = 'connecting';
 let lastStatusText = 'Connecting…';
 let hashLookupMessageUntilMs = 0;
@@ -9311,6 +9312,10 @@ function renderFeedStatusBanner() {
   const banner = $('feedStatusBanner');
   if (!banner) return;
   if (replayActive) { banner.hidden = true; return; }
+  // A tab that was backgrounded (or a device waking up) still holds the last
+  // payload timestamp until its first poll completes; that is not a collector
+  // pause, so keep the banner hidden until fetchLive resolves.
+  if (feedResumePending) { banner.hidden = true; return; }
 
   const now = Date.now();
   const fetchAgeSec = lastFetchOkAtMs
@@ -18665,6 +18670,7 @@ async function fetchLive(force = false) {
     // reported as a live-data disconnect.
     lastFetchOkAtMs = Date.now();
     liveFailures = 0;
+    feedResumePending = false;
 
     try {
       rebuildAircraftArray();
@@ -18688,6 +18694,7 @@ async function fetchLive(force = false) {
     }
   } catch (err) {
     console.warn('ogn-tracker live fetch failed', err);
+    feedResumePending = false;
     lastLiveFetchError = { msg: String(err?.message || err), at: Date.now() };
     wasDisconnected = true;
     liveFailures++;
@@ -18848,15 +18855,23 @@ document.addEventListener('visibilitychange', () => {
     applySavedMenuPrefs();
     syncUnitButtons();
     recoverAfterResume();
+    feedResumePending = true;
     fetchLive(true);
   }
 });
 window.addEventListener('pageshow', e => {
-  if (e.persisted) recoverAfterResume();
+  if (e.persisted) {
+    recoverAfterResume();
+    if (!replayActive) {
+      feedResumePending = true;
+      fetchLive(true);
+    }
+  }
 });
 window.addEventListener('online', () => {
   applySavedMenuPrefs();
   syncUnitButtons();
+  feedResumePending = true;
   fetchLive(true);
 });
 
