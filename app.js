@@ -1697,6 +1697,10 @@ const S3D_VOLUME_RING_MIN_SEG_M = 40;
 const S3D_VOLUME_RING_BULGE_M = 6;
 const S3D_VOLUME_RING_MAX_PTS = 800;
 const S3D_VOLUME_RING_MAX_DEPTH = 8;
+// Bottom rim of 3D volumes renders as a tube of this screen width (flat mode
+// uses MapLibre line-width 2). Stock GL lines are 1px and break up at
+// distance/grazing angles; tubes + s3dResizeThreeLines keep a constant 2px.
+const S3D_VOLUME_BASE_WIDTH_PX = 2;
 // 1 px WebGL lines alias and shimmer once a marker grows far beyond its
 // nominal width, so panel/outline lines are dropped above this size. Selected
 // markers reach ~170 px at z16; the threshold sits well above that so the
@@ -2991,17 +2995,16 @@ function s3dLineRadius(points, widthPx) {
 // line look thicker as the map zooms in. Keep the path fixed and rescale only
 // the offset of each ring vertex from its centre point as the zoom changes.
 function s3dResizeThreeLines(zoom) {
-  if (!s3dArrowLayer?.lines || !Number.isFinite(zoom)) return;
+  if (!s3dArrowLayer || !Number.isFinite(zoom)) return;
   // Rebuilt tubes already bake in the current zoom. Skip the per-ring rescan
   // unless the camera zoom actually changed since the last resize.
   if (s3dArrowLayer.lastLineZoom === zoom) return;
   s3dArrowLayer.lastLineZoom = zoom;
-  for (const group of Object.values(s3dArrowLayer.lines)) {
-    for (const tube of group.children || []) {
+  const rescaleTube = (tube) => {
       const info = tube.userData.lineGeom;
-      if (!info) continue;
+      if (!info) return;
       const radius = info.baseRadius * Math.pow(2, info.baseZoom - zoom);
-      if (!(radius > 0) || Math.abs(radius - info.currentRadius) / info.currentRadius < 1e-4) continue;
+      if (!(radius > 0) || Math.abs(radius - info.currentRadius) / info.currentRadius < 1e-4) return;
       const ratio = radius / info.baseRadius;
       const pos = tube.geometry.attributes.position.array;
       const base = info.basePositions;
@@ -3018,7 +3021,19 @@ function s3dResizeThreeLines(zoom) {
       }
       tube.geometry.attributes.position.needsUpdate = true;
       info.currentRadius = radius;
-    }
+  };
+  for (const group of Object.values(s3dArrowLayer.lines || {})) {
+    for (const tube of group.children || []) rescaleTube(tube);
+  }
+  // Volume base tubes (task cylinders + airspace) get the same constant
+  // screen-width treatment; they carry lineGeom info like track tubes.
+  for (const root of [s3dArrowLayer.taskGroup, s3dArrowLayer.airspaceGroup]) {
+    if (!root) continue;
+    const walk = (o) => {
+      if (o?.isMesh && o.userData?.lineGeom) rescaleTube(o);
+      for (const c of o?.children || []) walk(c);
+    };
+    walk(root);
   }
 }
 
@@ -6920,6 +6935,43 @@ function s3dDensifyVolumeRing(ring, floorM, ref) {
 function s3dVolumeBuildBegin() { s3dVolumeTerrainMissed = false; }
 function s3dVolumeBuildEnd() { if (s3dVolumeTerrainMissed) s3dVolumesNeedTerrainRebuild = true; }
 
+// Closed tube geometry along a volume's bottom rim (mercator [x,y,z] points),
+// radius sized for a constant screen width via s3dLineRadius (same scheme as
+// track tubes). Returns { geom, info } where info feeds s3dResizeThreeLines
+// zoom rescaling, or null when a tube cannot be built (1px line fallback).
+function s3dVolumeBaseTubeGeom(THREE, botPts, refLat, refLon) {
+  if (!THREE?.CatmullRomCurve3 || !THREE?.TubeGeometry || !Array.isArray(botPts)) return null;
+  const pts = [];
+  for (const p of botPts) {
+    if (Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[2])) pts.push(new THREE.Vector3(p[0], p[1], p[2]));
+  }
+  if (pts.length < 3) return null;
+  const lat = Number(refLat), lon = Number(refLon);
+  const radius = s3dLineRadius([[Number.isFinite(lat) ? lat : 0, Number.isFinite(lon) ? lon : 0]], S3D_VOLUME_BASE_WIDTH_PX);
+  if (!(radius > 0)) return null;
+  try {
+    const curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal');
+    const segs = Math.min(1200, Math.max(64, pts.length * 2));
+    const geom = new THREE.TubeGeometry(curve, segs, radius, 5, true);
+    const centers = new Float32Array((segs + 1) * 3);
+    for (let i = 0; i <= segs; i++) {
+      const c = curve.getPointAt(i / segs);
+      centers[i * 3] = c.x; centers[i * 3 + 1] = c.y; centers[i * 3 + 2] = c.z;
+    }
+    return {
+      geom,
+      info: {
+        centers,
+        basePositions: Float32Array.from(geom.attributes.position.array),
+        baseRadius: radius,
+        currentRadius: radius,
+        baseZoom: map3d?.getZoom?.() ?? 14,
+        ringStride: (5 + 1) * 3,
+      },
+    };
+  } catch (_) { return null; }
+}
+
 function s3dBuildAirspaceVolumes(fc) {
   const THREE = s3dThree();
   const Mc = window.maplibregl?.MercatorCoordinate;
@@ -6941,7 +6993,9 @@ function s3dBuildAirspaceVolumes(fc) {
       : geom.type === 'MultiPolygon' ? geom.coordinates
       : [];
     const color = new THREE.Color(s3dResolveColor(props.__color || airspaceFeatureColor(props), THEME.yellow));
-    const baseAlpha = Math.max(0.02, Math.min(0.35, Number(airspacePrefs.fillOpacity) || 0.12));
+    // Honest 0-100% (same scheme as task volumes): cap takes the fill
+    // value verbatim; walls reach 1.0 at fill=1 (0.7 + 0.3*fill factor).
+    const baseAlpha = Math.max(0.02, Math.min(1, Number(airspacePrefs.fillOpacity) || 0.12));
     const outlineAlpha = Math.max(0.05, Math.min(1, Number(airspacePrefs.outlineOpacity) || 0.7));
     const floorRef = String(props.floorRef || (props.__floorM <= 0 ? 'GND' : 'MSL')).toUpperCase();
     const ceilM = Math.max(0, Number(props.__ceilM ?? props.ceilingM ?? 3000));
@@ -6998,7 +7052,7 @@ function s3dBuildAirspaceVolumes(fc) {
         wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
         wallGeom.setIndex(wallIdx);
         wallGeom.computeVertexNormals();
-        const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.7, side: THREE.DoubleSide, depthWrite: false });
+        const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * (0.7 + 0.3 * baseAlpha), side: THREE.DoubleSide, depthWrite: false });
         const wallMesh = new THREE.Mesh(wallGeom, wallMat);
         wallMesh.renderOrder = -0.5;
         wallMesh.userData.airspaceProps = props;
@@ -7032,22 +7086,63 @@ function s3dBuildAirspaceVolumes(fc) {
         }
       } catch (_) {}
 
-      // outline (top and bottom)
-      const outlinePos = [];
+      // outline (top and bottom). The bottom rim also gets a faint
+      // depthTest:false ghost pass (same as task volumes): at z8/grazing
+      // angles the 1px base line loses the depth test against terrain
+      // facets in patches and breaks up; the ghost stays visible anywhere.
+      // No vertical outline edges (same as task volumes): rims only.
+      const topPos = [], botPos = [];
       for (let i = 0; i < n; i++) {
         const j = (i + 1) % n;
-        outlinePos.push(top[i][0],top[i][1],top[i][2], top[j][0],top[j][1],top[j][2]);
-        outlinePos.push(bot[i][0],bot[i][1],bot[i][2], bot[j][0],bot[j][1],bot[j][2]);
+        topPos.push(top[i][0],top[i][1],top[i][2], top[j][0],top[j][1],top[j][2]);
+        botPos.push(bot[i][0],bot[i][1],bot[i][2], bot[j][0],bot[j][1],bot[j][2]);
       }
-      // No vertical outline edges (same as task volumes): rims only.
-      if (outlinePos.length) {
+      if (topPos.length) {
         const lineGeom = new THREE.BufferGeometry();
-        lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
+        lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
         const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
         const line = new THREE.LineSegments(lineGeom, lineMat);
         line.renderOrder = -0.4;
         line.userData.airspaceProps = props;
         group.add(line);
+      }
+      if (botPos.length) {
+        // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines);
+        // solid depth-tested pass + faint x-ray ghost pass. Falls back to
+        // 1px lines when a tube cannot be built.
+        const tubeData = s3dVolumeBaseTubeGeom(THREE, bot, ring[0][1], ring[0][0]);
+        if (tubeData) {
+          const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false }));
+          botTube.renderOrder = -0.4;
+          botTube.userData.airspaceProps = props;
+          botTube.userData.airspaceKind = 'base';
+          botTube.userData.lineGeom = tubeData.info;
+          group.add(botTube);
+          const ghostGeom = tubeData.geom.clone();
+          const ghost = new THREE.Mesh(ghostGeom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: Math.min(0.55, outlineAlpha * 0.65), depthWrite: false, depthTest: false }));
+          ghost.renderOrder = 4;
+          ghost.userData.airspaceProps = props;
+          ghost.userData.airspaceKind = 'base';
+          ghost.userData.airspaceBaseGhost = true;
+          ghost.userData.lineGeom = { centers: tubeData.info.centers, basePositions: Float32Array.from(ghostGeom.attributes.position.array), baseRadius: tubeData.info.baseRadius, currentRadius: tubeData.info.currentRadius, baseZoom: tubeData.info.baseZoom, ringStride: tubeData.info.ringStride };
+          group.add(ghost);
+        } else {
+          const botGeom = new THREE.BufferGeometry();
+          botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
+          const botMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
+          const botLine = new THREE.LineSegments(botGeom, botMat);
+          botLine.renderOrder = -0.4;
+          botLine.userData.airspaceProps = props;
+          group.add(botLine);
+          const ghostGeom = new THREE.BufferGeometry();
+          ghostGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
+          const ghostMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: Math.min(0.55, outlineAlpha * 0.65), depthWrite: false, depthTest: false });
+          const ghost = new THREE.LineSegments(ghostGeom, ghostMat);
+          ghost.renderOrder = 4;
+          ghost.userData.airspaceProps = props;
+          ghost.userData.airspaceBaseGhost = true;
+          group.add(ghost);
+        }
       }
       if (count >= maxFeatures) break;
     }
@@ -8037,7 +8132,7 @@ function loadAirspacePrefs() {
     }
     return {
       mode3d: raw.mode3d === 'flat' ? 'flat' : 'volumes',
-      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(0.6, Number(raw.fillOpacity))) : AIRSPACE_DEFAULT_PREFS.fillOpacity,
+      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(1, Number(raw.fillOpacity))) : AIRSPACE_DEFAULT_PREFS.fillOpacity,
       outlineOpacity: Number.isFinite(Number(raw.outlineOpacity)) ? Math.max(0, Math.min(1, Number(raw.outlineOpacity))) : AIRSPACE_DEFAULT_PREFS.outlineOpacity,
       outlineWidth: Number.isFinite(Number(raw.outlineWidth)) ? Math.max(0.5, Math.min(5, Number(raw.outlineWidth))) : AIRSPACE_DEFAULT_PREFS.outlineWidth,
       labels: ['off','select','always'].includes(raw.labels) ? raw.labels : AIRSPACE_DEFAULT_PREFS.labels,
@@ -9057,6 +9152,7 @@ initCompetitions({
   get s3dResolveColor() { return s3dResolveColor; },
   get s3dAirspaceTerrainFloor() { return s3dAirspaceTerrainFloor; },
   get s3dDensifyVolumeRing() { return s3dDensifyVolumeRing; },
+  get s3dVolumeBaseTubeGeom() { return s3dVolumeBaseTubeGeom; },
   get s3dVolumeBuildBegin() { return s3dVolumeBuildBegin; },
   get s3dVolumeBuildEnd() { return s3dVolumeBuildEnd; },
   get showToast() { return showToast; },
@@ -20503,20 +20599,20 @@ function initAirspaceSettingsUI() {
   let airspaceRefreshTimer = null;
   const scheduleAirspaceRefresh = (ms = 150) => { clearTimeout(airspaceRefreshTimer); airspaceRefreshTimer = setTimeout(() => { airspaceRefreshTimer = null; refreshAirspaceDisplay(); }, ms); };
   const applyAirspaceOpacityLive = () => {
-    const baseAlpha = Math.max(0.02, Math.min(0.35, Number(airspacePrefs.fillOpacity) || 0.12));
+    const baseAlpha = Math.max(0.02, Math.min(1, Number(airspacePrefs.fillOpacity) || 0.12));
     const g = s3dArrowLayer?.airspaceGroup;
     if (g && airspacePrefs.mode3d !== 'flat') {
       for (const c of g.children) {
         const m = c.material; if (!m) continue;
         const kind = c.userData?.airspaceKind;
         if (kind === 'cap') m.opacity = baseAlpha;
-        else if (kind === 'wall') m.opacity = baseAlpha * 0.7;
+        else if (kind === 'wall') m.opacity = baseAlpha * (0.7 + 0.3 * baseAlpha);
       }
     }
     try { if (map3d?.getLayer('ogn-3d-airspace-fill')) map3d.setPaintProperty('ogn-3d-airspace-fill', 'fill-opacity', Math.max(0, airspacePrefs.fillOpacity)); } catch(_) {}
   };
   document.getElementById('airspaceOpacity')?.addEventListener('input', e => {
-    airspacePrefs.fillOpacity = Math.max(0, Math.min(0.4, Number(e.target.value) / 100));
+    airspacePrefs.fillOpacity = Math.max(0, Math.min(1, Number(e.target.value) / 100));
     saveAirspacePrefs(); applyAirspaceOpacityLive();
   });
   document.getElementById('airspaceMaxAlt')?.addEventListener('input', e => {

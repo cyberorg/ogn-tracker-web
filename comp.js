@@ -24,7 +24,7 @@ let taskPrefs = (() => {
     if (!raw || typeof raw !== 'object') return { ...TASK_DEFAULT_PREFS };
     return {
       mode3d: raw.mode3d === 'volumes' ? 'volumes' : 'flat',
-      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(0.6, Number(raw.fillOpacity))) : TASK_DEFAULT_PREFS.fillOpacity,
+      fillOpacity: Number.isFinite(Number(raw.fillOpacity)) ? Math.max(0, Math.min(1, Number(raw.fillOpacity))) : TASK_DEFAULT_PREFS.fillOpacity,
       showLabels: raw.showLabels !== false
     };
   } catch (_) { return { ...TASK_DEFAULT_PREFS }; }
@@ -3688,7 +3688,10 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   const tps = (task.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon));
   const tpSeq = taskTpSequence(task);
   const tpNumLabels = taskTpNumberLabels(task);
-  const baseAlpha = Math.max(0.02, Math.min(0.5, Number(taskPrefs.fillOpacity) || 0.18));
+  // Honest 0-100%: cap takes the fill value verbatim (1 = fully opaque);
+  // walls interpolate their factor so 100% is opaque there too while the
+  // default 18% keeps the previous faint-wall look (0.18*0.549 ≈ 0.099).
+  const baseAlpha = Math.max(0.02, Math.min(1, Number(taskPrefs.fillOpacity) || 0.18));
   const firstTp = tps[0] || null;
   const firstAltMsl = Number.isFinite(firstTp?.altM) ? Number(firstTp.altM) : 0;
   const taskCeilMsl = firstAltMsl + 5500; // +5500m AGL of first turnpoint, normalized to MSL for equal cylinder heights
@@ -3738,7 +3741,7 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
       wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
       wallGeom.setIndex(wallIdx);
       wallGeom.computeVertexNormals();
-      const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * 0.45, side: THREE.DoubleSide, depthWrite: false });
+      const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * (0.45 + 0.55 * baseAlpha), side: THREE.DoubleSide, depthWrite: false });
       const wallMesh = new THREE.Mesh(wallGeom, wallMat);
       wallMesh.renderOrder = -0.5 + roOff;
       wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
@@ -3765,18 +3768,60 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
         }
       }
     } catch (_) {}
-    // outline
-    const outlinePos = [];
-    for (let k = 0; k < n; k++) { const j = (k + 1) % n; outlinePos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); outlinePos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
+    // outline: top rim depth-tested; bottom rim additionally gets a faint
+    // depthTest:false ghost pass. At z8/grazing angles the 1px base line
+    // loses the depth test against terrain facets in patches and breaks up
+    // or vanishes (user report); the ghost keeps occluded stretches
+    // continuously visible from any angle, visible stretches draw both.
     // No vertical outline edges (user request): rims only, walls stay clean.
-    if (outlinePos.length) {
+    const topPos = [], botPos = [];
+    for (let k = 0; k < n; k++) { const j = (k + 1) % n; topPos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); botPos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
+    const tpProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
+    if (topPos.length) {
       const lineGeom = new THREE.BufferGeometry();
-      lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(outlinePos, 3));
+      lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
       const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
       const line = new THREE.LineSegments(lineGeom, lineMat);
       line.renderOrder = -0.4 + roOff;
-      line.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
+      line.userData.taskProps = tpProps;
       sub.add(line);
+    }
+    if (botPos.length) {
+      // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines in
+      // app.js): solid depth-tested pass + faint x-ray ghost pass, so the
+      // rim stays clearly visible at z8 from any angle. Falls back to 1px
+      // lines when the tube cannot be built (no ctx helper / degenerate).
+      const tubeData = ctx.s3dVolumeBaseTubeGeom?.(THREE, bot, tp.lat, tp.lon);
+      if (tubeData) {
+        const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false }));
+        botTube.renderOrder = -0.4 + roOff;
+        botTube.userData.taskProps = tpProps;
+        botTube.userData.lineGeom = tubeData.info;
+        sub.add(botTube);
+        const ghostGeom = tubeData.geom.clone();
+        const ghost = new THREE.Mesh(ghostGeom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false }));
+        ghost.renderOrder = 4 + roOff;
+        ghost.userData.taskProps = tpProps;
+        ghost.userData.taskBaseGhost = true;
+        ghost.userData.lineGeom = { centers: tubeData.info.centers, basePositions: Float32Array.from(ghostGeom.attributes.position.array), baseRadius: tubeData.info.baseRadius, currentRadius: tubeData.info.currentRadius, baseZoom: tubeData.info.baseZoom, ringStride: tubeData.info.ringStride };
+        sub.add(ghost);
+      } else {
+        const botGeom = new THREE.BufferGeometry();
+        botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
+        const botMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
+        const botLine = new THREE.LineSegments(botGeom, botMat);
+        botLine.renderOrder = -0.4 + roOff;
+        botLine.userData.taskProps = tpProps;
+        sub.add(botLine);
+        const ghostGeom = new THREE.BufferGeometry();
+        ghostGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
+        const ghostMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.5, depthWrite: false, depthTest: false });
+        const ghost = new THREE.LineSegments(ghostGeom, ghostMat);
+        ghost.renderOrder = 4 + roOff;
+        ghost.userData.taskProps = tpProps;
+        ghost.userData.taskBaseGhost = true;
+        sub.add(ghost);
+      }
     }
   }
   ctx.s3dVolumeBuildEnd?.();
@@ -5487,7 +5532,7 @@ $('btnCompSaveOverrides')?.addEventListener('click', async () => {
 $('taskModeFlat')?.addEventListener('click', () => { taskPrefs.mode3d = 'flat'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
 $('taskModeVolumes')?.addEventListener('click', () => { taskPrefs.mode3d = 'volumes'; saveTaskPrefs(); syncTaskSettingsUI(); sync3DTask(); });
 $('taskOpacity')?.addEventListener('input', e => {
-  taskPrefs.fillOpacity = Math.max(0, Math.min(0.4, Number(e.target.value) / 100));
+  taskPrefs.fillOpacity = Math.max(0, Math.min(1, Number(e.target.value) / 100));
   saveTaskPrefs();
   // update 2D styles
   taskLayer.setStyle(f => {
