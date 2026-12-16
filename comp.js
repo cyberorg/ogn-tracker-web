@@ -5843,6 +5843,75 @@ function sharedTaskIsLive(startsSec, endsSec, expiresSec, nowSec) {
   if (!startsSec || nowSec < startsSec) return false;
   return endsSec ? nowSec <= endsSec : (expiresSec ? nowSec < expiresSec : false);
 }
+// New-competition banner (mirrors the emergency banner): shown for the
+// newest published task that has not ended, is not already active, and was
+// not dismissed/loaded in this browser before. Detection runs on every
+// shared-list fetch (panel open / manual refresh / the 60 s poll below);
+// the seen set persists in localStorage so × or Jump silences it on reload.
+const COMP_BANNER_SEEN_KEY = 'ogn_comp_banner_seen_v1';
+let compBannerTask = null; // {id, starts} of the bannered task
+let sharedListSig = ''; // signature of the rows renderSharedTaskList last painted
+function compBannerSeenIds() {
+  try { const v = JSON.parse(localStorage.getItem(COMP_BANNER_SEEN_KEY) || '[]'); return new Set(Array.isArray(v) ? v.map(String) : []); } catch (_) { return new Set(); }
+}
+function markCompBannerSeen(id) {
+  if (!id) return;
+  try {
+    const seen = compBannerSeenIds();
+    if (seen.has(String(id))) return;
+    seen.add(String(id));
+    localStorage.setItem(COMP_BANNER_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+  } catch (_) {}
+}
+function hideCompBanner() {
+  compBannerTask = null;
+  const b = $('compBanner');
+  if (b) { b.classList.remove('show'); delete b.dataset.taskId; }
+}
+function updateCompNewBanner(rows) {
+  const banner = $('compBanner');
+  if (!banner || !Array.isArray(rows)) return;
+  const seen = compBannerSeenIds();
+  const activeServerId = getActiveTaskEntry()?.serverId || null;
+  const nowSec = Math.floor(Date.now() / 1000);
+  const eligible = rows.filter(r => {
+    if (!r?.id || seen.has(String(r.id)) || r.id === activeServerId) return false;
+    const ends = Number(r.ends_at) || 0;
+    return !(ends && nowSec > ends);
+  });
+  if (!eligible.length) { hideCompBanner(); return; }
+  eligible.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
+  const r = eligible[0];
+  const msg = `🏁 New competition: ${r.name || 'Task'}`;
+  const textEl = $('compBannerText');
+  if (textEl && textEl.textContent !== msg) textEl.textContent = msg;
+  banner.dataset.taskId = r.id;
+  banner.classList.add('show');
+  compBannerTask = { id: r.id, starts: Number(r.starts_at) || 0 };
+  const timerEl = $('compBannerTimer');
+  if (timerEl) timerEl.textContent = compBannerTask.starts ? fmtSharedTimer(compBannerTask.starts, nowSec) : '';
+}
+async function jumpToBannerTask() {
+  const id = $('compBanner')?.dataset.taskId || compBannerTask?.id;
+  if (!id) return;
+  markCompBannerSeen(id);
+  hideCompBanner();
+  closeCompetitions(false);
+  ctx.revealMapForListAction?.();
+  await loadSharedCompetitionById(id, { sole: true });
+  // Re-frame in case the map was still paused (mobile list exit) during the
+  // load's own fitBounds — the same retry btnTaskZoom does, gated on this
+  // task actually becoming active so a failed load never zooms the old task.
+  if (getActiveTaskEntry()?.serverId === id) {
+    const b = taskBounds(activeTask());
+    if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
+  }
+}
+$('compBannerJump')?.addEventListener('click', () => { jumpToBannerTask(); });
+$('compBannerClose')?.addEventListener('click', () => {
+  markCompBannerSeen($('compBanner')?.dataset.taskId || compBannerTask?.id);
+  hideCompBanner();
+});
 function tickSharedTimers() {
   const nowSec = Math.floor(Date.now() / 1000);
   document.querySelectorAll('#sharedTaskList [data-starts]').forEach(btn => {
@@ -5855,18 +5924,23 @@ function tickSharedTimers() {
     const dot = btn.querySelector('.comp-live-dot');
     if (dot) dot.hidden = !sharedTaskIsLive(starts, Number(btn.dataset.ends) || 0, Number(btn.dataset.expires) || 0, nowSec);
   });
+  const bannerTimer = $('compBannerTimer');
+  if (bannerTimer && compBannerTask?.starts) {
+    const txt = fmtSharedTimer(compBannerTask.starts, nowSec);
+    if (bannerTimer.textContent !== txt) bannerTimer.textContent = txt;
+  }
 }
-async function loadSharedCompetitions() {
+async function fetchSharedCompetitionRows() {
+  const res = await fetch('ogn-proxy.php?competitions=1', { cache: 'no-store' });
+  const data = await res.json().catch(() => null);
+  return Array.isArray(data?.competitions) ? data.competitions : [];
+}
+function renderSharedTaskList(rows) {
   const list = $('sharedTaskList');
   const block = $('sharedBlock');
-  if (list) list.innerHTML = '<span class="airspace-empty">Loading…</span>';
-  if (block) block.hidden = false;
-  try {
-    const res = await fetch('ogn-proxy.php?competitions=1', { cache: 'no-store' });
-    const data = await res.json().catch(() => null);
-    const rows = Array.isArray(data?.competitions) ? data.competitions : [];
-    if (!list) return;
-    if (!rows.length) {
+  if (!list) return;
+  sharedListSig = rows.map(r => `${r.id}|${r.created_at || 0}|${r.starts_at || 0}|${r.ends_at || 0}`).join(',');
+  if (!rows.length) {
       // Always-visible block, but an empty list stays compact: the block
       // collapses to just its (non-toggle) title + loader row.
       list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>';
@@ -5887,10 +5961,32 @@ async function loadSharedCompetitions() {
       // single-text pill capped at 150px hid the timer on long-named tasks.
       return `<span class="bookmark-item airspace-item${isActiveShared ? ' is-active' : ''}"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"${isActiveShared ? ' aria-current="true"' : ''}><span class="comp-live-dot" ${live ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
     }).join('');
+}
+async function loadSharedCompetitions() {
+  const list = $('sharedTaskList');
+  const block = $('sharedBlock');
+  if (list) list.innerHTML = '<span class="airspace-empty">Loading…</span>';
+  if (block) block.hidden = false;
+  try {
+    const rows = await fetchSharedCompetitionRows();
+    renderSharedTaskList(rows);
+    updateCompNewBanner(rows);
   } catch (err) {
     if (list) list.innerHTML = '<span class="airspace-empty">Could not load shared competitions.</span>';
     if (block) block.hidden = true;
   }
+}
+let compBannerPollInFlight = false;
+async function pollSharedNewCompetitions() {
+  if (compBannerPollInFlight) return;
+  compBannerPollInFlight = true;
+  try {
+    const rows = await fetchSharedCompetitionRows();
+    const sig = rows.map(r => `${r.id}|${r.created_at || 0}|${r.starts_at || 0}|${r.ends_at || 0}`).join(',');
+    if (sig !== sharedListSig && $('sharedTaskList')) renderSharedTaskList(rows);
+    updateCompNewBanner(rows);
+  } catch (_) { /* silent: auxiliary banner poll */ }
+  finally { compBannerPollInFlight = false; }
 }
 async function loadSharedCompetitionById(id, opts = {}) {
   if (!id) return;
@@ -6380,6 +6476,9 @@ export function initCompetitions(context) {
   syncAirtribuneStatus();
   setInterval(syncAirtribuneStatus, 30000);
   setInterval(tickSharedTimers, 1000);
+  // New-competition banner: catch tasks published while the page is open.
+  setTimeout(pollSharedNewCompetitions, 1200);
+  setInterval(pollSharedNewCompetitions, 60000);
   // Overrides are now pushed with the standings snapshot; poll them so other
   // viewers see flag/vehicle changes without reloading the task.
   setInterval(pollSharedCompOverrides, 15000);
