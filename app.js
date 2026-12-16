@@ -1002,7 +1002,8 @@ let wxCurrent = null, wxForecast = null, wxFetchKey = '', wxCurAtMs = 0, wxFcAtM
 // overlay, zoom-gated at >=11 (same threshold where wind-aloft detailed
 // readings always kick in). One canvas overlay for both maps: particles
 // advect in lat/lon and their short trails are reprojected fresh each
-// frame, so pans/tilts stay correct. Self-throttling (adaptive particle
+// frame, so pans/tilts stay correct; in 3D the trail points are draped
+// on the DEM surface and particles spawn at random screen points. Self-throttling (adaptive particle
 // count, pauses hidden/off/below-zoom/replay/paused-3D)
 // so it never makes the app sluggish; reduced-motion draws one static frame.
 const WIND_FLOW_MIN_ZOOM = 11;
@@ -1110,19 +1111,34 @@ function windFlowParticleTarget() {
   return Math.max(floor, Math.min(cap, Math.round(base * windFlowPerfScale)));
 }
 function windFlowSpawn(p, randomAge) {
-  const b = windFlowBounds(), g = windFlowGrid;
-  if (!b || !g) return null;
-  const west = Math.max(b.west, g.west), east = Math.min(b.east, g.west + (g.nx - 1) * g.stepX);
-  const south = Math.max(b.south, g.north - (g.ny - 1) * g.stepY), north = Math.min(b.north, g.north);
-  if (!(east > west) || !(north > south)) return null;
-  p.lat = south + Math.random() * (north - south);
-  p.lon = west + Math.random() * (east - west);
-  p.life = 1.2 + Math.random() * 2.8;
-  p.age = randomAge ? Math.random() * p.life : 0;
-  p.trail = [[p.lat, p.lon]];
-  p.trailTimer = 0;
-  p.speed = 0;
-  return p;
+  const g = windFlowGrid;
+  if (!g) return null;
+  const m = windFlowActiveMap(); if (!m) return null;
+  const cont = m.getContainer?.();
+  const W = windFlowCanvas.clientWidth || cont?.clientWidth || 0;
+  const H = windFlowCanvas.clientHeight || cont?.clientHeight || 0;
+  if (!W || !H) return null;
+  // Spawn at a random screen point unprojected to the ground: uniform
+  // on-screen density in both modes, and in pitched 3D no particles
+  // start in the bbox corners outside the visible trapezoid (strays
+  // in the sky / beyond the horizon). Sky-row unprojections and points
+  // outside the grid are retried.
+  for (let tries = 0; tries < 8; tries++) {
+    const sx = Math.random() * W, sy = Math.random() * H;
+    let ll = null;
+    try { ll = (map3dActive && map3d) ? m.unproject([sx, sy]) : m.containerPointToLatLng([sx, sy]); } catch (_) {}
+    const lat = Number(ll?.lat), lon = Number(ll?.lng);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85) continue;
+    if (!windFlowSample(lat, lon)) continue;
+    p.lat = lat; p.lon = lon;
+    p.life = 1.2 + Math.random() * 2.8;
+    p.age = randomAge ? Math.random() * p.life : 0;
+    p.trail = [[p.lat, p.lon]];
+    p.trailTimer = 0;
+    p.speed = 0;
+    return p;
+  }
+  return null;
 }
 function seedWindFlowParticles(reset) {
   if (!windFlowGrid) return;
@@ -1147,7 +1163,12 @@ function windFlowSample(lat, lon) {
 }
 function windFlowProject(lat, lon) {
   try {
-    if (map3dActive && map3d) return map3d.project([lon, lat]);
+    // 3D: drape onto the DEM surface (summits included). A plain
+    // map3d.project([lon, lat]) puts the point on the sea-level plane,
+    // which pitched over relief displaces downhill toward the viewer —
+    // streaks then sit on near slopes instead of the surface at their
+    // lat/lon and skew along the view direction (up/down on screen).
+    if (map3dActive && map3d) return s3dProjectGroundPoint(lon, lat);
     return map.latLngToContainerPoint([lat, lon]);
   } catch (_) { return null; }
 }
@@ -1207,14 +1228,24 @@ function windFlowStepDraw(dt) {
     // accumulation like Forsyth's persistent trails).
     {
       const ext = Math.min(12, Math.max(2, spd * 2));
+      let extended = false;
       if (pts.length >= 2) {
-        let dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
-        let len = Math.hypot(dx, dy);
-        if (len < 0.01) { dx = -u; dy = v; len = Math.hypot(dx, dy) || 1; }
-        pts.unshift({ x: pts[0].x + dx / len * ext, y: pts[0].y + dy / len * ext });
-      } else {
-        const dl = Math.hypot(u, v) || 1;
-        pts.unshift({ x: pts[0].x - u / dl * ext, y: pts[0].y + v / dl * ext });
+        const dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
+        const len = Math.hypot(dx, dy);
+        if (len >= 0.01) {
+          pts.unshift({ x: pts[0].x + dx / len * ext, y: pts[0].y + dy / len * ext });
+          extended = true;
+        }
+      }
+      if (!extended && spd > 0.01) {
+        // Degenerate/single-point trail: extend from a ground point a
+        // short way upwind of the head and project it. (A screen-space
+        // u/v extension assumed north-up flat and broke under pitch.)
+        const backM = ext * mPerPx;
+        const bp = windFlowProject(
+          p.lat - (v / spd) * backM / 111320,
+          p.lon - (u / spd) * backM / (111320 * cosLat));
+        if (bp) pts.unshift(bp);
       }
     }
     // Tapered segments: bright wide head fading to a thin faint tail
