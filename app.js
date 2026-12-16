@@ -9957,7 +9957,7 @@ function renderFeedStatusBanner() {
     detail = 'The browser cannot reach the proxy reliably; showing the last data received.';
     age = `last fetch ${fmtAge(fetchAgeSec)}`;
   } else if (dataAgeSec === null) {
-    title = 'Feed status unknown';
+    title = lastFetchOkAtMs ? 'Feed status unknown' : 'Connecting…';
     detail = 'Waiting for the first successful proxy response.';
   } else if (dataAgeSec > 120 && feedPausedConfirmPolls >= 2) {
     kind = 'error';
