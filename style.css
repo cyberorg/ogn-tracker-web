@@ -838,6 +838,9 @@ html.list-mode .list-back-to-map{display:grid}
 .bookmark-item{display:inline-flex;align-items:center;gap:2px;padding:1px 2px 1px 1px;border:1px solid var(--line);border-radius:999px;background:var(--control-bg)}
 .bookmark-pill{padding:2px 6px;border:0;border-radius:999px;background:var(--control-bg);color:var(--text);font-size:10px;line-height:1.3;max-width:150px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .bookmark-pill:hover{color:var(--accent)}
+/* Bookmark delete × stays pill-sized; the global .icon-close 44px touch target
+   (Leaflet popup style) would otherwise stretch the whole pill. */
+.bookmark-item .bookmark-delete{width:22px;height:22px;min-width:22px;min-height:22px;font-size:15px;line-height:22px}
 /* Shared list: vertical stack; name ellipsizes, timer/km meta never clips. */
 #sharedTaskList{flex-direction:column;align-items:flex-start}
 #sharedTaskList .bookmark-item{max-width:100%;min-width:0}

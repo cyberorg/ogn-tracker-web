@@ -19547,10 +19547,23 @@ function parseOpenAirToGeoJson(text) {
     else if (line.startsWith('AL ')) { floorLabel = line.slice(3).trim(); floor = parseAirspaceAltToken(floorLabel); }
     else if (line.startsWith('AH ')) { ceilingLabel = line.slice(3).trim(); ceiling = parseAirspaceAltToken(ceilingLabel); }
     else if (line.startsWith('DP ')) {
-      const m = line.match(/DP\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([NS])\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([EW])/i);
-      if (m) {
-        let lat = +m[1] + +m[2] / 60 + +m[3] / 3600; if (m[4].toUpperCase() === 'S') lat = -lat;
-        let lon = +m[5] + +m[6] / 60 + +m[7] / 3600; if (m[8].toUpperCase() === 'W') lon = -lon;
+      // Official OpenAir notations are DMS (DD:MM:SS) and DDM (DD:MM.mmm);
+      // decimal degrees (DD.dddd) is a widespread de-facto variant — accept all three.
+      const dms = line.match(/DP\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([NS])\s+(\d+):(\d+):(\d+(?:\.\d+)?)\s*([EW])/i);
+      const ddm = !dms && line.match(/DP\s+(\d+):(\d+(?:\.\d+)?)\s*([NS])\s+(\d+):(\d+(?:\.\d+)?)\s*([EW])/i);
+      const dec = !dms && !ddm && line.match(/DP\s+([+-]?\d+(?:\.\d+)?)\s*([NS])?\s+([+-]?\d+(?:\.\d+)?)\s*([EW])?/i);
+      if (dms) {
+        let lat = +dms[1] + +dms[2] / 60 + +dms[3] / 3600; if (dms[4].toUpperCase() === 'S') lat = -lat;
+        let lon = +dms[5] + +dms[6] / 60 + +dms[7] / 3600; if (dms[8].toUpperCase() === 'W') lon = -lon;
+        coords.push([lon, lat]);
+      } else if (ddm) {
+        let lat = +ddm[1] + +ddm[2] / 60; if (ddm[3].toUpperCase() === 'S') lat = -lat;
+        let lon = +ddm[4] + +ddm[5] / 60; if (ddm[6].toUpperCase() === 'W') lon = -lon;
+        coords.push([lon, lat]);
+      } else if (dec) {
+        let lat = +dec[1], lon = +dec[3];
+        if (dec[2]) lat = Math.abs(lat) * (dec[2].toUpperCase() === 'S' ? -1 : 1);
+        if (dec[4]) lon = Math.abs(lon) * (dec[4].toUpperCase() === 'W' ? -1 : 1);
         coords.push([lon, lat]);
       }
     }
