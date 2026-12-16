@@ -97,3 +97,21 @@ export function profileExtents(terrain, altitudes, pad = 0.08) {
   const p = (max - min) * pad;
   return { min: min - p, max: max + p, span: (max - min) + 2 * p };
 }
+
+// Altitude <-> profile-pixel conversions for the draggable datum line.
+// `top`/`bottom` are the plot paddings in px, `height` the full plot height.
+export function profileYAtAlt(alt, extents, top, bottom, height) {
+  if (!extents || !Number.isFinite(alt) || !Number.isFinite(extents.min) || !(extents.span > 0)) return null;
+  return top + (1 - (alt - extents.min) / extents.span) * (height - top - bottom);
+}
+export function profileAltAtY(y, extents, top, bottom, height) {
+  if (!extents || !Number.isFinite(y) || !Number.isFinite(extents.min) || !(extents.span > 0)) return null;
+  return extents.min + (1 - (y - top) / (height - top - bottom)) * extents.span;
+}
+// Datum altitude state: null/bad input falls back to mid-extents; otherwise
+// clamped into the current extents so the label always tells the truth.
+export function profileClampAltLine(alt, extents) {
+  if (!extents || !Number.isFinite(extents.min) || !Number.isFinite(extents.max) || !(extents.span > 0)) return alt;
+  if (!Number.isFinite(alt)) return extents.min + extents.span / 2;
+  return Math.min(extents.max, Math.max(extents.min, alt));
+}

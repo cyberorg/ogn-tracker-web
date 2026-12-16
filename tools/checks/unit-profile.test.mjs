@@ -1,6 +1,6 @@
 // Unit tests for the pure topographic-profile helpers.
 import assert from 'node:assert/strict';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents } from '../../profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine } from '../../profile.js';
 
 console.log('== unit tests (topographic profile) ==');
 
@@ -86,6 +86,21 @@ console.log('== unit tests (topographic profile) ==');
   const empty = profileExtents([], []);
   assert.equal(empty.min, 0);
   assert.equal(empty.max, 1000);
+}
+
+// Datum-line conversions: y<->alt round-trip, clamping, bad input -> null.
+{
+  const ext = { min: 1000, max: 3000, span: 2000 };
+  assert.equal(profileYAtAlt(2000, ext, 10, 14, 110), 53);
+  assert.equal(profileAltAtY(53, ext, 10, 14, 110), 2000);
+  assert.equal(profileAltAtY(profileYAtAlt(1234, ext, 10, 14, 110), ext, 10, 14, 110), 1234);
+  assert.equal(profileClampAltLine(null, ext), 2000);
+  assert.equal(profileClampAltLine(NaN, ext), 2000);
+  assert.equal(profileClampAltLine(500, ext), 1000);
+  assert.equal(profileClampAltLine(9999, ext), 3000);
+  assert.equal(profileClampAltLine(2100, ext), 2100);
+  assert.equal(profileYAtAlt(NaN, ext, 10, 14, 110), null);
+  assert.equal(profileAltAtY(50, null, 10, 14, 110), null);
 }
 
 console.log('unit-profile: OK');

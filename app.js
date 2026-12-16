@@ -2,7 +2,7 @@
 import { G } from './globals.js';
 import { decodeLiveTransport } from './live-transport.js';
 import { decodeTrackTransport } from './track-transport.js';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents } from './profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode } from './replay.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -319,6 +319,9 @@ let measureMode = false;
 let profileOn = false;
 let profileCollapsed = false;
 let profileSig = '';
+let profileAltLineM = null; // datum-line altitude (m, session-only); null = mid-extents on first render
+let profileGeom = null; // last render's {min,max,span,top,bottom,H,W} for drag conversion
+let profileAltLineDrag = null;
 let profilePos = null; // { top } relative to .map-wrap; null = CSS default
 let profileLayerSyncing = false; // guards the pseudo-layer's onAdd/onRemove callbacks
 let profileDrag = null;
@@ -15365,19 +15368,22 @@ function renderProfile(force = false) {
     (window.matchMedia?.('(max-width:800px)').matches ? 84 : 110)));
   const top = 10, bottom = 14;
 
-  // Signature: rebuild only when the view, size or plotted set changes.
-  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady,
+  const altitudes = plotted.map(p => p.alt);
+  const { min, max, span } = profileExtents(terrain, altitudes);
+  const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
+  const xOf = f => f * W;
+  profileAltLineM = profileClampAltLine(profileAltLineM, { min, max, span });
+  profileGeom = { min, max, span, top, bottom, H, W };
+  const altLineY = profileYAtAlt(profileAltLineM, profileGeom, top, bottom, H);
+
+  // Signature: rebuild only when the view, size, plotted set or datum line changes.
+  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady, Math.round(profileAltLineM),
     plotted.map(p => {
       const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
       return `${p.a.address}:${p.alt.toFixed(0)}:${p.color || ''}:${track?.color || ''}`;
     }).join('|')].join('~');
   if (!force && sig === profileSig) return;
   profileSig = sig;
-
-  const altitudes = plotted.map(p => p.alt);
-  const { min, max, span } = profileExtents(terrain, altitudes);
-  const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
-  const xOf = f => f * W;
 
   let terrainPath = '';
   if (terrainReady) {
@@ -15404,13 +15410,113 @@ function renderProfile(force = false) {
       `<circle cx="${xx}" cy="${yy}" r="11" fill="transparent"/></g>`;
   }
 
+  // Draggable datum line at profileAltLineM: dashed accent across the plot,
+  // end handles, altitude pill at the right end, ticks where the terrain
+  // polyline crosses it. Dragging updates this group's transform directly
+  // (see the pointer handlers after renderProfile); sig rebuilds redraw it.
+  let altTicks = '';
+  if (terrainReady && altLineY != null) {
+    const totalKmT = transect[transect.length - 1].km || 1;
+    for (let i = 0; i < transect.length - 1; i++) {
+      const a0 = terrain[i], a1 = terrain[i + 1];
+      if (!Number.isFinite(a0) || !Number.isFinite(a1)) continue;
+      if (profileAltLineM < Math.min(a0, a1) || profileAltLineM > Math.max(a0, a1)) continue;
+      const fr = a1 === a0 ? 0 : (profileAltLineM - a0) / (a1 - a0);
+      const km = transect[i].km + (transect[i + 1].km - transect[i].km) * fr;
+      altTicks += `<circle cx="${xOf(km / totalKmT).toFixed(1)}" cy="0" r="2.6" fill="${THEME.accent}" stroke="${THEME.bg}" stroke-width="1" pointer-events="none"/>`;
+    }
+  }
+  const altLineLabel = fmtAlt(profileAltLineM);
+  const pillW = Math.ceil(altLineLabel.length * 6.4) + 12;
+  const pillY = altLineY > 22 ? -16 : 3;
+  const altLineHtml = altLineY == null ? '' :
+    `<g class="profile-altline" data-altline transform="translate(0 ${altLineY.toFixed(1)})" tabindex="0" role="slider" aria-label="Altitude line" aria-valuemin="${Math.round(min)}" aria-valuemax="${Math.round(max)}" aria-valuenow="${Math.round(profileAltLineM)}" aria-valuetext="${esc(altLineLabel)}">`
+    + `<line class="profile-altline-hit" x1="0" x2="${W}" y1="0" y2="0" stroke="transparent" stroke-width="18"/>`
+    + `<line x1="0" x2="${W}" y1="0" y2="0" stroke="${THEME.accent}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85" pointer-events="none"/>`
+    + altTicks
+    + `<circle cx="4" cy="0" r="3.5" fill="${THEME.accent}" pointer-events="none"/><circle cx="${W - 4}" cy="0" r="3.5" fill="${THEME.accent}" pointer-events="none"/>`
+    + `<g class="profile-altline-pill" transform="translate(${W - 4 - pillW} ${pillY})" pointer-events="none"><rect class="profile-altline-pillbg" x="0" y="0" width="${pillW}" height="13" rx="6.5" fill="${THEME.bg}" fill-opacity="0.85" stroke="${THEME.accent}" stroke-width="1"/><text class="profile-altline-value" x="${pillW - 6}" y="10" fill="${THEME.accent}" font-size="10" font-weight="700" text-anchor="end">${esc(altLineLabel)}</text></g>`
+    + `</g>`;
+
   const labels = `<text x="4" y="${top + 8}" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(max))}</text>` +
     `<text x="4" y="${H - 3}" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(min))}</text>` +
     `<text x="${W - 4}" y="${H - 3}" fill="${THEME.muted}" font-size="9" text-anchor="end">${esc(fmtDistanceKm(transect[transect.length - 1].km || 0))}</text>`;
   const html = terrainReady
-    ? `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Terrain profile with aircraft altitudes" role="img">${terrainPath}${dots}${labels}</svg>`
+    ? `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Terrain profile with aircraft altitudes" role="img">${terrainPath}${altLineHtml}${dots}${labels}</svg>`
     : `<div class="profile-loading">Loading terrain…</div>`;
   if (body.innerHTML !== html) body.innerHTML = html;
+}
+
+// Datum-line interaction: delegated on #profileBody (survives SVG rebuilds).
+// During a drag only the group's transform/label move (no re-render); the
+// commit on pointerup/keyboard re-renders once via the signature.
+{
+  const profileBodyEl = $('profileBody');
+  const altFromClientY = (clientY) => {
+    const svg = profileBodyEl?.querySelector('svg.profile-svg');
+    const g = profileGeom;
+    if (!svg || !g) return null;
+    const r = svg.getBoundingClientRect();
+    if (!(r.height > 0)) return null;
+    const alt = profileAltAtY((clientY - r.top) * (g.H / r.height), g, g.top, g.bottom, g.H);
+    return alt == null ? null : Math.round(profileClampAltLine(alt, g) / 10) * 10;
+  };
+  const paintAltLine = (alt) => {
+    const gEl = profileBodyEl?.querySelector('.profile-altline');
+    const g = profileGeom;
+    if (!gEl || !g) return;
+    const y = profileYAtAlt(alt, g, g.top, g.bottom, g.H);
+    if (y == null) return;
+    gEl.setAttribute('transform', `translate(0 ${y.toFixed(1)})`);
+    const txt = gEl.querySelector('.profile-altline-value');
+    if (txt) {
+      const label = fmtAlt(alt);
+      txt.textContent = label;
+      const pillW = Math.ceil(label.length * 6.4) + 12;
+      const bg = gEl.querySelector('.profile-altline-pillbg');
+      if (bg) bg.setAttribute('width', String(pillW));
+      txt.setAttribute('x', String(pillW - 6));
+      const pill = gEl.querySelector('.profile-altline-pill');
+      if (pill) pill.setAttribute('transform', `translate(${g.W - 4 - pillW} ${y > 22 ? -16 : 3})`);
+    }
+    gEl.setAttribute('aria-valuenow', String(Math.round(alt)));
+    gEl.setAttribute('aria-valuetext', fmtAlt(alt));
+  };
+  const onLinePointerMove = (e) => {
+    if (!profileAltLineDrag) return;
+    const alt = altFromClientY(e.clientY);
+    if (alt == null) return;
+    profileAltLineM = alt;
+    paintAltLine(alt);
+  };
+  const onLinePointerUp = () => {
+    if (!profileAltLineDrag) return;
+    profileAltLineDrag = null;
+    window.removeEventListener('pointermove', onLinePointerMove);
+    window.removeEventListener('pointerup', onLinePointerUp);
+    window.removeEventListener('pointercancel', onLinePointerUp);
+    renderProfile(true);
+  };
+  profileBodyEl?.addEventListener('pointerdown', (e) => {
+    if (!e.target.closest?.('.profile-altline')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    profileAltLineDrag = { pointerId: e.pointerId };
+    window.addEventListener('pointermove', onLinePointerMove);
+    window.addEventListener('pointerup', onLinePointerUp);
+    window.addEventListener('pointercancel', onLinePointerUp);
+    const alt = altFromClientY(e.clientY);
+    if (alt != null) { profileAltLineM = alt; paintAltLine(alt); }
+  });
+  profileBodyEl?.addEventListener('keydown', (e) => {
+    if (!e.target.closest?.('.profile-altline')) return;
+    if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
+    e.preventDefault();
+    const step = (e.shiftKey ? 100 : 10) * (e.key === 'ArrowUp' ? 1 : -1);
+    const base = Number.isFinite(profileAltLineM) ? profileAltLineM : (altFromClientY(0) ?? 0);
+    profileAltLineM = Math.round(profileClampAltLine(base + step, profileGeom) / 10) * 10;
+    renderProfile(true);
+  });
 }
 
 function setProfile(on) {

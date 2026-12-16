@@ -996,6 +996,8 @@ html.list-mode .list-back-to-map{display:grid}
 .profile-body{padding:4px 8px 3px}
 .profile-body[hidden]{display:none}
 .profile-svg{display:block;width:100%;height:110px;overflow:visible}
+.profile-altline{cursor:ns-resize;touch-action:none;outline:none}
+.profile-altline-hit{cursor:ns-resize}
 .profile-dot{cursor:pointer}
 .profile-dot:hover>circle:nth-last-child(2),.profile-dot:focus-visible>circle:nth-last-child(2){stroke:var(--text);stroke-width:2}
 .profile-halo{pointer-events:none}
