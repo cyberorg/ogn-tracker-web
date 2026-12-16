@@ -4414,15 +4414,18 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                 } catch (Throwable $e) { $snapBlob = null; }
             }
-            // Final = an AUTO (lazy) build in which every participant is
-            // marked goal/landed by the scoring landed detection itself
+            // Final = a build (any source) in which every valid participant
+            // is marked goal/landed by the scoring landed detection itself
             // (stationary-at-min-altitude proxy; ground movement after
-            // that is frozen out). Manual mid-race generates therefore
-            // never stamp final; the first lazy build after everyone is
-            // down does, and the GET claim below then stops rebuilding
-            // (manual Generate still can).
+            // that is frozen out). Publish/mid-race builds cannot stamp it
+            // (someone is still started, or nobody has started); the first
+            // build after everyone is down does — publish of an already-
+            // finished task and manual Generate after landing included —
+            // and the GET claim below then stops rebuilding (manual
+            // Generate still can, and un-stamps until the next all-terminal
+            // build if it finds someone non-terminal).
             $final = false;
-            if ($source === 'lazy' && $validResults) {
+            if ($validResults) {
                 $final = true;
                 foreach ($validResults as $r) {
                     $st = (string)($r['status'] ?? '');
@@ -4456,14 +4459,41 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // polling clients must not spam the console for a stale id.
             if (!$row) { echo json_encode(['error' => 'not_found']); exit; }
             // Lightweight overrides poll (15 s per viewer): return only what
-            // the overrides poller consumes — no task/results decode and,
-            // crucially, no lazy-rebuild trigger. Full GETs (load/refresh/
-            // reconnect) remain the rebuild path.
+            // the overrides poller consumes — no task/results decode on the
+            // normal path. One exception (final-check): when the cached
+            // payload is not final yet, an ovr poll may claim ONE build
+            // under the same atomic claim as the lazy GET path — every
+            // 1800 s normally, every 120 s once the task deadline has
+            // passed — so final results stamp promptly after everyone is
+            // down instead of waiting for somebody's full GET. Pollers
+            // notice the moved results_built_at and full-refresh as before.
             if (($_GET['ovr'] ?? '') === '1') {
+                $ovrBuiltAt = $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null;
+                $ovrFinal = strpos((string)($row['results_json'] ?? ''), '"final":true') !== false;
+                if (!$ovrFinal) {
+                    try {
+                        $ovrTask = json_decode((string)$row['task_json'], true);
+                        if (is_array($ovrTask)) {
+                            $ovrEndsAt = (int)($row['ends_at'] ?? 0);
+                            $ovrCutoff = $compNow - (($ovrEndsAt > 0 && $compNow > $ovrEndsAt) ? 120 : 1800);
+                            $ovrClaim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
+                            $ovrClaim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
+                            $ovrClaim->bindValue(':cutoff', $ovrCutoff, SQLITE3_INTEGER);
+                            $ovrClaim->bindValue(':id', $id, SQLITE3_TEXT);
+                            $ovrClaim->execute();
+                            if ($db->changes() > 0) {
+                                $ovrBuilt = $buildCompetitionResults($ovrTask, (int)$row['starts_at'], $id, 'lazy');
+                                $ovrBuiltAt = (int)($ovrBuilt['built_at'] ?? $compNow);
+                                $ovrFinal = !empty($ovrBuilt['final']);
+                            }
+                        }
+                    } catch (Throwable $e) {}
+                }
                 echo json_encode(['competition' => [
                     'id' => $row['id'],
                     'expires_at' => (int)$row['expires_at'],
-                    'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
+                    'results_built_at' => $ovrBuiltAt,
+                    'final' => $ovrFinal,
                     'pilot_overrides' => json_decode((string)($row['pilot_overrides_json'] ?: '{}'), true),
                 ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
                 exit;

@@ -5474,6 +5474,7 @@ function renderCompLiveSummary() {
   if (caret) caret.textContent = compListCollapsed ? '▸' : '▾';
   const btn = $('compListToggle');
   if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
+  syncCompReplayBanner();
   if (!body || !task) return;
   if (!compListCollapsed && groups.length > 1 && compActiveAutoExpandArmed) {
     compActiveAutoExpandArmed = false;
@@ -6018,6 +6019,48 @@ function markCompBannerSeen(id) {
     localStorage.setItem(COMP_BANNER_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
   } catch (_) {}
 }
+// Replay-ready banner (user request Dec 16 2026): top-of-map announcement
+// that the primary task's final results exist, with a Play button into the
+// roster replay. Shown only while results are final, replay is not already
+// running, and this exact results build (serverId|results_hash) was not
+// dismissed/played before (persisted seen set, same pattern as above).
+const COMP_REPLAY_BANNER_SEEN_KEY = 'ogn_comp_replay_banner_seen_v1';
+let compReplayBannerKey = null;
+function compReplayBannerSeenIds() {
+  try { const v = JSON.parse(localStorage.getItem(COMP_REPLAY_BANNER_SEEN_KEY) || '[]'); return new Set(Array.isArray(v) ? v.map(String) : []); } catch (_) { return new Set(); }
+}
+function markCompReplayBannerSeen(key) {
+  if (!key) return;
+  try {
+    const seen = compReplayBannerSeenIds();
+    if (seen.has(String(key))) return;
+    seen.add(String(key));
+    localStorage.setItem(COMP_REPLAY_BANNER_SEEN_KEY, JSON.stringify([...seen].slice(-50)));
+  } catch (_) {}
+}
+function compReplayBannerKeyFor(entry) {
+  if (!entry || !compReplayReady(entry)) return null;
+  return `${entry.serverId || entry.id}|${entry.cachedResults?.results_hash || entry.cachedResults?.built_at || 0}`;
+}
+function syncCompReplayBanner() {
+  const banner = $('compReplayBanner');
+  if (!banner) return;
+  const entry = getActiveTaskEntry();
+  const key = entry ? compReplayBannerKeyFor(entry) : null;
+  const replaying = typeof G !== 'undefined' && G.replayActive;
+  if (replaying && key) markCompReplayBannerSeen(key);
+  if (!key || replaying || compReplayBannerSeenIds().has(key)) {
+    banner.classList.remove('show');
+    compReplayBannerKey = null;
+    return;
+  }
+  const taskName = entry.task?.name || entry.name || 'Task';
+  const msg = `🏁 Replay final results — ${taskName}`;
+  const txt = $('compReplayBannerText');
+  if (txt && txt.textContent !== msg) txt.textContent = msg;
+  banner.classList.add('show');
+  compReplayBannerKey = key;
+}
 function hideCompBanner() {
   compBannerTask = null;
   const b = $('compBanner');
@@ -6066,6 +6109,17 @@ $('compBannerJump')?.addEventListener('click', () => { jumpToBannerTask(); });
 $('compBannerClose')?.addEventListener('click', () => {
   markCompBannerSeen($('compBanner')?.dataset.taskId || compBannerTask?.id);
   hideCompBanner();
+});
+$('compReplayBannerPlay')?.addEventListener('click', () => {
+  const entry = getActiveTaskEntry();
+  if (!entry) return;
+  if (compReplayBannerKey) markCompReplayBannerSeen(compReplayBannerKey);
+  syncCompReplayBanner();
+  startCompReplay(entry.id);
+});
+$('compReplayBannerClose')?.addEventListener('click', () => {
+  if (compReplayBannerKey) markCompReplayBannerSeen(compReplayBannerKey);
+  syncCompReplayBanner();
 });
 function tickSharedTimers() {
   const nowSec = Math.floor(Date.now() / 1000);
