@@ -108,6 +108,57 @@ export function profileAltAtY(y, extents, top, bottom, height) {
   if (!extents || !Number.isFinite(y) || !Number.isFinite(extents.min) || !(extents.span > 0)) return null;
   return extents.min + (1 - (y - top) / (height - top - bottom)) * extents.span;
 }
+// Terrain altitude at a signed distance (km) from the transect centre,
+// linearly interpolated between samples. Null outside the transect or when
+// a bracketing sample has no DEM height.
+export function profileTerrainAt(transect, terrain, kmFromCentre) {
+  if (!Array.isArray(transect) || !Array.isArray(terrain) || transect.length < 2 || !Number.isFinite(kmFromCentre)) return null;
+  const totalKm = transect[transect.length - 1].km;
+  if (!(totalKm > 0)) return null;
+  const target = totalKm / 2 + kmFromCentre;
+  if (target < transect[0].km || target > totalKm) return null;
+  for (let i = 0; i < transect.length - 1; i++) {
+    const k0 = transect[i].km, k1 = transect[i + 1].km;
+    if (target < k0 || target > k1) continue;
+    const a = terrain[i], b = terrain[i + 1];
+    if (target === k0 && Number.isFinite(a)) return a;
+    if (target === k1 && Number.isFinite(b)) return b;
+    if (!Number.isFinite(a) || !Number.isFinite(b) || k1 === k0) return null;
+    return a + (b - a) * ((target - k0) / (k1 - k0));
+  }
+  return null;
+}
+// Signed km-from-centre state: null/bad input falls back to 0 (centre),
+// otherwise clamped to the transect half-width.
+export function profileClampDatumKm(km, totalKm) {
+  if (!Number.isFinite(totalKm) || !(totalKm > 0)) return 0;
+  if (!Number.isFinite(km)) return 0;
+  return Math.min(totalKm / 2, Math.max(-totalKm / 2, km));
+}
+// Placement for the combined datum readout pill: try the spots around the
+// vertical datum line (above/below, left/right, then mid-segment) and take
+// the first whose rect clears every obstacle circle ({x,y,r}); when all are
+// blocked, fall back to the top-left corner (just under the axis max label).
+export function profileDatumReadoutPos(pillW, pillH, datumX, altY, midY, W, H, top, obstacles) {
+  const clampX = (x) => Math.max(2, Math.min(W - 2 - pillW, x));
+  const clampY = (y) => Math.max(1, Math.min(H - pillH - 1, y));
+  const candidates = [
+    [datumX - pillW - 8, altY - pillH - 5],
+    [datumX + 8, altY - pillH - 5],
+    [datumX - pillW - 8, altY + 5],
+    [datumX + 8, altY + 5],
+    [datumX + 8, midY - pillH / 2],
+    [datumX - pillW - 8, midY - pillH / 2],
+  ].map(([x, y]) => ({ x: clampX(x), y: clampY(y) }));
+  const blocked = (c) => (obstacles || []).some((o) => {
+    const nx = Math.max(c.x, Math.min(o.x, c.x + pillW));
+    const ny = Math.max(c.y, Math.min(o.y, c.y + pillH));
+    const dx = o.x - nx, dy = o.y - ny;
+    return dx * dx + dy * dy < o.r * o.r;
+  });
+  for (const c of candidates) if (!blocked(c)) return c;
+  return { x: clampX(4), y: clampY(top + 13) };
+}
 // Datum altitude state: null/bad input falls back to mid-extents; otherwise
 // clamped into the current extents so the label always tells the truth.
 export function profileClampAltLine(alt, extents) {

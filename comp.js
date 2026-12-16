@@ -747,6 +747,7 @@ function persistTaskOverrides(taskId) {
 }
 let compDetailAddr = null;
 let compListCollapsed = true;
+let compSearchQuery = ''; // sidebar participant-card filter (session-only, lowercased)
 try {
   const savedCompListCollapsed = localStorage.getItem('ogn_competition_list_collapsed');
   if (savedCompListCollapsed === '0') compListCollapsed = false;
@@ -5209,6 +5210,75 @@ function refreshTaskImportHint() {
 }
 $('taskDateInput')?.addEventListener('input', () => { syncSssFromUtcGate(); syncSssLocalHint(); refreshTaskImportHint(); });
 $('taskTimeInput')?.addEventListener('input', () => { syncSssLocalHint(); refreshTaskImportHint(); });
+// Participant race block for the shared aircraft popup (app.js popup()
+// inserts it under the actions when present). Returns {rank, taskName,
+// offline, live, html} for the first task (primary first) whose live store
+// or flag list contains the address, else null. Feed identity is NOT
+// re-derived here — Receiver/raw packet in Details already carry it.
+export function compParticipantPopupInfo(address) {
+  const addr = compAddr(address);
+  if (!addr) return null;
+  const primary = getActiveTaskEntry();
+  const entries = primary ? [primary, ...savedTasks.filter(e => e?.task && e.id !== primary.id)] : savedTasks.filter(e => e?.task);
+  for (const entry of entries) {
+    const liveMap = participantsFor(entry.id, 'live');
+    const p = liveMap.get(addr);
+    const flagged = (overridesFor(entry.id)?.add || []).includes(addr);
+    if (!p && !flagged) continue;
+    const task = entry.task;
+    const members = competitionListMembers(entry, liveMap);
+    const mi = members.findIndex(m => compAddr(m.address) === addr);
+    if (mi < 0 && !p) continue;
+    const liveA = ctx.findAircraftByAddress(addr) || null;
+    const rank = mi >= 0 ? mi + 1 : null;
+    const leader = members[0]?.participant || null;
+    const tz = compTaskLocationTz(task);
+    const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone || null;
+    const fmtT = (ms) => {
+      const v = compEpochMs(ms) || ms;
+      if (!Number.isFinite(v) || !v) return '';
+      const t = new Date(v).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+      const bracket = tz && tz !== browserTz && compTimeHm(v, tz) !== compTimeHm(v, null) ? ` (${ctx.esc(compTaskLocalTime(v, tz))})` : '';
+      return `${ctx.esc(t)}${bracket}`;
+    };
+    const times = [];
+    if (p?.startedAtMs) times.push(`Started ${fmtT(p.startedAtMs)}`);
+    if (p?.essAtMs) times.push(`ESS ${fmtT(p.essAtMs)}`);
+    if (p?.status === 'goal' && p.finishedAtMs) times.push(`Goal ${fmtT(p.finishedAtMs)}`);
+    if (p?.landedAtMs) times.push(`Landed ${fmtT(p.landedAtMs)}`);
+    const statusLabel = p?.status === 'goal' ? 'Goal' : p?.status === 'landed' ? 'Landed' : p?.status === 'started' ? 'Racing' : 'Armed';
+    const made = Math.max(0, Number(p?.bestMadeKm) || 0);
+    const totalBase = Math.max(0, Number(p?.totalKm) || 0) || Math.max(0, Number(task.scoringKm) || 0);
+    const effTotal = Math.max(totalBase + taskEssGoalSliceKm(task), made);
+    const progress = effTotal > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${Math.max(0, effTotal - made).toFixed(1)} km` : `${made.toFixed(1)} km`;
+    let nextLine = '';
+    if (p?.status === 'goal') nextLine = 'Goal reached';
+    else if (p?.status === 'landed') nextLine = 'Landed';
+    else if (p?.status === 'started') {
+      const pos = liveA && Number.isFinite(liveA.lat) ? liveA : (Number.isFinite(p?.lastLat) ? { lat: p.lastLat, lon: p.lastLon } : null);
+      const goalIdx = Number.isInteger(task.goalIndex) ? task.goalIndex : (Number.isInteger(task.essIndex) ? task.essIndex : task.turnpoints.length - 1);
+      const ni = Number.isInteger(p.nextIdx) ? p.nextIdx : Math.min(goalIdx, (Number(p.tpIndexReached) || 0) + 1);
+      const tp = task.turnpoints?.[ni];
+      if (pos && tp && Number.isFinite(tp.lat)) {
+        const remKm = taskTpRemainingM(pos, tp, task.turnpoints[ni - 1] || null, task) / 1000;
+        const lbl = taskTpKindLabel(tp.kind, taskTpSequence(task).get(ni));
+        nextLine = `Next: ${lbl}${tp.name && tp.name !== lbl ? ' ' + tp.name : ''} · ${remKm.toFixed(1)} km`;
+      }
+    }
+    const gapHtml = rank && leader && leader !== p ? compGapToLeaderHtml(rank, p, leader) : '';
+    const avgV = compPlausibleKmh(p?.avgKmh);
+    const valueRow = (label, inner) => `<div class="popup-value"><span>${label}</span><br>${inner}</div>`;
+    const html = `<div class="popup-comp">`
+      + `<div class="popup-value popup-full"><span>Race</span><br><b>${ctx.esc(statusLabel)}${rank ? ` · #${rank}` : ''}</b>${times.length ? `<br>${times.join(' · ')}` : ''}</div>`
+      + valueRow('Progress', `<b>${ctx.esc(progress)}</b>`)
+      + (nextLine ? valueRow('Next gate', `<b>${ctx.esc(nextLine)}</b>`) : '')
+      + (gapHtml ? valueRow('Gap to leader', gapHtml) : '')
+      + (avgV != null ? valueRow('Avg speed', `<b>${ctx.esc(`${Math.round(avgV)} km/h`)}</b>`) : '')
+      + `</div>`;
+    return { rank, taskName: task.name || entry.name || '', offline: !liveA, live: !!liveA, html };
+  }
+  return null;
+}
 function compFinishMetaHtml(p) {
   if (!p) return '';
   const tz = compTaskLocationTz(activeTask());
@@ -5339,6 +5409,11 @@ function makeCompGroupContainer(group, isPrimary, dotIdx) {
   box.appendChild(bodyEl);
   return { box, bodyEl };
 }
+function makeCompSearchPlaceholder() {
+  const el = makeCompEmptyPlaceholder();
+  el.textContent = `No participants match “${compSearchQuery}”.`;
+  return el;
+}
 function makeCompEmptyPlaceholder() {
   const empty = document.createElement('span');
   empty.className = 'airspace-empty';
@@ -5369,6 +5444,8 @@ function renderCompLiveSummary() {
   const groups = sidebarEntries.map(entry => {
     const seenLive = new Set();
     const rows = [];
+    let rawIdx = 0;
+    let leaderP = null;
     // Sidebar cards always render the live store (realtime data); replay
     // scoring lives in its isolated store and only drives the Top-10 panel.
     for (const m of competitionListMembers(entry, participantsFor(entry.id, 'live'))) {
@@ -5376,9 +5453,15 @@ function renderCompLiveSummary() {
       const a = live || offlineCompAircraft(m, entry.task);
       if (!a || seenLive.has(a.address)) continue;
       seenLive.add(a.address);
-      rows.push({ a, member: m, offline: !live, entry });
+      const idx = rawIdx++;
+      if (!leaderP) leaderP = m.participant || null;
+      if (compSearchQuery) {
+        const hay = `${compBestName(m.address, m.participant?.name || '')} ${m.address}`.toLowerCase();
+        if (!hay.includes(compSearchQuery)) continue;
+      }
+      rows.push({ a, member: m, offline: !live, entry, idx });
     }
-    return { entry, task: entry.task, rows };
+    return { entry, task: entry.task, rows, leaderP };
   });
   const totalRows = groups.reduce((n, g) => n + g.rows.length, 0);
   if (title) title.textContent = task?.name
@@ -5417,10 +5500,11 @@ function renderCompLiveSummary() {
     el.style.display = ready ? '' : 'none';
   });
   const now = ctx.serverNow();
-  const makeRow = (group, { a, member, offline }, i, leader) => {
+  const makeRow = (group, { a, member, offline, idx }, i, leader) => {
+    const rank = (Number.isInteger(idx) ? idx : i) + 1;
     const html = ctx.buildRowHtml(a, now,
-      compCardStatsHtml(i + 1, member.participant, leader, offline ? null : a, group.task) + compFinishMetaHtml(member.participant),
-      compRankHtml(i + 1, member.participant, group.task),
+      compCardStatsHtml(rank, member.participant, leader, offline ? null : a, group.task) + compFinishMetaHtml(member.participant),
+      compRankHtml(rank, member.participant, group.task),
       { compactAge: true, afterAgeHtml: offline ? `<span class="comp-offline" role="img" aria-label="Offline" title="Offline — last known position"></span>` : '' });
     const tmp = document.createElement('div');
     tmp.innerHTML = html;
@@ -5439,6 +5523,7 @@ function renderCompLiveSummary() {
     body.innerHTML = '';
     let dotIdx = 0;
     for (const group of groups) {
+      if (compSearchQuery && !group.rows.length) continue;
       const isPrimary = group.entry.id === primaryEntry?.id;
       const { box, bodyEl } = makeCompGroupContainer(group, isPrimary, dotIdx++);
       if (!group.rows.length) {
@@ -5448,12 +5533,13 @@ function renderCompLiveSummary() {
         wrap.className = 'aircraft-list competition-list';
         wrap.setAttribute('role', 'listbox');
         wrap.setAttribute('aria-label', group.entry.name);
-        const leader = group.rows[0]?.member?.participant || null;
+        const leader = group.leaderP || group.rows[0]?.member?.participant || null;
         group.rows.forEach((r, i) => wrap.appendChild(makeRow(group, r, i, leader)));
         bodyEl.appendChild(wrap);
       }
       body.appendChild(box);
     }
+    if (compSearchQuery && !totalRows) body.appendChild(makeCompSearchPlaceholder());
     lastCompOrderSig = '';
     lastCompRowSigs.clear();
     if (scroller) scroller.scrollTop = scrollTop;
@@ -5461,7 +5547,7 @@ function renderCompLiveSummary() {
   }
   const rows = groups[0]?.rows || [];
   const orderSig = rows.map(r => r.a.address).join('|');
-  const leader = rows[0]?.member?.participant || null;
+  const leader = groups[0]?.leaderP || rows[0]?.member?.participant || null;
   const rowSigs = new Map(rows.map(({ a, member, offline }) => [a.address, compRowSig(a, member, offline, task, leader)]));
   const buildRow = (r, i) => makeRow(groups[0], r, i, leader);
   // Fast path only when the DOM is really this single group's flat layout
@@ -5488,7 +5574,7 @@ function renderCompLiveSummary() {
     if (groups[0]) {
       body.appendChild(makeCompReplayBar(groups[0]));
       if (!rows.length) {
-        body.appendChild(makeCompEmptyPlaceholder());
+        body.appendChild(compSearchQuery ? makeCompSearchPlaceholder() : makeCompEmptyPlaceholder());
       } else {
         const wrap = document.createElement('div');
         wrap.className = 'aircraft-list competition-list';
@@ -5526,6 +5612,51 @@ $('compListToggle')?.addEventListener('click', () => {
   try { localStorage.setItem('ogn_competition_list_collapsed', compListCollapsed ? '1' : '0'); } catch (_) {}
   renderCompLiveSummary();
 });
+
+// Participant search (sidebar cards): magnifier in the Competition head
+// toggles an input row; typing filters cards by best-known name/address.
+// Ranks keep their unfiltered positions (row.idx); session-only query.
+{
+  const compSearchPanel = $('compSearchPanel');
+  const compSearchToggle = $('compSearchToggle');
+  const compSearchInput = $('compSearchInput');
+  const syncCompSearchToggle = () => {
+    compSearchToggle?.classList.toggle('has-query', compSearchQuery.length > 0);
+    compSearchToggle?.setAttribute('aria-expanded', String(!!compSearchPanel && !compSearchPanel.hidden));
+  };
+  const setCompSearchOpen = (open) => {
+    if (!compSearchPanel || !compSearchToggle) return;
+    compSearchPanel.hidden = !open;
+    syncCompSearchToggle();
+    if (open) {
+      if (compListCollapsed) {
+        compListCollapsed = false;
+        try { localStorage.setItem('ogn_competition_list_collapsed', '0'); } catch (_) {}
+        renderCompLiveSummary();
+      }
+      compSearchInput?.focus();
+      compSearchInput?.select?.();
+    }
+  };
+  compSearchToggle?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    setCompSearchOpen(compSearchPanel.hidden);
+  });
+  compSearchInput?.addEventListener('input', () => {
+    compSearchQuery = compSearchInput.value.trim().toLowerCase();
+    syncCompSearchToggle();
+    renderCompLiveSummary();
+  });
+  compSearchInput?.addEventListener('keydown', (e) => {
+    if (e.key !== 'Escape') return;
+    e.preventDefault();
+    compSearchInput.value = '';
+    compSearchQuery = '';
+    setCompSearchOpen(false);
+    renderCompLiveSummary();
+    compSearchToggle?.focus();
+  });
+}
 
 $('btnTaskBuildResults')?.addEventListener('click', async () => {
   const entry = getActiveTaskEntry();

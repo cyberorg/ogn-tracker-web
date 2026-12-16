@@ -530,6 +530,10 @@
           <input type="color" id="compStripePicker" class="comp-stripe-picker" value="#57d3b0" aria-label="Competition colour" title="Competition colour">
           <span class="section-meta"><span class="muted" id="compListCount">0</span><span class="section-caret" aria-hidden="true">▸</span></span>
         </button>
+        <button type="button" id="compSearchToggle" class="search-toggle" aria-label="Search competition participants" aria-controls="compSearchPanel" aria-expanded="false" title="Search participants"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 9.8 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+      </div>
+      <div id="compSearchPanel" class="comp-search-panel" hidden>
+        <input id="compSearchInput" class="comp-search-input" type="search" placeholder="Search participants…" aria-label="Search competition participants">
       </div>
       <div id="compLiveSummary" class="alerts-panel" aria-label="Competition list" hidden></div>
       <div class="section-head">

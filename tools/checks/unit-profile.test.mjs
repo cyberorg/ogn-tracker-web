@@ -1,6 +1,6 @@
 // Unit tests for the pure topographic-profile helpers.
 import assert from 'node:assert/strict';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine } from '../../profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from '../../profile.js';
 
 console.log('== unit tests (topographic profile) ==');
 
@@ -101,6 +101,31 @@ console.log('== unit tests (topographic profile) ==');
   assert.equal(profileClampAltLine(2100, ext), 2100);
   assert.equal(profileYAtAlt(NaN, ext, 10, 14, 110), null);
   assert.equal(profileAltAtY(50, null, 10, 14, 110), null);
+}
+
+// Vertical datum line: terrain interpolation by signed km from centre.
+{
+  const tr = [{ km: 0 }, { km: 10 }];
+  assert.equal(profileTerrainAt(tr, [100, 300], 0), 200);
+  assert.equal(profileTerrainAt(tr, [100, 300], -5), 100);
+  assert.equal(profileTerrainAt(tr, [100, 300], 5), 300);
+  assert.equal(profileTerrainAt(tr, [100, 300], 6), null);
+  assert.equal(profileTerrainAt(tr, [100, null], 0), null);
+  assert.equal(profileTerrainAt(tr, [null, 300], 5), 300);
+  assert.equal(profileTerrainAt(null, [100], 0), null);
+  assert.equal(profileClampDatumKm(null, 10), 0);
+  assert.equal(profileClampDatumKm(99, 10), 5);
+  assert.equal(profileClampDatumKm(-99, 10), -5);
+  assert.equal(profileClampDatumKm(1.5, 10), 1.5);
+}
+
+// Readout placement: first clear candidate wins; all blocked -> top-left.
+{
+  const P = (obs) => profileDatumReadoutPos(100, 13, 200, 50, 80, 400, 110, 10, obs);
+  assert.deepEqual(P([]), { x: 92, y: 32 });
+  assert.deepEqual(P([{ x: 142, y: 38, r: 10 }]), { x: 208, y: 32 });
+  const allBlocked = [[142, 38], [258, 38], [142, 61], [258, 61], [258, 86], [142, 86]].map(([x, y]) => ({ x, y, r: 6 }));
+  assert.deepEqual(P(allBlocked), { x: 4, y: 23 });
 }
 
 console.log('unit-profile: OK');
