@@ -169,6 +169,11 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
   .tour-nav a{padding:10px 14px;font-size:15px}
   html{scroll-padding-top:16px}
 }
+/* Back-to-top arrow: appears after scrolling, fixed bottom-right. */
+.to-top{position:fixed;right:calc(16px + env(safe-area-inset-right,0px));bottom:calc(16px + env(safe-area-inset-bottom,0px));z-index:60;width:44px;height:44px;border-radius:50%;display:grid;place-items:center;background:var(--panel-2);border:1px solid var(--line);color:var(--accent);box-shadow:0 3px 12px rgba(0,0,0,.45);cursor:pointer;opacity:0;visibility:hidden;transform:translateY(6px);transition:opacity .16s ease,transform .16s ease,visibility 0s linear .16s}
+.to-top.show{opacity:1;visibility:visible;transform:translateY(0);transition:opacity .16s ease,transform .16s ease}
+.to-top:hover{border-color:var(--accent)}
+.to-top svg{display:block}
 </style>
 </head>
 <body>
@@ -744,18 +749,29 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
   </div>
 </footer>
 
+<button class="to-top" id="toTopBtn" type="button" aria-label="Back to top" title="Back to top"><svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M12 19V5M5 12l7-7 7 7" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></button>
+
 <script>
 (() => {
   const btn = document.querySelector('.tour-menu-btn');
   const nav = document.getElementById('tourNav');
-  if (!btn || !nav) return;
-  const setOpen = open => {
-    document.body.classList.toggle('nav-open', open);
-    btn.setAttribute('aria-expanded', String(open));
-  };
-  btn.addEventListener('click', () => setOpen(!document.body.classList.contains('nav-open')));
-  nav.addEventListener('click', e => { if (e.target.closest('a')) setOpen(false); });
-  document.addEventListener('keydown', e => { if (e.key === 'Escape') setOpen(false); });
+  if (btn && nav) {
+    const setOpen = open => {
+      document.body.classList.toggle('nav-open', open);
+      btn.setAttribute('aria-expanded', String(open));
+    };
+    btn.addEventListener('click', () => setOpen(!document.body.classList.contains('nav-open')));
+    nav.addEventListener('click', e => { if (e.target.closest('a')) setOpen(false); });
+    document.addEventListener('keydown', e => { if (e.key === 'Escape') setOpen(false); });
+  }
+  const toTop = document.getElementById('toTopBtn');
+  if (toTop) {
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const onScroll = () => toTop.classList.toggle('show', window.scrollY > 600);
+    window.addEventListener('scroll', onScroll, { passive: true });
+    onScroll();
+    toTop.addEventListener('click', () => window.scrollTo({ top: 0, behavior: reduceMotion.matches ? 'auto' : 'smooth' }));
+  }
 })();
 </script>
 
