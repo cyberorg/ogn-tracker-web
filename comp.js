@@ -4,7 +4,16 @@
 // through the ctx object passed to initCompetitions(); app.js keeps only the
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
-import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
+// Stamped dynamic import (mirrors app.js -> comp.js): comp.js arrives with
+// app.js's ?v= stamp, so comp-scoring.js must inherit it. An unstamped static
+// import let a stale cached scoring module pair with fresh comp.js and
+// hard-fail on missing exports (Dec 16 2026). comp-scoring is stateless, so
+// a stamped instance is safe; globals.js/track-store.js stay static imports
+// (shared G identity / shared store instance across comp+replay).
+const __compSelfUrl = new URL(import.meta.url);
+const __compScoringUrl = new URL('./comp-scoring.js', __compSelfUrl);
+if (__compSelfUrl.search) __compScoringUrl.search = __compSelfUrl.search;
+const { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } = await import(__compScoringUrl.href);
 import { trackStoreGet, trackStoreReset } from './track-store.js';
 
 const $ = (id) => document.getElementById(id);
