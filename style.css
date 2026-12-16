@@ -33,8 +33,8 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 #btnShortcuts{padding:7px 0;text-align:center;font-weight:800}
 .shortcuts-modal{position:absolute;top:calc(100% + 6px);left:0;right:auto;z-index:1100;width:258px;padding:9px 24px 9px 10px;background:#17232ff7;border:1px solid var(--focus);border-radius:9px;box-shadow:0 6px 20px #000b;font-size:11px}
 .shortcuts-modal[hidden]{display:none}
-.competitions-modal{width:min(420px,calc(100vw - 24px));max-height:min(78vh,760px);overflow:auto;padding:12px 14px;overscroll-behavior:contain;background:var(--panel);font-size:12px;}
-.competitions-body{display:flex;flex-direction:column;gap:0}
+.competitions-modal{display:flex;flex-direction:column;width:min(420px,calc(100vw - 24px));max-height:min(78vh,760px);overflow:hidden;padding:12px 14px;overscroll-behavior:contain;background:var(--panel);font-size:12px;}
+.competitions-body{display:flex;flex-direction:column;gap:0;flex:1 1 auto;min-height:0;overflow-y:auto;overscroll-behavior:contain;}
 .comp-section{display:flex;flex-direction:column;gap:8px;padding:12px 0;border-top:1px solid var(--line)}
 /* Author display rules (e.g. .comp-section{display:flex}) override the UA
    [hidden] style, so every hidden toggle inside the panel would be a no-op. */
@@ -1179,7 +1179,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats{display:flex;align-items:center;flex-wrap:wrap;row-gap:3px;gap:6px;margin-top:3px;min-width:0;color:var(--muted);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
 .comp-offline{display:inline-block;flex:0 0 auto;width:6px;height:6px;border-radius:50%;background:var(--muted);box-shadow:0 0 0 1px #000a;vertical-align:middle}
 .comp-finish{display:block;flex:1 1 100%;margin-top:2px;color:var(--accent);font-size:10px;line-height:1.2;font-variant-numeric:tabular-nums}
-.comp-card-stats .comp-progress{position:relative;display:block;flex:1 1 auto;min-width:26px;height:5px;margin-bottom:8px;border-radius:999px;background:var(--line)}
+.comp-card-stats .comp-progress{position:relative;display:block;flex:0 0 42%;min-width:0;height:5px;margin-bottom:8px;border-radius:999px;background:var(--line)}
 .comp-card-stats .comp-progress-fill{display:block;height:100%;max-width:100%;border-radius:999px;background:var(--accent);overflow:hidden;transition:width .35s ease}
 .comp-card-stats .comp-tp-mark{position:absolute;top:-3px;bottom:-3px;width:3px;border-radius:1px;background:#8aa2b5;transform:translateX(-1px)}
 .comp-card-stats .comp-tp-mark::after{content:attr(data-num);position:absolute;top:100%;left:50%;transform:translateX(-50%);font-size:8px;line-height:1.1;color:var(--muted);white-space:nowrap}
@@ -1197,11 +1197,14 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 #taskTpList .comp-tp{cursor:pointer;}
 #taskTpList .comp-tp:hover{border-color:var(--focus);background:var(--panel);}
 
-/* Keep the header in normal flow: sticky made the first action row scroll
-   underneath it and become unclickable in the short panel. Give the first
-   section an explicit gap so the action row never touches the header rule. */
+/* The header sits OUTSIDE the scroll: the modal is a flex column and only
+   .competitions-body scrolls, so the title/× never scroll away. (The earlier
+   sticky-header attempt let the first action row slide underneath it and
+   become unclickable; a flex sibling outside the scrollport cannot.) Give
+   the first section an explicit gap so the action row never touches the
+   header rule. */
 #competitionsModal .shortcuts-head.comp-sticky-header{
-  position:static;
+  flex:0 0 auto;position:static;
   padding-bottom:10px;margin-bottom:14px;border-bottom:1px solid var(--line);
 }
 #competitionsModal .competitions-body > .comp-section:first-child{padding-top:12px;}
@@ -1209,12 +1212,12 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 @media (max-width: 700px){
   #competitionsModal.shortcuts-modal.competitions-modal{
     position:fixed !important; left:0 !important; right:0 !important; bottom:env(safe-area-inset-bottom, 0px) !important; top:env(safe-area-inset-top, 0px) !important;
-    width:100vw !important; max-width:100vw !important; height:auto !important; max-height:none !important; overflow-y:auto !important; overflow-x:hidden !important;
+    width:100vw !important; max-width:100vw !important; height:auto !important; max-height:none !important; overflow:hidden !important;
     border-radius:0 !important; margin:0 !important;
     padding:10px calc(14px + env(safe-area-inset-right, 0px)) 14px calc(14px + env(safe-area-inset-left, 0px)) !important;
     transform:none !important;
   }
-  #competitionsModal .competitions-body{max-height:none;overflow:visible;padding-right:0;min-width:0;}
+  #competitionsModal .competitions-body{flex:1 1 auto;min-height:0;overflow-y:auto;padding-right:0;min-width:0;}
   #competitionsModal .shortcuts-head.comp-sticky-header{margin:-10px calc(-14px - env(safe-area-inset-right, 0px)) 10px calc(-14px - env(safe-area-inset-left, 0px));padding:10px calc(14px + env(safe-area-inset-right, 0px)) 10px calc(14px + env(safe-area-inset-left, 0px));border-radius:0;}
   .comp-row-split{grid-template-columns:1fr;}
   #savedTaskList,#sharedTaskList{max-height:28vh;overflow:auto;}
@@ -1239,10 +1242,10 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
     width:min(720px, calc(100vw - 350px - 32px)) !important; max-width:calc(100vw - 350px - 32px) !important;
     height:auto !important; max-height:calc(100dvh - 88px) !important;
     border:1px solid var(--line) !important; border-radius:10px !important;
-    overflow:auto !important; overscroll-behavior:contain; margin:0 !important;
+    overflow:hidden !important; overscroll-behavior:contain; margin:0 !important;
     padding:14px 16px 18px !important; box-shadow:0 12px 40px #000c;
   }
-  #competitionsModal .competitions-body{max-height:none;overflow:visible;min-width:0;padding-right:0;}
+  #competitionsModal .competitions-body{flex:1 1 auto;min-height:0;overflow-y:auto;min-width:0;padding-right:0;}
   #competitionsModal .shortcuts-head.comp-sticky-header{margin:-14px -16px 10px;padding:14px 16px 10px;}
 }
 /* At 701-800px the sidebar sits below the map, so centre on the full width. */

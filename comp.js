@@ -240,7 +240,7 @@ function taskTpGroupMembers(task, group) {
   return group.indices.map((mi, pos) => {
     const tp = task.turnpoints[mi];
     const kind = String(tp?.kind || 'TP').toUpperCase();
-    return { kind, tpIndex: mi, num: group.baseLabels[pos], tpNum: seq.get(mi) ?? null, name: tp?.name || kind, radiusM: tp?.radiusM || 0, altM: Number.isFinite(tp?.altM) ? tp.altM : null };
+    return { kind, tpIndex: mi, num: group.baseLabels[pos], tpNum: seq.get(mi) ?? null, name: tp?.name || kind, radiusM: tp?.radiusM || 0, altM: Number.isFinite(tp?.altM) ? tp.altM : null, __startLabel: kind === 'SSS' ? compSssStartLabel(task) : null };
   });
 }
 // Numbered diamond waypoint marker — sized to its label so grouped labels
@@ -290,6 +290,25 @@ function taskCourseFeature(task, color) {
     (task?.turnpoints || []).filter(tp => Number.isFinite(tp.lat) && Number.isFinite(tp.lon)).map(tp => ({ lon: tp.lon, lat: tp.lat }));
   return { type:'Feature', properties:{ kind:'COURSE', name:task.name||'Task', __color: color || '#38bdf8', __featureType:'course' }, geometry:{ type:'LineString', coordinates: pts.map(p => [p.lon, p.lat]) } };
 }
+// Start-procedure label for SSS popups, in the task summary's wording
+// (Fixed gate / Regatta/window / Elapsed time) with gate/window times in the
+// task zone. Exported for probes; stamped onto SSS features by taskToGeoJSON.
+export function compSssStartLabel(task) {
+  if (!task) return '';
+  const mode = String(task.startMode || 'regatta').toLowerCase();
+  if (mode === 'elapsed') return 'Elapsed time';
+  const tz = compTaskLocationTz(task) || task.tz || null;
+  const fmtT = (ms) => Number.isFinite(Number(ms)) ? localTimeForEpoch(Number(ms), tz) : '';
+  const win = taskStartWindowMs(task);
+  if (mode === 'fixed') {
+    const gateMs = (task.timeGatesMs || []).map(Number).find(v => Number.isFinite(v) && v > 0) || win?.sss || Number(task.sssEpochMs) || NaN;
+    const t = fmtT(gateMs);
+    return `Fixed gate${t ? ' · ' + t : ''}`;
+  }
+  const gates = (task.timeGatesMs || []).filter(v => Number.isFinite(Number(v)) && Number(v) > 0).length;
+  const w = win ? `${fmtT(win.start)}–${fmtT(win.end)}` : '';
+  return `Regatta/window${gates > 1 ? ` · ${gates} gates` : ''}${w ? ' · ' + w : ''}`;
+}
 // Shared TP details popup (2D layer click + 3D marker click)
 export function taskTpPopupHtml(p) {
   if (Array.isArray(p?.__group) && p.__group.length > 1) {
@@ -304,7 +323,9 @@ export function taskTpPopupHtml(p) {
   const alt = Number(p.altM);
   const num = (!isTp && p.num && /^\d+(-\d+)?$/.test(String(p.num))) ? `#${ctx.esc(String(p.num))} ` : '';
   const showName = nameRaw && nameRaw !== kindRaw && !(isTp && nameRaw === `TP${p.tpNum}`);
+  const startLabel = kindRaw === 'SSS' && p.__startLabel ? String(p.__startLabel) : '';
   return `<b>${num}${kind}${showName ? `: ${name}` : ''}</b>`
+    + (startLabel ? `<br><span style="color:var(--muted)">Start:</span> ${ctx.esc(startLabel)}` : '')
     + (Number.isFinite(radius) && radius > 0 ? `<br><span style="color:var(--muted)">Radius:</span> ${ctx.esc(fmtM(radius))}` : '')
     + (Number.isFinite(alt) ? `<br><span style="color:var(--muted)">Alt:</span> ${ctx.esc(fmtM(alt))}` : '');
 }
@@ -315,7 +336,7 @@ export function taskTpPopupHtmlForIndex(tpIndex) {
   const task = activeTask();
   const tp = task?.turnpoints?.[tpIndex];
   if (!tp) return '';
-  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM };
+  const p = { kind: String(tp.kind || 'TP').toUpperCase(), num: taskTpNumberLabels(task)[tpIndex], tpNum: taskTpSequence(task).get(tpIndex) ?? null, name: tp.name, radiusM: tp.radiusM, altM: tp.altM, __startLabel: String(tp.kind || '').toUpperCase() === 'SSS' ? compSssStartLabel(task) : null };
   const grp = taskTpGroups(task).find(g => g.indices.includes(tpIndex));
   if (grp && grp.indices.length > 1) p.__group = taskTpGroupMembers(task, grp);
   return taskTpPopupHtml(p);
@@ -350,6 +371,10 @@ function taskToGeoJSON(task, opts = {}) {
     const f = taskPointFeature(task.turnpoints[i], i, g.label, tpSeq.get(i) ?? null);
     if (g.indices.length > 1) f.properties.__group = taskTpGroupMembers(task, g);
     features.push(f);
+  }
+  const sssLabel = compSssStartLabel(task);
+  if (sssLabel) for (const f of features) {
+    if (f.properties?.kind === 'SSS') f.properties.__startLabel = sssLabel;
   }
   if (opts.taskId != null) for (const f of features) f.properties.__taskId = opts.taskId;
   return { type:'FeatureCollection', features };
@@ -4674,6 +4699,14 @@ function autoTopTaskEnded(task) {
   const end = Math.max(Number.isFinite(deadline) ? deadline : 0, win?.end || 0);
   return end > 0 && Date.now() > end;
 }
+// Before the start window opens no valid start exists yet: keep the
+// auto-selection off (mirror of autoTopTaskEnded). Elapsed-time tasks have
+// no common-clock window (null) and stay ungated, as do dateless tasks.
+function autoTopTaskNotStarted(task) {
+  if (!task) return false;
+  const win = taskStartWindowMs(task);
+  return !!win && Date.now() < win.start;
+}
 
 // Called on explicit unselect-all: suppress auto-selection until the task
 // changes or the page reloads (see scheduleAutoTopSync).
@@ -4701,6 +4734,11 @@ function scheduleAutoTopSync() {
         autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0; autoTopSuppressed = false;
       }
       if (autoTopTaskEnded(task)) {
+        autoTopStable = []; autoTopPendingKey = '';
+        ctx.syncAutoTracks([]);
+        return;
+      }
+      if (autoTopTaskNotStarted(task)) {
         autoTopStable = []; autoTopPendingKey = '';
         ctx.syncAutoTracks([]);
         return;
@@ -4789,12 +4827,16 @@ function compCardStatsHtml(rank, p, leader = null, aircraft = null, task = null)
   // Denominator is the distance up to GOAL tagging (scoringKm + ESS→goal
   // slice), not SSS→ESS: an ESS finisher reads 50.7/52.3/1.6 and only a
   // goal-maker reads 52.3/52.3/0 — while their time still stops at ESS.
-  const effTotal = Math.max(total + taskEssGoalSliceKm(task || activeTask()), made);
+  // Unscored/armed records (roster placeholders before their first started
+  // tick) carry no totalKm: fall back to the task distance so the card still
+  // reads made / total / remaining instead of a lone "0.0 km".
+  const taskTotal = Math.max(0, Number((task || activeTask())?.scoringKm) || 0);
+  const effTotal = Math.max((total > 0 ? total : taskTotal) + taskEssGoalSliceKm(task || activeTask()), made);
   const pct = effTotal > 0 ? Math.max(0, Math.min(100, Math.round(made / effTotal * 100))) : 0;
   // Third figure: distance still to goal on the same best-made basis, so the
   // three numbers always add up (made / total / remaining).
   const remaining = Math.max(0, effTotal - made);
-  const label = total > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${remaining.toFixed(1)} km` : `${made.toFixed(1)} km`;
+  const label = effTotal > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${remaining.toFixed(1)} km` : `${made.toFixed(1)} km`;
   // Current climb: live-packet instrument climb first (the same source the
   // HUD uses); when the packet carries none, fall back to the participant's
   // altitude-derived climb — but only while the pilot was actually seen
@@ -5278,15 +5320,14 @@ function makeCompGroupHead(group, isPrimary, dotIdx) {
   gh.appendChild(title);
   return gh;
 }
-// Replay is a post-race view: offer it only once the task is over and the
-// server has built its results/replay cache (cachedResults.built_at). A live
-// task has no stable standings yet, and its replay data may still be arriving.
+// Replay is a post-race view: offer it only once the FINAL server result
+// exists. The builder stamps `final:true` on a lazy build in which every
+// scored starter is goal/landed (ogn-proxy.php $final; armed/DNS pilots are
+// not valid results and never block it), then freezes rebuilds. Publish-time
+// and manual builds never stamp final, so the button stays hidden mid-race
+// even though results already exist.
 function compReplayReady(entry) {
-  const task = entry?.task;
-  if (!task || !entry) return false;
-  // Available as soon as server results exist — mid-race replay of the
-  // participants so far is legitimate; no need to wait for task end.
-  return (Number(entry.cachedResults?.built_at) || 0) > 0;
+  return entry?.cachedResults?.final === true;
 }
 function makeCompReplayBar(group) {
   const bar = document.createElement('button');

@@ -10022,6 +10022,12 @@ function ensureMarkerSmoothRaf() {
   };
   markerSmoothRaf = requestAnimationFrame(step);
 }
+// findAircraftByAddress's memo cache, declared with the live state BEFORE
+// initCompetitions: comp.js compAddr() resolves through it during the
+// synchronous autoload normalize inside initCompetitions, i.e. long before
+// the function's textual position further down — a `let` there is still in
+// its TDZ at that point and aborts module evaluation (dead toolbar).
+let addrFindCache = null;
 let aircraft = [];
 // Competitions (comp.js). Init runs after the live-state declarations (the
 // sidebar list resolves live aircraft) and before any saved-layer application.
@@ -14182,7 +14188,7 @@ async function readTrackPayload(url, opts = {}) {
   binaryParams.set('track_bin', '1');
   const fetchOne = async (params, binary) => {
     const res = await proxyFetch(`ogn-proxy.php?${params}`, opts);
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    if (!res.ok) { const err = new Error(`HTTP ${res.status}`); err.status = res.status; throw err; }
     if (!binary) return res.json();
     const decoded = decodeTrackTransport(await res.arrayBuffer());
     const points = decoded.values().next().value || [];
@@ -14191,6 +14197,13 @@ async function readTrackPayload(url, opts = {}) {
   try {
     return await fetchOne(binaryParams, true);
   } catch (e) {
+    // Server-busy failures (LiteSpeed 503 under saturation, 429/502/504,
+    // proxy timeouts, supersede aborts) must not fall through to an instant
+    // JSON retry of the same request — that doubles load exactly when the
+    // server is shedding it. The fallback exists for unsupported/decode
+    // failures (old hosts); callers already handle a thrown error.
+    const busyStatus = [429, 502, 503, 504].includes(e?.status);
+    if (busyStatus || e?.name === 'AbortError' || /timed out/i.test(String(e?.message || ''))) throw e;
     return fetchOne(u.searchParams, false);
   }
 }
@@ -17477,8 +17490,8 @@ function effectiveSearch24hResults() {
 // rows, comp cards, selected set) and each uncached call is up to four linear
 // scans (deviceGroupKey per item). Keyed on the aircraft/search-results array
 // identities, which are reassigned on every poll/search load, so entries can
-// never outlive the data they were resolved against.
-let addrFindCache = null;
+// never outlive the data they were resolved against. (Cache declared by
+// the live-state block above initCompetitions — see addrFindCache there.)
 function findAircraftByAddress(address) {
   const key = canonicalAddress(address);
   if (!key) return null;
@@ -17670,10 +17683,8 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
     const heardCount = rxStats ? rxStats.count : 0;
     rightColHtml = `${esc(`24h · ${heardCount}`)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
   }
-  if (rType !== 15) {
-    const isFollowed = followedAddress === a.address;
-    rightColHtml += `<button type="button" class="follow-btn${isFollowed ? ' active' : ''}" data-follow="${esc(a.address)}" title="${isFollowed ? 'Unfollow' : 'Follow'} ${nameText}" aria-pressed="${isFollowed}">${isFollowed ? '◎ Unfollow' : '◎ Follow'}</button>`;
-  }
+  // No per-card Follow button (removed Dec 16 2026): following is started
+  // from the popup/HUD controls; the alt column is altitude + age only.
 
   const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
@@ -20172,8 +20183,12 @@ function s3dScheduleHealthRecheck(delayMs) {
 // Startup/resume health check for the 3D canvas. A context lost before the
 // recovery binding existed, a style that never loaded at PWA launch, or a
 // 0-sized canvas all left a permanent black map that only a manual refresh
-// cured. Escalation: soft style retry at 7s stuck, map recreation at 20s
+// cured. Escalation: soft style retry at 15s stuck, map recreation at 45s
 // stuck / 15s lost / 10s zero-size (capped at 2 per episode, reset on load).
+// The stuck thresholds are generous on purpose: a slow-but-working style
+// load (slow tile/glyph path) must not be restarted by the retry/recreation
+// — each restart re-downloads from zero (user-reported Dec 16: style took
+// >20s, recreation at 20s blanked the map, then loaded fine and stayed).
 function s3dCheck3DHealth(source) {
   if (!map3d || !map3dActive || _s3dRecreating3D) return;
   const now = Date.now();
@@ -20203,16 +20218,27 @@ function s3dCheck3DHealth(source) {
     return;
   }
   const stuckFor = now - (s3dNotReadySinceMs || s3dMapCreatedAtMs || now);
-  if (!s3dStyleRetryAtMs && stuckFor > 7000) s3dRetry3DStyleLoad();
-  else if (stuckFor > 20000) s3dRecreate3DMap('style never loaded');
+  if (!s3dStyleRetryAtMs && stuckFor > 15000) s3dRetry3DStyleLoad();
+  else if (stuckFor > 45000) {
+    let styleLoaded = false;
+    try { styleLoaded = !!map3d.isStyleLoaded?.(); } catch (_) {}
+    s3dRecreate3DMap(`style never loaded (${Math.round(stuckFor / 1000)}s, styleLoaded=${styleLoaded})`);
+  }
   else s3dScheduleHealthRecheck(4000);
 }
 function s3dRetry3DStyleLoad() {
   if (!map3d || map3dReady || _s3dRecreating3D) return;
   s3dStyleRetryAtMs = Date.now();
   const style = MAP3D_BASE_STYLES[map3dBaseKey] || MAP3D_BASE_STYLES.liberty;
-  try { map3d.setTerrain(null); } catch (_) {}
-  try { map3d.setStyle(style, { diff: false }); } catch (err) { console.warn('3D style retry failed:', err); return; }
+  // If the style already loaded (only the load event lagged), restarting it
+  // would throw away a finished download for nothing — the poll below runs
+  // setup immediately in that case.
+  let alreadyLoaded = false;
+  try { alreadyLoaded = !!map3d.isStyleLoaded?.(); } catch (_) {}
+  if (!alreadyLoaded) {
+    try { map3d.setTerrain(null); } catch (_) {}
+    try { map3d.setStyle(style, { diff: false }); } catch (err) { console.warn('3D style retry failed:', err); return; }
+  }
   let attempts = 0;
   const poll = () => {
     if (!map3d || map3dReady || _s3dRecreating3D || s3dContextIsLost()) return;
@@ -21288,6 +21314,8 @@ function collectDiagnostics() {
     const gl = s3dArrowLayer?._gl || map3d?.getCanvas?.()?.getContext?.('webgl2') || map3d?.getCanvas?.()?.getContext?.('webgl');
     glLost = gl ? gl.isContextLost?.() : '?';
   } catch (_) {}
+  let styleLoaded = '?';
+  try { styleLoaded = map3d ? !!map3d.isStyleLoaded?.() : '?'; } catch (_) {}
   return [
     `Paratracker diagnostics — ${new Date().toISOString()}`,
     `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
@@ -21295,7 +21323,7 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
-    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
+    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
     `url: ${location.href}`,
     `ua: ${navigator.userAgent}`
   ].join('\n');
