@@ -995,7 +995,7 @@ function refreshWindAloftChipImagery() {
 // Point weather for the chip (Open-Meteo via the shared-cache proxy, reshaped
 // server-side into the OWM JSON shape this code consumes):
 // current temp/RH/wind/gust (dew point derived locally, Magnus) + the next
-// five native 3-hourly forecast slots (temp, dew point, wind, PoP). Fetched
+// hourly forecast slots (temp, dew point, wind, PoP; chip shows 6). Fetched
 // only in the chip's readings state; freshness-guarded so rebuilds don't spam.
 let wxCurrent = null, wxForecast = null, wxFetchKey = '', wxCurAtMs = 0, wxFcAtMs = 0, wxFetchSeq = 0;
 // Animated surface-wind flow (Open-Meteo grid via ?windgrid=1). Opt-in
@@ -1382,11 +1382,11 @@ function windAloftOwmHtml() {
     if (clauses.length) sentences.push(cap(clauses.join('; ')));
     if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${esc('Current: ' + sentences.join('. ') + '.')}</div>`);
   }
-  const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 5) : [];
+  const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 6) : [];
   if (list.length) {
     const bits = [];
-    // Expect = what to expect in the next few hours (first two 3-hourly slots).
-    const soon = list.slice(0, 2);
+    // Expect = what to expect in the next few hours (first hourly slot vs ~2h ahead).
+    const soon = list.slice(0, 3);
     const soonLast = soon[soon.length - 1];
     const pop0 = list[0]?.pop, popN = soonLast?.pop;
     const rainNow = wxCurrent?.rain?.['1h'];

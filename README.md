@@ -101,7 +101,7 @@ Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (d
 | `?thermals=1` | bounds | — | Last 6 hours of thermal heatmap points: `{points: [[lat, lon, intensity], ...]}`, max 3000 |
 | `?sounding=1` | bounds, or `lat` + `lon` for point mode | point mode: `radius_km` (1–50, default 25; the UI chooses 10 or 25 from terrain) | Local wind/thermal sounding from the last hour: `{available, generated_at, window_sec, thermal_ceiling_m, surface, layers}`, plus `center_lat`, `center_lon` and `radius_km` in point mode. Wide views return `available:false` with a reason |
 | `?sounding_grid=1` | — | — | Precomputed availability cells from the worker: `{generated_at, window_sec, cell_deg, band_m, cells}` |
-| `?wxcur=1` / `?wxfc=1` | `lat`, `lon` | — | Point weather for the wind chip (Open-Meteo, reshaped to the OWM shape; forecast = 3-hourly slots for the next 24h), cached 600s/1800s |
+| `?wxcur=1` / `?wxfc=1` | `lat`, `lon` | — | Point weather for the wind chip (Open-Meteo, reshaped to the OWM shape; forecast = next hourly slots, chip shows 6), cached 600s/1800s |
 | `?windgrid=1` | bounds (spans ≤2°) | — | Surface-wind grid for the Wind Flow overlay: `{west, north, stepX, stepY, nx, ny, u[], v[]}` (m/s components, row-major north→south), cached 1h |
 | `?replay=1` | bounds, `ts` (Unix seconds) | `id` to follow one aircraft/device | Snapshot bucket for `ts` floored to the minute, using fixes ±60 seconds: `{ts, aircraft: [{id, label, lat, lon, alt, ts, merged_ids}, ...]}` |
 | `?search=1` | `q` (case-insensitive text, max 80 chars) | — | Up to 200 aircraft seen in the last 24 hours matching tokens in ID, name, callsign, registration, model, type or raw APRS data: `{results: [...]}` |

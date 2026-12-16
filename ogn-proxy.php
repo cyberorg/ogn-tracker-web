@@ -5292,8 +5292,7 @@ function wx_om_reshaped(string $rLat, string $rLon): ?array {
     foreach ($om['hourly']['time'] as $i => $iso) {
         if (count($list) >= 8) break;
         $ts = $epoch($iso);
-        if ($ts <= $now) continue;
-        if ((int)gmdate('G', $ts) % 3 !== 0) continue; // 3-hourly UTC slots, like OWM cnt=8
+        if ($ts <= $now) continue; // next hourly slots (the chip shows the next 6)
         $entry = [
             'dt' => $ts,
             'main' => [

@@ -655,7 +655,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .map-wrap:is(:fullscreen,.map-fullscreen) .map-top-stack{top:calc(var(--edge-gutter) + env(safe-area-inset-top,0px))}
 .map-wrap:is(:fullscreen,.map-fullscreen) .comp-task-timer{top:calc(var(--edge-gutter) + 94px + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
 .map-wrap:is(:fullscreen,.map-fullscreen) .comp-replay-top10{top:calc(var(--edge-gutter) + 132px + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
-.map-wrap:is(:fullscreen,.map-fullscreen) .wind-aloft-chip{top:calc(52px + env(safe-area-inset-top,0px))}
+.map-wrap:is(:fullscreen,.map-fullscreen) .wind-aloft-chip{top:calc(52px + env(safe-area-inset-top,0px));max-height:calc(100% - 60px - env(safe-area-inset-top,0px))}
 /* Clean fullscreen: map chrome hides until the fullscreen controls-toggle is
    pressed. Panels that are already open keep their own content/buttons. */
 .map-wrap:is(:fullscreen,.map-fullscreen):not(.fs-controls-shown) :is(
@@ -900,10 +900,15 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-rows{display:grid;gap:3px}
 .wind-aloft-row{display:grid;grid-template-columns:34px 14px 48px 50px auto;gap:5px;align-items:center;justify-content:start;padding:2px 4px;border-radius:5px;background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
 .wind-aloft-row.low{border:1px dashed #7d672a}
-.wind-aloft-wx{margin:2px 0 6px}
-.wind-aloft-wx-head,.wind-aloft-wx-row{display:grid;grid-template-columns:40px 34px 52px 32px 1fr 34px;gap:6px;align-items:baseline;padding:2px 4px}
-.wind-aloft-wx-head{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.03em;padding-bottom:1px}
-.wind-aloft-wx-row{background:color-mix(in srgb,var(--control-bg) 72%,transparent);border-radius:5px;margin-top:2px;white-space:nowrap}
+.wind-aloft-wx{margin:2px 0 6px;display:grid;grid-template-columns:repeat(6,max-content);row-gap:2px;justify-content:center;align-items:baseline}
+.wind-aloft-wx-head,.wind-aloft-wx-row{display:contents}
+.wind-aloft-wx-head>span,.wind-aloft-wx-row>span{white-space:nowrap;padding:2px 4px 2px 2px}
+.wind-aloft-wx-head>span:first-child,.wind-aloft-wx-row>span:first-child{padding-left:6px}
+.wind-aloft-wx-head>span:last-child,.wind-aloft-wx-row>span:last-child{padding-right:6px}
+.wind-aloft-wx-head>span{color:var(--muted);font-size:10px;text-transform:uppercase;letter-spacing:.03em;padding-bottom:3px}
+.wind-aloft-wx-row>span{background:color-mix(in srgb,var(--control-bg) 72%,transparent)}
+.wind-aloft-wx-row>span:first-child{border-radius:5px 0 0 5px}
+.wind-aloft-wx-row>span:last-child{border-radius:0 5px 5px 0}
 .wind-aloft-wx-section{margin-top:2px}
 .wind-aloft-wx-toggle{display:flex;align-items:center;justify-content:space-between;width:100%;padding:2px 4px;background:none;border:0;color:var(--text);font:600 12px/1.3 system-ui,sans-serif;text-transform:none;cursor:pointer;text-align:left}
 .wind-aloft-alt{font-weight:700;white-space:nowrap}
@@ -911,8 +916,8 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-dir,.wind-aloft-spd{white-space:nowrap}
 .wind-aloft-q{font-size:10px;color:var(--muted);white-space:nowrap}
 .wind-aloft-low{color:var(--yellow);font-weight:700;font-size:10px}
-.wind-aloft-chip{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:max-content;max-width:min(280px,calc(100vw - 16px));max-height:min(calc(100vh - 64px),560px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
-.wind-aloft-chip.has-readings{width:min(280px,calc(100vw - 16px))}
+.wind-aloft-chip{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:max-content;max-width:min(280px,calc(100vw - 16px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.wind-aloft-chip.has-readings{width:min(296px,calc(100vw - 16px));max-width:min(296px,calc(100vw - 16px))}
 .wind-aloft-chip[hidden]{display:none}
 .wind-aloft-chip-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y}
 .wind-aloft-chip-footer{display:flex;justify-content:flex-end;flex:0 0 auto;padding-top:2px}
@@ -955,7 +960,7 @@ html.list-mode .list-back-to-map{display:grid}
 .leaflet-control-wind-aloft-chip-btn:hover,.leaflet-control-wind-aloft-chip-btn:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
 .leaflet-pane.wind-aloft-outline-pane{pointer-events:none}
 .leaflet-pane.wind-aloft-outline-pane path{filter:drop-shadow(0 0 2px #38bdf8)}
-.map-wrap.has-emergency .wind-aloft-chip{top:96px}
+.map-wrap.has-emergency .wind-aloft-chip{top:96px;max-height:calc(100% - 104px)}
 .measure-readout{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:var(--overlay-z);display:flex;align-items:center;gap:7px;padding:5px 8px;border:1px solid var(--focus);border-radius:999px;background:var(--control-bg);color:var(--text);font-size:11px;font-weight:700;white-space:nowrap;box-shadow:0 3px 12px #000a;pointer-events:auto}
 .measure-readout[hidden]{display:none}
 .measure-dot{display:grid;place-items:center;border:0;background:var(--control-bg)}
@@ -1004,8 +1009,8 @@ html.list-mode .list-back-to-map{display:grid}
   .map-filter-panel{left:0;width:min(280px,calc(100vw - 16px));max-height:calc(82dvh - 56px)}
   .measure-readout{top:52px;max-width:calc(100% - 20px);font-size:10px}
   .wind-aloft-chip{top:52px;max-width:min(280px,calc(100% - 16px));font-size:10px}
-  .wind-aloft-chip.has-readings{max-height:46vh}
-  .map-wrap.has-emergency .wind-aloft-chip{top:96px}
+  .wind-aloft-chip.has-readings{width:min(296px,calc(100% - 16px));max-width:min(296px,calc(100% - 16px));max-height:calc(100% - 60px)}
+  .map-wrap.has-emergency .wind-aloft-chip{top:96px;max-height:calc(100% - 104px)}
   .map-wrap.has-emergency .measure-readout{top:88px}
   .map-filter-panel select{height:26px;min-height:26px;font-size:12px}
   .scroll-to-list-btn{display:grid}
