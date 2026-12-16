@@ -6613,6 +6613,11 @@ async function ensure3DMap() {
   // manual refresh. This runs in the same task as the constructor, so no
   // loss event can slip past it.
   bindWebglContextRecovery(map3d.getCanvas());
+  // A fresh canvas starts healthy: clear any lost state left over from the
+  // previous (recreated) map. A genuinely lost new context re-sets the flag
+  // via its own identity-guarded listener above.
+  s3dContextLost = false;
+  s3dContextLostAtMs = 0;
   s3dMapCreatedAtMs = Date.now();
   s3dNotReadySinceMs = s3dMapCreatedAtMs;
   s3dStyleRetryAtMs = 0;
@@ -6628,7 +6633,10 @@ async function ensure3DMap() {
     setup3DLayers();
     map3dReady = true;
     s3dClearStartupWatchdog();
-    s3dRecreate3DCount = 0;
+    // Only a healthy load resets the recreation budget (mirrors the health
+    // check): resetting while lost let lost->recreate->load(lost) loop
+    // forever, blanking the map every ~15-20s without ever hitting the cap.
+    if (!s3dContextIsLost()) s3dRecreate3DCount = 0;
     s3dNotReadySinceMs = 0;
     if (s3dContextIsLost()) s3dScheduleHealthRecheck(4000);
     resize3D();
@@ -20114,7 +20122,13 @@ let s3dHealthRecheckTimer = null;
 function bindWebglContextRecovery(canvas) {
   if (!canvas || canvas._ognCtxRecoveryBound) return;
   canvas._ognCtxRecoveryBound = true;
+  // The lost/restored state is global, but listeners live per-canvas: a stale
+  // canvas from a recreated map must not poison the new map's state (its
+  // removal can fire a late webglcontextlost). Only the current map's canvas
+  // reports.
+  const isCurrentCanvas = () => { try { return map3d?.getCanvas?.() === canvas; } catch (_) { return false; } };
   canvas.addEventListener('webglcontextlost', e => {
+    if (!isCurrentCanvas()) return;
     e.preventDefault();
     s3dContextLost = true;
     s3dContextLostAtMs = Date.now();
@@ -20122,15 +20136,17 @@ function bindWebglContextRecovery(canvas) {
     s3dScheduleHealthRecheck(16000);
   });
   canvas.addEventListener('webglcontextrestored', () => {
+    if (!isCurrentCanvas()) return;
     s3dContextLost = false;
     s3dContextLostAtMs = 0;
     recoverAfterResume();
   });
 }
 function s3dContextIsLost() {
-  if (s3dContextLost) return true;
-  try { if (s3dArrowLayer?._gl?.isContextLost?.()) return true; } catch (_) {}
-  return false;
+  // Once the arrow layer exists its GL context is the shared MapLibre context:
+  // trust the ground truth over the event flag (which can be stale).
+  try { const gl = s3dArrowLayer?._gl; if (gl) return !!gl.isContextLost?.(); } catch (_) {}
+  return s3dContextLost;
 }
 function s3dScheduleStartupWatchdog() {
   s3dClearStartupWatchdog();
@@ -21267,6 +21283,11 @@ function collectDiagnostics() {
   const cam = replayActive
     ? (replayFpvActive ? 'replay-fpv' : replayChaseActive ? 'replay-chase' : 'replay')
     : (followFpvActive ? 'live-fpv' : followChaseActive ? 'live-chase' : map3dActive ? '3d' : '2d');
+  let glLost = '?';
+  try {
+    const gl = s3dArrowLayer?._gl || map3d?.getCanvas?.()?.getContext?.('webgl2') || map3d?.getCanvas?.()?.getContext?.('webgl');
+    glLost = gl ? gl.isContextLost?.() : '?';
+  } catch (_) {}
   return [
     `Paratracker diagnostics — ${new Date().toISOString()}`,
     `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
@@ -21274,7 +21295,7 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
-    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextIsLost()} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
+    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
     `url: ${location.href}`,
     `ua: ${navigator.userAgent}`
   ].join('\n');
