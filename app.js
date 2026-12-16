@@ -1977,6 +1977,7 @@ const AGL_WALK_ALT_SPREAD_M = 20;
 // flap to Walking/Stationary, but a van parked past the stop hold must.
 const AGL_DRIVE_PEAK_MIN_SPEED_KMH = 20;
 const AGL_DRIVE_STOP_HOLD_S = 300;
+const AGL_DRIVE_MIN_STRAIGHTNESS = 0.5; // mean resultant of segment bearings; below this the carrier is circling, not driving
 // Car-marker grouping: eligible devices (inferred Driving or device
 // Vehicle) within this radius of a group representative — and with speeds
 // within the tolerance when both are reported — collapse to the
@@ -2774,11 +2775,11 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
     .filter(s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.atMs))
     .slice()
     .sort((a, b) => a.atMs - b.atMs);
-  if (valid.length < AGL_STATIONARY_MIN_POINTS) return '';
+  if (valid.length < 2) return '';
   const newestSeen = valid[valid.length - 1];
   if (nowMs - newestSeen.atMs > AGL_STATIONARY_WINDOW_S * 1000) return '';
   const recentSeen = valid.filter(s => newestSeen.atMs - s.atMs <= AGL_STATIONARY_WINDOW_S * 1000);
-  if (recentSeen.length < AGL_STATIONARY_MIN_POINTS) return '';
+  if (recentSeen.length < 2) return '';
 
   // A live poll can revisit the same APRS fix. Collapse repeat polls so they
   // do not count as independent history or skew the speed median.
@@ -2794,7 +2795,29 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
     seenSources.set(key, s);
     recent.push(s);
   }
-  if (recent.length < AGL_STATIONARY_MIN_POINTS) return '';
+  if (recent.length < AGL_STATIONARY_MIN_POINTS) {
+    // Driving fast path: two distinct reported-speed fixes are enough when
+    // they already read as a vehicle — saves a full fix cycle (~15-35 s on
+    // Airtribune) before the van marker appears on fresh loads. All other
+    // labels keep the 3-point gate.
+    const fastSpeeds = recent.map(s => s.speed).filter(Number.isFinite);
+    if (fastSpeeds.length >= 2) {
+      const fastMedian = aglMedian(fastSpeeds);
+      const fastClimb = aglMedian(recent.map(s => s.climb));
+      const fastAlts = recent.map(s => s.alt).filter(Number.isFinite);
+      const fastSpread = fastAlts.length > 1 ? Math.max(...fastAlts) - Math.min(...fastAlts) : null;
+      const newestFast = recent[recent.length - 1];
+      const fastAgl = newestFast.agl != null && Number.isFinite(Number(newestFast.agl)) ? Math.max(0, Number(newestFast.agl)) : groundM;
+      const segM = distMeters(recent[0].lat, recent[0].lon, newestFast.lat, newestFast.lon);
+      if (fastMedian != null && fastMedian >= 18 && Math.max(...fastSpeeds) >= AGL_DRIVE_PEAK_MIN_SPEED_KMH &&
+          Math.min(...fastSpeeds) >= AGL_WALK_MAX_SPEED_KMH &&
+          Number.isFinite(fastAgl) && fastAgl < AGL_WALK_MAX_AGL_M &&
+          (fastClimb == null || Math.abs(fastClimb) <= AGL_WALK_MAX_CLIMB_MPS) &&
+          (fastSpread == null || fastSpread <= AGL_WALK_ALT_SPREAD_M) &&
+          segM >= 100) return 'Driving';
+    }
+    return '';
+  }
 
   const newest = recent[recent.length - 1];
   const hasLongSpan = newest.atMs - recent[0].atMs >= AGL_STATIONARY_MIN_SPAN_S * 1000;
@@ -2816,13 +2839,22 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
   if (hasLongSpan && maxOffsetM <= AGL_STATIONARY_JITTER_M) return 'Stationary';
 
   const segmentSpeedPoints = [];
+  let segVecX = 0, segVecY = 0, segVecN = 0;
   for (let i = 1; i < recent.length; i++) {
     const prev = recent[i - 1], cur = recent[i];
     const dt = (cur.atMs - prev.atMs) / 1000;
     if (!(dt > 0) || dt > AGL_STATIONARY_WINDOW_S) continue;
     const meters = distMeters(prev.lat, prev.lon, cur.lat, cur.lon);
-    if (Number.isFinite(meters)) segmentSpeedPoints.push({ atMs: cur.atMs, kmh: meters / dt * 3.6 });
+    if (Number.isFinite(meters)) {
+      segmentSpeedPoints.push({ atMs: cur.atMs, kmh: meters / dt * 3.6 });
+      if (meters >= 30) {
+        const eastM = (cur.lon - prev.lon) * 111320 * Math.cos(cur.lat * Math.PI / 180);
+        const northM = (cur.lat - prev.lat) * 111320;
+        segVecX += eastM / meters; segVecY += northM / meters; segVecN++;
+      }
+    }
   }
+  const straightR = segVecN ? Math.hypot(segVecX / segVecN, segVecY / segVecN) : 1;
   // Timestamped speed points drive both the median (as before) and the
   // Driving latch below: the median alone drops a crawling/stopped
   // driver into the Walking/Stationary bands.
@@ -2848,7 +2880,14 @@ function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
     if (p.kmh >= AGL_DRIVE_PEAK_MIN_SPEED_KMH) lastDriveAtMs = p.atMs;
   }
   const stopDurationS = lastMovingAtMs == null ? Infinity : (newest.atMs - lastMovingAtMs) / 1000;
-  if (groundCalm && stopDurationS < AGL_DRIVE_STOP_HOLD_S) {
+  // Driving-specific calm: like groundCalm but altitude spread is tolerated
+  // on a straight course (hill roads climb/descend with median climb ~0,
+  // while a sledding pilot's spread comes with a steady sink that the
+  // climb guard already rejects).
+  const drivingCalm = Number.isFinite(currentAgl) && currentAgl < AGL_WALK_MAX_AGL_M &&
+    (climbMps == null || Math.abs(climbMps) <= AGL_WALK_MAX_CLIMB_MPS) &&
+    (altSpreadM == null || altSpreadM <= AGL_WALK_ALT_SPREAD_M || straightR >= AGL_DRIVE_MIN_STRAIGHTNESS);
+  if (drivingCalm && stopDurationS < AGL_DRIVE_STOP_HOLD_S && (segVecN < 3 || straightR >= AGL_DRIVE_MIN_STRAIGHTNESS)) {
     // Median above the walking band at ground level is driving now; the
     // latch covers the median having fallen into the walking/stopped
     // bands while a driving-speed fix is still recent.
