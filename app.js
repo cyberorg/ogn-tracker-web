@@ -305,6 +305,7 @@ let lastFetchAttemptAtMs = 0;
 let feedDataUpdatedMs = 0;   // newest timestamp actually stored by the collector
 let feedResumePending = false; // hide "collector paused" until the first poll after a resume/online event
 let feedPausedConfirmPolls = 0; // consecutive successful polls reporting >120 s stale collector data
+let feedSlowConfirmPolls = 0; // consecutive successful polls reporting >60 s stale collector data
 let lastStatusKind = 'connecting';
 let lastStatusText = 'Connecting…';
 let hashLookupMessageUntilMs = 0;
@@ -9948,7 +9949,7 @@ function renderFeedStatusBanner() {
     ? Math.max(0, Math.floor((serverNow() - feedDataUpdatedMs) / 1000)) : null;
 
   let kind = 'warning', title = '', detail = '', age = '';
-  if (!lastFetchOkAtMs && liveFailures > 0) {
+  if (!lastFetchOkAtMs && liveFailures >= 2) {
     kind = 'error';
     title = 'Feed unavailable';
     detail = 'ogn-proxy.php has not returned data yet. Check the proxy service, then retry.';
@@ -9964,7 +9965,7 @@ function renderFeedStatusBanner() {
     title = 'Collector looks paused';
     detail = 'No new positions have been stored for over two minutes. Existing aircraft may be stale.';
     age = `newest packet ${fmtAge(dataAgeSec)}`;
-  } else if (dataAgeSec > 60) {
+  } else if (dataAgeSec > 60 && feedSlowConfirmPolls >= 2) {
     title = 'Feed running slow';
     detail = 'The newest stored position is older than usual; delayed packets will appear automatically.';
     age = `newest packet ${fmtAge(dataAgeSec)}`;
@@ -19414,8 +19415,10 @@ async function fetchLive(force = false) {
     // before raising the red "Collector looks paused" banner; a single stale
     // poll (e.g. a delayed hourly collector restart) only shows the yellow
     // "Feed running slow" state.
-    feedPausedConfirmPolls = updatedMs && (nowTick - updatedMs) > 120000
+    feedPausedConfirmPolls = (!updatedMs || (nowTick - updatedMs) > 120000)
       ? feedPausedConfirmPolls + 1 : 0;
+    feedSlowConfirmPolls = updatedMs && (nowTick - updatedMs) > 60000
+      ? feedSlowConfirmPolls + 1 : 0;
 
     // The payload is already cached here. A rendering failure must not be
     // reported as a live-data disconnect.
@@ -19441,9 +19444,9 @@ async function fetchLive(force = false) {
     if (Date.now() < hashLookupMessageUntilMs) return;
 
     const updatedSecAgo = updatedMs ? Math.max(0, Math.floor((nowTick - updatedMs) / 1000)) : null;
-    if (collectorPaused) {
+    if (collectorPaused && feedPausedConfirmPolls >= 2) {
       setStatus('error', updatedSecAgo != null ? `Collector paused (${fmtAge(updatedSecAgo).replace(' ago', '')} old)` : 'Collector paused (>2m old)');
-    } else {
+    } else if (!collectorPaused) {
       const identified = aircraft.filter(a => a.callsign || a.registration || a.streamName || !/([0-9A-F]{6})$/i.test(a.liveLabel)).length;
       setStatus('live', `${aircraft.length} tracking · ${identified} identified`);
     }
@@ -19471,7 +19474,9 @@ async function fetchLive(force = false) {
     } else {
       label = 'Reconnecting to live data';
     }
-    setStatus(kind, `${label}${stale}${wideHint}`);
+    // Before the first successful fetch, a single failed attempt keeps the
+    // initial Connecting… text instead of flashing Waiting/Unavailable.
+    if (lastFetchOkAtMs || liveFailures >= 2) setStatus(kind, `${label}${stale}${wideHint}`);
   } finally {
     fetching = false;
     updateStatusUpdated();
