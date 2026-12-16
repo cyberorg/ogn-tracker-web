@@ -1104,10 +1104,12 @@ async function fetchWindFlowGrid() {
 function windFlowParticleTarget() {
   const w = windFlowCanvas.clientWidth || 0, h = windFlowCanvas.clientHeight || 0;
   const coarse = !!window.matchMedia?.('(pointer: coarse)').matches;
-  const density = coarse ? (windFlowHighSpec ? 900 : 1570) : (windFlowHighSpec ? 800 : 1070);
+  // Deliberately sparse (Dec 16 2026, user: too many/prominent) — roughly
+  // half the previous density/caps; the EMA perf shed still applies below.
+  const density = coarse ? (windFlowHighSpec ? 1800 : 2900) : (windFlowHighSpec ? 1600 : 2000);
   const base = Math.round(w * h / density);
-  const cap = coarse ? (windFlowHighSpec ? 750 : 450) : (windFlowHighSpec ? 1200 : 700);
-  const floor = coarse ? 180 : 300;
+  const cap = coarse ? (windFlowHighSpec ? 380 : 240) : (windFlowHighSpec ? 600 : 360);
+  const floor = coarse ? 110 : 170;
   return Math.max(floor, Math.min(cap, Math.round(base * windFlowPerfScale)));
 }
 function windFlowSpawn(p, randomAge) {
@@ -1131,9 +1133,29 @@ function windFlowSpawn(p, randomAge) {
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85) continue;
     if (!windFlowSample(lat, lon)) continue;
     p.lat = lat; p.lon = lon;
-    p.life = 1.2 + Math.random() * 2.8;
+    p.life = 2.5 + Math.random() * 4; // long enough for trails to develop
     p.age = randomAge ? Math.random() * p.life : 0;
     p.trail = [[p.lat, p.lon]];
+    // Pre-fill the trail upwind (0.1s steps following the sampled flow
+    // backwards) so seeded/respawned particles show full curved
+    // streaks immediately instead of growing them over ~2s.
+    {
+      const tilePx2 = (map3dActive && map3d) ? 512 : 256;
+      const cosLat2 = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+      const warp2 = WIND_FLOW_PX_PER_MS * (40075016.686 * cosLat2 / (tilePx2 * Math.pow(2, windFlowZoom())));
+      let la = lat, lo = lon;
+      const back = [];
+      for (let i = 0; i < 19; i++) {
+        const bs = windFlowSample(la, lo);
+        if (!bs) break;
+        const [bu, bv] = bs;
+        if (Math.hypot(bu, bv) < 0.05) break;
+        la -= (bv * warp2 * 0.1) / 111320;
+        lo -= (bu * warp2 * 0.1) / (111320 * cosLat2);
+        back.push([la, lo]);
+      }
+      if (back.length) p.trail = [...back.reverse(), [lat, lon]];
+    }
     p.trailTimer = 0;
     p.speed = 0;
     return p;
@@ -1179,7 +1201,10 @@ function windFlowStepDraw(dt) {
   const centre = windFlowActiveMap()?.getCenter?.() || { lat: 0 };
   const centreLat = Number(centre.lat) || 0;
   const cosLat = Math.max(0.05, Math.cos(centreLat * Math.PI / 180));
-  const mPerPx = 40075016.686 * cosLat / (256 * Math.pow(2, zoom));
+  // MapLibre zoom is 512-based, Leaflet 256-based: using 256 in 3D
+  // doubled mPerPx, so particles moved 2x too fast on screen.
+  const tilePx = (map3dActive && map3d) ? 512 : 256;
+  const mPerPx = 40075016.686 * cosLat / (tilePx * Math.pow(2, zoom));
   const warp = WIND_FLOW_PX_PER_MS * mPerPx; // metres travelled per (m/s * s)
   const satBase = (() => { try { return currentLayerSelection().baseLayer === 'satellite'; } catch (_) { return false; } })();
   const rgb = (satBase || s3dColorSchemeQuery?.matches) ? '255,255,255' : '28,40,64';
@@ -1201,20 +1226,21 @@ function windFlowStepDraw(dt) {
     p.lat += (v * warp * dt) / 111320;
     p.age += dt;
     // Trail points are time-spaced (not per-frame): at 30fps a per-frame
-    // trail spans <1px; 0.12s spacing over 6 points gives a visible
-    // streak whose length tracks wind speed, like Forsyth's trails.
+    // trail spans <1px. 0.1s spacing over up to 20 points (~2s) gives
+    // long streaks that curve along the flow, so even light winds read
+    // as flow lines rather than short rain-like dashes.
     p.trailTimer = (p.trailTimer || 0) + dt;
-    if (p.trailTimer >= 0.15) {
+    if (p.trailTimer >= 0.1) {
       p.trailTimer = 0;
       p.trail.push([p.lat, p.lon]);
-      if (p.trail.length > 8) p.trail.shift();
+      if (p.trail.length > 20) p.trail.shift();
     }
     if (p.age >= p.life) { windFlowSpawn(p, false); continue; }
     const t = Math.min(1, spd / 12);
     const sm = t * t * (3 - 2 * t);
     const fx = (p.lon - g.west) / spanX, fy = (g.north - p.lat) / spanY;
     const edge = Math.max(0, Math.min(1, Math.min(fx, fy, 1 - fx, 1 - fy) / 0.08));
-    const a = (0.34 + 0.66 * sm) * Math.min(1, p.age / 0.3, (p.life - p.age) / 0.3) * fadeZoom * edge;
+    const a = (0.16 + 0.34 * sm) * Math.min(1, p.age / 0.6, (p.life - p.age) / 0.6) * fadeZoom * edge;
     if (a <= 0.01) continue;
     const pts = [];
     for (const [la, lo] of p.trail) {
@@ -1255,19 +1281,19 @@ function windFlowStepDraw(dt) {
     for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
     if (totalLen < 2.5) {
       const hp = pts[pts.length - 1];
-      ctx.fillStyle = `rgba(${rgb},${(a * 0.9).toFixed(3)})`;
+      ctx.fillStyle = `rgba(${rgb},${(a * 0.7).toFixed(3)})`;
       ctx.beginPath();
-      ctx.arc(hp.x, hp.y, 1.2, 0, 6.2832);
+      ctx.arc(hp.x, hp.y, 1.0, 0, 6.2832);
       ctx.fill();
       continue;
     }
-    const headW = 1.5 + 0.8 * sm;
+    const headW = 1.0 + 0.45 * sm;
     for (let i = 1; i < pts.length; i++) {
       const f = i / (pts.length - 1); // 0 at tail -> 1 at head
-      const segA = a * (0.12 + 0.88 * Math.pow(f, 1.4));
+      const segA = a * (0.22 + 0.78 * Math.pow(f, 1.2));
       if (segA < 0.015) continue;
       ctx.strokeStyle = `rgba(${rgb},${segA.toFixed(3)})`;
-      ctx.lineWidth = headW * (0.55 + 0.45 * f);
+      ctx.lineWidth = headW * (0.75 + 0.25 * f);
       ctx.beginPath();
       ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
       ctx.lineTo(pts[i].x, pts[i].y);
