@@ -2506,6 +2506,13 @@ let s3dProjectionFrame = 0;
 const S3D_LABEL_DEFER_MS = 120;
 let s3dTerrainRefreshRaf = null;
 let s3dMarkerGeoJsonSig = '';
+// Set only when the marker set, labels or colours change (upsert creation /
+// icon rebuild / removal / style change / snap teleport) — NOT on glide-only
+// coordinate drift from the smooth loop. s3dSyncMarkerGeometry() skips its
+// setData while clean: previously one gliding marker changed the signature
+// every deferred sync (full-precision coords), self-sustaining a
+// setData→render→sync loop at frame rate with a static camera.
+let s3dMarkerGeometryDirty = true;
 let s3dBulkSig = 'empty';
 let s3dBulkLastList = [];
 let s3dBulkModeActive = false;
@@ -5867,6 +5874,7 @@ function s3dBankCapRad(type) {
 
 function s3dRefreshMarkerStyle(item) {
   if (!item) return;
+  const prevStyleColor = item.s3dColor, prevStyleType = item.s3dType;
   // popupData is the type source for live/replay markers. Markers without it
   // (the alert:last pin) keep the type their upsert passed via opts.s3dType.
   const type = item.popupData
@@ -5876,6 +5884,7 @@ function s3dRefreshMarkerStyle(item) {
   item.s3dType = type;
   item.s3dColor = color;
   item.s3dTemplateKey = s3dTemplateKey(type, color);
+  if (item.s3dColor !== prevStyleColor || item.s3dType !== prevStyleType) s3dMarkerGeometryDirty = true;
   const markerPx = s3dMarkerPxForType(type);
   item.s3dMarkerPx = markerPx;
   item.el?.style?.setProperty('--marker-px', markerPx + 'px');
@@ -5914,6 +5923,10 @@ function s3dSyncMarkerGeometry() {
   if (!map3dReady || !map3dActive) return;
   const source = map3d.getSource(S3D_MARKERS);
   if (!source) return;
+  // Clean + already synced: glide-only coordinate drift (smooth loop) does
+  // not rebuild the ground-shadow source — shadows refresh on the next
+  // dirty sync (poll upserts change labels/colours or snap positions).
+  if (!s3dMarkerGeometryDirty && s3dMarkerGeoJsonSig) return;
   // Ground shadow (ogn-3d-marker-ground) must be visible. Only clear it when
   // there are no full markers; never clear it because clustered bulk is active.
   if (!map3dDomMarkers.size) {
@@ -5921,13 +5934,15 @@ function s3dSyncMarkerGeometry() {
       s3dMarkerGeoJsonSig = 'empty';
       source.setData(S3D_EMPTY_FC);
     }
+    s3dMarkerGeometryDirty = false;
     return;
   }
   const data = s3dMarkerGeometry();
   const sig = JSON.stringify(data.features.map(f => [f.geometry.type, f.geometry.coordinates, f.properties]));
-  if (sig === s3dMarkerGeoJsonSig) return;
+  if (sig === s3dMarkerGeoJsonSig) { s3dMarkerGeometryDirty = false; return; }
   s3dMarkerGeoJsonSig = sig;
   source.setData(data);
+  s3dMarkerGeometryDirty = false;
 }
 
 function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) {
@@ -5984,6 +5999,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     };
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
     map3dDomMarkers.set(key, item);
+    s3dMarkerGeometryDirty = true;
     s3dTriggerJustSelectedFx(item);
   } else {
     item.key = key;
@@ -6006,11 +6022,13 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
         item.html = iconHtml || '';
         if (item.html) item.el.innerHTML = item.html;
         ensureS3dMarkerFx(item);
+        s3dMarkerGeometryDirty = true; // label/colour may have changed
       }
     } else if (iconHtml && item.html !== iconHtml) {
       item.html = iconHtml;
       item.el.innerHTML = iconHtml;
       ensureS3dMarkerFx(item);
+      s3dMarkerGeometryDirty = true;
     }
     if (opts.focused != null) item.el.classList.toggle('focused', !!opts.focused);
     if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
@@ -6037,6 +6055,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     } else {
       item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
       item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+      s3dMarkerGeometryDirty = true; // snapped position: shadow must jump too
       s3dSeedLiveExtrapolation(item, targetLat, targetLon, targetAlt, true);
       item.el.classList.remove('s3d-extrapolated');
       posChanged = item.s3dProjFrame !== -1;
@@ -6044,6 +6063,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   } else {
     item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
     item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+    s3dMarkerGeometryDirty = true;
     item._liveExtrap = null;
     item.el.classList.remove('s3d-extrapolated');
   }
@@ -6069,6 +6089,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
 }
 
 function s3dClearDomMarkers(prefix = '') {
+  s3dMarkerGeometryDirty = true;
   for (const [key, item] of [...map3dDomMarkers.entries()]) {
     if (!prefix || key.startsWith(prefix)) {
       item.el.remove();
@@ -6083,6 +6104,7 @@ function s3dRemoveDomMarker(key) {
   if (!item) return;
   item.el.remove();
   map3dDomMarkers.delete(key);
+  s3dMarkerGeometryDirty = true;
 }
 
 function clear3DReplayFollowMarkers() {
@@ -7507,6 +7529,7 @@ function sync3DLive(aircraftList) {
     if (key.startsWith('live:') && !seen.has(key)) {
       item.el.remove();
       map3dDomMarkers.delete(key);
+      s3dMarkerGeometryDirty = true;
     }
   }
   sync3DBulk(srcList, bulkMode);
@@ -8256,6 +8279,7 @@ function sync3DReplayPoints() {
     if (key.startsWith('rpts:') && !seen.has(key)) {
       item.el.remove();
       map3dDomMarkers.delete(key);
+      s3dMarkerGeometryDirty = true;
       changed = true;
     }
   }
@@ -8301,7 +8325,7 @@ function sync3DReplayFocus(pos) {
   const key = 'rfocus:active';
   if (!pos || !replayActive || !replayFollowAddress) {
     const existing = map3dDomMarkers.get(key);
-    if (existing) { existing.el.remove(); map3dDomMarkers.delete(key); }
+    if (existing) { existing.el.remove(); map3dDomMarkers.delete(key); s3dMarkerGeometryDirty = true; }
     return;
   }
   const label = esc(replayFocusLabel());
@@ -12509,6 +12533,7 @@ function ensureLiveFollowSmoothRaf() {
   if (liveFollowSmoothRaf != null) return;
   let lastCamMs = 0;
   let lastLineMs = 0;
+  let lastFollowRepaintMs = 0;
   const tick = (nowMs) => {
     liveFollowSmoothRaf = null;
     if (replayActive || !followedAddress) { liveFollowSmooth = null; return; }
@@ -12532,8 +12557,11 @@ function ensureLiveFollowSmoothRaf() {
     }
     // Dead reckoning advances even when camera centring is paused (manual pan).
     // Keep requesting frames so the WebGL model and its DOM overlay still glide
-    // instead of freezing between live packets.
-    if (map3dActive && map3dReady && followedAddress) {
+    // instead of freezing between live packets — throttled to ~10 fps like
+    // the marker smooth loop (unthrottled per-frame requests pinned the
+    // renderer at full display rate while following).
+    if (map3dActive && map3dReady && followedAddress && nowMs - lastFollowRepaintMs >= 100) {
+      lastFollowRepaintMs = nowMs;
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }
     // Live vario beeper rides the same cadence as the replay playback loop —
@@ -14671,6 +14699,7 @@ function clearLastKnownAlertVisuals() {
   const item = map3dDomMarkers.get(lastKnownAlert3DKey);
   if (item?.el) item.el.remove();
   map3dDomMarkers.delete(lastKnownAlert3DKey);
+  s3dMarkerGeometryDirty = true;
   // Null the data so syncAll3DData's upsertLastKnownAlert3D cannot resurrect
   // the pin after a clear, and close any open alert popup.
   lastKnownAlert3DData = null;
