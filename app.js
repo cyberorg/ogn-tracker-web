@@ -2198,13 +2198,20 @@ const S3D_PG_LINES_MIN_PX = 60;
 // phones (deviceMemory <= 4 GB — Chrome/Android only, bucketed to powers of
 // two) cap at 1.5 instead: ~44% fewer fragments for the zone where 3D replay
 // otherwise saturates the GPU. When deviceMemory is unavailable (Safari/
-// Firefox), fall back to a <=4-core heuristic; iPhones (6 cores) are exempt.
+// Firefox), fall back to a <=4-core heuristic. iOS (iPhone/iPad — 6 cores, so
+// the core heuristic would exempt them, but no fan + tight WebKit memory
+// limits) also caps at 1.5: sustained full-rate repaints at DPR 2 thermally
+// throttle and risk jetsam on iPhones.
 function s3dDesiredPixelRatio() {
   const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
   let cap = 2;
   try {
     const mem = navigator.deviceMemory;
-    if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.5;
+    const ua = navigator.userAgent || '';
+    const isIOS = /iPhone|iPad|iPod/i.test(ua)
+      || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
+    if (isIOS) cap = 1.5;
+    else if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.5;
     else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.5;
   } catch (_) {}
   return Math.max(1, Math.min(cap, dpr));
@@ -10130,12 +10137,16 @@ function ensureMarkerSmoothRaf() {
       lastTrackHeadMs = now;
       s3dMarkLines({ tracks: true });
     }
-    // Throttle marker-driven repaints to ~30 fps: continuously gliding
-    // markers otherwise force full-scene repaints at display rate forever.
-    // Camera-driven renders (pan/zoom/follow) use MapLibre's own loop.
+    // Throttle marker-driven repaints to ~10 fps: continuously gliding
+    // markers otherwise force full-scene repaints at display rate forever
+    // (30 fps still pinned a Chrome renderer at ~100% CPU idle with ~70
+    // competition markers in sat3d — DOM markers glide at display rate
+    // regardless; only the WebGL scene refresh drops to 10 fps, which is
+    // visually smooth at map zooms). Camera-driven renders (pan/zoom/
+    // follow) use MapLibre's own loop.
     // needRepaint is only set by visible movers (repaintIfVisible above), so
     // an idle camera with only off-screen traffic requests no repaints here.
-    if (needRepaint && map3dActive && now - lastMarkerRepaintMs >= 33) {
+    if (needRepaint && map3dActive && now - lastMarkerRepaintMs >= 100) {
       lastMarkerRepaintMs = now;
       try { map3d?.triggerRepaint?.(); } catch (_) {}
     }

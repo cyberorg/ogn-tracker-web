@@ -83,6 +83,16 @@ function readActiveTaskId() {
   } catch (_) { return null; }
 }
 let activeTaskId = readActiveTaskId();
+// Last activated task (survives deactivation via the map Layers toggle so
+// re-checking "Competition Task" can reactivate it); updated on every
+// saveActiveTaskId() with a non-null id.
+let lastActiveTaskId = null;
+try { lastActiveTaskId = localStorage.getItem('ogn_comp_last_task') || null; } catch (_) {}
+if (activeTaskId && !lastActiveTaskId) {
+  lastActiveTaskId = activeTaskId;
+  try { localStorage.setItem('ogn_comp_last_task', activeTaskId); } catch (_) {}
+}
+let mapLayerTaskSnapshot = null; // {activeId, visibleIds} captured on map-layer uncheck
 applyPrimaryOnlyVisibility();
 // Multi-tab sync: another tab's saves used to be silently overwritten by
 // this tab's stale in-memory savedTasks on its next save (new tasks created
@@ -92,6 +102,7 @@ applyPrimaryOnlyVisibility();
 function applyExternalSavedTasks() {
   savedTasks = readSavedTasks();
   activeTaskId = readActiveTaskId();
+  if (activeTaskId) { lastActiveTaskId = activeTaskId; try { localStorage.setItem('ogn_comp_last_task', activeTaskId); } catch (_) {} }
   const entry = getActiveTaskEntry();
   competitionPilotOverrides = normalizeCompOverrides(entry?.pilotOverrides || { add: [], remove: [], retrieve: [] });
   resetCompetitionParticipants();
@@ -110,6 +121,7 @@ try {
       const id = readActiveTaskId();
       if (id === activeTaskId) return;
       activeTaskId = id;
+      if (id) { lastActiveTaskId = id; try { localStorage.setItem('ogn_comp_last_task', id); } catch (_) {} }
       applyPrimaryOnlyVisibility();
       const entry = getActiveTaskEntry();
       competitionPilotOverrides = normalizeCompOverrides(entry?.pilotOverrides || { add: [], remove: [], retrieve: [] });
@@ -119,7 +131,70 @@ try {
     }
   });
 } catch (_) {}
-function saveActiveTaskId() { try { if (activeTaskId) localStorage.setItem(TASK_ACTIVE_STORAGE_KEY, activeTaskId); else localStorage.removeItem(TASK_ACTIVE_STORAGE_KEY); } catch (_) {} }
+function saveActiveTaskId() {
+  try {
+    if (activeTaskId) {
+      localStorage.setItem(TASK_ACTIVE_STORAGE_KEY, activeTaskId);
+      lastActiveTaskId = activeTaskId;
+      localStorage.setItem('ogn_comp_last_task', activeTaskId);
+    } else localStorage.removeItem(TASK_ACTIVE_STORAGE_KEY);
+  } catch (_) {}
+}
+// Map Layers toggle for "Competition Task": unchecking deactivates the
+// active task (and hides every variant so syncTaskLayer cannot resurrect
+// the layer); re-checking restores the snapshot taken at uncheck, or
+// sole-activates the last active task if it is still saved/unexpired.
+function deactivateTasksFromMapLayer() {
+  const prevActiveId = activeTaskId;
+  if (!prevActiveId && !savedTasks.some(t => t.visible === true)) return;
+  mapLayerTaskSnapshot = {
+    activeId: prevActiveId || null,
+    visibleIds: savedTasks.filter(t => t.visible === true).map(t => t.id),
+  };
+  if (prevActiveId) {
+    if (compReplayTaskId === prevActiveId) {
+      try { if (G.replayActive) G.setReplayMode(false); } catch (_) {}
+    }
+    activeTaskId = null;
+    saveActiveTaskId();
+    competitionPilotOverrides = normalizeCompOverrides({ add: [], remove: [], retrieve: [] });
+    compDetailAddr = null;
+    resetCompetitionParticipants(prevActiveId);
+  }
+  for (const t of savedTasks) t.visible = false;
+  saveSavedTasks();
+  syncTaskLayer();
+  syncFlymasterConfig();
+  syncAirtribuneConfig();
+  scheduleAutoTopSync();
+  if (prevActiveId) ctx.showToast('Task cleared from map.', 2000);
+}
+function reactivateTaskFromMapLayer() {
+  if (activeTaskId || visibleTaskEntries().length) return;
+  const snap = mapLayerTaskSnapshot;
+  const targetId = snap?.activeId || lastActiveTaskId;
+  if (!targetId) return;
+  const entry = savedTasks.find(t => t.id === targetId);
+  if (!entry || compTaskExpired(entry.task)) return;
+  activeTaskId = targetId;
+  saveActiveTaskId();
+  if (snap && Array.isArray(snap.visibleIds) && snap.visibleIds.length) {
+    const vis = new Set(snap.visibleIds.filter(id => savedTasks.some(t => t.id === id)));
+    for (const t of savedTasks) t.visible = vis.has(t.id);
+    entry.visible = true;
+    saveSavedTasks();
+  } else {
+    deactivateOtherEntries(targetId);
+  }
+  mapLayerTaskSnapshot = null;
+  competitionPilotOverrides = normalizeCompOverrides(entry.pilotOverrides || { add: [], remove: [], retrieve: [] });
+  resetCompetitionParticipants();
+  syncTaskLayer();
+  refreshSharedTaskState(entry);
+  syncFlymasterConfig();
+  syncAirtribuneConfig();
+  scheduleAutoTopSync();
+}
 // --- MT-1: simultaneous task variants (visible set + primary) ----------------
 // The primary (activeTaskId) drives scoring/labels/panel exactly as before;
 // additional saved tasks can be marked visible and drawn alongside (course +
@@ -4072,6 +4147,8 @@ function syncTaskSettingsUI() {
   if (op) op.value = String(Math.round((taskPrefs.fillOpacity || 0.18) * 100));
   const lbl = $('taskShowLabels');
   if (lbl) lbl.checked = taskPrefs.showLabels !== false;
+  const at3 = $('compAutoTop3');
+  if (at3) at3.checked = compAutoTop3Enabled;
 }
 function syncActiveTaskDetails(task) {
   const box = $('taskImportMeta');
@@ -4732,6 +4809,11 @@ let autoTopPendingKey = '';
 let autoTopPendingSinceMs = 0;
 let autoTopTaskKey = '';
 let autoTopSuppressed = false;
+// Persistent Display-section switch (separate from the session suppression
+// above): when off, auto-selection never runs and previously auto-selected
+// tracks are removed (manual selections untouched) across reloads/tasks.
+let compAutoTop3Enabled = true;
+try { compAutoTop3Enabled = localStorage.getItem('ogn_comp_auto_top3') !== '0'; } catch (_) {}
 
 function stabilizedAutoTopAddresses(n = 3) {
   // Only live pilots can be auto-selected (armed flagged pilots may not be
@@ -4807,8 +4889,10 @@ function scheduleAutoTopSync() {
       const key = [...desired].sort().join('|');
       // User cleared all selections: keep auto-selection off until the task
       // changes or the page reloads (exact-set suppression was defeated by
-      // standings churn within a tick or two during racing).
-      if (autoTopSuppressed) { ctx.syncAutoTracks([]); return; }
+      // standings churn within a tick or two during racing). The persistent
+      // Display-section switch (compAutoTop3Enabled) gates identically but
+      // survives reloads/task changes until toggled back on.
+      if (!compAutoTop3Enabled || autoTopSuppressed) { ctx.syncAutoTracks([]); return; }
       // syncAutoTracks stays idempotent and runs every tick: it re-adds a
       // top-3 pilot the user manually unselected (existing behaviour).
       if (key === [...autoTopStable].sort().join('|')) {
@@ -5869,6 +5953,15 @@ $('taskOpacity')?.addEventListener('input', e => {
   applyTaskOpacityLive();
 });
 $('taskShowLabels')?.addEventListener('change', e => { taskPrefs.showLabels = !!e.target.checked; saveTaskPrefs(); syncTaskLayer(); });
+const compAutoTop3El = $('compAutoTop3');
+if (compAutoTop3El) {
+  compAutoTop3El.checked = compAutoTop3Enabled;
+  compAutoTop3El.addEventListener('change', e => {
+    compAutoTop3Enabled = !!e.target.checked;
+    try { localStorage.setItem('ogn_comp_auto_top3', compAutoTop3Enabled ? '1' : '0'); } catch (_) {}
+    scheduleAutoTopSync();
+  });
+}
 $('compVisibleTasks')?.addEventListener('change', e => {
   const cb = e.target.closest?.('[data-task-visible]');
   if (cb) setEntryVisible(cb.dataset.taskVisible, !!cb.checked);
@@ -6701,6 +6794,10 @@ function maybeLoadTaskFromHash() {
 export function initCompetitions(context) {
   ctx = context;
   ctx.map?.on?.('moveend zoomend', syncCompTaskTimer);
+  // Map Layers "Competition Task" toggle: uncheck deactivates the active
+  // task (snapshot kept for restore); re-check reactivates the last task.
+  ctx.map?.on?.('overlayremove', e => { if (e.layer === taskLayer) deactivateTasksFromMapLayer(); });
+  ctx.map?.on?.('overlayadd', e => { if (e.layer === taskLayer) reactivateTaskFromMapLayer(); });
   // Swap task geometry <-> bulk spots promptly when a zoom gesture crosses
   // the bulk threshold (refreshTaskBulk on the live tick covers the rest).
   ctx.map?.on?.('zoomend', () => { if (taskBulk2dActive() !== lastTaskBulk2d) syncTaskLayer(); });
