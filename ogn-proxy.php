@@ -5216,23 +5216,36 @@ if (isset($_GET['airtribune_roster'])) {
     exit;
 }
 
-/** Cached OWM JSON fetch for weather endpoints (shared across clients). */
-function wx_proxy_json(string $kind, string $upstream, int $ttl): void {
-    $cacheDir = __DIR__ . '/cache/wx';
-    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
-    $cacheFile = $cacheDir . '/' . $kind . '.json';
-    $serveWx = function (string $file) use ($ttl): void {
-        header('Content-Type: application/json');
-        header('Cache-Control: public, max-age=' . $ttl);
-        readfile($file);
-    };
-    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < $ttl) {
-        $serveWx($cacheFile);
-        return;
-    }
+/** Open-Meteo WMO weather code -> plain description (OWM-shaped weather[0].description). */
+function wx_om_weather_text($code): string {
+    $t = [
+        0 => 'clear sky', 1 => 'mainly clear', 2 => 'partly cloudy', 3 => 'overcast',
+        45 => 'fog', 48 => 'fog',
+        51 => 'light drizzle', 53 => 'drizzle', 55 => 'dense drizzle',
+        56 => 'freezing drizzle', 57 => 'freezing drizzle',
+        61 => 'light rain', 63 => 'rain', 65 => 'heavy rain',
+        66 => 'freezing rain', 67 => 'freezing rain',
+        71 => 'light snow', 73 => 'snow', 75 => 'heavy snow', 77 => 'snow grains',
+        80 => 'light rain showers', 81 => 'rain showers', 82 => 'violent rain showers',
+        85 => 'light snow showers', 86 => 'snow showers',
+        95 => 'thunderstorm', 96 => 'thunderstorm with hail', 99 => 'thunderstorm with hail',
+    ];
+    return $t[(int)$code] ?? '';
+}
+
+/** One Open-Meteo fetch reshaped into OWM-shaped current + forecast bodies.
+ *  Returns ['cur' => json, 'fc' => json] or null when upstream fails. The
+ *  client contract (wxcur/wxfc cache files) is unchanged; the TLS/key-free
+ *  Open-Meteo call replaces the OWM point calls (cloud tiles still use OWM). */
+function wx_om_reshaped(string $rLat, string $rLon): ?array {
+    $curVars = 'temperature_2m,relative_humidity_2m,dew_point_2m,weather_code,cloud_cover,pressure_msl,surface_pressure,precipitation,wind_speed_10m,wind_direction_10m,wind_gusts_10m';
+    $hourVars = $curVars . ',precipitation_probability';
+    $url = 'https://api.open-meteo.com/v1/forecast?latitude=' . $rLat . '&longitude=' . $rLon
+        . '&current=' . $curVars . '&hourly=' . $hourVars
+        . '&forecast_days=2&wind_speed_unit=ms&timezone=UTC';
     $body = null;
     if (function_exists('curl_init')) {
-        $ch = curl_init($upstream);
+        $ch = curl_init($url);
         curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
         $resp = curl_exec($ch);
         $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
@@ -5240,23 +5253,102 @@ function wx_proxy_json(string $kind, string $upstream, int $ttl): void {
         if ($code === 200 && is_string($resp)) $body = $resp;
     } else {
         $ctx = stream_context_create(['http' => ['timeout' => 15, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true]]);
-        $raw = @file_get_contents($upstream, false, $ctx);
+        $raw = @file_get_contents($url, false, $ctx);
         $ok = false;
         foreach (($http_response_header ?? []) as $h) {
             if (preg_match('#^HTTP/\S+ 200\b#', (string)$h)) { $ok = true; break; }
         }
         if ($ok && is_string($raw)) $body = $raw;
     }
-    if ($body !== null) {
-        $tmp = $cacheFile . '.' . getmypid() . '.tmp';
-        if (@file_put_contents($tmp, $body) !== false) @rename($tmp, $cacheFile);
+    if ($body === null) return null;
+    $om = json_decode($body, true);
+    if (!is_array($om) || !isset($om['current']) || !isset($om['hourly']['time'])) return null;
+    $num = static fn($v) => is_numeric($v) ? (float)$v : null;
+    $epoch = static function ($iso): int {
+        try { return (new DateTimeImmutable((string)$iso, new DateTimeZone('UTC')))->getTimestamp(); }
+        catch (Throwable $e) { return 0; }
+    };
+    $cur = $om['current'];
+    $curOut = [
+        'weather' => [['description' => wx_om_weather_text($cur['weather_code'] ?? -1)]],
+        'main' => [
+            'temp' => $num($cur['temperature_2m'] ?? null),
+            'humidity' => $num($cur['relative_humidity_2m'] ?? null),
+            'dew_point' => $num($cur['dew_point_2m'] ?? null),
+            'pressure' => $num($cur['pressure_msl'] ?? $cur['surface_pressure'] ?? null),
+        ],
+        'wind' => [
+            'speed' => $num($cur['wind_speed_10m'] ?? null),
+            'deg' => $num($cur['wind_direction_10m'] ?? null),
+            'gust' => $num($cur['wind_gusts_10m'] ?? null),
+        ],
+        'clouds' => ['all' => $num($cur['cloud_cover'] ?? null)],
+        'dt' => $epoch($cur['time'] ?? ''),
+    ];
+    $rain1h = $num($cur['precipitation'] ?? null);
+    if ($rain1h !== null && $rain1h > 0) $curOut['rain'] = ['1h' => $rain1h];
+    $now = time();
+    $list = [];
+    foreach ($om['hourly']['time'] as $i => $iso) {
+        if (count($list) >= 8) break;
+        $ts = $epoch($iso);
+        if ($ts <= $now) continue;
+        if ((int)gmdate('G', $ts) % 3 !== 0) continue; // 3-hourly UTC slots, like OWM cnt=8
+        $entry = [
+            'dt' => $ts,
+            'main' => [
+                'temp' => $num($om['hourly']['temperature_2m'][$i] ?? null),
+                'humidity' => $num($om['hourly']['relative_humidity_2m'][$i] ?? null),
+                'dew_point' => $num($om['hourly']['dew_point_2m'][$i] ?? null),
+            ],
+            'wind' => [
+                'speed' => $num($om['hourly']['wind_speed_10m'][$i] ?? null),
+                'deg' => $num($om['hourly']['wind_direction_10m'][$i] ?? null),
+                'gust' => $num($om['hourly']['wind_gusts_10m'][$i] ?? null),
+            ],
+            'clouds' => ['all' => $num($om['hourly']['cloud_cover'][$i] ?? null)],
+        ];
+        $pop = $num($om['hourly']['precipitation_probability'][$i] ?? null);
+        if ($pop !== null) $entry['pop'] = $pop / 100;
+        $list[] = $entry;
+    }
+    $curJson = json_encode($curOut);
+    $fcJson = json_encode(['list' => $list]);
+    if ($curJson === false || $fcJson === false) return null;
+    return ['cur' => $curJson, 'fc' => $fcJson];
+}
+
+/** Serve one reshaped point-weather body from the shared on-disk cache,
+ *  refreshing both bodies with a single Open-Meteo fetch when stale. */
+function wx_om_serve(string $rLat, string $rLon, string $which, int $ttl): void {
+    $cacheDir = __DIR__ . '/cache/wx';
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $files = [
+        'cur' => $cacheDir . '/cur_' . $rLat . '_' . $rLon . '.json',
+        'fc' => $cacheDir . '/fc_' . $rLat . '_' . $rLon . '.json',
+    ];
+    $file = $files[$which];
+    if (is_file($file) && (time() - filemtime($file)) < $ttl) {
         header('Content-Type: application/json');
         header('Cache-Control: public, max-age=' . $ttl);
-        echo $body;
+        readfile($file);
         return;
     }
-    if (is_file($cacheFile)) {
-        $serveWx($cacheFile); // stale beats blank while upstream is down
+    $both = wx_om_reshaped($rLat, $rLon);
+    if ($both !== null) {
+        foreach ($both as $k => $body) {
+            $tmp = $files[$k] . '.' . getmypid() . '.tmp';
+            if (@file_put_contents($tmp, $body) !== false) @rename($tmp, $files[$k]);
+        }
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=' . $ttl);
+        echo $both[$which];
+        return;
+    }
+    if (is_file($file)) { // stale beats blank while upstream is down
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=' . $ttl);
+        readfile($file);
         return;
     }
     http_response_code(502);
@@ -5264,7 +5356,7 @@ function wx_proxy_json(string $kind, string $upstream, int $ttl): void {
     echo '{"error":"weather unavailable"}';
 }
 
-// --- 5b2. OpenWeatherMap point weather (current + forecast, shared cache) ---
+// --- 5b2. Point weather via Open-Meteo, reshaped to the OWM shape (shared cache) ---
 if (isset($_GET['wxcur']) || isset($_GET['wxfc'])) {
     $latRaw = $_GET['lat'] ?? '';
     $lonRaw = $_GET['lon'] ?? '';
@@ -5282,22 +5374,124 @@ if (isset($_GET['wxcur']) || isset($_GET['wxfc'])) {
         echo '{"error":"bad coords"}';
         exit;
     }
-    $apiKey = ogn_owm_api_key();
-    if ($apiKey === '') {
-        http_response_code(502);
-        header('Content-Type: application/json');
-        echo '{"error":"weather unavailable"}';
-        exit;
-    }
+    // No API key needed (free non-commercial tier); attribution in the panel.
     $rLat = number_format(round($lat, 2), 2, '.', '');
     $rLon = number_format(round($lon, 2), 2, '.', '');
     if (isset($_GET['wxcur'])) {
-        $url = 'https://api.openweathermap.org/data/2.5/weather?lat=' . $rLat . '&lon=' . $rLon . '&units=metric&appid=' . urlencode($apiKey);
-        wx_proxy_json('cur_' . $rLat . '_' . $rLon, $url, 600);
+        wx_om_serve($rLat, $rLon, 'cur', 600);
     } else {
-        $url = 'https://api.openweathermap.org/data/2.5/forecast?lat=' . $rLat . '&lon=' . $rLon . '&units=metric&cnt=8&appid=' . urlencode($apiKey);
-        wx_proxy_json('fc_' . $rLat . '_' . $rLon, $url, 1800);
+        wx_om_serve($rLat, $rLon, 'fc', 1800);
     }
+    exit;
+}
+
+// --- 5b3. Wind-flow grid (Open-Meteo multi-point, shared cache) ---
+// Returns u/v (m/s, east/north components) on a regular lat/lon grid over
+// the requested bbox (row-major, north to south). One batched Open-Meteo
+// call per rounded-bbox bucket, cached 1h; stale beats blank on failure.
+if (isset($_GET['windgrid'])) {
+    $p = static fn($k) => isset($_GET[$k]) && is_numeric($_GET[$k]) ? (float)$_GET[$k] : null;
+    $gn = $p('north'); $gs = $p('south'); $ge = $p('east'); $gw = $p('west');
+    if ($gn === null || $gs === null || $ge === null || $gw === null
+        || $gn <= $gs || $ge <= $gw || $gn > 90 || $gs < -90 || $ge > 180 || $gw < -180
+        || ($gn - $gs) > 2 || ($ge - $gw) > 2) {
+        http_response_code(400);
+        header('Content-Type: application/json');
+        echo '{"error":"bad bounds"}';
+        exit;
+    }
+    $lat0 = 0.02;
+    $w = floor($gw / $lat0) * $lat0;
+    $s = floor($gs / $lat0) * $lat0;
+    $e = ceil($ge / $lat0) * $lat0;
+    $n = ceil($gn / $lat0) * $lat0;
+    $spanLon = $e - $w;
+    $spanLat = $n - $s;
+    $nx = (int)min(21, max(5, ceil($spanLon / 0.025) + 1));
+    $ny = (int)min(15, max(5, ceil($spanLat / 0.025) + 1));
+    $fmt = static fn($v) => number_format(round($v, 4), 4, '.', '');
+    $cacheDir = __DIR__ . '/cache/wx';
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $cacheFile = $cacheDir . '/wg_' . $fmt($w) . '_' . $fmt($s) . '_' . $fmt($e) . '_' . $fmt($n) . '.json';
+    $serveWg = function () use ($cacheFile): void {
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=3600');
+        readfile($cacheFile);
+    };
+    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < 3600) {
+        $serveWg();
+        exit;
+    }
+    $lats = [];
+    $lons = [];
+    for ($r = 0; $r < $ny; $r++) {
+        $lat = $n - $r * ($spanLat / ($ny - 1));
+        for ($c = 0; $c < $nx; $c++) {
+            $lats[] = $fmt($lat);
+            $lons[] = $fmt($w + $c * ($spanLon / ($nx - 1)));
+        }
+    }
+    $wgUrl = 'https://api.open-meteo.com/v1/forecast?latitude=' . implode(',', $lats)
+        . '&longitude=' . implode(',', $lons)
+        . '&current=wind_speed_10m,wind_direction_10m&wind_speed_unit=ms&timezone=UTC';
+    $wgBody = null;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($wgUrl);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($code === 200 && is_string($resp)) $wgBody = $resp;
+    } else {
+        $ctx = stream_context_create(['http' => ['timeout' => 15, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true]]);
+        $raw = @file_get_contents($wgUrl, false, $ctx);
+        $ok = false;
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+ 200\b#', (string)$h)) { $ok = true; break; }
+        }
+        if ($ok && is_string($raw)) $wgBody = $raw;
+    }
+    $wgJson = null;
+    if ($wgBody !== null) {
+        $om = json_decode($wgBody, true);
+        if (is_array($om) && isset($om['current'])) $om = [$om]; // single-location shape guard
+        if (is_array($om) && count($om) === $nx * $ny) {
+            $us = [];
+            $vs = [];
+            foreach ($om as $loc) {
+                $spd = $loc['current']['wind_speed_10m'] ?? null;
+                $dir = $loc['current']['wind_direction_10m'] ?? null;
+                if (is_numeric($spd) && is_numeric($dir)) {
+                    $rad = deg2rad((float)$dir);
+                    $us[] = round(-(float)$spd * sin($rad), 2); // FROM-direction -> eastward component
+                    $vs[] = round(-(float)$spd * cos($rad), 2); // -> northward component
+                } else {
+                    $us[] = 0.0;
+                    $vs[] = 0.0;
+                }
+            }
+            $wgJson = json_encode([
+                'west' => round($w, 4), 'north' => round($n, 4),
+                'stepX' => round($spanLon / ($nx - 1), 6), 'stepY' => round($spanLat / ($ny - 1), 6),
+                'nx' => $nx, 'ny' => $ny, 'u' => $us, 'v' => $vs, 'generated_at' => time(),
+            ]);
+        }
+    }
+    if ($wgJson !== null) {
+        $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $wgJson) !== false) @rename($tmp, $cacheFile);
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=3600');
+        echo $wgJson;
+        exit;
+    }
+    if (is_file($cacheFile)) { // stale beats blank while upstream is down
+        $serveWg();
+        exit;
+    }
+    http_response_code(502);
+    header('Content-Type: application/json');
+    echo '{"error":"weather unavailable"}';
     exit;
 }
 

@@ -228,7 +228,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Wind aloft — what the air is doing up there</h3>
         <span class="where">Layers stack, bottom-right → <b>Wind Aloft</b></span>
-        <p>Wind aloft reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead.</p>
+        <p>Wind aloft reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead (forecasts by Open-Meteo; the sounding rows are measured from real flights).</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Built from the last hour of real flying — a measurement, not a forecast</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground station weather fills in the surface picture; the Weather section adds Radar and Clouds image times</span></li>
@@ -241,6 +241,19 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
           <img src="guide/screenshots/23-wind-sounding.jpg" alt="Wind aloft chip mid-day showing a real wind sounding: thermal top about 4,170 m and wind rows at 3500, 2750 and 2500 m, each built from circling aircraft" width="630" height="1280" loading="lazy">
         </div>
         <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top.</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <h3>Wind flow — watch the surface air move</h3>
+        <span class="where">Layers stack → <b>Wind Flow</b></span>
+        <p>Turn it on and zoom in close (11 or in) and the surface wind becomes drifting streaks over the map — each one carried by the forecast wind over that spot, from the Open-Meteo model grid. The streaks bend around ridges and down valleys as fast as the model sees them, stretch out in stronger flow, and shrink to faint dashes when the air is calm. It only animates at close range, pauses itself when the tab is hidden, you're below that zoom, or in replay, and costs almost nothing: the grid is fetched once an hour per area and shared by everyone.</p>
+        <div class="tip"><b>Pilot tip:</b> short, faint streaks on a calm morning are honest — the air really has gone quiet. Watch them stretch as the valley wind picks up.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/31-wind-flow.jpg" alt="Satellite 3D view over Bir with animated wind streaks drifting across the valley" width="780" height="1688" loading="lazy">
+        <figcaption>Surface wind streaming over Bir in 3D — calm-air streaks at zoom 13. Zoom to 11 or in to see the flow; it stays off at wide zooms.</figcaption>
       </figure>
     </div>
 
@@ -456,7 +469,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <p>Beyond wind, thermals and airspace: <strong>Clouds</strong> and <strong>Rain Radar</strong> for the weather overhead, <strong>Atmosphere</strong> for haze and fog in the 3D view, <strong>RF Coverage (SNR)</strong> to see where receivers actually hear trackers, <strong>Terrain Profile</strong> for the ridge line, <strong>Competition Task</strong> for the course, and <strong>Satellite Labels</strong> to keep place names over imagery. Thermals 1h/6h and Clouds/Rain Radar are exclusive pairs — one at a time. Everything is a checkbox — nothing is a setting hunt.</p>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/17-layers.png" alt="The expanded layers panel on desktop: Standard, Terrain and Satellite base maps, then Atmosphere, Thermals, Wind Aloft, RF Coverage, Airspace, Competition Task, Satellite Labels, Clouds, Rain Radar and Terrain Profile as checkboxes" width="1280" height="900" loading="lazy">
+        <img src="guide/screenshots/17-layers.png" alt="The expanded layers panel on desktop: Standard, Terrain and Satellite base maps, then Atmosphere, Thermals, Wind Aloft, Wind Flow, RF Coverage, Airspace, Competition Task, Satellite Labels, Clouds, Rain Radar and Terrain Profile as checkboxes" width="1280" height="900" loading="lazy">
         <figcaption>One panel, every overlay, no settings maze.</figcaption>
       </figure>
     </div>
@@ -643,7 +656,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
         </div>
         <div>
           <h4>The layers stack — overlays</h4>
-          <p>Wind aloft, thermals, clouds, rain radar, airspace, RF coverage, atmosphere, satellite labels, terrain profile, competition task, base maps.</p>
+          <p>Wind aloft, wind flow, thermals, clouds, rain radar, airspace, RF coverage, atmosphere, satellite labels, terrain profile, competition task, base maps.</p>
         </div>
         <div>
           <h4>The ☰ menu — tools</h4>
@@ -740,7 +753,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
 <footer>
   <div class="wrap">
     <div>Paratracker — a live map for pilots. Free, no account, works on any modern phone or browser.</div>
-    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · terrain © Mapterhorn (Copernicus GLO-30 terrarium) — full credits shown on the map.</div>
+    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap — full credits shown on the map.</div>
     <div>
       <a href="index.html">Live map</a> ·
       <a href="insights.php">Insights</a> ·

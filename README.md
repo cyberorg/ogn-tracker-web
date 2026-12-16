@@ -17,7 +17,7 @@ This codebase is **fully vibe-coded using Gemini and Opencode**.
 - **See who’s flying now.** Watch live aircraft and stations on the map, with updates every few seconds.
 - **Switch between 2D and 3D.** Flip to 3D for a terrain view that makes valleys, ridges, and flight paths easier to picture.
 - **Replay the day.** Go back and watch the last 24 hours of flights, like a time-lapse.
-- **Check wind at different altitudes.** Wind aloft shows wind speed and direction higher up — super handy when you’re planning a flight, choosing a launch time, or just curious what the air is doing up there.
+- **Check wind at different altitudes.** Wind aloft shows wind speed and direction higher up — super handy when you’re planning a flight, choosing a launch time, or just curious what the air is doing up there. Zoom in (11+) with the **Wind Flow** layer on to watch surface wind stream across the valley as animated particles.
 - **Look at thermals and airspace.** Turn on thermal and airspace layers to get more context on the map.
 - **Review flights.** Follow a track, see how a flight climbed or sank, and export a flight log if you want to keep it.
 - **Save places and aircraft.** Save your favourite locations and star aircraft you want to keep an eye on.
@@ -49,6 +49,8 @@ A per-task Flymaster feeder is optional: it merges a Flymaster group's positions
 
 Wind aloft shows you the wind speed and direction at different altitudes above a spot on the map. It’s a simple way to see what the wind is doing higher up — really useful when you’re planning a flight, choosing a launch time, or just wondering what conditions are like up there.
 
+The wind chip's **Weather** section (plain-language current conditions, an "Expect:" outlook, and a five-slot forecast table) is powered by [Open-Meteo](https://open-meteo.com/) point forecasts — no API key needed. Separately, the **Wind Flow** layer animates surface wind as drifting particles from an Open-Meteo grid: enable it in the layers stack and zoom to 11 or in to see it. It pauses automatically when the tab is hidden, below that zoom, or in replay, and self-throttles its particle count so it stays cheap on phones.
+
 ---
 
 ## Quick start
@@ -68,7 +70,7 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
    */5 * * * * /usr/bin/php /path/to/public_html/ogn/ogn-sounding-worker.php >/dev/null 2>&1
    ```
 
-   The worker is optional; without it, `ogn-proxy.php` computes sounding data on demand.
+   The worker is optional; without it, `ogn-proxy.php` computes sounding data on demand. Point weather and Wind Flow use the free Open-Meteo API (no key required; CC BY attribution is shown in the in-app credits). The OpenWeatherMap key (`OGN_OWM_API_KEY` in `conf.php` or the environment) is now only used for the Clouds overlay tiles.
 
 4. Open `index.html`. Tables, indexes and migrations are created automatically. The database is created at `ogn-live.sqlite` **one directory above the app directory** (outside the web root). If a legacy copy exists inside the app directory, it keeps being used until you move it: `mv ogn-live.sqlite* ..` (include the `-wal`/`-shm` files, and do it while the collector is idle).
 5. For the insights dashboard, generate snapshots every four hours as the web-server user:
@@ -99,6 +101,8 @@ Common parameters for viewport endpoints are `north`, `south`, `east`, `west` (d
 | `?thermals=1` | bounds | — | Last 6 hours of thermal heatmap points: `{points: [[lat, lon, intensity], ...]}`, max 3000 |
 | `?sounding=1` | bounds, or `lat` + `lon` for point mode | point mode: `radius_km` (1–50, default 25; the UI chooses 10 or 25 from terrain) | Local wind/thermal sounding from the last hour: `{available, generated_at, window_sec, thermal_ceiling_m, surface, layers}`, plus `center_lat`, `center_lon` and `radius_km` in point mode. Wide views return `available:false` with a reason |
 | `?sounding_grid=1` | — | — | Precomputed availability cells from the worker: `{generated_at, window_sec, cell_deg, band_m, cells}` |
+| `?wxcur=1` / `?wxfc=1` | `lat`, `lon` | — | Point weather for the wind chip (Open-Meteo, reshaped to the OWM shape; forecast = 3-hourly slots for the next 24h), cached 600s/1800s |
+| `?windgrid=1` | bounds (spans ≤2°) | — | Surface-wind grid for the Wind Flow overlay: `{west, north, stepX, stepY, nx, ny, u[], v[]}` (m/s components, row-major north→south), cached 1h |
 | `?replay=1` | bounds, `ts` (Unix seconds) | `id` to follow one aircraft/device | Snapshot bucket for `ts` floored to the minute, using fixes ±60 seconds: `{ts, aircraft: [{id, label, lat, lon, alt, ts, merged_ids}, ...]}` |
 | `?search=1` | `q` (case-insensitive text, max 80 chars) | — | Up to 200 aircraft seen in the last 24 hours matching tokens in ID, name, callsign, registration, model, type or raw APRS data: `{results: [...]}` |
 | `?competitions=1` | — | — | Non-expired shared tasks: `{competitions: [...]}` |
@@ -137,6 +141,8 @@ Responses are cached by endpoint and viewport size (a few seconds up to 10 minut
 | [PureTrack](https://puretrack.io/) | User-assigned pilot/device labels |
 | [OpenStreetMap / OpenFreeMap / Esri / OpenTopoMap](https://www.openstreetmap.org/copyright) | 2D and 3D basemap layers |
 | [Mapterhorn](https://mapterhorn.com/) | 3D elevation, hillshade and AGL terrain sampling (Terrarium-encoded WebP tiles; global Copernicus GLO-30 with regional high-resolution sources — full credits in the in-app attribution panel) |
+| [Open-Meteo](https://open-meteo.com/) | Point weather & forecast for the wind chip and the Wind Flow particle grid (free API, no key; CC BY 4.0 attribution in the in-app credits) |
+| [OpenWeatherMap](https://openweathermap.org/) | Clouds overlay tiles (`clouds_new`, via the tile proxy cache) |
 | [Flymaster](https://www.flymaster.net/) (optional, local) | Per-task pilot positions fed into the live map and competition standings; redistribution of third-party data requires Flymaster's permission |
 | [Airtribune](https://airtribune.com/) (optional, local) | Per-race pilot positions fed into the live map and competition standings (via the player feed); redistribution requires the organizer's permission |
 
