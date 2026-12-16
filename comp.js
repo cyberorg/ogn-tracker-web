@@ -4,7 +4,7 @@
 // through the ctx object passed to initCompetitions(); app.js keeps only the
 // thin integration hooks (overlay keys, popup buttons, map-click sync, G).
 import { G } from './globals.js';
-import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
+import { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } from './comp-scoring.js';
 import { trackStoreGet, trackStoreReset } from './track-store.js';
 
 const $ = (id) => document.getElementById(id);
@@ -1812,6 +1812,44 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   // bogus elapsed time. Replay uses task-relative timestamps and is unaffected.
   if (win && !replayMode && now > win.end) return false;
   const sightingsTaskKey = `${entry.id}|${task.name || ''}|${task.sssEpochMs || ''}|${sss.tp.lat},${sss.tp.lon},${sss.tp.radiusM}`;
+  // Goal-area promotion (mirrored in ogn-proxy.php's builder + parity
+  // driver): independent airborne ESS/goal entries plus per-TP graze minima
+  // let a pilot whose sequential tagging stalled on a rim graze still count
+  // goal — only when every untagged TP was within the graze window. See
+  // TP_GRAZE_TOLERANCE_M in comp-scoring.js.
+  const tpsAllL = task.turnpoints || [];
+  const essIdxL = Number.isInteger(task.essIndex) && task.essIndex >= 0 ? task.essIndex
+    : (Number.isInteger(task.goalIndex) && task.goalIndex >= 0 ? task.goalIndex : tpsAllL.length - 1);
+  const goalIdxL = Number.isInteger(task.goalIndex) && task.goalIndex >= 0 ? task.goalIndex : tpsAllL.length - 1;
+  const applyGoalPromotion = (cur, name) => {
+    const totalKmL = Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task);
+    if (!cur.tpReachedAtMs) cur.tpReachedAtMs = {};
+    if (!cur.tpReachedAtMs[essIdxL]) cur.tpReachedAtMs[essIdxL] = cur._lateEssMs;
+    if (!cur.tpReachedAtMs[goalIdxL]) cur.tpReachedAtMs[goalIdxL] = cur._lateGoalMs;
+    cur.tpIndexReached = goalIdxL;
+    cur.essAtMs = cur.essAtMs || cur._lateEssMs;
+    cur.finishedAtMs = cur.finishedAtMs || cur.essAtMs;
+    cur.status = 'goal';
+    cur.madeKm = totalKmL;
+    cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, totalKmL + taskEssGoalSliceKm(task));
+    cur.frozenMadeKm = totalKmL;
+    const elH = compElapsedHours(cur.startedAtMs, cur.finishedAtMs);
+    if (elH) cur.frozenAvgKmh = compPlausibleKmh(cur.frozenMadeKm / elH);
+    changed = true;
+    if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
+  };
+  const updateLateGraze = (cur, a, prevSample, seenMs, airborneEvidence) => {
+    if (!prevSample) return;
+    if (!cur._tpGrazeMin) cur._tpGrazeMin = {};
+    for (let gi = sss.index + 1; gi <= goalIdxL; gi++) {
+      const o = taskTpSegmentOutsideM(a, tpsAllL[gi], tpsAllL[gi - 1], task, prevSample);
+      if (Number.isFinite(o) && (cur._tpGrazeMin[gi] === undefined || o < cur._tpGrazeMin[gi])) cur._tpGrazeMin[gi] = o;
+    }
+    if (essIdxL < goalIdxL && airborneEvidence) {
+      if (!cur._lateEssMs && taskTpLateReached(task, essIdxL, a, prevSample)) cur._lateEssMs = seenMs;
+      if (cur._lateEssMs && !cur._lateGoalMs && seenMs >= cur._lateEssMs && taskTpLateReached(task, goalIdxL, a, prevSample)) cur._lateGoalMs = seenMs;
+    }
+  };
   const store = compStoreFor(compStoreScope);
   const lastTs = store.evalLast.get(entry.id) || 0;
   if (replayMode && lastTs && now < lastTs - 5000) {
@@ -1910,6 +1948,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: 'fixed-gate', source: 'auto',
         outsideSinceMs: 0, pendingStartMs: 0,
         tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
+        _lateEssMs: null, _lateGoalMs: null, _tpGrazeMin: {},
       });
       changed = true;
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
@@ -1975,6 +2014,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         startAltM: pending.pendingStartAltM, startSpeedMs: pending.pendingStartSpeedMs,
         rule: dir, source: 'auto', outsideSinceMs: 0, pendingStartMs: 0, pendingFixCount: 0, pendingLastSeenMs: 0,
         tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
+        _lateEssMs: null, _lateGoalMs: null, _tpGrazeMin: {},
       });
       changed = true;
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
@@ -2058,6 +2098,17 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
             if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
           }
         }
+        // Goal-area promotion (post-freeze path): record independent
+        // airborne ESS/goal entries on frozen packets (AGL evidence, like
+        // the rescue above) and promote when every untagged TP was only a
+        // graze. Pre-freeze entries were recorded in the unfrozen branch.
+        if (cur.status === 'landed') {
+          updateLateGraze(cur, a, prevSample, seenMs, Number.isFinite(a.agl) && a.agl >= 40);
+          if (cur._lateEssMs && cur._lateGoalMs
+              && taskGrazePromotionOk(task, Number(cur.tpIndexReached) || 0, cur._tpGrazeMin)) {
+            applyGoalPromotion(cur, name);
+          }
+        }
         cur.madeKm = cur.frozenMadeKm;
         cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, cur.madeKm);
         cur.avgKmh = compPlausibleKmh(cur.frozenAvgKmh);
@@ -2126,6 +2177,14 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
             cur.finishedAtMs = cur.finishedAtMs || cur.tpReachedAtMs?.[prog.essIdx] || cur.essAtMs || now;
             changed = true;
             if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
+          }
+          // Goal-area promotion tracking (pre-freeze path: pilot still
+          // racing in this branch, so independent ESS/goal entries count
+          // on engine state alone; graze minima accumulate per TP).
+          updateLateGraze(cur, a, prevSample, seenMs, true);
+          if (cur._lateEssMs && cur._lateGoalMs && Number(cur.tpIndexReached) < goalIdxL
+              && taskGrazePromotionOk(task, Number(cur.tpIndexReached) || 0, cur._tpGrazeMin)) {
+            applyGoalPromotion(cur, name);
           }
           // Landing: speed ~0 (km/h) and AGL ~0 with a small tolerance,
           // sustained for a short confirmation window. The clock is frozen at

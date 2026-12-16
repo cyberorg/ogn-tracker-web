@@ -23,7 +23,8 @@ import { fileURLToPath } from 'node:url';
 import * as zlib from 'node:zlib';
 import {
   compEpochMs, compElapsedHours, compPlausibleKmh, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
-  taskPointDistanceM, taskTpReached, taskTpRemainingM, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs,
+  taskPointDistanceM, taskTpReached, taskTpRemainingM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk,
+  taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs,
 } from '../../comp-scoring.js';
 
 const require = createRequire(import.meta.url);
@@ -69,10 +70,36 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
   const fixedGateMs = String(task.startMode || 'regatta') === 'fixed' && gatesMs.length === 1 ? Number(gatesMs[0]) : 0;
   const essIdxD = (Number.isInteger(task.essIndex) && task.essIndex >= 0) ? task.essIndex
     : ((Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (task.turnpoints?.length || 1) - 1);
+  const goalIdxD = (Number.isInteger(task.goalIndex) && task.goalIndex >= 0) ? task.goalIndex : (task.turnpoints?.length || 1) - 1;
   const st = {
     status: 'none', lastInside: null, startedAtMs: 0, pendingStartMs: 0, outsideSinceMs: 0, pendingFixCount: 0, pendingSinceMs: 0,
     tpIndexReached: sss.index, essAtMs: null, finishedAtMs: null, landedAtMs: null,
     frozen: false, madeKm: 0, bestMadeKm: 0, lastSampleMs: 0, lastLat: NaN, lastLon: NaN, lastDistM: NaN, lastMoveAtMs: 0, minAlt: null,
+    lateEssMs: null, lateGoalMs: null, tpGrazeMin: {},
+  };
+  // Goal-area promotion tracking (mirrors comp.js + builder): per-TP graze
+  // minima + independent ESS/goal entries. Pre-freeze entries count on
+  // engine state; post-freeze need builder-style airborne evidence.
+  const updateLateGrazeD = (a, prevSample, evidence, nowMs) => {
+    if (!prevSample) return;
+    const tpsD = task.turnpoints || [];
+    for (let gi = sss.index + 1; gi <= goalIdxD; gi++) {
+      const o = taskTpSegmentOutsideM(a, tpsD[gi], tpsD[gi - 1], task, prevSample);
+      if (Number.isFinite(o) && (st.tpGrazeMin[gi] === undefined || o < st.tpGrazeMin[gi])) st.tpGrazeMin[gi] = o;
+    }
+    if (essIdxD < goalIdxD && evidence) {
+      if (!st.lateEssMs && taskTpLateReached(task, essIdxD, a, prevSample)) st.lateEssMs = nowMs;
+      if (st.lateEssMs && !st.lateGoalMs && nowMs >= st.lateEssMs && taskTpLateReached(task, goalIdxD, a, prevSample)) st.lateGoalMs = nowMs;
+    }
+  };
+  const applyPromotionD = (totalKmP) => {
+    if (!st.essAtMs) st.essAtMs = st.lateEssMs;
+    if (!st.finishedAtMs) st.finishedAtMs = st.essAtMs;
+    st.tpIndexReached = goalIdxD;
+    st.status = 'goal';
+    st.madeKm = totalKmP;
+    st.bestMadeKm = Math.max(st.bestMadeKm, totalKmP + taskEssGoalSliceKm(task));
+    st.frozenMadeKm = totalKmP;
   };
   // Snapshot bucket series (mirrors comp.js scanPilotSnapshots recording at
   // full sample rate when snapCtx is given): fill-forward between fixes.
@@ -120,6 +147,7 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
         st.status = 'started';
         st.startedAtMs = alreadyInside ? fixedGateMs : now;
         st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+        st.lateEssMs = null; st.lateGoalMs = null; st.tpGrazeMin = {};
         st.pendingStartMs = 0; st.outsideSinceMs = 0;
       }
     }
@@ -151,6 +179,7 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
         st.status = 'started';
         st.startedAtMs = st.pendingStartMs;
         st.tpIndexReached = sss.index; st.essAtMs = null; st.finishedAtMs = null;
+        st.lateEssMs = null; st.lateGoalMs = null; st.tpGrazeMin = {};
         st.pendingStartMs = 0; st.outsideSinceMs = 0; st.pendingFixCount = 0; st.pendingSinceMs = 0;
       }
     }
@@ -183,6 +212,18 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
         }
       }
     }
+    // Goal-area promotion (post-freeze path, builder evidence): record
+    // independent ESS/goal entries on frozen samples and promote when
+    // every untagged TP was only a graze.
+    if (st.status === 'landed' && prevLandingSample) {
+      const dtLp = (now - prevLandingSample.receivedAtMs) / 1000;
+      const stepSpdLp = dtLp > 0 ? sampleDistM(prevLandingSample, a) / dtLp : 999;
+      const evidenceLp = a.altitude > (st.minAlt ?? a.altitude) + 50 && stepSpdLp > 1.5;
+      updateLateGrazeD(a, prevLandingSample, evidenceLp, now);
+      if (st.lateEssMs && st.lateGoalMs && taskGrazePromotionOk(task, st.tpIndexReached, st.tpGrazeMin)) {
+        applyPromotionD(Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task));
+      }
+    }
     if (st.status === 'started' || st.status === 'goal') {
       // Freeze before the TP progress pass: stationary fixes on the landing
       // field must not tag ESS/goal and inflate the distance high-water.
@@ -206,6 +247,12 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
           if (prog.essReached && !st.essAtMs) st.essAtMs = now;
           // Scoring clock stops at ESS, not at the later goal crossing.
           if (prog.finished && st.status !== 'goal') { st.status = 'goal'; st.finishedAtMs = st.essAtMs || now; }
+          // Goal-area promotion (pre-freeze path): pilot still racing here.
+          updateLateGrazeD(a, prevSample, true, now);
+          if (st.lateEssMs && st.lateGoalMs && st.tpIndexReached < goalIdxD
+              && taskGrazePromotionOk(task, st.tpIndexReached, st.tpGrazeMin)) {
+            applyPromotionD(prog.totalKm);
+          }
           if (!prog.finished && st.status !== 'goal') {
             const stopped = stoppedForLanding;
             const onGround = Number.isFinite(a.agl) && a.agl <= 10;
@@ -320,6 +367,8 @@ const INVARIANTS = {
     lateout:      { status: 'goal', tp: 4 },
     landout:      { status: 'landed', tp: 3 },
     falsegoal:    { status: 'goal', tp: 4 },
+    grazegoal:    { status: 'goal', tp: 4 },
+    grazemiss:    { status: 'landed', tp: 1 },
   },
   elapsed: {
     clean:        { status: 'goal', tp: 4 },

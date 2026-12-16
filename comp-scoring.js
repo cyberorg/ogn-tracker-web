@@ -538,6 +538,55 @@ export function taskSegmentDistanceM(a, b, tp, task) {
   const t = Math.max(0, Math.min(1, -(ax*dx + ay*dy) / len2));
   return Math.hypot(ax + t*dx, ay + t*dy);
 }
+// Goal-area promotion graze window (mirrored in ogn-proxy.php's builder and
+// the parity driver): sequential tagging stalls on rim grazes — segment
+// closest approaches a few metres beyond radius+allowance on feed points
+// (Porterville Task 4: XN5007 missed by 2-26 m beyond allowance, 13 pilots
+// who flew ESS+goal airborne ended landed at 0 km). Such a pilot promotes
+// to goal when ESS then goal were demonstrably entered airborne AND every
+// sequentially-untagged TP was only a graze within this window beyond the
+// credited boundary — a genuine miss (segment never this close) keeps the
+// pilot landed. Evaluated by callers at goal entry / landing freeze.
+export const TP_GRAZE_TOLERANCE_M = 150;
+// Signed metres beyond the credited boundary for segment prevSample->a
+// against tp (<=0 means the segment tags at normal allowance).
+export function taskTpSegmentOutsideM(a, tp, prevTp, task, prevSample) {
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  if (taskTpIsLine(tp) && prevTp && Number.isFinite(prevTp.lat) && Number.isFinite(prevTp.lon)) {
+    return taskTpRemainingM(a, tp, prevTp, task);
+  }
+  const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, null, task);
+  if (taskTpDirection(tp, prevTp) === 'EXIT') {
+    return (r + allow) - taskPointDistanceM(a, tp, task);
+  }
+  return taskSegmentDistanceM(prevSample || a, a, tp, task) - (r + allow);
+}
+// Single-TP segment tag test (same rules as computeTaskProgress's loop):
+// used for independent ESS/goal entries under goal-area promotion.
+export function taskTpLateReached(task, idx, a, prevSample) {
+  const tps = task?.turnpoints || [];
+  const tp = tps[idx];
+  if (!tp) return false;
+  const prevTp = tps[idx - 1] || null;
+  const nextTp = tps[idx + 1] || null;
+  const r = Math.max(1, Number(tp?.radiusM) || 400);
+  const allow = taskTpAllowanceM(a, prevSample, tp, prevTp, nextTp, task);
+  if (taskTpIsLine(tp)) return taskTpReached(a, tp, prevTp, task, { allowance: allow });
+  if (taskTpDirection(tp, prevTp) === 'EXIT') return taskPointDistanceM(a, tp, task) > r + allow;
+  return taskSegmentDistanceM(prevSample || a, a, tp, task) <= r + allow;
+}
+// grazeMinByIdx: idx -> min taskTpSegmentOutsideM observed up to now.
+export function taskGrazePromotionOk(task, reachedIdx, grazeMinByIdx) {
+  const tps = task?.turnpoints || [];
+  const startIdx = Math.max(0, Number.isInteger(task?.sssIndex) ? task.sssIndex : 0);
+  const goalIdx = Number.isInteger(task?.goalIndex) && task.goalIndex >= 0 ? task.goalIndex : (tps.length - 1);
+  for (let i = startIdx + 1; i <= goalIdx; i++) {
+    if (i <= reachedIdx) continue;
+    const g = grazeMinByIdx ? Number(grazeMinByIdx[i]) : NaN;
+    if (!Number.isFinite(g) || g > TP_GRAZE_TOLERANCE_M) return false;
+  }
+  return true;
+}
 export function taskTotalDistanceKm(task) { return Number(task?.distanceKm) || (task?.legs || []).reduce((s,l)=>s+(Number(l.distKm)||0),0); }
 // ESS→goal distance credited to goal-makers only, on top of the SSS→ESS speed
 // section: when ESS and goal share a centre it is the radius difference.

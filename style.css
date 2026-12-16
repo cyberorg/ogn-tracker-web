@@ -169,10 +169,10 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .map-wrap.view3d #map .leaflet-map-pane{visibility:hidden}
 .map-wrap.view3d #map .popup-pane-raised{visibility:hidden}
 .map-wrap .leaflet-control-attribution{display:none!important}
-.emerg-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:var(--emergency-z);background:#3d1118f2;border:1px solid var(--red);color:var(--danger-text);padding:7px 24px 7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
+.emerg-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:var(--emergency-z);background:#3d1118f2;border:1px solid var(--red);color:var(--danger-text);padding:7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
 .emerg-banner.show{display:flex}
 .emerg-banner button{background:var(--red);color:#1a070a;border:0;font-weight:700;padding:4px 9px;font-size:11px;border-radius:6px}
-.comp-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 1);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 24px 7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
+.comp-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 1);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
 .comp-banner.show{display:flex}
 .comp-banner button{background:var(--accent);color:#06202b;border:0;font-weight:700;padding:4px 9px;font-size:11px;border-radius:6px}
 #compBannerText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
@@ -180,9 +180,15 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .map-wrap.has-emergency .comp-banner{top:calc(var(--edge-gutter) + 42px)}
 .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-banner.show{top:44px}
 .map-wrap.has-emergency .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-banner.show{top:86px}
-.comp-replay-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 2);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 24px 7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
+.comp-replay-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 2);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
 .comp-replay-banner.show{display:flex}
 .comp-replay-banner button{background:var(--accent);color:#06202b;border:0;font-weight:700;padding:4px 9px;font-size:11px;border-radius:6px}
+/* Banner × sits in-flow after the action button (not the absolute corner
+   used elsewhere) so its place beside Jump/▶ Replay is identical on desktop
+   and mobile even when banner text wraps tall. Negative vertical margins
+   keep the 44px touch box from inflating banners past their 42px stacking
+   slot (below); margin-right tucks it toward the 12px banner padding. */
+:is(.emerg-banner,.comp-banner,.comp-replay-banner) .icon-close--corner{position:static;flex:0 0 auto;margin:-9px -5px -9px 0}
 .map-wrap:has(#emergencyBanner.show) .comp-replay-banner,
 .map-wrap:has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 42px)}
 .map-wrap:has(#emergencyBanner.show):has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 84px)}

@@ -15502,7 +15502,7 @@ function renderProfile(force = false) {
   const altLineY = profileYAtAlt(altLineAlt, profileGeom, top, bottom, H);
 
   // Signature: rebuild only when the view, size, plotted set or datum line changes.
-  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady, Math.round(altLineAlt), Math.round(profileDatumKm * 10),
+  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady, Math.round(altLineAlt), Math.round(profileDatumKm * 100),
     plotted.map(p => {
       const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
       return `${p.a.address}:${p.alt.toFixed(0)}:${p.color || ''}:${track?.color || ''}`;
@@ -15582,7 +15582,7 @@ function renderProfile(force = false) {
     const readoutText = `${fmtAltNoCommas(altLineAlt)}, AGL: ${fmtAltNoCommas(altLineAlt - terrAtDatum)}, ${distLabel}`;
     const readoutW = Math.ceil(readoutText.length * 6.4) + 12;
     const rPos = profileDatumReadoutPos(readoutW, 13, datumX, altLineY, (altLineY + terrY) / 2, W, H, top, dotObstacles);
-    datumVHtml = `<g class="profile-datumv" data-datumv transform="translate(${datumX.toFixed(1)} 0)" tabindex="0" role="slider" aria-label="Distance from profile centre" aria-valuemin="${Math.round(-totalKmAll / 2 * 10)}" aria-valuemax="${Math.round(totalKmAll / 2 * 10)}" aria-valuenow="${Math.round(profileDatumKm * 10)}" aria-valuetext="${esc(distLabel)}, ${esc(fmtAltNoCommas(altLineAlt - terrAtDatum))} AGL">`
+    datumVHtml = `<g class="profile-datumv" data-datumv transform="translate(${datumX.toFixed(1)} 0)" tabindex="0" role="slider" aria-label="Distance from profile centre" aria-valuemin="${Math.round(-totalKmAll / 2 * 100)}" aria-valuemax="${Math.round(totalKmAll / 2 * 100)}" aria-valuenow="${Math.round(profileDatumKm * 100)}" aria-valuetext="${esc(distLabel)}, ${esc(fmtAltNoCommas(altLineAlt - terrAtDatum))} AGL">`
       + `<line class="profile-datumv-hit" x1="0" x2="0" y1="${segTop}" y2="${segBot}" stroke="transparent" stroke-width="16"/>`
       + `<line class="profile-datumv-seg" x1="0" x2="0" y1="${altLineY.toFixed(1)}" y2="${terrY.toFixed(1)}" stroke="${THEME.accent}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85" pointer-events="none"/>`
       + `<circle cx="0" cy="${altLineY.toFixed(1)}" r="4" fill="${THEME.bg}" stroke="${THEME.accent}" stroke-width="2" pointer-events="none"/>`
@@ -15592,7 +15592,12 @@ function renderProfile(force = false) {
 
   const labels = `<text x="4" y="${top + 8}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(max))}</text>` +
     `<text x="4" y="${H - 3}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(min))}</text>` +
-    `<line x1="${W / 2}" x2="${W / 2}" y1="${H - 5}" y2="${H - 1}" stroke="${THEME.muted}" stroke-width="1"/>` +
+    // Centre notch (the vertical datum's zero): a tall accent tick through
+    // the bottom axis with a matching top tick and a "0" label, so the
+    // transect centre is unmistakable at a glance (was a 4px muted tick).
+    `<line x1="${W / 2}" x2="${W / 2}" y1="1" y2="8" stroke="${THEME.accent}" stroke-width="2.5" opacity="0.95"/>` +
+    `<line x1="${W / 2}" x2="${W / 2}" y1="${H - 14}" y2="${H - 1}" stroke="${THEME.accent}" stroke-width="2.5" opacity="0.95"/>` +
+    `<text x="${W / 2}" y="${H - 17}" fill="${THEME.accent}" font-size="10" font-weight="700" text-anchor="middle" stroke="${THEME.bg}" stroke-width="3" paint-order="stroke">0</text>` +
     `<text x="${W - 4}" y="${H - 3}" fill="${THEME.muted}" font-size="9" text-anchor="end">${esc(fmtDistanceKm(transect[transect.length - 1].km || 0))}</text>`;
   const html = terrainReady
     ? `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Terrain profile with aircraft altitudes" role="img">${terrainPath}${altLineHtml}${datumVHtml}${dots}${labels}</svg>`
@@ -15604,8 +15609,11 @@ function fmtAltNoCommas(v) {
   return fmtAlt(v).replace(/,/g, '');
 }
 function fmtDatumDistKm(km) {
-  const sign = km > 0.049 ? '+' : km < -0.049 ? '−' : '';
-  return `${sign}${fmtDistanceKm(Math.abs(km))}`;
+  // Free-moving datum: distance resolves to 0.01 km (10 m) so any dragged
+  // position is readable, unlike the 1-decimal km used for axis totals.
+  const sign = km > 0.004 ? '+' : km < -0.004 ? '−' : '';
+  if (useImperialDistanceUnits()) return `${sign}${(Math.abs(km) * 0.621371).toFixed(2)} mi`;
+  return `${sign}${Math.abs(km).toFixed(2)} km`;
 }
 // Datum-line interaction: delegated on #profileBody (survives SVG rebuilds).
 // During a drag only the group's transform/label move (no re-render); the
@@ -15661,7 +15669,7 @@ function fmtDatumDistKm(km) {
     const r = svg.getBoundingClientRect();
     if (!(r.width > 0)) return null;
     const f = ((clientX - r.left) * (g.W / r.width)) / g.W;
-    return Math.round(profileClampDatumKm((f - 0.5) * g.totalKm, g.totalKm) * 10) / 10;
+    return profileClampDatumKm((f - 0.5) * g.totalKm, g.totalKm);
   };
   const paintDatumV = (km) => {
     const gEl = profileBodyEl?.querySelector('.profile-datumv');
@@ -15683,7 +15691,7 @@ function fmtDatumDistKm(km) {
       if (hit) { hit.setAttribute('y1', Math.min(altY, terrY).toFixed(1)); hit.setAttribute('y2', Math.max(altY, terrY).toFixed(1)); }
       gEl.setAttribute('aria-valuetext', `${fmtDatumDistKm(km)}, ${fmtAltNoCommas(datumAlt - terrAlt)} AGL`);
     }
-    gEl.setAttribute('aria-valuenow', String(Math.round(km * 10)));
+    gEl.setAttribute('aria-valuenow', String(Math.round(km * 100)));
     paintDatumReadout();
   };
   const onDatumPointerMove = (e) => {
@@ -15742,8 +15750,8 @@ function fmtDatumDistKm(km) {
     if (e.target.closest?.('.profile-datumv')) {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
-      const step = (e.shiftKey ? 1 : 0.1) * (e.key === 'ArrowRight' ? 1 : -1);
-      profileDatumKm = Math.round(profileClampDatumKm(profileDatumKm + step, profileGeom?.totalKm || 0) * 10) / 10;
+      const step = (e.shiftKey ? 0.1 : 0.01) * (e.key === 'ArrowRight' ? 1 : -1);
+      profileDatumKm = Math.round(profileClampDatumKm(profileDatumKm + step, profileGeom?.totalKm || 0) * 1000) / 1000;
       renderProfile(true);
       return;
     }
@@ -16726,7 +16734,7 @@ function rebuildAircraftArray() {
         aglSamples.push({
           lat: a.lat, lon: a.lon,
           alt: Number.isFinite(a.altitude) ? a.altitude : null,
-          agl: Number.isFinite(Number(a.agl)) ? Math.max(0, Number(a.agl)) : null,
+          agl: (a.agl != null && Number.isFinite(Number(a.agl))) ? Math.max(0, Number(a.agl)) : null,
           speed: Number.isFinite(a.speed) ? a.speed : null,
           climb: Number.isFinite(a.climb) ? a.climb : null,
           atMs: now,

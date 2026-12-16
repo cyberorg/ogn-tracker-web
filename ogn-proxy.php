@@ -23,6 +23,11 @@ const TP_DENSE_TOLERANCE_M = 10.0;
 const TP_TAG_MAX_ALLOWANCE_M = 300.0;
 const TP_GAP_ALLOWANCE_MIN_S = 20;
 const TP_HEADING_MIN_DOT = 0.2;
+// Goal-area promotion graze window (mirrors comp-scoring.js): a landed pilot
+// promotes to goal when ESS then goal were entered airborne and every
+// sequentially-untagged TP was only a graze within this many metres beyond
+// the credited boundary (radius+allowance). See comp.js evaluateTask.
+const TP_GRAZE_TOLERANCE_M = 150.0;
 
 if (!ob_start('ob_gzhandler')) {
     ob_start();
@@ -3877,6 +3882,27 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 }
                 return $allow;
             };
+            // Single-TP segment tag test (same rules as the TP loop below):
+            // used for independent ESS/goal entries under goal-area promotion.
+            $tpSegTagged = static function(array $prevPt, array $pt, array $tp, ?array $prevTp, ?array $nextTp) use ($distKm, $segDistKm, $tpDir, $tpAllowance, $optBrg, $R): bool {
+                $r = max(1.0, (float)($tp['radiusM'] ?? 400));
+                $allow = $tpAllowance($prevPt, $pt, $tp, $prevTp, $nextTp);
+                $lat = (float)$pt['lat']; $lon = (float)$pt['lon'];
+                $tpLine = strtoupper((string)($tp['shape'] ?? '')) === 'LINE';
+                if ($tpLine && $prevTp) {
+                    $brg = deg2rad($optBrg($prevTp, $tp));
+                    $mPerDeg = $R*1000.0*M_PI/180.0;
+                    $dNorth = ($lat-(float)$tp['lat'])*$mPerDeg;
+                    $dEast = ($lon-(float)$tp['lon'])*$mPerDeg*cos(deg2rad((float)$tp['lat']));
+                    $along = $dNorth*cos($brg)+$dEast*sin($brg);
+                    $cross = -$dNorth*sin($brg)+$dEast*cos($brg);
+                    return abs($cross) <= $r && abs($along) <= max($r, 1000.0);
+                }
+                if ($tpDir($tp, $prevTp) === 'EXIT') {
+                    return $distKm($lat, $lon, (float)$tp['lat'], (float)$tp['lon'])*1000.0 > $r + $allow;
+                }
+                return $segDistKm($prevPt, $pt, $tp)*1000.0 <= $r + $allow;
+            };
             // --- Replay snapshot series (30 s buckets) ---
             // Recorded during the per-fix scan below (made/tp/status at each
             // bucket boundary, fill-forward between fixes) and packed into a
@@ -3970,6 +3996,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $lastSeqMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
                 $stillAnchor=null; $stillAltMin=null;
+                $lateEssTs=null; $lateGoalTs=null; $grazeMin=[];
                 $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
                 $snapMadeArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0.0) : [];
                 $snapTpArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0) : [];
@@ -4121,6 +4148,48 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         if ($landedTs === null && $stillSince !== null && ($ts - $stillSince) >= 60 &&
                             $stillSamples >= 4 && abs($altVal - $stillAltMin) <= 10.0) {
                             $landedTs = $stillSince; $landedReached = $reached;
+                        }
+                    }
+                    // Goal-area promotion tracking (mirrors comp.js
+                    // evaluateTask + parity driver): per-TP graze minima
+                    // (segment metres beyond the credited boundary) for
+                    // sequentially-untagged TPs, plus independent ESS/goal
+                    // entries. Pre-freeze entries count on engine state
+                    // alone; post-freeze entries need strong airborne
+                    // evidence (altitude gain + moving step, as the
+                    // false-freeze rescue below). Promotion fires when
+                    // ESS+goal were entered airborne and every untagged TP
+                    // was only a graze — sequential tagging stalls on rim
+                    // grazes a few metres beyond allowance (Porterville
+                    // Task 4: XN5007 missed by 2-26 m, 13 goal pilots at 0 km).
+                    if ($startedAt !== null && $lastPt !== null) {
+                        $airEvidence = ($landedTs === null) || (($altVal - $minAlt) > 50.0 && $stepSpeed > 1.5);
+                        for ($gi = max($sssIndex + 1, $reached + 1); $gi <= $goalIndex; $gi++) {
+                            $gtp = $tps[$gi]; $gr = max(1.0, (float)($gtp['radiusM'] ?? 400));
+                            $gPrevTp = $gi > 0 ? $tps[$gi-1] : null;
+                            $gNextTp = ($gi + 1 < count($tps)) ? $tps[$gi+1] : null;
+                            $gallow = $tpAllowance($lastPt, $p, $gtp, $gPrevTp, $gNextTp);
+                            $gLine = strtoupper((string)($gtp['shape'] ?? '')) === 'LINE';
+                            if ($gLine && $gPrevTp) $outside = $remainingToTpM($p, $gtp, $gPrevTp, true);
+                            elseif ($tpDir($gtp, $gPrevTp) === 'EXIT') $outside = ($gr + $gallow) - $distKm($lat, $lon, (float)$gtp['lat'], (float)$gtp['lon'])*1000.0;
+                            else $outside = $segDistKm($lastPt, $p, $gtp)*1000.0 - ($gr + $gallow);
+                            if (!isset($grazeMin[$gi]) || $outside < $grazeMin[$gi]) $grazeMin[$gi] = $outside;
+                        }
+                        if ($essIndex < $goalIndex && $airEvidence) {
+                            if ($lateEssTs === null && $tpSegTagged($lastPt, $p, $tps[$essIndex], $tps[$essIndex-1], $tps[$essIndex+1] ?? null)) $lateEssTs = $ts;
+                            if ($lateEssTs !== null && $lateGoalTs === null && $ts >= $lateEssTs && $tpSegTagged($lastPt, $p, $tps[$goalIndex], $tps[$goalIndex-1], $tps[$goalIndex+1] ?? null)) $lateGoalTs = $ts;
+                        }
+                        if ($lateGoalTs !== null && $reached < $goalIndex) {
+                            $grazeOk = true;
+                            for ($gi = $reached + 1; $gi <= $goalIndex; $gi++) {
+                                if (!isset($grazeMin[$gi]) || $grazeMin[$gi] > TP_GRAZE_TOLERANCE_M) { $grazeOk = false; break; }
+                            }
+                            if ($grazeOk) {
+                                if (!isset($tpHits[$essIndex])) $tpHits[$essIndex] = $lateEssTs;
+                                if (!isset($tpHits[$goalIndex])) $tpHits[$goalIndex] = $lateGoalTs;
+                                $reached = $goalIndex;
+                                if ($goalIndex > $bestReached) $bestReached = $goalIndex;
+                            }
                         }
                     }
                     if ($startedAt !== null && $landedTs === null) {
