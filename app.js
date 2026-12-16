@@ -3976,7 +3976,12 @@ function s3dCreateArrowLayer() {
         const gSeenMs = displaySeenMs(item.popupData || {});
         const gAgeM = gSeenMs > 0 ? serverNow() - gSeenMs : NaN;
         const gStale = Number.isFinite(gAgeM) && gAgeM > liveSeenDotFreshMs(item.popupData || {});
-        const gLanded = !gStale && Number.isFinite(gSpeed) && gSpeed < 5;
+        // Parked Airtribune trackers go quiet for minutes: a stale fix must
+        // not resurrect the model for a pilot the device itself reports as
+        // landed (FNT79), so device-landed counts even when stale (slow
+        // reported speed in the same packet still required).
+        const gDeviceLanded = gStale && Number.isFinite(gSpeed) && gSpeed < 5 && getDisplayStatus(item.popupData || {}) === 'Landed well';
+        const gLanded = (!gStale && Number.isFinite(gSpeed) && gSpeed < 5) || gDeviceLanded;
         const isRetrieveMarker = !!(item?.popupData?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(item.popupData.address));
         // Car markers (inferred Driving / device Vehicle, flagged at upsert
         // time) gate off the model like retrieve markers: the DOM car SVG
