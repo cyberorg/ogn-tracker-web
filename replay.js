@@ -377,7 +377,16 @@ export function followModeTargetAddress() {
 }
 
 /** Shared follow/CC/FPV button state for live follow and replay follow. */
+// Re-entrancy guard: disableFollowCameraMode/disableReplayCameraMode call
+// back into syncFollowChaseButton -> here; without the guard the
+// target-lost branch below recursed until stack exhaustion.
+let syncFollowModeBusy = false;
 export function syncFollowModeButton() {
+  if (syncFollowModeBusy) return;
+  syncFollowModeBusy = true;
+  try { syncFollowModeButtonInner(); } finally { syncFollowModeBusy = false; }
+}
+function syncFollowModeButtonInner() {
   const btn = G.$('followChaseBtn');
   if (!btn) return;
   const replay = !!G.replayActive;
@@ -386,9 +395,12 @@ export function syncFollowModeButton() {
   // A live follow target can drop out of the feed; replay targets come from the
   // selected track and stay valid until replay exits.
   if (!replay && following && G.aircraft.length > 0 && !G.findAircraftByAddress(G.followedAddress)) {
-    G.disableFollowCameraMode({ noCamera: true, reason: 'target-lost' });
+    // Clear the target BEFORE disabling camera mode: disable...() re-enters
+    // this sync via syncFollowChaseButton, and a still-set followedAddress
+    // would re-enter the target-lost branch forever.
     G.followedAddress = null;
     G.followUnfollowNext = false;
+    G.disableFollowCameraMode({ noCamera: true, reason: 'target-lost' });
     G.syncRecenterButton();
     G.syncFollowChaseButton();
     G.updateListHint();
