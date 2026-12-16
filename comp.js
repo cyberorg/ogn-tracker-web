@@ -4837,25 +4837,8 @@ function compCardStatsHtml(rank, p, leader = null, aircraft = null, task = null)
   // three numbers always add up (made / total / remaining).
   const remaining = Math.max(0, effTotal - made);
   const label = effTotal > 0 ? `${made.toFixed(1)} / ${effTotal.toFixed(1)} / ${remaining.toFixed(1)} km` : `${made.toFixed(1)} km`;
-  // Current climb: live-packet instrument climb first (the same source the
-  // HUD uses); when the packet carries none, fall back to the participant's
-  // altitude-derived climb — but only while the pilot was actually seen
-  // recently (receipt age < 3 min), so stale/offline rows never show an old
-  // value as current.
-  const climbRaw = aircraft?.climb;
-  const climbVal = (climbRaw == null || climbRaw === '') ? NaN : Number(climbRaw);
-  let climbTxt = Number.isFinite(climbVal) ? (G.fmtClimb ? G.fmtClimb(climbRaw) : `${climbVal.toFixed(1)} m/s`) : '';
-  let climbDerived = false;
-  if (!climbTxt) {
-    const derivedVal = Number(p?.derivedClimbMps);
-    const receiptMs = Number(p?.lastReceiptMs) || Number(p?.lastSeenMs) || 0;
-    const receiptAgeMs = receiptMs > 0 ? ctx.serverNow() - receiptMs : Infinity;
-    if (Number.isFinite(derivedVal) && receiptAgeMs >= -60000 && receiptAgeMs < 180000) {
-      climbTxt = G.fmtClimb ? G.fmtClimb(derivedVal) : `${derivedVal.toFixed(1)} m/s`;
-      climbDerived = true;
-    }
-  }
-  const climbHtml = climbTxt ? `<span class="comp-climb" title="${climbDerived ? 'Current climb (derived from altitude fixes)' : 'Current climb'}">${ctx.esc(climbTxt)}</span>` : '';
+  // No climb readout here (removed Dec 16 2026): the meta line above already
+  // shows packet speed · climb; this row is progress + km + gap + avg only.
   const avg = Number(p?.avgKmh);
   const avgTxt = (p?.avgKmh != null && p?.avgKmh !== '' && Number.isFinite(avg)) ? `${avg.toFixed(0)} km/h` : '—';
   const tpInfo = compTpInfo(p, task || activeTask());
@@ -4866,7 +4849,7 @@ function compCardStatsHtml(rank, p, leader = null, aircraft = null, task = null)
     + `<span class="comp-km">${ctx.esc(label)}</span>`
     + compGapToLeaderHtml(rank, p, leader)
 
-    + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span>${climbHtml}</span>`;
+    + `<span class="comp-avg" title="Average speed from start">${ctx.esc(avgTxt)}</span></span>`;
 }
 
 // Small floating clock on the map, visible only while the active task area is

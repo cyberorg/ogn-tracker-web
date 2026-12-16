@@ -1191,7 +1191,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .comp-card-stats .comp-km{flex:0 0 auto;white-space:nowrap}
 .comp-card-stats .comp-gap{flex:0 0 auto;white-space:nowrap;color:var(--muted)}
 .comp-card-stats .comp-avg{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
-.comp-card-stats .comp-climb{flex:0 0 auto;white-space:nowrap;color:var(--muted-soft)}
+
 .comp-section-primary .comp-row-actions{margin-top:0;}
 .comp-section-primary .comp-task-actions{margin-bottom:8px}
 #taskTpList .comp-tp{cursor:pointer;}
