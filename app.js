@@ -7453,7 +7453,7 @@ function sync3DLive(aircraftList) {
             carSpiderZoom = map3d?.getZoom?.() ?? null;
             const itNow = map3dDomMarkers.get(key);
             if (itNow) itNow._suppressNextPopup = true;
-            sync3DLive();
+            syncAll3DData();
             return;
           }
         }
@@ -18170,7 +18170,18 @@ function syncCarSpider() {
     L.polyline([repLL, ll], { color: '#8aa2b5', weight: 1, opacity: 0.7 }).addTo(carSpiderLegs);
     const tm = L.marker(ll, { icon: markerIcon(ma, { count: 1 }), zIndexOffset: 1000 });
     tm.bindPopup(() => popup(ma), { ...POPUP_OPTIONS, maxWidth: 360, autoPan: false, keepInView: false });
-    tm.on('click', () => { toggleSelection(addr, false); });
+    tm.on('click', () => {
+      // Collapse first (removing this temp marker would kill its popup),
+      // select the pilot (priority now ungroups it into a main marker),
+      // then open that main marker's popup.
+      carGroupExpandedRep = null;
+      syncCarSpider();
+      toggleSelection(addr, false);
+      const mm = markers.get(addr);
+      if (mm) {
+        try { map.openPopup(popup(mm._data), mm.getLatLng(), { ...POPUP_OPTIONS, maxWidth: 360, autoPan: false, keepInView: false }); } catch (_) {}
+      }
+    });
     tm.addTo(carSpiderLayer);
   });
 }
