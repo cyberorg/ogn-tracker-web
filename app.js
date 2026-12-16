@@ -344,7 +344,9 @@ let s3dMarkerSize = 'L'; // 'S' | 'M' | 'L' | 'true'
 let savedS3dMarkerSize = 'L';
 let s3dTrueScaleEnabled = false; // derived: s3dMarkerSize === 'true'
 let savedReplayLabelsHidden = null;
-let replayLabelsHidden = false;
+let replayLabelsHidden = false; // derived from labelsMode: labelsMode === 'none'
+let labelsMode = 'declutter'; // 'none' | 'declutter' | 'all' (Aircraft labels pref)
+let savedLabelsMode = 'declutter';
 const locationTzCache = new Map();
 
 try {
@@ -403,6 +405,16 @@ try {
   if (typeof prefs.replayLabelsHidden === 'boolean') {
     savedReplayLabelsHidden = prefs.replayLabelsHidden;
     replayLabelsHidden = prefs.replayLabelsHidden;
+  }
+  if (['none', 'declutter', 'all'].includes(prefs.labelsMode)) {
+    savedLabelsMode = prefs.labelsMode;
+    labelsMode = prefs.labelsMode;
+    replayLabelsHidden = labelsMode === 'none';
+    savedReplayLabelsHidden = replayLabelsHidden;
+  } else if (typeof prefs.replayLabelsHidden === 'boolean') {
+    // Migrate the old ON/OFF labels toggle into the 3-way mode pref.
+    savedLabelsMode = prefs.replayLabelsHidden ? 'none' : 'declutter';
+    labelsMode = savedLabelsMode;
   }
 } catch (e) {}
 
@@ -485,7 +497,7 @@ function isDefaultPrefsState() {
     s3dHaloEnabled &&
     s3dMarkerSize === 'L' &&
     tracksVisible &&
-    !replayLabelsHidden &&
+    labelsMode === 'declutter' &&
     isMetricPreset();
 }
 
@@ -540,7 +552,8 @@ function saveMenuPrefs() {
       varioTrackMode,
       baroEnabled,
       tracksVisible,
-      replayLabelsHidden,
+      replayLabelsHidden: labelsMode === 'none',
+      labelsMode,
       viewMode: viewMode3D,
       view3d: map3dActive,
       baseLayer: savedBaseLayer,
@@ -592,7 +605,9 @@ function applySavedMenuPrefs() {
   tracksVisible = savedTracksVisible;
   syncTrackLayersOnMap();
   syncTrackModeButtons();
-  replayLabelsHidden = savedReplayLabelsHidden ?? replayLabelsHidden;
+  labelsMode = savedLabelsMode ?? (replayLabelsHidden ? 'none' : 'declutter');
+  replayLabelsHidden = labelsMode === 'none';
+  savedReplayLabelsHidden = replayLabelsHidden;
   syncReplayLabelsToggle();
   updateSearchUi();
   updateFilterBadge();
@@ -632,6 +647,8 @@ function resetFilters(restoreDefaults = false) {
   tracksVisible = true;
   savedReplayLabelsHidden = false;
   replayLabelsHidden = false;
+  savedLabelsMode = 'declutter';
+  labelsMode = 'declutter';
   altUnit = 'm'; speedUnit = 'kmh'; tempUnit = 'c'; climbUnit = 'mps';
   applySavedMenuPrefs();
   if (restoreDefaults) {
@@ -5646,10 +5663,15 @@ function s3dUpdateDomLabelsCollision() {
   candidates.sort((a, b) => b.priority - a.priority ||
     a.labelRect.left - b.labelRect.left || a.labelRect.top - b.labelRect.top);
 
+  const showEls = new Set();
+  // Aircraft labels pref = All: skip overlap declutter entirely (the
+  // viewport-edge guard above still applies).
+  if (labelsMode === 'all') {
+    for (const c of candidates) showEls.add(c.el);
+  } else {
   const iconGrid = new Map();
   const shownGrid = new Map();
   for (const c of candidates) s3dGridAdd(iconGrid, c.iconRect, c, 2);
-  const showEls = new Set();
   for (const c of candidates) {
     const stamp = ++s3dCollisionStamp;
     let blocked = false;
@@ -5669,6 +5691,7 @@ function s3dUpdateDomLabelsCollision() {
     if (blocked) continue;
     showEls.add(c.el);
     s3dGridAdd(shownGrid, c.labelRect, c.labelRect, 3);
+  }
   }
   for (const item of map3dDomMarkers.values()) {
     const el = item.el;
@@ -16547,6 +16570,13 @@ function updateMarkerLabels() {
   candidates.sort((a, b) => b.priority - a.priority ||
     a.labelRect.left - b.labelRect.left || a.labelRect.top - b.labelRect.top);
 
+  // Aircraft labels pref = All: skip overlap declutter entirely (the
+  // viewport-edge guard in collect() above still applies).
+  if (labelsMode === 'all') {
+    for (const c of candidates) c.el.classList.add('show-name');
+    return;
+  }
+
   const iconGrid = new Map();
   for (const c of candidates) labelGridAdd(iconGrid, c.iconRect);
   const shownGrid = new Map();
@@ -17211,7 +17241,7 @@ function renderEmergencyBanner(visible) {
   const emergencies = visible.filter(isEmergency);
   if (emergencies.length > 0) {
     const first = emergencies[0];
-    const msg = `🚨 ${emergencies.length} Emergency: ${displayName(first)} (${getDisplayStatus(first)})`;
+    const msg = `🚨 ${emergencies.length} Emergency: ${displayName(first)}`;
     const sig = `${first.address}|${emergencies.length}|${msg}`;
     if (emergencyBannerDismissedSig && emergencyBannerDismissedSig !== sig) emergencyBannerDismissedSig = null;
     if ($('emergencyBannerText').textContent !== msg) $('emergencyBannerText').textContent = msg;
@@ -19883,7 +19913,9 @@ $('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled)
 document.querySelectorAll('.s3d-size-btn').forEach(btn => {
   btn.addEventListener('click', () => setS3dMarkerSize(btn.dataset.s3dSize));
 });
-$('btnReplayLabels')?.addEventListener('click', () => setReplayLabelsHidden(!replayLabelsHidden));
+document.querySelectorAll('.labels-mode-btn').forEach(btn => {
+  btn.addEventListener('click', () => setReplayLabelsMode(btn.dataset.labelsMode));
+});
 $('unitAltBtn').addEventListener('click', () => {
   altUnit = altUnit === 'm' ? 'ft' : 'm';
   saveMenuPrefs();
@@ -22025,31 +22057,45 @@ $('replayPlay').addEventListener('click', () => {
   // the URL immediately so the copied link carries this exact time.
   updateUrlHash(true);
 });
-// Aircraft labels: hide every marker label (live and replay; replay HUD
-// lines too) except for selected/focused aircraft. Toggle in Preferences
-// (btnReplayLabels); migrated from the legacy replay-bar storage key.
+// Aircraft labels mode (Preferences segmented control): 'none' hides every
+// marker label (live and replay; replay HUD lines too) except selected/
+// focused aircraft via the body class; 'declutter' (default) runs the
+// collision passes; 'all' forces every candidate label on (viewport-edge
+// guard and the camera-moving hide still apply). Migrated from the old
+// ON/OFF toggle (replayLabelsHidden) and the legacy replay-bar storage key.
 if (savedReplayLabelsHidden === null) {
   try { replayLabelsHidden = localStorage.getItem('ogn_replay_labels_hidden') === '1'; } catch (_) {}
 } else if (savedReplayLabelsHidden !== true) {
   try { if (localStorage.getItem('ogn_replay_labels_hidden') === '1') replayLabelsHidden = true; } catch (_) {}
 }
+if (!['none', 'declutter', 'all'].includes(labelsMode) || (replayLabelsHidden && labelsMode === 'declutter')) {
+  labelsMode = replayLabelsHidden ? 'none' : 'declutter';
+}
+savedLabelsMode = labelsMode;
+replayLabelsHidden = labelsMode === 'none';
 savedReplayLabelsHidden = replayLabelsHidden;
 function syncReplayLabelsToggle() {
-  document.body.classList.toggle('replay-labels-hidden', replayLabelsHidden);
-  const btn = $('btnReplayLabels');
-  if (!btn) return;
-  const shown = !replayLabelsHidden;
-  btn.classList.toggle('active', shown);
-  btn.setAttribute('aria-pressed', String(shown));
-  btn.textContent = shown ? 'ON' : 'OFF';
+  document.body.classList.toggle('replay-labels-hidden', labelsMode === 'none');
+  document.querySelectorAll('.labels-mode-btn').forEach(btn => {
+    const active = btn.dataset.labelsMode === labelsMode;
+    btn.classList.toggle('active', active);
+    btn.setAttribute('aria-pressed', String(active));
+  });
 }
-function setReplayLabelsHidden(on) {
-  if (replayLabelsHidden === on) return;
-  replayLabelsHidden = on;
-  savedReplayLabelsHidden = on;
+function setReplayLabelsMode(mode) {
+  if (!['none', 'declutter', 'all'].includes(mode) || labelsMode === mode) return;
+  labelsMode = mode;
+  savedLabelsMode = mode;
+  replayLabelsHidden = mode === 'none';
+  savedReplayLabelsHidden = replayLabelsHidden;
   saveMenuPrefs();
   try { localStorage.removeItem('ogn_replay_labels_hidden'); } catch (_) {}
   syncReplayLabelsToggle();
+  scheduleMarkerLabelUpdate(true);
+  if (map3dActive) s3dUpdateDomLabelsCollision();
+}
+function setReplayLabelsHidden(on) {
+  setReplayLabelsMode(on ? 'none' : 'declutter');
 }
 syncReplayLabelsToggle();
 // F6: keyboard scrub takes control like a slider drag — playback stops, the
