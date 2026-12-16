@@ -1883,7 +1883,8 @@ const MAP3D_DEM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 // 3D. A fixed mid zoom keeps the tile count small while still sampling
 // terrain near the aircraft rather than the whole map viewport. Tiles are
 // 512px (vs 256px on the previous AWS Terrain Tiles PNGs), so the decoded
-// tile cache limit is halved to bound memory at the same tile count.
+// tile cache limit is halved to bound memory at the same tile count. The
+// MapLibre DEM source below nevertheless DECLARES tileSize 256 (see there).
 const AGL_DEM_ZOOM = 12;
 const AGL_DEM_TILE_SIZE = 512;
 const AGL_DEM_ERROR_TTL_MS = 60000;
@@ -6241,7 +6242,13 @@ function setup3DLayers() {
     type: 'raster-dem',
     tiles: [MAP3D_DEM_URL],
     encoding: 'terrarium',
-    tileSize: 512,
+    // Declared 256 despite Mapterhorn's 512px images: MapLibre sizes its
+    // per-tile render-to-texture targets from the DECLARED tileSize
+    // (x2^deltaZoom x qualityFactor), so declaring 512 quadrupled resident
+    // GPU memory in the DEM tile cache and killed weak GPUs on pitch
+    // (freeze/exit, Dec 16). The terrain mesh is a fixed 128x128 grid per
+    // tile regardless, so 256 costs only slightly more tiles.
+    tileSize: 256,
     maxzoom: 12,
     attribution: 'Terrain &copy; <a href="https://mapterhorn.com/attribution">Mapterhorn</a>'
   });
