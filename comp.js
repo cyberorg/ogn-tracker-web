@@ -3554,6 +3554,12 @@ let taskBulkSpotSig = '';
 // handled by tube rescaling + the bulk-spot path above.
 let task3dSyncSig = '';
 let task3dSyncLayer = null;
+// Volumes rebuild coalescing (mirrors app.js airspace): terrain-version
+// bursts during DEM streaming defer to >=1200ms after the last build with
+// one trailing rebuild, instead of rebuilding all cylinders per burst.
+let taskVolLastBuildMs = 0;
+let taskVolRetryTimer = null;
+let taskVolForce = false;
 function task3dEntrySig(item) {
   const t = item?.entry?.task || {};
   const tps = (t.turnpoints || []).map(tp => [tp.lat, tp.lon, tp.radiusM, tp.kind, tp.altM, tp.shape, tp.name].map(v => v ?? '').join(',')).join(' ');
@@ -3784,6 +3790,10 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
   const firstTp = tps[0] || null;
   const firstAltMsl = Number.isFinite(firstTp?.altM) ? Number(firstTp.altM) : 0;
   const taskCeilMsl = firstAltMsl + 5500; // +5500m AGL of first turnpoint, normalized to MSL for equal cylinder heights
+  // Per-build densified-point budget across this task's cylinders (mirrors
+  // S3D_VOLUME_BUILD_MAX_PTS in app.js); shared densify also caps per-ring
+  // points by view span.
+  let ptsBudget = 16000;
   for (let i = 0; i < tps.length; i++) {
     const tp = tps[i];
     const kind = String(tp.kind || 'TP').toUpperCase();
@@ -3806,102 +3816,28 @@ function s3dBuildTaskVolumes(task, taskId, orderIdx) {
     // Drape the base onto terrain (same densification as airspace volumes):
     // large-radius cylinders otherwise cut straight through ridges between
     // ring vertices and the bottom rim breaks up against the terrain.
-    ring = ctx.s3dDensifyVolumeRing?.(ring, floorM, floorRef) || ring;
-    const n = ring.length - 1;
-    if (n < 3) continue;
-    const top = new Array(n), bot = new Array(n);
-    let ok = true;
-    for (let k = 0; k < n; k++) {
-      const lon = ring[k][0], lat = ring[k][1];
-      const fM = ctx.s3dAirspaceTerrainFloor(lon, lat, floorM, floorRef);
-      const cM = Math.max(fM + 100, taskCeilMsl);
-      const mcB = Mc.fromLngLat([lon, lat], fM);
-      const mcT = Mc.fromLngLat([lon, lat], cM);
-      if (!mcB || !mcT) { ok = false; break; }
-      bot[k] = [mcB.x, mcB.y, mcB.z];
-      top[k] = [mcT.x, mcT.y, mcT.z];
-    }
-    if (!ok) continue;
-    // Indexed wall strip (shared bot/top vertices): smooth normals around
-    // the ring and no per-quad seams, unlike the old flat-shaded quads.
-    const wallPos = [];
-    for (let k = 0; k < n; k++) wallPos.push(bot[k][0], bot[k][1], bot[k][2]);
-    for (let k = 0; k < n; k++) wallPos.push(top[k][0], top[k][1], top[k][2]);
-    const wallIdx = [];
-    for (let k = 0; k < n; k++) {
-      const j = (k + 1) % n;
-      wallIdx.push(k, j, n + j, k, n + j, n + k);
-    }
-    if (wallPos.length) {
-      const wallGeom = new THREE.BufferGeometry();
-      wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-      wallGeom.setIndex(wallIdx);
-      wallGeom.computeVertexNormals();
-      const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * (0.45 + 0.55 * baseAlpha), side: THREE.DoubleSide, depthWrite: false });
-      const wallMesh = new THREE.Mesh(wallGeom, wallMat);
-      wallMesh.renderOrder = -0.5 + roOff;
-      wallMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
-      wallMesh.userData.taskKind = 'wall';
-      sub.add(wallMesh);
-    }
-    // cap
-    try {
-      const pts2 = ring.slice(0, n).map(p => new THREE.Vector2(p[0], p[1]));
-      const tris = THREE.ShapeUtils.triangulateShape(pts2, []);
-      if (Array.isArray(tris) && tris.length) {
-        const capPos = [];
-        for (const tri of tris) for (const idx of tri) { const t = top[idx]; if (t) capPos.push(t[0], t[1], t[2]); }
-        if (capPos.length) {
-          const capGeom = new THREE.BufferGeometry();
-          capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
-          capGeom.computeVertexNormals();
-          const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
-          const capMesh = new THREE.Mesh(capGeom, capMat);
-          capMesh.renderOrder = -0.5 + roOff;
-          capMesh.userData.taskProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
-          capMesh.userData.taskKind = 'cap';
-          sub.add(capMesh);
-        }
-      }
-    } catch (_) {}
-    // outline: top rim is a 1px depth-tested line; bottom rim is a 2px
-    // depth-tested tube — fat enough in world units at z8 to stay
-    // continuous at grazing angles, and correctly occluded by aircraft
-    // models/terrain. (A depthTest:false ghost pass was tried and removed:
-    // it painted over 3D markers.) No vertical edges: rims only.
-    const topPos = [], botPos = [];
-    for (let k = 0; k < n; k++) { const j = (k + 1) % n; topPos.push(top[k][0],top[k][1],top[k][2], top[j][0],top[j][1],top[j][2]); botPos.push(bot[k][0],bot[k][1],bot[k][2], bot[j][0],bot[j][1],bot[j][2]); }
+    ring = ctx.s3dDensifyVolumeRing?.(ring, floorM, floorRef, ptsBudget) || ring;
+    ptsBudget -= ring.length;
     const tpProps = { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null };
-    if (topPos.length) {
-      const lineGeom = new THREE.BufferGeometry();
-      lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
-      const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
-      const line = new THREE.LineSegments(lineGeom, lineMat);
-      line.renderOrder = -0.4 + roOff;
-      line.userData.taskProps = tpProps;
-      sub.add(line);
-    }
-    if (botPos.length) {
-      // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines in
-      // app.js), depth-tested. Falls back to a 1px line when the tube
-      // cannot be built (no ctx helper / degenerate).
-      const tubeData = ctx.s3dVolumeBaseTubeGeom?.(THREE, bot, tp.lat, tp.lon);
-      if (tubeData) {
-        const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false, side: THREE.DoubleSide }));
-        botTube.renderOrder = -0.4 + roOff;
-        botTube.userData.taskProps = tpProps;
-        botTube.userData.lineGeom = tubeData.info;
-        sub.add(botTube);
-      } else {
-        const botGeom = new THREE.BufferGeometry();
-        botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
-        const botMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: 0.95, depthWrite: false });
-        const botLine = new THREE.LineSegments(botGeom, botMat);
-        botLine.renderOrder = -0.4 + roOff;
-        botLine.userData.taskProps = tpProps;
-        sub.add(botLine);
-      }
-    }
+    ctx.s3dBuildVolumeRingMeshes?.({
+      parent: sub,
+      ring,
+      floorM, floorRef,
+      ceilM: taskCeilMsl,
+      ceilGapM: 100,
+      color,
+      wallAlpha: baseAlpha * (0.45 + 0.55 * baseAlpha),
+      capAlpha: baseAlpha,
+      outlineAlpha: 0.95,
+      orderOff: roOff,
+      userData: {
+        wall: { taskProps: { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null }, taskKind: 'wall' },
+        cap: { taskProps: { kind, name: tp.name, radiusM, altM: tp.altM, tpIndex: i, num: numLabel, tpNum, taskId: taskId ?? null }, taskKind: 'cap' },
+        top: { taskProps: tpProps },
+        base: { taskProps: tpProps },
+        baseLine: { taskProps: tpProps },
+      },
+    });
   }
   ctx.s3dVolumeBuildEnd?.();
 }
@@ -3949,6 +3885,21 @@ function sync3DTask() {
     if (modeNow === 'volumes') sigParts.push(ctx.s3dTerrainVersion ?? 0, ctx.s3dVolumeBoundsKey?.() || 'all');
     const sigNow = sigParts.join('|');
     if (sigNow === task3dSyncSig && layerNow === task3dSyncLayer) return;
+    if (modeNow === 'volumes' && layerNow === task3dSyncLayer && !taskVolForce) {
+      const nowMs = Date.now();
+      if (nowMs - taskVolLastBuildMs < 1200) {
+        if (!taskVolRetryTimer) {
+          taskVolRetryTimer = setTimeout(() => {
+            taskVolRetryTimer = null;
+            taskVolForce = true;
+            sync3DTask();
+          }, 1200 - (nowMs - taskVolLastBuildMs));
+        }
+        return;
+      }
+    }
+    taskVolForce = false;
+    if (modeNow === 'volumes') taskVolLastBuildMs = Date.now();
     task3dSyncSig = sigNow;
     task3dSyncLayer = layerNow;
   }

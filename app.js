@@ -1777,6 +1777,11 @@ const S3D_VOLUME_RING_MIN_SEG_M = 40;
 const S3D_VOLUME_RING_BULGE_M = 6;
 const S3D_VOLUME_RING_MAX_PTS = 800;
 const S3D_VOLUME_RING_MAX_DEPTH = 8;
+// Per-build densified-point budget across all volume rings (airspace zones /
+// task cylinders), allocated in builder priority order. Bounds the terrain
+// sampling a single build can trigger (a continental FIR at wide zoom would
+// otherwise densify to the per-ring cap ×146 zones). Mirrored in comp.js.
+const S3D_VOLUME_BUILD_MAX_PTS = 16000;
 // Bottom rim of 3D volumes renders as a tube of this screen width (flat mode
 // uses MapLibre line-width 2). Stock GL lines are 1px and break up at
 // distance/grazing angles; tubes + s3dResizeThreeLines keep a constant 2px.
@@ -2119,7 +2124,7 @@ let s3dVolumesNeedTerrainRebuild = false;
 let s3dVolumeTerrainRetryTimer = null;
 let s3dVolumeTerrainLastRebuildMs = 0;
 const S3D_TERRAIN_NULL_TTL_MS = 15000;
-const S3D_GROUND_CACHE_MAX = 2000;
+const S3D_GROUND_CACHE_MAX = 20000;
 let s3dTerrainDegraded = false;
 let s3dTerrainErrorNotifiedAtMs = 0;
 let s3dTerrainRetryTimer = null;
@@ -2194,13 +2199,16 @@ function s3dQueryTerrainElevation(lng, lat) {
     const queried = map3d.queryTerrainElevation?.([lng, lat]);
     if (typeof queried === 'number' && Number.isFinite(queried)) value = queried;
   } catch (err) {}
-  if (s3dTerrainElevationCache.size > 4000) {
+  if (s3dTerrainElevationCache.size > 60000) {
     for (const [k, entry] of s3dTerrainElevationCache) {
       if (entry.value == null && now - entry.at >= S3D_TERRAIN_NULL_TTL_MS) {
         s3dTerrainElevationCache.delete(k);
       }
     }
-    if (s3dTerrainElevationCache.size > 4000) s3dTerrainElevationCache.clear();
+    // Evict oldest half instead of clear-all: a volume build mid-flight must
+    // not lose every cached sample and re-query the same points repeatedly.
+    let excess = s3dTerrainElevationCache.size - 30000;
+    for (const k of s3dTerrainElevationCache.keys()) { if (excess-- <= 0) break; s3dTerrainElevationCache.delete(k); }
   }
   s3dTerrainElevationCache.set(key, { value, at: now });
   if (value != null) s3dMarkTerrainRecovered();
@@ -2593,7 +2601,10 @@ function s3dTerrainMaxM(lng, lat) {
         s3dGroundElevationCache.delete(k);
       }
     }
-    if (s3dGroundElevationCache.size > S3D_GROUND_CACHE_MAX) s3dGroundElevationCache.clear();
+    if (s3dGroundElevationCache.size > S3D_GROUND_CACHE_MAX) {
+      let excess = s3dGroundElevationCache.size - Math.floor(S3D_GROUND_CACHE_MAX / 2);
+      for (const k of s3dGroundElevationCache.keys()) { if (excess-- <= 0) break; s3dGroundElevationCache.delete(k); }
+    }
   }
   s3dGroundElevationCache.set(key, { value: max, at: now });
   return max;
@@ -2632,7 +2643,10 @@ function s3dTerrainFootprintMaxM(lng, lat) {
         s3dGroundElevationCache.delete(k);
       }
     }
-    if (s3dGroundElevationCache.size > S3D_GROUND_CACHE_MAX) s3dGroundElevationCache.clear();
+    if (s3dGroundElevationCache.size > S3D_GROUND_CACHE_MAX) {
+      let excess = s3dGroundElevationCache.size - Math.floor(S3D_GROUND_CACHE_MAX / 2);
+      for (const k of s3dGroundElevationCache.keys()) { if (excess-- <= 0) break; s3dGroundElevationCache.delete(k); }
+    }
   }
   s3dGroundElevationCache.set(key, { value: max, at: now });
   return max;
@@ -7054,7 +7068,10 @@ function s3dVolumeTerrainM(lon, lat) {
   const hit = s3dVolumeTerrainCache.get(key);
   if (hit !== undefined) return hit;
   const value = s3dTerrainFootprintMaxM(lon, lat);
-  if (s3dVolumeTerrainCache.size >= S3D_VOLUME_TERRAIN_CACHE_MAX) s3dVolumeTerrainCache.clear();
+  if (s3dVolumeTerrainCache.size >= S3D_VOLUME_TERRAIN_CACHE_MAX) {
+    let excess = Math.floor(S3D_VOLUME_TERRAIN_CACHE_MAX / 2);
+    for (const k of s3dVolumeTerrainCache.keys()) { if (excess-- <= 0) break; s3dVolumeTerrainCache.delete(k); }
+  }
   s3dVolumeTerrainCache.set(key, value);
   return value;
 }
@@ -7085,7 +7102,25 @@ function s3dAirspaceTerrainFloor(lon, lat, floorM, ref) {
 // to S3D_VOLUME_RING_MIN_SEG_M. Total points per ring are capped. Returns a
 // new closed ring; walls/top/bottom built from it then meet the ground
 // continuously instead of chords cutting through intermediate ridges.
-function s3dDensifyVolumeRing(ring, floorM, ref) {
+// Zoom-aware per-ring densify cap: at wide views a 600 m segment is sub-pixel,
+// so densifying every ring to 800 pts (and terrain-sampling each midpoint)
+// buys nothing visible. ~800 pts at close zoom, ~120 at continental zoom.
+function s3dVolumeRingMaxPts() {
+  if (!map3d || !map3dReady) return 200;
+  let spanKm = 0;
+  try {
+    const b = map3d.getBounds?.();
+    if (b) {
+      const latKm = Math.abs(b.getNorth() - b.getSouth()) * 110.574;
+      const lonKm = Math.abs(b.getEast() - b.getWest()) * 111.320 * Math.cos((b.getNorth() + b.getSouth()) / 2 * Math.PI / 180);
+      spanKm = Math.max(latKm, lonKm);
+    }
+  } catch (_) {}
+  if (!Number.isFinite(spanKm) || spanKm <= 0) return 200;
+  return Math.max(120, Math.min(S3D_VOLUME_RING_MAX_PTS, Math.round(24000 / spanKm)));
+}
+
+function s3dDensifyVolumeRing(ring, floorM, ref, maxPtsOverride) {
   if (!Array.isArray(ring) || ring.length < 3) return ring;
   const open = [];
   for (const p of ring) {
@@ -7095,7 +7130,8 @@ function s3dDensifyVolumeRing(ring, floorM, ref) {
   const n0 = open.length;
   if (n0 < 3) return ring;
   const floors = open.map(p => s3dAirspaceTerrainFloor(p[0], p[1], floorM, ref));
-  const budget = { left: Math.max(0, S3D_VOLUME_RING_MAX_PTS - n0) };
+  const cap = Math.min(S3D_VOLUME_RING_MAX_PTS, s3dVolumeRingMaxPts(), Number.isFinite(maxPtsOverride) ? Math.floor(maxPtsOverride) : Infinity);
+  const budget = { left: Math.max(0, cap - n0) };
   const out = [];
   const subdivide = (a, fa, b, fb, depth) => {
     if (depth >= S3D_VOLUME_RING_MAX_DEPTH || budget.left <= 0) return;
@@ -7266,6 +7302,120 @@ function s3dVolumeBaseTubeGeom(THREE, botPts, refLat, refLon) {
   } catch (_) { return null; }
 }
 
+// Shared volume mesh assembly for airspace polygons and task cylinders:
+// draped base/top vertices, indexed wall strip, triangulated cap, top rim
+// line and 2px base-rim tube (1px line fallback). Callers own ring
+// preparation (simplify/densify/culling/budgets) and pass per-mesh userData
+// slots so click hit-testing and live-opacity walks keep their shapes.
+function s3dBuildVolumeRingMeshes({ parent, ring, floorM, floorRef, ceilM, ceilGapM = 10, color, wallAlpha, capAlpha, outlineAlpha, orderOff = 0, userData = {} }) {
+  const THREE = s3dThree();
+  const Mc = window.maplibregl?.MercatorCoordinate;
+  if (!THREE || !Mc || !parent || !Array.isArray(ring)) return false;
+  const n = ring.length - 1; // excluding duplicate closing point
+  if (n < 3) return false;
+  const top = new Array(n);
+  const bot = new Array(n);
+  for (let i = 0; i < n; i++) {
+    const lon = ring[i][0], lat = ring[i][1];
+    const fM = s3dAirspaceTerrainFloor(lon, lat, floorM, floorRef);
+    const cM = Math.max(fM + ceilGapM, ceilM);
+    const mcB = Mc.fromLngLat([lon, lat], fM);
+    const mcT = Mc.fromLngLat([lon, lat], cM);
+    if (!mcB || !mcT) return false;
+    bot[i] = [mcB.x, mcB.y, mcB.z];
+    top[i] = [mcT.x, mcT.y, mcT.z];
+  }
+  const applyUserData = (mesh, slot) => { if (slot) Object.assign(mesh.userData, slot); };
+
+  // walls: indexed strip (shared bot/top vertices) with smooth normals,
+  // no per-quad facet seams.
+  const wallPos = [];
+  for (let i = 0; i < n; i++) wallPos.push(bot[i][0], bot[i][1], bot[i][2]);
+  for (let i = 0; i < n; i++) wallPos.push(top[i][0], top[i][1], top[i][2]);
+  const wallIdx = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    wallIdx.push(i, j, n + j, i, n + j, n + i);
+  }
+  if (wallPos.length) {
+    const wallGeom = new THREE.BufferGeometry();
+    wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
+    wallGeom.setIndex(wallIdx);
+    wallGeom.computeVertexNormals();
+    const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: wallAlpha, side: THREE.DoubleSide, depthWrite: false });
+    const wallMesh = new THREE.Mesh(wallGeom, wallMat);
+    wallMesh.renderOrder = -0.5 + orderOff;
+    applyUserData(wallMesh, userData.wall);
+    parent.add(wallMesh);
+  }
+
+  // top cap triangulation in local 2D (lon,lat)
+  try {
+    const pts2 = ring.slice(0, n).map(p => new THREE.Vector2(p[0], p[1]));
+    const tris = THREE.ShapeUtils.triangulateShape(pts2, []);
+    if (Array.isArray(tris) && tris.length) {
+      const capPos = [];
+      for (const tri of tris) {
+        for (const idx of tri) {
+          const t = top[idx];
+          if (t) capPos.push(t[0], t[1], t[2]);
+        }
+      }
+      if (capPos.length) {
+        const capGeom = new THREE.BufferGeometry();
+        capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
+        capGeom.computeVertexNormals();
+        const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: capAlpha, side: THREE.DoubleSide, depthWrite: false });
+        const capMesh = new THREE.Mesh(capGeom, capMat);
+        capMesh.renderOrder = -0.5 + orderOff;
+        applyUserData(capMesh, userData.cap);
+        parent.add(capMesh);
+      }
+    }
+  } catch (_) {}
+
+  // outline (top and bottom). The bottom rim is a 2px depth-tested tube —
+  // fat enough in world units at z8 to stay continuous, and correctly
+  // occluded by aircraft models/terrain. (A depthTest:false ghost pass was
+  // tried and removed: it painted over 3D markers.) No vertical edges.
+  const topPos = [], botPos = [];
+  for (let i = 0; i < n; i++) {
+    const j = (i + 1) % n;
+    topPos.push(top[i][0], top[i][1], top[i][2], top[j][0], top[j][1], top[j][2]);
+    botPos.push(bot[i][0], bot[i][1], bot[i][2], bot[j][0], bot[j][1], bot[j][2]);
+  }
+  if (topPos.length) {
+    const lineGeom = new THREE.BufferGeometry();
+    lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
+    const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
+    const line = new THREE.LineSegments(lineGeom, lineMat);
+    line.renderOrder = -0.4 + orderOff;
+    applyUserData(line, userData.top);
+    parent.add(line);
+  }
+  if (botPos.length) {
+    // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines),
+    // depth-tested. Falls back to a 1px line when a tube cannot be built.
+    const tubeData = s3dVolumeBaseTubeGeom(THREE, bot, ring[0][1], ring[0][0]);
+    if (tubeData) {
+      const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false, side: THREE.DoubleSide }));
+      botTube.renderOrder = -0.4 + orderOff;
+      applyUserData(botTube, userData.base);
+      botTube.userData.lineGeom = tubeData.info;
+      parent.add(botTube);
+    } else {
+      const botGeom = new THREE.BufferGeometry();
+      botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
+      const botMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
+      const botLine = new THREE.LineSegments(botGeom, botMat);
+      botLine.renderOrder = -0.4 + orderOff;
+      applyUserData(botLine, userData.baseLine);
+      parent.add(botLine);
+    }
+  }
+  return true;
+}
+
 function s3dBuildAirspaceVolumes(fc) {
   const THREE = s3dThree();
   const Mc = window.maplibregl?.MercatorCoordinate;
@@ -7279,6 +7429,7 @@ function s3dBuildAirspaceVolumes(fc) {
   features.sort((a,b) => (prio[a?.properties?.__gid] ?? 9) - (prio[b?.properties?.__gid] ?? 9));
   const maxFeatures = 400;
   let count = 0;
+  let ptsBudget = S3D_VOLUME_BUILD_MAX_PTS;
   for (const f of features) {
     if (count >= maxFeatures) break;
     const geom = f?.geometry;
@@ -7323,116 +7474,26 @@ function s3dBuildAirspaceVolumes(fc) {
       if (first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]]);
       // Drape the base onto terrain: densify long/high-bulge edges so the
       // bottom rim follows intermediate ridges instead of cutting through.
-      ring = s3dDensifyVolumeRing(ring, floorM, floorRef);
-      const n = ring.length - 1; // excluding duplicate
-      if (n < 3) continue;
-
-      // build top and bottom vertices in mercator
-      const top = new Array(n);
-      const bot = new Array(n);
-      let ok = true;
-      for (let i = 0; i < n; i++) {
-        const lon = ring[i][0], lat = ring[i][1];
-        const fM = s3dAirspaceTerrainFloor(lon, lat, floorM, floorRef);
-        const cM = Math.max(fM + 10, ceilM);
-        const mcB = Mc.fromLngLat([lon, lat], fM);
-        const mcT = Mc.fromLngLat([lon, lat], cM);
-        if (!mcB || !mcT) { ok = false; break; }
-        bot[i] = [mcB.x, mcB.y, mcB.z];
-        top[i] = [mcT.x, mcT.y, mcT.z];
-      }
-      if (!ok) continue;
-
-      // walls: indexed strip (shared bot/top vertices) with smooth normals,
-      // no per-quad facet seams — same treatment as task cylinder volumes.
-      const wallPos = [];
-      for (let i = 0; i < n; i++) wallPos.push(bot[i][0], bot[i][1], bot[i][2]);
-      for (let i = 0; i < n; i++) wallPos.push(top[i][0], top[i][1], top[i][2]);
-      const wallIdx = [];
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        wallIdx.push(i, j, n + j, i, n + j, n + i);
-      }
-      if (wallPos.length) {
-        const wallGeom = new THREE.BufferGeometry();
-        wallGeom.setAttribute('position', new THREE.Float32BufferAttribute(wallPos, 3));
-        wallGeom.setIndex(wallIdx);
-        wallGeom.computeVertexNormals();
-        const wallMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha * (0.7 + 0.3 * baseAlpha), side: THREE.DoubleSide, depthWrite: false });
-        const wallMesh = new THREE.Mesh(wallGeom, wallMat);
-        wallMesh.renderOrder = -0.5;
-        wallMesh.userData.airspaceProps = props;
-        wallMesh.userData.airspaceKind = 'wall';
-        group.add(wallMesh);
-      }
-
-      // top cap triangulation in local 2D (lon,lat)
-      try {
-        const pts2 = ring.slice(0, n).map(p => new THREE.Vector2(p[0], p[1]));
-        const tris = THREE.ShapeUtils.triangulateShape(pts2, []);
-        if (Array.isArray(tris) && tris.length) {
-          const capPos = [];
-          for (const tri of tris) {
-            for (const idx of tri) {
-              const t = top[idx];
-              if (t) capPos.push(t[0], t[1], t[2]);
-            }
-          }
-          if (capPos.length) {
-            const capGeom = new THREE.BufferGeometry();
-            capGeom.setAttribute('position', new THREE.Float32BufferAttribute(capPos, 3));
-            capGeom.computeVertexNormals();
-            const capMat = new THREE.MeshBasicMaterial({ color, transparent: true, opacity: baseAlpha, side: THREE.DoubleSide, depthWrite: false });
-            const capMesh = new THREE.Mesh(capGeom, capMat);
-            capMesh.renderOrder = -0.5;
-            capMesh.userData.airspaceProps = props;
-            capMesh.userData.airspaceKind = 'cap';
-            group.add(capMesh);
-          }
-        }
-      } catch (_) {}
-
-      // outline (top and bottom). The bottom rim is a 2px depth-tested tube
-      // (same as task volumes) — fat enough in world units at z8 to stay
-      // continuous, and correctly occluded by aircraft models/terrain. (A
-      // depthTest:false ghost pass was tried and removed: it painted over
-      // 3D markers.) No vertical outline edges: rims only.
-      const topPos = [], botPos = [];
-      for (let i = 0; i < n; i++) {
-        const j = (i + 1) % n;
-        topPos.push(top[i][0],top[i][1],top[i][2], top[j][0],top[j][1],top[j][2]);
-        botPos.push(bot[i][0],bot[i][1],bot[i][2], bot[j][0],bot[j][1],bot[j][2]);
-      }
-      if (topPos.length) {
-        const lineGeom = new THREE.BufferGeometry();
-        lineGeom.setAttribute('position', new THREE.Float32BufferAttribute(topPos, 3));
-        const lineMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
-        const line = new THREE.LineSegments(lineGeom, lineMat);
-        line.renderOrder = -0.4;
-        line.userData.airspaceProps = props;
-        group.add(line);
-      }
-      if (botPos.length) {
-        // Base rim as a 2px tube (screen-constant via s3dResizeThreeLines),
-        // depth-tested. Falls back to a 1px line when a tube cannot be built.
-        const tubeData = s3dVolumeBaseTubeGeom(THREE, bot, ring[0][1], ring[0][0]);
-        if (tubeData) {
-          const botTube = new THREE.Mesh(tubeData.geom, new THREE.MeshBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false, side: THREE.DoubleSide }));
-          botTube.renderOrder = -0.4;
-          botTube.userData.airspaceProps = props;
-          botTube.userData.airspaceKind = 'base';
-          botTube.userData.lineGeom = tubeData.info;
-          group.add(botTube);
-        } else {
-          const botGeom = new THREE.BufferGeometry();
-          botGeom.setAttribute('position', new THREE.Float32BufferAttribute(botPos, 3));
-          const botMat = new THREE.LineBasicMaterial({ color, transparent: true, opacity: outlineAlpha, depthWrite: false });
-          const botLine = new THREE.LineSegments(botGeom, botMat);
-          botLine.renderOrder = -0.4;
-          botLine.userData.airspaceProps = props;
-          group.add(botLine);
-        }
-      }
+      ring = s3dDensifyVolumeRing(ring, floorM, floorRef, ptsBudget);
+      ptsBudget -= ring.length;
+      s3dBuildVolumeRingMeshes({
+        parent: group,
+        ring,
+        floorM, floorRef, ceilM,
+        ceilGapM: 10,
+        color,
+        wallAlpha: baseAlpha * (0.7 + 0.3 * baseAlpha),
+        capAlpha: baseAlpha,
+        outlineAlpha,
+        orderOff: 0,
+        userData: {
+          wall: { airspaceProps: props, airspaceKind: 'wall' },
+          cap: { airspaceProps: props, airspaceKind: 'cap' },
+          top: { airspaceProps: props },
+          base: { airspaceProps: props, airspaceKind: 'base' },
+          baseLine: { airspaceProps: props },
+        },
+      });
       if (count >= maxFeatures) break;
     }
   }
@@ -7455,6 +7516,13 @@ let s3dAirspaceSyncLayer = null;
 // renderAirspaceLayer, the single choke point for data changes).
 let s3dAirspaceDataVersion = 0;
 let s3dAirspacePreSig = '';
+// Volumes rebuild coalescing: terrain-version bumps during a DEM tile flood
+// (and pan-bucket crossings) arrive in bursts; rebuilding the whole volume
+// set synchronously per burst stalls the main thread for seconds on dense
+// files. Defer to >=1200ms after the last build with one trailing rebuild.
+let s3dAirspaceVolLastBuildMs = 0;
+let s3dAirspaceVolRetryTimer = null;
+let s3dAirspaceVolForce = false;
 function s3dAirspaceFcSig(fc) {
   const parts = [];
   for (const f of fc?.features || []) {
@@ -7488,6 +7556,21 @@ function sync3DAirspace() {
       ? ['flat', airspacePrefs.fillOpacity, airspacePrefs.outlineOpacity, airspacePrefs.outlineWidth, s3dAirspaceDataVersion, visKey].join('|')
       : ['vol', airspacePrefs.fillOpacity, airspacePrefs.outlineOpacity, airspacePrefs.outlineWidth, s3dAirspaceDataVersion, visKey, s3dTerrainVersion, s3dVolumeBoundsKey()].join('|');
     if (preSig === s3dAirspacePreSig && layerNow === s3dAirspaceSyncLayer) return;
+    if (mode === 'volumes' && layerNow === s3dAirspaceSyncLayer && !s3dAirspaceVolForce) {
+      const nowMs = Date.now();
+      if (nowMs - s3dAirspaceVolLastBuildMs < 1200) {
+        if (!s3dAirspaceVolRetryTimer) {
+          s3dAirspaceVolRetryTimer = setTimeout(() => {
+            s3dAirspaceVolRetryTimer = null;
+            s3dAirspaceVolForce = true;
+            sync3DAirspace();
+          }, 1200 - (nowMs - s3dAirspaceVolLastBuildMs));
+        }
+        return;
+      }
+    }
+    s3dAirspaceVolForce = false;
+    if (mode === 'volumes') s3dAirspaceVolLastBuildMs = Date.now();
     s3dAirspacePreSig = preSig;
   }
   const fc = airspaceFilteredGeoJSON();
@@ -9536,6 +9619,7 @@ initCompetitions({
   get s3dResolveColor() { return s3dResolveColor; },
   get s3dAirspaceTerrainFloor() { return s3dAirspaceTerrainFloor; },
   get s3dDensifyVolumeRing() { return s3dDensifyVolumeRing; },
+  get s3dBuildVolumeRingMeshes() { return s3dBuildVolumeRingMeshes; },
   get s3dVolumeBaseTubeGeom() { return s3dVolumeBaseTubeGeom; },
   get s3dVolumeCullBounds() { return s3dVolumeCullBounds; },
   get s3dVolumeBoundsKey() { return s3dVolumeBoundsKey; },
