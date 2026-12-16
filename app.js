@@ -3710,6 +3710,7 @@ function s3dCreateArrowLayer() {
       this._sun = sun; this._hemi = hemi; this._fill = fill;
       this.scene.add(lines.tracks, lines.replay, lines.progress, lines.stations, airspaceGroup, taskGroup);
       this.renderer = new THREE.WebGLRenderer({ canvas: map.getCanvas(), context: gl, antialias: true });
+      this._gl = gl;
       this.renderer.autoClear = false;
       // Procedural sky environment for the hi-detail model's clearcoat and
       // canopy (unlit marker materials ignore it). Painted per pixel to this
@@ -6542,6 +6543,16 @@ async function ensure3DMap() {
     showToast('3D map could not start.');
     return false;
   }
+  // Bind context-loss recovery NOW, not at 'load' (setup3DLayers): a loss
+  // during startup (Android PWA cold launch) must be preventDefault'ed or
+  // the context can never be restored and the canvas stays black until a
+  // manual refresh. This runs in the same task as the constructor, so no
+  // loss event can slip past it.
+  bindWebglContextRecovery(map3d.getCanvas());
+  s3dMapCreatedAtMs = Date.now();
+  s3dNotReadySinceMs = s3dMapCreatedAtMs;
+  s3dStyleRetryAtMs = 0;
+  s3dScheduleStartupWatchdog();
   // Keep MapLibre's native compass, but host it in the Leaflet control stack so
   // it sits directly under the 2D/3D toggle instead of at the map's bottom-left.
   const compassControl = new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true, showZoom: false });
@@ -6552,13 +6563,26 @@ async function ensure3DMap() {
   map3d.on('load', () => {
     setup3DLayers();
     map3dReady = true;
+    s3dClearStartupWatchdog();
+    s3dRecreate3DCount = 0;
+    s3dNotReadySinceMs = 0;
+    if (s3dContextIsLost()) s3dScheduleHealthRecheck(4000);
     resize3D();
     syncAll3DData();
     syncReplayChaseButton(); syncFollowChaseButton();
     if (map3dActive) {
       const c = map.getCenter();
       const leafletZoom = map.getZoom();
-      if (!applyPending3DFocus()) {
+      if (s3dRecreatedCamera) {
+        // Watchdog recreation: restore the captured camera instead of the
+        // Leaflet-mirrored framing.
+        const cam = s3dRecreatedCamera;
+        s3dRecreatedCamera = null;
+        pending3DFocusZoom = null;
+        pending3DFocusAddress = null;
+        arm3DCameraStop(cam.center[0], cam.center[1], cam.zoom, true);
+        map3d.jumpTo({ center: cam.center, zoom: cam.zoom, pitch: cam.pitch, bearing: cam.bearing });
+      } else if (!applyPending3DFocus()) {
         const zoom = consume3DActivationZoom();
         arm3DCameraStop(c.lng, c.lat, zoom, true);
         map3d.jumpTo({ center: [c.lng, c.lat], zoom });
@@ -6567,6 +6591,7 @@ async function ensure3DMap() {
       maybeResetNorthPitchForLowZoom();
       syncAutoGlobeProjection();
     } else {
+      s3dRecreatedCamera = null;
       pending3DFocusZoom = null;
       pending3DFocusAddress = null;
     }
@@ -8340,6 +8365,8 @@ function set3DBaseStyle(key) {
   updateMapAttribution();
   if (!map3d) return;
   map3dReady = false;
+  s3dNotReadySinceMs = Date.now();
+  s3dStyleRetryAtMs = 0;
   // Clear terrain before swapping styles; MapLibre cannot recompile the DEM
   // shader while its source is being removed by setStyle().
   try { map3d.setTerrain(null); } catch (err) {}
@@ -8556,6 +8583,7 @@ async function setViewMode(nextMode) {
   $('mapWrap').classList.toggle('view3d', map3dActive);
   syncTrackLayersOnMap();
   sync3DMapVisibility();
+  if (map3dActive) s3dCheck3DHealth('activate');
   syncReplayChaseButton(); syncFollowChaseButton();
   syncMeasureCursor();
   renderMeasure();
@@ -20008,17 +20036,164 @@ map.on('moveend', () => {
 // lets the browser offer restore; on restored/resume we invalidate caches
 // and force a full re-sync + repaint.
 let s3dContextLost = false;
+let s3dContextLostAtMs = 0;
+let s3dMapCreatedAtMs = 0;
+let s3dNotReadySinceMs = 0;
+let s3dStyleRetryAtMs = 0;
+let s3dZeroSizeSinceMs = 0;
+let s3dRecreate3DCount = 0;
+let s3dRecreateToastShown = false;
+let _s3dRecreating3D = false;
+let s3dRecreatedCamera = null;
+let s3dWatchdogTimers = [];
+let s3dHealthRecheckTimer = null;
 function bindWebglContextRecovery(canvas) {
   if (!canvas || canvas._ognCtxRecoveryBound) return;
   canvas._ognCtxRecoveryBound = true;
   canvas.addEventListener('webglcontextlost', e => {
     e.preventDefault();
     s3dContextLost = true;
+    s3dContextLostAtMs = Date.now();
+    // Escalation check in case the browser never restores this context.
+    s3dScheduleHealthRecheck(16000);
   });
   canvas.addEventListener('webglcontextrestored', () => {
     s3dContextLost = false;
+    s3dContextLostAtMs = 0;
     recoverAfterResume();
   });
+}
+function s3dContextIsLost() {
+  if (s3dContextLost) return true;
+  try { if (s3dArrowLayer?._gl?.isContextLost?.()) return true; } catch (_) {}
+  return false;
+}
+function s3dScheduleStartupWatchdog() {
+  s3dClearStartupWatchdog();
+  s3dWatchdogTimers = [
+    setTimeout(() => s3dCheck3DHealth('startup-8s'), 8000),
+    setTimeout(() => s3dCheck3DHealth('startup-22s'), 22000)
+  ];
+}
+function s3dClearStartupWatchdog() {
+  for (const t of s3dWatchdogTimers) clearTimeout(t);
+  s3dWatchdogTimers = [];
+}
+// MapLibre's 'load' can fire on a lost context, and the startup timers are
+// cleared then — so unhealthy states chain their own rechecks until they
+// either recover or escalate to recreation.
+function s3dScheduleHealthRecheck(delayMs) {
+  if (s3dHealthRecheckTimer) clearTimeout(s3dHealthRecheckTimer);
+  s3dHealthRecheckTimer = setTimeout(() => {
+    s3dHealthRecheckTimer = null;
+    s3dCheck3DHealth('recheck');
+  }, delayMs);
+}
+// Startup/resume health check for the 3D canvas. A context lost before the
+// recovery binding existed, a style that never loaded at PWA launch, or a
+// 0-sized canvas all left a permanent black map that only a manual refresh
+// cured. Escalation: soft style retry at 7s stuck, map recreation at 20s
+// stuck / 15s lost / 10s zero-size (capped at 2 per episode, reset on load).
+function s3dCheck3DHealth(source) {
+  if (!map3d || !map3dActive || _s3dRecreating3D) return;
+  const now = Date.now();
+  const lost = s3dContextIsLost();
+  let canvas = null;
+  try { canvas = map3d.getCanvas?.(); } catch (_) {}
+  if (map3dReady && !lost) {
+    if (canvas && (canvas.width === 0 || canvas.height === 0)) {
+      if (!s3dZeroSizeSinceMs) s3dZeroSizeSinceMs = now;
+      try { resize3D(); } catch (_) {}
+      try { map3d.triggerRepaint?.(); } catch (_) {}
+      if (now - s3dZeroSizeSinceMs > 10000) s3dRecreate3DMap('zero-size canvas');
+      else s3dScheduleHealthRecheck(5000);
+      return;
+    }
+    if (s3dHealthRecheckTimer) { clearTimeout(s3dHealthRecheckTimer); s3dHealthRecheckTimer = null; }
+    s3dZeroSizeSinceMs = 0;
+    s3dNotReadySinceMs = 0;
+    s3dStyleRetryAtMs = 0;
+    s3dRecreate3DCount = 0;
+    return;
+  }
+  if (lost) {
+    const lostFor = now - (s3dContextLostAtMs || s3dNotReadySinceMs || s3dMapCreatedAtMs || now);
+    if (lostFor > 15000) s3dRecreate3DMap('context lost');
+    else s3dScheduleHealthRecheck(4000);
+    return;
+  }
+  const stuckFor = now - (s3dNotReadySinceMs || s3dMapCreatedAtMs || now);
+  if (!s3dStyleRetryAtMs && stuckFor > 7000) s3dRetry3DStyleLoad();
+  else if (stuckFor > 20000) s3dRecreate3DMap('style never loaded');
+  else s3dScheduleHealthRecheck(4000);
+}
+function s3dRetry3DStyleLoad() {
+  if (!map3d || map3dReady || _s3dRecreating3D) return;
+  s3dStyleRetryAtMs = Date.now();
+  const style = MAP3D_BASE_STYLES[map3dBaseKey] || MAP3D_BASE_STYLES.liberty;
+  try { map3d.setTerrain(null); } catch (_) {}
+  try { map3d.setStyle(style, { diff: false }); } catch (err) { console.warn('3D style retry failed:', err); return; }
+  let attempts = 0;
+  const poll = () => {
+    if (!map3d || map3dReady || _s3dRecreating3D || s3dContextIsLost()) return;
+    let loaded = false;
+    try { loaded = !!map3d.isStyleLoaded?.(); } catch (_) {}
+    if (loaded) {
+      try {
+        setup3DLayers();
+        map3dReady = true;
+        syncAll3DData();
+        syncAutoGlobeProjection();
+      } catch (err) { console.warn('3D style retry setup failed:', err); }
+      return;
+    }
+    if (++attempts < 80) setTimeout(poll, 150);
+  };
+  setTimeout(poll, 150);
+}
+async function s3dRecreate3DMap(reason) {
+  if (_s3dRecreating3D || !map3d || !map3dActive) return;
+  if (s3dRecreate3DCount >= 2) {
+    if (!s3dRecreateToastShown) {
+      s3dRecreateToastShown = true;
+      showToast('3D map could not start. Refresh the page to recover.');
+    }
+    return;
+  }
+  _s3dRecreating3D = true;
+  s3dRecreate3DCount++;
+  if (s3dHealthRecheckTimer) { clearTimeout(s3dHealthRecheckTimer); s3dHealthRecheckTimer = null; }
+  console.warn(`Recreating 3D map (${reason})`);
+  let cam = null;
+  try {
+    const c = map3d.getCenter?.();
+    if (c) cam = { center: [c.lng, c.lat], zoom: map3d.getZoom?.(), pitch: map3d.getPitch?.(), bearing: map3d.getBearing?.() };
+  } catch (_) {}
+  s3dRecreatedCamera = cam;
+  s3dStyleSwapSeq++;
+  s3dClearStartupWatchdog();
+  const oldMap = map3d;
+  map3d = null;
+  map3dReady = false;
+  s3dArrowLayer = null;
+  s3dContextLost = false;
+  s3dContextLostAtMs = 0;
+  s3dStyleRetryAtMs = 0;
+  s3dZeroSizeSinceMs = 0;
+  try { oldMap.remove?.(); } catch (_) {}
+  try { compass3DControl.getContainer()?.replaceChildren?.(); } catch (_) {}
+  try { s3dInvalidateTerrainCaches(); } catch (_) {}
+  const el3d = $('map3d');
+  if (el3d) el3d.hidden = false;
+  try {
+    await ensure3DMap();
+    sync3DMapVisibility();
+    resize3D();
+  } catch (err) {
+    console.warn('3D map recreation failed:', err);
+  } finally {
+    _s3dRecreating3D = false;
+  }
 }
 function recoverAfterResume() {
   try { map.invalidateSize({ pan: false }); } catch (_) {}
@@ -20036,6 +20211,7 @@ function recoverAfterResume() {
   try { s3dUpdateDomMarkerPositions(); } catch (_) {}
   try { map3d?.triggerRepaint?.(); } catch (_) {}
   try { ensureMarkerSmoothRaf(); } catch (_) {}
+  try { s3dCheck3DHealth('resume'); } catch (_) {}
 }
 
 document.addEventListener('visibilitychange', () => {
@@ -21034,6 +21210,7 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
+    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextIsLost()} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
     `url: ${location.href}`,
     `ua: ${navigator.userAgent}`
   ].join('\n');
