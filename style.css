@@ -87,7 +87,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .comp-input-readonly{opacity:.65}
 /* Segmented mode switch (Flat / Volumes) */
 .comp-segmented{display:inline-flex;overflow:hidden;border:1px solid var(--line);border-radius:8px;background:var(--control-bg)}
-.comp-seg{min-height:32px;padding:3px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:12px;cursor:pointer}
+.comp-seg{min-height:26px;padding:3px 12px;border:0;background:transparent;color:var(--muted-light);font:inherit;font-size:12px;cursor:pointer}
 .comp-seg+.comp-seg{border-left:1px solid var(--line)}
 .comp-seg.active{background:#23465c;color:#fff;font-weight:600}
 /* Checkbox follows the app's native checkbox convention (accent-coloured). */
@@ -175,7 +175,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .baro-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;margin-bottom:4px}
 .baro-head strong{min-width:0}
 .baro-svg{width:100%;height:70px;display:block;cursor:crosshair;touch-action:none;border-radius:4px}
-.replay-bar{position:absolute;bottom:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) + 1);background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;padding:9px 24px 9px 12px;width:min(720px,calc(100% - 110px));box-shadow:0 3px 12px #0009;color:var(--text);display:none;align-items:center;gap:6px;font-size:11px;font-weight:700;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
+.replay-bar{position:absolute;bottom:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) + 1);background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;padding:9px 84px 9px 12px;width:min(720px,calc(100% - 110px));box-shadow:0 3px 12px #0009;color:var(--text);display:none;align-items:center;gap:6px;font-size:11px;font-weight:700;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:none}
 .replay-bar{cursor:grab}
 .replay-bar button,.replay-bar input{touch-action:manipulation}
 .replay-bar .replay-export-btn{display:inline-flex;align-items:center;justify-content:center;gap:4px}
@@ -210,7 +210,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 body.replay-labels-hidden .ogn-3d-dom-marker:not(.selected):not(.focused) .glider-label,
 body.replay-labels-hidden .ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .focus-hud,
 body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-label{display:none!important}
-.replay-bar .replay-collapse{position:absolute;right:0;top:24px;display:grid;place-items:center;width:36px;height:36px;min-width:36px;min-height:36px;padding:0;border:0;border-radius:5px;background:transparent;font-size:16px;font-weight:700;line-height:1}
+.replay-bar .replay-collapse{position:absolute;top:0;right:40px;display:grid;place-items:center;width:36px;height:36px;min-width:36px;min-height:36px;padding:0;border:0;border-radius:5px;background:transparent;font-size:16px;font-weight:700;line-height:1}
 .replay-bar .replay-collapse:hover,.replay-bar .replay-collapse:focus-visible{background:transparent;color:#fff}
 .replay-bar .replay-collapse svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .replay-bar .replay-time-toggle{display:flex;align-items:center;gap:5px;padding:4px 8px;min-height:30px;min-width:0;border-color:transparent;background:var(--control-bg);font-weight:700;white-space:nowrap;font-variant-numeric:tabular-nums}
@@ -814,7 +814,7 @@ html.list-mode .list-back-to-map{display:grid}
 .window-inline{display:flex;align-items:center;gap:4px;min-width:0}
 .window-grid .group-label{margin:0;flex:none}
 .window-grid select{width:62px;flex:none}
-.map-filter-panel select{display:block;width:100%;height:32px;min-height:32px;margin:0;padding:2px 6px;background:var(--control-bg);border:1px solid var(--line);border-radius:6px;color:var(--text);font-size:11px}
+.map-filter-panel select{display:block;width:100%;height:26px;min-height:26px;margin:0;padding:2px 6px;background:var(--control-bg);border:1px solid var(--line);border-radius:6px;color:var(--text);font-size:11px}
 .map-filter-panel .window-grid select{width:56px;flex:0 0 56px;padding:2px 4px}
 .menu-compact-btn{padding:4px 9px;font-size:11px;line-height:1.2;border-radius:6px;background:var(--control-bg);border:1px solid var(--line);color:var(--text);white-space:nowrap}
 .menu-compact-btn.active{background:#23465c;border-color:var(--focus);color:#fff;font-weight:600}
@@ -881,7 +881,20 @@ html.list-mode .list-back-to-map{display:grid}
 .airspace-class-list input{margin:0}
 .map-filter-panel .unit-btn,
 .map-filter-panel .menu-compact-btn,
-.map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:32px;min-height:32px;padding:0 8px;font-size:11px;line-height:1}
+.map-filter-panel .bookmark-save-row button:not(.icon-close){display:inline-flex;align-items:center;justify-content:center;height:26px;min-height:26px;padding:0 8px;font-size:11px;line-height:1}
+/* Visual 26px but a 44px touch target: the ::after extends the hit area
+   9px above/below without growing the visible button (standalone prefs
+   controls + custom-select triggers; segmented containers clip pseudos,
+   so those stay visual-sized). */
+.map-filter-panel .unit-btn,
+.map-filter-panel .menu-compact-btn,
+.map-filter-panel .bookmark-save-row button:not(.icon-close),
+.map-filter-panel .custom-select-trigger{position:relative}
+.map-filter-panel .unit-btn::after,
+.map-filter-panel .menu-compact-btn::after,
+.map-filter-panel .bookmark-save-row button:not(.icon-close)::after,
+.map-filter-panel .custom-select-trigger::after{content:'';position:absolute;left:0;right:0;top:-9px;bottom:-9px}
+.map-filter-panel .custom-select-trigger{height:26px;min-height:26px;padding:0 6px;font-size:11px}
 .map-filter-panel #btnTrackVisible,.map-filter-panel #btnBaro,.map-filter-panel #btnHalo,.map-filter-panel #s3dAltitudeLine,.map-filter-panel #s3dHighContrast{min-width:38px}
 .labels-mode-btn svg{width:14px;height:14px;display:block}
 .wind-aloft-rows{display:grid;gap:3px}
@@ -994,7 +1007,7 @@ html.list-mode .list-back-to-map{display:grid}
   .wind-aloft-chip.has-readings{max-height:46vh}
   .map-wrap.has-emergency .wind-aloft-chip{top:96px}
   .map-wrap.has-emergency .measure-readout{top:88px}
-  .map-filter-panel select{height:32px;min-height:32px;font-size:12px}
+  .map-filter-panel select{height:26px;min-height:26px;font-size:12px}
   .scroll-to-list-btn{display:grid}
   .status-row{cursor:pointer}
   .scroll-list-top-btn{position:fixed;right:16px;bottom:18px;z-index:950}
@@ -1033,25 +1046,30 @@ html.list-mode .list-back-to-map{display:grid}
   /* Floating card: every control on row 1, the time slider full width on row
      2. The timeline is flattened with display:contents so its vario/speed
      buttons join the button row instead of sharing the slider row. */
-  .replay-bar{left:8px;right:8px;width:auto;max-width:none;transform:none;bottom:44px;--ctl-h:36px;--ctl-gap:3px;padding:8px;padding-right:42px;padding-bottom:8px;gap:var(--ctl-gap)}
+  .replay-bar{left:8px;right:8px;width:auto;max-width:none;transform:none;bottom:44px;--ctl-h:36px;--ctl-gap:3px;padding:8px;padding-right:84px;padding-bottom:8px;gap:var(--ctl-gap)}
   .replay-bar.show{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center}
   .replay-bar .replay-timeline{display:contents}
-  .replay-bar .replay-slider-wrap{order:3;flex:1 0 100%;min-width:100%;padding-top:2px}
+  .replay-bar .replay-slider-wrap{order:3;flex:1 1 calc(100% - 40px);min-width:0;padding-top:2px}
   .replay-bar .replay-slider-wrap input[type=range]{width:100%}
   .replay-bar .replay-igc-panel{order:4;flex:1 0 100%}
-  .replay-bar button:not(.replay-igc-chip){flex:0 0 auto;padding:0 7px;font-size:11px;min-width:var(--ctl-h)}
-  #replayPlay,#replayReverse{width:36px;min-width:36px;padding:0;justify-content:center;text-align:center}
-  #replayRange,#replayTrackCycle{min-width:36px;padding:0 3px;text-align:center}
-  #replayIgcImport{min-width:36px;padding:0 2px;text-align:center}
-  #replayTime{padding:0 2px;min-width:0;flex:0 0 auto}
-  #replayClearFollow{min-width:36px;padding:0 4px}
-  .replay-bar .replay-speed-group .replay-speed-arrow{width:36px;min-width:36px;padding:0}
-  .replay-bar .replay-speed-group .replay-speed-readout{min-width:36px;padding:0 1px}
+  /* Row 1 must never wrap onto a second controls row: heights stay at the
+     36px touch target, widths shrink instead (flex-shrink with modest
+     floors). Export sits on the slider row (order 3), not row 1. */
+  .replay-bar button:not(.replay-igc-chip){flex:0 1 auto;min-width:0;padding:0 4px;font-size:11px}
+  #replayPlay,#replayReverse{flex:0 1 36px;width:auto;min-width:30px;padding:0;justify-content:center;text-align:center}
+  #replayRange,#replayTrackCycle{flex:0 1 auto;min-width:30px;padding:0 4px;text-align:center}
+  #replayIgcImport{flex:0 1 auto;min-width:0;padding:0 4px;text-align:center}
+  #replayTime{padding:0 2px;min-width:0;flex:0 1 auto}
+  #replayClearFollow{flex:0 1 auto;min-width:0;padding:0 4px}
+  #replayExport{order:3;flex:0 0 auto;min-width:32px;padding:0 4px}
+  .replay-bar .replay-speed-group{flex:0 1 auto;min-width:0;gap:0;padding:0}
+  .replay-bar .replay-speed-group .replay-speed-arrow{flex:0 1 32px;width:auto;min-width:24px;padding:0}
+  .replay-bar .replay-speed-group .replay-speed-readout{flex:0 1 32px;min-width:26px;padding:0 1px}
   .replay-bar .replay-tz-tag{display:none}
-  .replay-bar .replay-collapse{top:24px;right:0;width:36px;height:36px;min-width:36px;min-height:36px}
+  .replay-bar .replay-collapse{top:0;right:40px;width:36px;height:36px;min-width:36px;min-height:36px}
   .replay-timeline{flex:1 1 100%;order:10;min-width:0;gap:var(--ctl-gap)}
   .replay-bar .replay-speed-group{gap:0;padding:0}
-  .replay-bar .replay-speed-readout{min-width:36px;padding:0 1px;font-size:11px}
+  .replay-bar .replay-speed-readout{font-size:11px}
   #replayTime{font-size:11px;white-space:nowrap}
 }
 /* Collapsed replay is a bottom-centre pill just above the down-arrow button.

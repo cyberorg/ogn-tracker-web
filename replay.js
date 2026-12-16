@@ -1719,8 +1719,10 @@ export function startReplayPlayback() {
     updateReplayFocusMarker({ throttled: true });
     G.updateVarioAudio?.(wallNow);
     G.syncRecenterButton();
-    // Chase/FPV: update every frame for fluid camera; normal replay throttled.
-    const cameraInterval = (G.replayChaseActive || G.replayFpvActive) ? 16 : 50;
+    // Chase/FPV: near display rate; normal replay throttled. On >4GB /
+    // high-refresh devices (G.windFlowHighSpec) both step faster.
+    const chaseCam = G.replayChaseActive || G.replayFpvActive;
+    const cameraInterval = chaseCam ? (G.windFlowHighSpec ? 8 : 16) : (G.windFlowHighSpec ? 16 : 50);
     if (wallNow - G.replayLastPanAtMs >= cameraInterval) {
       const panDur = (G.replayChaseActive || G.replayFpvActive) ? 0.4 : 0.35;
       G.centerOnFollowed(false, true, panDur, false);
