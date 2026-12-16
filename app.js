@@ -324,6 +324,12 @@ let profileGeom = null; // last render's {min,max,span,top,bottom,H,W} for drag 
 let profileAltLineDrag = null;
 let profileDatumKm = 0; // vertical datum position: signed km from transect centre (session-only)
 let profileDatumVDrag = null;
+let carGroupExpandedRep = null; // representative address whose car group is fanned out (spiderfy), or null
+let lastCarGroups = null; // last drivingMarkerGroups() result from syncLiveMarkers
+let carSpiderLayer = null;
+let carSpiderLegs = null;
+let carSpiderSig = '';
+let carSpiderZoom = null;
 let profilePos = null; // { top } relative to .map-wrap; null = CSS default
 let profileLayerSyncing = false; // guards the pseudo-layer's onAdd/onRemove callbacks
 let profileDrag = null;
@@ -5683,6 +5689,7 @@ function s3dUpdateDomMarkerPosition(item) {
     px = pt.x;
     py = pt.y;
   }
+  if (item._carSpiderOffset) { px += item._carSpiderOffset.dx; py += item._carSpiderOffset.dy; }
   // Leaflet culls outside markers in 2D. The 3D custom layer positions DOM and
   // WebGL markers itself, so cull them by projected screen position here too.
   // The margin covers the marker plus its name/HUD before hiding it.
@@ -5952,6 +5959,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
         return;
       }
       if (item?.onClick) item.onClick();
+      if (item?._suppressNextPopup) { delete item._suppressNextPopup; return; }
       const currentPopup = item?.popupData || popupData;
       if (currentPopup) {
         const popupAddress = canonicalAddress(currentPopup.address);
@@ -5964,7 +5972,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     item = {
       el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
       popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false, _isCarMarker: !!opts.isCarMarker,
-      replaySig: opts.replaySig || '',
+      replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
       haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
@@ -5982,6 +5990,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       item._isCarMarker = !!opts.isCarMarker;
       item.el?.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
     }
+    if ('carSpiderOffset' in opts) item._carSpiderOffset = opts.carSpiderOffset || null;
     if (opts.iconSig != null) {
       // Live sync passes a signature so we can skip markerIcon() and innerHTML
       // entirely when only position/popup data changed.
@@ -7397,6 +7406,18 @@ function sync3DLive(aircraftList) {
   // Car attribute groups (full-marker mode only; bulk dots are unchanged):
   // grouped members share the representative's DOM marker + count badge.
   const carGroups = bulkMode ? { reps: new Map(), members: new Set() } : drivingMarkerGroups(srcList);
+  if (carGroupExpandedRep && !carGroups.reps.has(carGroupExpandedRep)) carGroupExpandedRep = null;
+  if (carGroupExpandedRep && carSpiderZoom != null && map3d?.getZoom?.() != null && Math.abs(map3d.getZoom() - carSpiderZoom) > 0.01) carGroupExpandedRep = null;
+  let spiderOffsets = null;
+  if (carGroupExpandedRep && carGroups.byRep?.has(carGroupExpandedRep)) {
+    const mem = carGroups.byRep.get(carGroupExpandedRep).filter(x => x !== carGroupExpandedRep);
+    const R = mem.length <= 2 ? 30 : mem.length <= 5 ? 40 : 48;
+    spiderOffsets = new Map();
+    mem.forEach((addr, i) => {
+      const ang = (-90 + i * (360 / Math.max(1, mem.length))) * Math.PI / 180;
+      spiderOffsets.set(addr, { dx: R * Math.cos(ang), dy: R * Math.sin(ang) });
+    });
+  }
   const seen = new Set();
   const upsertLiveAircraft = (a) => {
     if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
@@ -7421,7 +7442,21 @@ function sync3DLive(aircraftList) {
       // Car markers gate off the WebGL model in the arrow layer (see the
       // isRetrieveMarker gate there) so the DOM car SVG is the 3D marker.
       isCarMarker: carMarkerEligible(a),
+      carSpiderOffset: spiderOffsets?.get(a.address) || null,
       onClick: () => {
+        if (groupCount > 1) {
+          if (carGroupExpandedRep === a.address) {
+            carGroupExpandedRep = null;
+            // fall through: select + popup for the representative itself
+          } else {
+            carGroupExpandedRep = a.address;
+            carSpiderZoom = map3d?.getZoom?.() ?? null;
+            const itNow = map3dDomMarkers.get(key);
+            if (itNow) itNow._suppressNextPopup = true;
+            sync3DLive();
+            return;
+          }
+        }
         if (!selectedTracks.has(a.address)) toggleSelection(a.address, false);
       }
     });
@@ -7430,7 +7465,7 @@ function sync3DLive(aircraftList) {
   };
   for (const a of srcList) {
     if (bulkMode && !s3dIsBulkPriority(a)) continue;
-    if (carGroups.members.has(a.address)) continue;
+    if (carGroups.members.has(a.address) && !spiderOffsets?.has(a.address)) continue;
     // One malformed aircraft must not abort the pass: an exception here used to
     // strand every later aircraft without markers until the next zoom change
     // rebuilt the set.
@@ -17191,6 +17226,7 @@ function carMarkerEligible(a) {
 function drivingMarkerGroups(list) {
   const reps = new Map();
   const members = new Set();
+  const byRep = new Map();
   const candidates = (Array.isArray(list) ? list : [])
     .filter(a => a?.address && carMarkerEligible(a) && !s3dIsBulkPriority(a))
     .sort((x, y) => String(x.address).localeCompare(String(y.address)));
@@ -17199,6 +17235,7 @@ function drivingMarkerGroups(list) {
     if (grouped.has(rep.address)) continue;
     grouped.add(rep.address);
     let count = 1;
+    const memberList = [rep.address];
     for (const a of candidates) {
       if (a === rep || grouped.has(a.address)) continue;
       if (distMeters(rep.lat, rep.lon, a.lat, a.lon) > DRIVE_GROUP_RADIUS_M) continue;
@@ -17208,11 +17245,13 @@ function drivingMarkerGroups(list) {
           Math.abs(aSpeed - repSpeed) > DRIVE_GROUP_SPEED_TOLERANCE_KMH) continue;
       grouped.add(a.address);
       members.add(a.address);
+      memberList.push(a.address);
       count++;
     }
     reps.set(rep.address, count);
+    byRep.set(rep.address, memberList);
   }
-  return { reps, members };
+  return { reps, members, byRep };
 }
 
 function liveMarkerIconSig(a, focused = false) {
@@ -18097,6 +18136,56 @@ function renderEmergencyBanner(visible) {
   }
 }
 
+// Car-group spiderfy (2D): temporary fan-out markers + legs around the
+// representative while carGroupExpandedRep is set. 3D uses per-item screen
+// offsets instead (see sync3DLive). Rebuilt here when the rep/member set or
+// the rep's rounded position changes; collapsed by rep re-click, map click
+// (non-marker), zoom, or when the group disappears from the live list.
+function syncCarSpider() {
+  const clearSpider = () => {
+    if (carSpiderLayer) { try { map.removeLayer(carSpiderLayer); } catch (_) {} carSpiderLayer = null; }
+    if (carSpiderLegs) { try { map.removeLayer(carSpiderLegs); } catch (_) {} carSpiderLegs = null; }
+    carSpiderSig = '';
+  };
+  const rep = carGroupExpandedRep;
+  if (!rep || map3dActive) { clearSpider(); return; }
+  const members = lastCarGroups?.byRep?.get(rep) || [];
+  const repA = aircraft.find(x => x.address === rep);
+  if (!repA || members.length < 2) { carGroupExpandedRep = null; clearSpider(); return; }
+  const sig = rep + '|' + members.join(',') + '|' + repA.lat.toFixed(4) + ',' + repA.lon.toFixed(4);
+  if (sig === carSpiderSig && carSpiderLayer) return;
+  clearSpider();
+  carSpiderSig = sig;
+  const repLL = L.latLng(repA.lat, repA.lon);
+  const centrePt = map.latLngToContainerPoint(repLL);
+  const others = members.filter(a => a !== rep);
+  const radiusPx = others.length <= 2 ? 30 : others.length <= 5 ? 40 : 48;
+  carSpiderLegs = L.layerGroup().addTo(map);
+  carSpiderLayer = L.layerGroup().addTo(map);
+  others.forEach((addr, i) => {
+    const ma = aircraft.find(x => x.address === addr);
+    if (!ma) return;
+    const ang = (-90 + i * (360 / others.length)) * Math.PI / 180;
+    const ll = map.containerPointToLatLng(L.point(centrePt.x + radiusPx * Math.cos(ang), centrePt.y + radiusPx * Math.sin(ang)));
+    L.polyline([repLL, ll], { color: '#8aa2b5', weight: 1, opacity: 0.7 }).addTo(carSpiderLegs);
+    const tm = L.marker(ll, { icon: markerIcon(ma, { count: 1 }), zIndexOffset: 1000 });
+    tm.bindPopup(() => popup(ma), { ...POPUP_OPTIONS, maxWidth: 360, autoPan: false, keepInView: false });
+    tm.on('click', () => { toggleSelection(addr, false); });
+    tm.addTo(carSpiderLayer);
+  });
+}
+map.on('click', (e) => {
+  if (!carGroupExpandedRep) return;
+  if (e.originalEvent?.target?.closest?.('.leaflet-marker-icon')) return;
+  carGroupExpandedRep = null;
+  syncCarSpider();
+});
+map.on('zoomstart', () => {
+  if (!carGroupExpandedRep) return;
+  carGroupExpandedRep = null;
+  syncCarSpider();
+});
+
 function syncLiveMarkers(visible, keep, now) {
   let tracksChanged = false;
   // Batch cluster mutations. Adding/removing one marker at a time makes
@@ -18111,6 +18200,8 @@ function syncLiveMarkers(visible, keep, now) {
   // marker (with count badge) this tick. Skipped while spiderfied so leg
   // markers are never rebuilt mid-spiderfy.
   const carGroups = isSpiderfied ? { reps: new Map(), members: new Set() } : drivingMarkerGroups(visible);
+  lastCarGroups = carGroups;
+  if (!isSpiderfied && carGroupExpandedRep && !carGroups.reps.has(carGroupExpandedRep)) carGroupExpandedRep = null;
 
   if (!isSpiderfied) {
     for (const [key, m] of markers) {
@@ -18150,6 +18241,21 @@ function syncLiveMarkers(visible, keep, now) {
           const lon = Number.isFinite(data.lon) ? data.lon : m.getLatLng().lng;
           addMeasurePoint(lat, lon);
           return;
+        }
+        const gc = lastCarGroups?.reps.get(key) || 1;
+        if (gc > 1) {
+          if (carGroupExpandedRep === key) {
+            carGroupExpandedRep = null;
+            syncCarSpider();
+            // fall through: select + popup for the representative itself
+          } else {
+            carGroupExpandedRep = key;
+            carSpiderZoom = map?.getZoom?.() ?? null;
+            if (isSpiderfied) { try { clusterGroup.unspiderfy?.(); } catch (_) {} }
+            syncCarSpider();
+            requestAnimationFrame(() => { try { m.closePopup(); } catch (_) {} });
+            return;
+          }
         }
         toggleSelection(key, false);
       });
@@ -18265,6 +18371,7 @@ function syncLiveMarkers(visible, keep, now) {
   for (const l of emergencyAdd) emergencyGroup.addLayer(l);
   if (clusterMoveIn.length) clusterGroup.addLayers(clusterMoveIn);
   for (const l of emergencyMoveIn) emergencyGroup.addLayer(l);
+  syncCarSpider();
   return tracksChanged;
 }
 
