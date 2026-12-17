@@ -337,6 +337,7 @@ let carSpiderLegs = null;
 let carSpiderSig = '';
 let carSpiderZoom = null;
 let profilePos = null; // { top } relative to .map-wrap; null = CSS default
+let profileLastInteractionMs = 0; // ms timestamp of last user interaction with profile panel
 let profileLayerSyncing = false; // guards the pseudo-layer's onAdd/onRemove callbacks
 let profileDrag = null;
 let profileDragMoved = false;
@@ -1124,12 +1125,12 @@ async function fetchWindFlowGrid() {
 function windFlowParticleTarget() {
   const w = windFlowCanvas.clientWidth || 0, h = windFlowCanvas.clientHeight || 0;
   const coarse = !!window.matchMedia?.('(pointer: coarse)').matches;
-  // Deliberately sparse (Dec 16 2026, user: too many/prominent) — roughly
-  // half the previous density/caps; the EMA perf shed still applies below.
-  const density = coarse ? (windFlowHighSpec ? 1800 : 2900) : (windFlowHighSpec ? 1600 : 2000);
+  // Further reduced density (Dec 17 2026, user: too many particles) —
+  // ~40% fewer particles than the previous reduced state; EMA shed still applies.
+  const density = coarse ? (windFlowHighSpec ? 3000 : 4500) : (windFlowHighSpec ? 2800 : 3500);
   const base = Math.round(w * h / density);
-  const cap = coarse ? (windFlowHighSpec ? 380 : 240) : (windFlowHighSpec ? 600 : 360);
-  const floor = coarse ? 110 : 170;
+  const cap = coarse ? (windFlowHighSpec ? 550 : 450) : (windFlowHighSpec ? 800 : 550);
+  const floor = coarse ? 150 : 230;
   return Math.max(floor, Math.min(cap, Math.round(base * windFlowPerfScale)));
 }
 function windFlowSpawn(p, randomAge) {
@@ -15724,9 +15725,12 @@ function renderProfile(force = false) {
   // the nearest spot clear of aircraft dots (profileDatumReadoutPos;
   // top-left fallback). Rendered after the horizontal line so it wins grabs
   // at the crossing; dragging updates transforms/labels directly.
+  // Show the readout for 5 seconds after the last user interaction with the
+  // profile panel; hide it initially (never interacted) and after 5s of silence.
+  let showDatum = profileLastInteractionMs > 0 && (Date.now() - profileLastInteractionMs < 5000);
   let datumVHtml = '';
   const terrAtDatum = profileTerrainAt(transect, terrain, profileDatumKm);
-  if (terrainReady && altLineY != null && terrAtDatum != null && totalKmAll > 0) {
+  if (showDatum && terrainReady && altLineY != null && terrAtDatum != null && totalKmAll > 0) {
     const datumX = xOf(0.5 + profileDatumKm / totalKmAll);
     const terrY = yOf(terrAtDatum);
     const distLabel = fmtDatumDistKm(profileDatumKm);
@@ -15884,6 +15888,7 @@ function fmtDatumDistKm(km) {
       window.addEventListener('pointermove', onDatumPointerMove);
       window.addEventListener('pointerup', onDatumPointerUp);
       window.addEventListener('pointercancel', onDatumPointerUp);
+      profileLastInteractionMs = Date.now();
       const km = datumKmFromClientX(e.clientX);
       if (km != null) { profileDatumKm = km; paintDatumV(km); }
       return;
@@ -15895,6 +15900,7 @@ function fmtDatumDistKm(km) {
     window.addEventListener('pointermove', onLinePointerMove);
     window.addEventListener('pointerup', onLinePointerUp);
     window.addEventListener('pointercancel', onLinePointerUp);
+    profileLastInteractionMs = Date.now();
     const alt = altFromClientY(e.clientY);
     if (alt != null) { profileAltLineM = alt; paintAltLine(alt); }
   });
@@ -23359,6 +23365,7 @@ $('profileToggle')?.addEventListener('click', (e) => {
     profileDrag = { id: e.pointerId, y: e.clientY, top: panel.getBoundingClientRect().top - $('mapWrap').getBoundingClientRect().top };
     profileDragMoved = false;
     try { panel.setPointerCapture(e.pointerId); } catch (_) {}
+    profileLastInteractionMs = Date.now();
   });
   panel.addEventListener('pointermove', (e) => {
     if (!profileDrag || e.pointerId !== profileDrag.id) return;
@@ -23368,6 +23375,7 @@ $('profileToggle')?.addEventListener('click', (e) => {
     e.preventDefault();
     profilePos = { top: profileDrag.top + dy };
     applyProfilePosition();
+    profileLastInteractionMs = Date.now();
   });
   const stop = (e) => {
     if (!profileDrag || e.pointerId !== profileDrag.id) return;
@@ -23378,6 +23386,7 @@ $('profileToggle')?.addEventListener('click', (e) => {
       try { localStorage.setItem('ogn_profile_position', JSON.stringify(profilePos)); } catch (_) {}
     }
     setTimeout(() => { profileDragMoved = false; }, 0);
+    profileLastInteractionMs = Date.now();
   };
   panel.addEventListener('pointerup', stop);
   panel.addEventListener('pointercancel', stop);
@@ -23401,6 +23410,7 @@ $('profileBody')?.addEventListener('click', (e) => {
     revealMapForListAction();
     return;
   }
+  profileLastInteractionMs = Date.now();
   if (!findAircraftByAddress(addr)) return;
   if (!selectedTracks.has(addr)) toggleSelection(addr, false);
   revealMapForListAction();
