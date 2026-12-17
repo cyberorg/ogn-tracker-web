@@ -1935,7 +1935,7 @@ if (isset($_GET['thermals']) && $_GET['thermals'] === '1') {
                     $ts = (int)intdiv((int)$fr['ts_ms'], 1000);
                     $alt = (float)$fr['alt'];
                     $pv = $prevThermal[$addr] ?? null;
-                    if ($pv === null) { $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon']]; continue; }
+                    if ($pv === null) { $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon'], 0]; continue; }
                     $dt = $ts - $pv[0];
                     // Compare 3 s spans: Flymaster tracks are 1 Hz, so each
                     // consecutive fix is ~1 s apart and never meets the
@@ -1943,14 +1943,19 @@ if (isset($_GET['thermals']) && $_GET['thermals'] === '1') {
                     if ($dt >= 3) {
                         if ($dt <= 15) {
                             $climb = ($alt - $pv[1]) / $dt;
-                            if ($climb >= 1.5 && $climb <= 15.0) {
-                                $speedKmh = sounding_haversine_km($pv[2], $pv[3], (float)$fr['lat'], (float)$fr['lon']) * 3600.0 / $dt;
-                                if ($speedKmh <= 55.0) {
-                                    $heat[] = [round((float)$fr['lat'], 4), round((float)$fr['lon'], 4), round($climb, 2)];
-                                }
+                            $speedKmh = sounding_haversine_km($pv[2], $pv[3], (float)$fr['lat'], (float)$fr['lon']) * 3600.0 / $dt;
+                            // Same jitter guard as the collector: a stationary
+                            // device (speed ~0) with altitude noise is not a
+                            // thermal, and a single spike is not either.
+                            $qualifies = $speedKmh >= 8.0 && $climb >= 1.5 && $climb <= 15.0 && $speedKmh <= 55.0;
+                            $streak = $qualifies ? ((int)($pv[4] ?? 0) + 1) : 0;
+                            if ($qualifies && $streak >= 2) {
+                                $heat[] = [round((float)$fr['lat'], 4), round((float)$fr['lon'], 4), round($climb, 2)];
                             }
+                            $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon'], $streak];
+                        } else {
+                            $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon'], 0];
                         }
-                        $prevThermal[$addr] = [$ts, $alt, (float)$fr['lat'], (float)$fr['lon']];
                     }
                 }
                 $fmThermal = null;

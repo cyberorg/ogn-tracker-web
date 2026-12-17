@@ -43,6 +43,7 @@ const TRACK_ALT_REUSE_MAX_DISTANCE_M = 30.0; // Reuse last stored tracks.alt whe
 const THERMAL_CIRCLE_WINDOW_S     = 60;    // Window for accumulating heading change
 const THERMAL_CIRCLE_MIN_TURN_DEG = 180.0; // A half turn in that window means circling
 const THERMAL_CIRCLE_MAX_SPEED_KMH = 150.0; // Hard ceiling even for circling aircraft
+const THERMAL_MIN_MOVE_KMH        = 8.0;   // Below this a fix is stationary (GPS/alt jitter, not a thermal)
 const POS_SEED_MAX_AGE     = 600;   // Seed continuity state from recent last-known positions
 const MIN_VALID_TEMP_C     = -50.0;
 const MAX_VALID_TEMP_C     = 55.0;
@@ -1216,6 +1217,7 @@ $touchBatch     = [];
 $nameBatch      = [];
 $lastTrackPoint = [];
 $lastThermalPoint = [];
+$thermalStreak = [];
 $lastKnownPos   = [];
 $lastValidPos   = [];
 $lastValidAlt   = [];
@@ -1592,7 +1594,16 @@ while (microtime(true) < $deadline) {
                                     $circling = $speedKmh > $maxSpeed
                                         && $speedKmh <= THERMAL_CIRCLE_MAX_SPEED_KMH
                                         && $turnDeg >= THERMAL_CIRCLE_MIN_TURN_DEG;
-                                    if ($speedKmh <= $maxSpeed || $circling) {
+                                    // A parked device with altitude jitter used to qualify
+                                    // (it barely moves, so any speed cap passes). Require
+                                    // real motion (reported speed wins when present) or a
+                                    // clear circling turn, and a SUSTAINED climb: a single
+                                    // noise spike is not a thermal.
+                                    $groundKmh = $speed !== null ? (float)$speed : $speedKmh;
+                                    $moving = $groundKmh >= THERMAL_MIN_MOVE_KMH || $circling;
+                                    $qualifies = $moving && ($speedKmh <= $maxSpeed || $circling);
+                                    $thermalStreak[$id] = $qualifies ? (($thermalStreak[$id] ?? 0) + 1) : 0;
+                                    if ($qualifies && $thermalStreak[$id] >= 2) {
                                         $thermalBatch[$id . '|' . $now] = [
                                             'id'        => $id,
                                             'ts'        => $now,
@@ -1603,6 +1614,8 @@ while (microtime(true) < $deadline) {
                                             'typeKnown' => $type > 0,
                                         ];
                                     }
+                                } else {
+                                    $thermalStreak[$id] = 0;
                                 }
                             }
                         }
