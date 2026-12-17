@@ -573,7 +573,7 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 /* Car markers have no model/halo to clear (--halo-px is only set for modeled
    markers): hang the name tag over the svg itself, mirroring the 2D offset
    (label bottom 25px above the marker centre). */
-.ogn-3d-dom-marker.s3d-car-marker .glider-label{bottom:calc(50% + 25px)}
+.ogn-3d-dom-marker.s3d-car-marker .glider-label,.ogn-3d-dom-marker.s3d-walking-marker .glider-label{bottom:calc(50% + 25px)}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
 .ogn-3d-bulk-label-pane{position:absolute;inset:0;z-index:4;overflow:hidden;background:transparent!important;pointer-events:none}
