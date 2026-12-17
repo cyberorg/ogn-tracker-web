@@ -9836,8 +9836,12 @@ map.on('baselayerchange overlayadd overlayremove', e => {
   if (key && map3dActive) set3DBaseStyle(BASE_TO_3D[key] || 'liberty');
 });
 
-// Van/car SVG path shared by ICONS.vehicle and the car cluster icon below
-// (defined here so the cluster factory can use it before ICONS initializes).
+// Van/car SVG path (side profile facing east; markerIcon rotates it by
+// course-90 so the nose points along the heading) shared by ICONS.vehicle
+// and the car cluster icon below (defined here so the cluster factory can
+// use it before ICONS initializes). The cluster count badge is an HTML pill
+// overlaid at the marker's top edge — it needs this open side profile to
+// sit legibly on, which a top-down silhouette does not give it.
 const VEHICLE_ICON_PATH = "M5 11l1.5-4.5h7L16 11h2a1 1 0 011 1v4h-1.5a1.5 1.5 0 01-3 0h-5a1.5 1.5 0 01-3 0H5v-4a1 1 0 011-1h-.5l.5-1zm2.2-3L6.2 11h7.6l-1-3H7.2zM7.5 16.5A1.5 1.5 0 107.5 13.5a1.5 1.5 0 000 3zm9 0a1.5 1.5 0 100-3 1.5 1.5 0 000 3z";
 const clusterGroup = L.markerClusterGroup({
   maxClusterRadius: 35, spiderfyOnMaxZoom: true, showCoverageOnHover: false, zoomToBoundsOnClick: true, spiderfyDistanceMultiplier: 1.5,
@@ -17696,15 +17700,22 @@ function markerIcon(a, opts = {}) {
   const type = getResolvedType(a);
   const isRetrieve = !!(a?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address));
   const isVehicle = getDisplayStatus(a) === 'Vehicle' || type === 21;
-  // Inferred Driving shows the same van/car SVG (unrotated, like vehicle
-  // markers — the side-profile icon would read wrong turned by heading).
+  // Inferred Driving shows the same side-profile van SVG as device Vehicle.
   const isDriving = getInferredStatus(a) === 'Driving';
   // Device-reported (FANET) or inferred Walking shows the walking SVG.
   // Vehicle/driving win over walking when both somehow apply (the retrieve/
   // vehicle branch below is checked first).
   const isWalking = walkingMarkerEligible(a);
+  const useVehicleSvg = isRetrieve || isVehicle || isDriving;
+  const useWalkingSvg = !useVehicleSvg && isWalking;
   const rawAngle = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
-  const angle = (rawAngle == null || type === 15 || isRetrieve || isVehicle || isDriving || isWalking) ? 0 : rawAngle;
+  // The car and walking pictograms are side profiles facing east, so both
+  // rotate by course-90 to point along the heading at every bearing
+  // (tipped onto their side at due north/south — the price of true pointing
+  // for a side-view pictogram). Retrieve vans stay unrotated (their course
+  // is the pilot's flight course, not a van's heading). The cluster-count
+  // badge is HTML outside the rotating SVG, so the number stays upright.
+  const angle = (rawAngle == null || type === 15 || isRetrieve) ? 0 : ((useVehicleSvg || useWalkingSvg) ? rawAngle - 90 : rawAngle);
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
@@ -17715,12 +17726,12 @@ function markerIcon(a, opts = {}) {
   const name = esc(displayName(a));
   const nameHtml = `<div class="glider-label has-seen-dot" title="${name}"><span class="label-name">${isRetrieve ? '🚐 ' : ''}${name}</span>${liveSeenDotHtml(a)}</div>`;
   let svgPath = ICONS.default;
-  if (isRetrieve || isVehicle || isDriving) {
+  if (useVehicleSvg) {
     // Retrieve vans, vehicles and inferred drivers share the van/car SVG.
     svgPath = ICONS.vehicle;
-  } else if (isWalking) {
-    // FANET/inferred walkers: side-profile striding figure, unrotated like
-    // the vehicle SVG (turning it by heading would read wrong).
+  } else if (useWalkingSvg) {
+    // FANET/inferred walkers: side-profile striding figure, rotated by
+    // course-90 above so it points along the heading.
     svgPath = ICONS.walking;
   } else switch(type) {
     case 2: case 5: case 8: case 9: case 16: svgPath = ICONS.airplane; break;
