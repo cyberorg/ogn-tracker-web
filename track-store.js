@@ -11,6 +11,11 @@ import { G } from './globals.js';
 import { decodeTrackTransport } from './track-transport.js';
 
 const BATCH_IDS = 40;
+// The proxy caps a tracks_bin source at 20000 rows per id per request, keeping
+// the OLDEST rows: a dense 1 Hz feeder track over a multi-hour task would
+// silently lose its recent fixes (and thus ESS/goal). Fetch in bounded
+// windows instead; the coverage merge below stitches them back together.
+const MAX_CHUNK_SEC = 7200;
 const store = new Map();   // id -> { pts: [], cov: [[from,to],...] }
 const inFlight = new Map(); // job key -> Promise<Map<id, points>>
 let generation = 0;
@@ -100,10 +105,13 @@ export async function trackStoreGet(ids, fromSec, toSec, opts = {}) {
   const jobs = [];
   for (const { gaps, ids: groupIds } of groups.values()) {
     for (const [lo, hi] of gaps) {
-      for (let i = 0; i < groupIds.length; i += BATCH_IDS) {
-        const batch = groupIds.slice(i, i + BATCH_IDS);
-        const idsKey = batch.slice().sort().join(',');
-        jobs.push({ key: `${gen}|${lo}|${hi}|${idsKey}`, batch, lo, hi, idsKey });
+      for (let a = lo; a <= hi; a += MAX_CHUNK_SEC) {
+        const b = Math.min(hi, a + MAX_CHUNK_SEC - 1);
+        for (let i = 0; i < groupIds.length; i += BATCH_IDS) {
+          const batch = groupIds.slice(i, i + BATCH_IDS);
+          const idsKey = batch.slice().sort().join(',');
+          jobs.push({ key: `${gen}|${a}|${b}|${idsKey}`, batch, lo: a, hi: b, idsKey });
+        }
       }
     }
   }

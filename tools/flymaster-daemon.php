@@ -72,25 +72,63 @@ final class WsClient {
     private $sock = null;
     private string $buf = '';
     public function __construct(private string $host, private int $port, private int $timeout = 10) {}
+    /** Wait until one of the given stream sets is ready or the deadline passes. */
+    private function waitIo(float $deadline, ?array &$r, ?array &$w): bool {
+        while (true) {
+            $rem = $deadline - microtime(true);
+            if ($rem <= 0) return false;
+            $rr = $r; $ww = $w; $ee = null;
+            $n = @stream_select($rr, $ww, $ee, (int)$rem, (int)(($rem - floor($rem)) * 1e6));
+            if ($n === false) return false;
+            if ($n > 0) { $r = $rr; $w = $ww; return true; }
+        }
+    }
+    private function writeAll(string $data, float $deadline): void {
+        while ($data !== '') {
+            $r = null; $w = [$this->sock];
+            if (!$this->waitIo($deadline, $r, $w)) throw new RuntimeException('write timeout');
+            $n = @fwrite($this->sock, $data);
+            if ($n === false) throw new RuntimeException('write failed');
+            $data = substr($data, $n);
+        }
+    }
     public function connect(): void {
+        // Non-blocking connect + TLS handshake: the old blocking ssl://
+        // stream_socket_client could stall the shared event loop for up to
+        // the timeout on every reconnect of a dead group.
         $ctx = stream_context_create(['ssl' => ['verify_peer' => true, 'verify_peer_name' => true]]);
-        $sock = @stream_socket_client("ssl://{$this->host}:{$this->port}", $errno, $err, $this->timeout, STREAM_CLIENT_CONNECT, $ctx);
+        $sock = @stream_socket_client("tcp://{$this->host}:{$this->port}", $errno, $err, $this->timeout,
+            STREAM_CLIENT_CONNECT | STREAM_CLIENT_ASYNC_CONNECT, $ctx);
         if (!$sock) throw new RuntimeException("connect failed: $errno $err");
-        stream_set_timeout($sock, $this->timeout);
-        stream_set_blocking($sock, true);
+        $this->sock = $sock;
+        stream_set_blocking($sock, false);
+        $deadline = microtime(true) + $this->timeout;
+        $r = null; $w = [$sock];
+        if (!$this->waitIo($deadline, $r, $w)) throw new RuntimeException('connect timeout');
+        // enable_crypto returns 0 while the handshake needs more I/O.
+        while (($ok = @stream_socket_enable_crypto($sock, true, STREAM_CRYPTO_METHOD_TLS_CLIENT)) === 0) {
+            $r = [$sock]; $w = [$sock];
+            if (!$this->waitIo($deadline, $r, $w)) throw new RuntimeException('tls timeout');
+        }
+        if ($ok !== true) throw new RuntimeException('tls handshake failed');
         $key = base64_encode(random_bytes(16));
         $req = "GET / HTTP/1.1\r\nHost: {$this->host}:{$this->port}\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n"
             . "Sec-WebSocket-Key: $key\r\nSec-WebSocket-Version: 13\r\nOrigin: https://lt.flymaster.net\r\n\r\n";
-        fwrite($sock, $req);
+        $this->writeAll($req, $deadline);
         $head = '';
         while (strpos($head, "\r\n\r\n") === false) {
-            $chunk = fread($sock, 1024);
-            if ($chunk === '' || $chunk === false) break;
+            $r = [$sock]; $w = null;
+            if (!$this->waitIo($deadline, $r, $w)) throw new RuntimeException('handshake timeout');
+            $chunk = fread($sock, 4096);
+            if ($chunk === '' || $chunk === false) throw new RuntimeException('handshake read failed');
             $head .= $chunk;
         }
         if (!preg_match('#^HTTP/1\.[01] 101 #', $head)) throw new RuntimeException('websocket handshake rejected');
-        $this->sock = $sock;
         $this->buf = substr($head, strpos($head, "\r\n\r\n") + 4);
+        // Session reads keep the old blocking semantics: a non-blocking TLS
+        // read can return '' when a record is only half available.
+        stream_set_blocking($sock, true);
+        stream_set_timeout($sock, $this->timeout);
     }
     public function sendText(string $text): void {
         $payload = $text; $n = strlen($payload);
@@ -101,7 +139,7 @@ final class WsClient {
         $mask = random_bytes(4);
         $masked = '';
         for ($i = 0; $i < $n; $i++) $masked .= $payload[$i] ^ $mask[$i % 4];
-        fwrite($this->sock, $head . $mask . $masked);
+        $this->writeAll($head . $mask . $masked, microtime(true) + $this->timeout);
     }
     public function socket() { return $this->sock; }
     /** One select+read attempt; true when a chunk was appended to the buffer. */
@@ -153,7 +191,7 @@ final class WsClient {
         $head = chr(0x8a) . ($n < 126 ? chr(0x80 | $n) : chr(0x80 | 126) . pack('n', $n));
         $mask = random_bytes(4); $m = '';
         for ($i = 0; $i < $n; $i++) $m .= $payload[$i] ^ $mask[$i % 4];
-        fwrite($this->sock, $head . $mask . $m);
+        $this->writeAll($head . $mask . $m, microtime(true) + $this->timeout);
     }
     public function close(): void { if ($this->sock) fclose($this->sock); $this->sock = null; }
 }

@@ -4287,6 +4287,12 @@ function s3dCreateArrowLayer() {
         const nowA = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
         const dtAtt = Math.max(0.016, Math.min(0.2, (nowA - (item._attAt || nowA)) / 1000));
         item._attAt = nowA;
+        // The bank history is a REPLAY-time window and the turn rate is a
+        // replay-time signal, so the smoothers must advance in replay time
+        // too: with wall-time constants a 30x turn is over before the bank
+        // has moved (measured: 12 deg/s turn -> 0.2 deg bank).
+        const replayTimeScale = (replayActive && Number.isFinite(replaySpeed())) ? Math.max(1, replaySpeed()) : 1;
+        const dtAttEff = dtAtt * replayTimeScale;
         let pitchTarget = 0;
         if (Number.isFinite(climbMs) && Number.isFinite(speedMs)) {
           pitchTarget = Math.max(-0.22, Math.min(0.22, Math.atan2(climbMs, speedMs)));
@@ -4302,7 +4308,10 @@ function s3dCreateArrowLayer() {
             if (Math.abs((bankStamp - item._bankSampleStamp) - expected) > 2500) resetBank = true;
           }
           const stampDelta = Number.isFinite(item._bankSampleStamp) ? Math.abs(bankStamp - item._bankSampleStamp) : Infinity;
-          if (resetBank || gapWallMs >= 100 || stampDelta >= 1500) {
+          // Sample every 100 ms of the SAME clock as the history: the old wall
+          // gate was 3 s of replay at 30x, aliasing the rate inside the 6 s
+          // window. (Live: bankStamp is wall time, so this is unchanged.)
+          if (resetBank || stampDelta >= 100) {
             if (resetBank) {
               item._bankHist = [[bankStamp, course]];
               item._bankUnwrapped = course;
@@ -4326,9 +4335,9 @@ function s3dCreateArrowLayer() {
             if (Math.abs(spanSec) >= 0.3) rateTrackDegS = (hNow[hNow.length - 1][1] - hNow[0][1]) / spanSec;
           }
           const dtRate = Math.max(0.016, Math.min(0.2, (nowA - (item._bankRateAt || nowA)) / 1000));
-          item._bankRateSmooth = (item._bankRateSmooth || 0) + (rateTrackDegS - (item._bankRateSmooth || 0)) * (1 - Math.exp(-dtRate / 1.2));
+          item._bankRateSmooth = (item._bankRateSmooth || 0) + (rateTrackDegS - (item._bankRateSmooth || 0)) * (1 - Math.exp(-dtRate * replayTimeScale / 1.2));
         } else {
-          item._bankRateSmooth = (item._bankRateSmooth || 0) * Math.exp(-dtAtt / 1.2);
+          item._bankRateSmooth = (item._bankRateSmooth || 0) * Math.exp(-dtAttEff / 1.2);
         }
         item._bankRateAt = nowA;
         // Coordinated turn: tan φ = v·ω / g. Tighter turns and higher
@@ -4343,8 +4352,8 @@ function s3dCreateArrowLayer() {
         const vBank = Number.isFinite(speedMs) ? speedMs : 0;
         const bankCap = s3dBankCapRad(type);
         const bankTarget = Math.max(-bankCap, Math.min(bankCap, Math.atan2(vBank * turnRateRad * 1.5, 9.81)));
-        item._pitchSmooth = (item._pitchSmooth || 0) + (pitchTarget - (item._pitchSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.45));
-        item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.8));
+        item._pitchSmooth = (item._pitchSmooth || 0) + (pitchTarget - (item._pitchSmooth || 0)) * (1 - Math.exp(-dtAttEff / 0.45));
+        item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAttEff / 0.8));
 
         const m = this._scratchMatrix
           .makeTranslation(mcX, mcY, mcZ)
@@ -5567,7 +5576,7 @@ function s3dProjectGroundPoint(lng, lat) {
 // ground coordinate alone leaves the marker off-centre. Return the ground
 // coordinate that places the aircraft's rendered altitude at the viewport
 // centre; callers in 2D keep using the plain lat/lon.
-function s3dCameraCenterForPoint(lng, lat, altMSL = null) {
+function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null, pitchOverride = null) {
   if (!map3dReady || !map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   try {
     // When looking along bearing B with pitch P, a point at altitude above
@@ -5577,8 +5586,9 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null) {
     const ground = rawTerrainElevation(lng, lat) ?? 0;
     const elevation = Number.isFinite(altMSL) ? Number(altMSL) : (rawTerrainMaxM(lng, lat) ?? 0);
     const deltaAltM = Math.max(0, elevation - ground);
-    const pitchRad = ((Number(map3d.getPitch?.()) || 0) * Math.PI) / 180;
-    const bearingDeg = Number(map3d.getBearing?.()) || 0;
+    const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(map3d.getPitch?.()) || 0);
+    const pitchRad = (pitchDeg * Math.PI) / 180;
+    const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(map3d.getBearing?.()) || 0);
     const shiftM = Math.min(9000, deltaAltM * Math.tan(Math.min(pitchRad, (75 * Math.PI) / 180)));
     if (!(shiftM > 0)) return L.latLng(lat, lng);
     const [shiftedLat, shiftedLon] = stationRangePointKm(lat, lng, bearingDeg, shiftM / 1000);
@@ -5594,7 +5604,7 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null) {
 // with the animation and the view shakes. Cache the altitude-to-ground offset
 // while the camera orientation is stable, then apply it to the smoothly
 // interpolated replay position instead.
-function s3dReplayCameraCenter(lng, lat, altMSL) {
+function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOverride = null) {
   const ground = L.latLng(lat, lng);
   if (!map3dReady || !map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return ground;
   // Camera positioning uses the reported altitude as-is; the marker/line
@@ -5602,15 +5612,17 @@ function s3dReplayCameraCenter(lng, lat, altMSL) {
   const renderAlt = Number.isFinite(altMSL)
     ? Number(altMSL)
     : (s3dTerrainMaxM(lng, lat) ?? 0);
-  if (!(renderAlt > 0)) return s3dCameraCenterForPoint(lng, lat, altMSL) || ground;
+  if (!(renderAlt > 0)) return s3dCameraCenterForPoint(lng, lat, altMSL, bearingOverride, pitchOverride) || ground;
+  const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(map3d.getPitch?.()) || 0);
+  const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(map3d.getBearing?.()) || 0);
   const sig = [
     replayFollowAddress || '',
     map3d.getZoom?.(),
-    map3d.getPitch?.(),
-    map3d.getBearing?.()
+    pitchDeg,
+    bearingDeg
   ].map(v => typeof v === 'string' ? v : Math.round((Number(v) || 0) * 100)).join(':');
   if (s3dReplayCenterSig !== sig || !s3dReplayCenterRatio) {
-    const corrected = s3dCameraCenterForPoint(lng, lat, altMSL);
+    const corrected = s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg);
     if (!corrected || !Number.isFinite(corrected.lat) || !Number.isFinite(corrected.lng)) return ground;
     const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
     s3dReplayCenterRatio = {
@@ -8300,7 +8312,7 @@ function sync3DReplayPoints() {
   let changed = false;
   for (const p of replayPoints || []) {
     if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
-    if (replayFollowAddress && p.id === replayFollowAddress) continue;
+    if (replayFollowAddress && canonicalAddress(p.id) === canonicalAddress(replayFollowAddress)) continue;
     const key = `rpts:${p.id}`;
     seen.add(key);
     const addr = String(p.id).toLowerCase();
@@ -11497,6 +11509,13 @@ const CC_TERRAIN_CORRIDOR_MS = 48;      // corridor re-sample cadence (replay-sp
 const CC_TERRAIN_CORRIDOR_STEPS = 6;    // samples along the drone-eye → lead line
 const CC_TERRAIN_LOOKAHEAD_S = 8;       // forward probe beyond the lead point
 const CC_DEM_SMOOTH_TAU_S = 0.5;        // eased base-DEM term (see ccChaseElevation)
+// Replay-speed scaling lets the camera keep up at high playback rates, but it
+// also lets per-frame terrain-sampling noise straight through (the corridor max
+// is spiky as the lead point sweeps). Cap that scaling and add a fixed wall-time
+// output filter: crest anticipation lives in the forward probe + margin, not in
+// a zero-lag output.
+const CC_DEM_SMOOTH_SCALE_MAX = 8;
+const CC_ELEV_OUTPUT_TAU_S = 0.1;
 let ccDemCenterSmooth = null;           // eased DEM at the lead point (m)
 let ccDemCenterAtMs = 0;
 let ccTerrainLift = 0;                  // current eased lift (m)
@@ -11505,6 +11524,8 @@ let ccTerrainCorridorAtMs = 0;
 let ccTerrainCorridorTarget = 0;
 let ccTerrainCorridorMax = 0;           // last corridor sample max (probe telemetry)
 let ccTerrainDemCenter = 0;              // last DEM at the lead point (probe telemetry)
+let ccElevAtMs = 0;                     // output filter state
+let ccElevSmooth = null;
 const FPV_ZOOM = 15.2;
 // Level-cruise pitch: the view sits 5° below the horizon (90 − 5).
 const FPV_PITCH = 85;
@@ -12791,14 +12812,22 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   const chasePitch = use3D && !force && (replayChaseActive || followChaseActive)
     ? syncChaseTerrainPitch(lat, lon, alt, replayChaseActive ? 'replay' : 'follow')
     : null;
+  const fpvOnly = replayActive ? !!replayFpvActive : !!followFpvActive;
+  // Heading BEFORE the camera centre: the centre correction is derived from
+  // the camera's bearing/pitch, and computing it from the previous frame's
+  // bearing while applying a new one made the aircraft pop sideways on every
+  // smoothing step (measured: lateral residual grows with replay speed).
+  const chaseHeading = (chaseActive && activeFollowAddress() && !fpvOnly)
+    ? smoothChaseBearing(chaseCourseForMode())
+    : null;
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
     ? smoothCameraAltitude(camAltKey, Number.isFinite(alt) ? Number(alt) : null, replayActive ? 0 : 0.8)
     : alt;
   const baseCenter = use3D
     ? ((replayActive && !force
-        ? s3dReplayCameraCenter(lon, lat, camAlt)
-        : s3dCameraCenterForPoint(lon, lat, camAlt)) || ground)
+        ? s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch)
+        : s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch)) || ground)
     : ground;
   if (!force && !chaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
     // A ridge can appear while the replay map is intentionally fixed; update
@@ -12846,10 +12875,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // Smooth the heading once per update and use it for both the look-ahead
   // shift and the camera bearing; otherwise the raw course wiggles the lead
   // point and the camera reacts to every small course change.
-  const fpvOnly = replayActive ? !!replayFpvActive : !!followFpvActive;
-  const chaseHeading = (chaseActive && activeFollowAddress() && !fpvOnly)
-    ? smoothChaseBearing(chaseCourseForMode())
-    : null;
   let dest = baseCenter;
   // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
   // lead is for normal following only.
@@ -13030,8 +13055,9 @@ function ccChaseElevation(dest, orientation) {
     // whole-view shaking despite the slew-smoothed lift on top.
     const dtDem = Math.min(0.4, Math.max(0.016, (now - (ccDemCenterAtMs || now)) / 1000));
     ccDemCenterAtMs = now;
+    const smoothScale = Math.min(speedScale, CC_DEM_SMOOTH_SCALE_MAX);
     if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
-    else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * speedScale / CC_DEM_SMOOTH_TAU_S));
+    else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * smoothScale / CC_DEM_SMOOTH_TAU_S));
     const demCenterSmooth = ccDemCenterSmooth;
     if (now - ccTerrainCorridorAtMs >= CC_TERRAIN_CORRIDOR_MS / speedScale) {
       ccTerrainCorridorAtMs = now;
@@ -13091,7 +13117,15 @@ function ccChaseElevation(dest, orientation) {
       ccTerrainLift += Math.max(-step, Math.min(step, deficit));
     }
     if (Math.abs(ccTerrainLift) < 0.05) ccTerrainLift = 0;
-    return demCenterSmooth + ccTerrainLift;
+    const targetElev = demCenterSmooth + ccTerrainLift;
+    // Fixed wall-time output filter (not speed-scaled): kills the residual
+    // frame-to-frame steps while lagging the target by at most ~tau.
+    const dtOut = Math.min(0.4, Math.max(0.008, (now - (ccElevAtMs || now)) / 1000));
+    ccElevAtMs = now;
+    if (!Number.isFinite(ccElevSmooth)) ccElevSmooth = targetElev;
+    else ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / CC_ELEV_OUTPUT_TAU_S));
+    if (Math.abs(ccElevSmooth - targetElev) < 0.05) ccElevSmooth = targetElev;
+    return ccElevSmooth;
   } catch { return null; }
 }
 

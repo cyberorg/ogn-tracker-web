@@ -1419,7 +1419,11 @@ export function updateReplayFocusMarker(opts = {}) {
   G.sync3DReplayFocus(pos);
   const alt = pos.alt != null ? Math.round(pos.alt) : null;
   const ts = Math.floor(pos.ts);
-  let entry = G.replayPoints.find(p => p.id === G.replayFollowAddress);
+  // Alias-aware lookup: the slice may carry the device under a relay id
+  // (fnt07b5f5) while the focus/URL uses the hex (07b5f5). An exact match
+  // missed and pushed a synthetic SECOND entry for the same aircraft.
+  const focusKey = G.canonicalAddress?.(G.replayFollowAddress) || String(G.replayFollowAddress || '').toLowerCase();
+  let entry = G.replayPoints.find(p => (G.canonicalAddress?.(p.id) || String(p.id || '').toLowerCase()) === focusKey);
   if (entry) {
     entry.lat = pos.lat;
     entry.lon = pos.lon;
@@ -1615,13 +1619,15 @@ function ensureReplayFieldTracks() {
   const signal = replayFieldAbort.signal;
   const seq = replayFieldSeq;
   const retryNow = performance.now();
-  const focusId = String(G.replayFollowAddress || '').toLowerCase();
+  const focusId = G.canonicalAddress
+    ? G.canonicalAddress(G.replayFollowAddress)
+    : String(G.replayFollowAddress || '').toLowerCase();
   const ids = [];
   const seen = new Set();
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     const id = String(p.id).toLowerCase();
-    if (!id || id === focusId || seen.has(id)) continue;
+    if (!id || (G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId || seen.has(id)) continue;
     seen.add(id);
     if (!replayFieldChunks.get(id)?.includes(chunk) && !replayFieldRetryBlocked(id, chunk, retryNow)) ids.push(id);
     if (ids.length >= REPLAY_FIELD_MAX_TRACKS) break;
@@ -1684,7 +1690,9 @@ export function updateReplayFieldMarkers(tsMs) {
   const wall = performance.now();
   const refreshTooltip = wall - replayFieldTooltipAtMs >= 250;
   if (refreshTooltip) replayFieldTooltipAtMs = wall;
-  const focusId = String(G.replayFollowAddress || '').toLowerCase();
+  const focusId = G.canonicalAddress
+    ? G.canonicalAddress(G.replayFollowAddress)
+    : String(G.replayFollowAddress || '').toLowerCase();
   // In 3D the Leaflet markers sit hidden under the canvas: skip building the
   // layer map and all setLatLng/tooltip writes (3D positions still sync below).
   const markers = new Map();
@@ -1698,7 +1706,7 @@ export function updateReplayFieldMarkers(tsMs) {
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     const id = String(p.id).toLowerCase();
-    if (id === focusId) continue;
+    if ((G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId) continue;
     let pos = null;
     if (G.replaySource === 'igc') {
       const track = G.igcTracks.get(p.id);
@@ -1868,10 +1876,13 @@ export function replayTrackLineSignature() {
 let replayProgressLayerSegs = [];
 let replayProgressAppendSig = '';
 let replayProgressLastTsMs = -1;
+// Flat-mode IGC progress polylines, reused per track instead of recreated.
+const igcProgressLayers = new Map();
 function resetReplayProgressAppendState() {
   replayProgressLayerSegs = [];
   replayProgressAppendSig = '';
   replayProgressLastTsMs = -1;
+  igcProgressLayers.clear();
 }
 
 export function clearReplayTrackLayers() {
@@ -1964,16 +1975,51 @@ export function updateReplayProgressLine(wallNow, force = false) {
     const progressKey = `${baseSig}|${focusKey}|${G.igcAlignMode}`;
     if (!force && progressKey === G.replayProgressKey) return;
     G.replayProgressKey = progressKey;
-    G.replayProgressGroup.clearLayers();
     const perSegment = [];
-    for (const t of G.igcTracks.values()) {
-      if (!t.visible) continue;
-      const isFocus = t.id === G.replayFollowAddress;
-      const prog = igcTrackProgressPoints(t, G.replayTsMs);
-      if (prog.length >= 2) {
-        perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
-        replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, t.color)
-          .forEach(l => l.addTo(G.replayProgressGroup));
+    if (G.varioTrackMode) {
+      G.replayProgressGroup.clearLayers();
+      igcProgressLayers.clear();
+      for (const t of G.igcTracks.values()) {
+        if (!t.visible) continue;
+        const isFocus = t.id === G.replayFollowAddress;
+        const prog = igcTrackProgressPoints(t, G.replayTsMs);
+        if (prog.length >= 2) {
+          perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
+          replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, t.color)
+            .forEach(l => l.addTo(G.replayProgressGroup));
+        }
+      }
+    } else {
+      // Flat mode: reuse one polyline per track and only update its
+      // latlngs. Clearing and recreating every layer on each 100 ms update
+      // was the remaining IGC replay cost.
+      const seenTracks = new Set();
+      for (const t of G.igcTracks.values()) {
+        if (!t.visible) continue;
+        seenTracks.add(t.id);
+        const isFocus = t.id === G.replayFollowAddress;
+        const prog = igcTrackProgressPoints(t, G.replayTsMs);
+        if (prog.length >= 2) {
+          perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
+          const latlngs = G.roundedTrackPoints(prog).map(p => [p[0], p[1]]);
+          const existing = igcProgressLayers.get(t.id);
+          if (existing) {
+            existing.setStyle({ color: t.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55 });
+            existing.setLatLngs(latlngs);
+          } else {
+            const layer = L.polyline(latlngs, { pane: G.trackPaneName(), color: t.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55 });
+            layer.addTo(G.replayProgressGroup);
+            igcProgressLayers.set(t.id, layer);
+          }
+        } else {
+          const stale = igcProgressLayers.get(t.id);
+          if (stale) { G.replayProgressGroup.removeLayer(stale); igcProgressLayers.delete(t.id); }
+        }
+      }
+      for (const [id, layer] of [...igcProgressLayers]) {
+        if (seenTracks.has(id)) continue;
+        G.replayProgressGroup.removeLayer(layer);
+        igcProgressLayers.delete(id);
       }
     }
     G.sync3DReplayProgress(perSegment);
@@ -2237,7 +2283,7 @@ export async function loadReplaySlice(forceProgress = true) {
       };
       G.replayPoints.push(pt);
       seen.add(pt.id);
-      if (hasFocus && pt.id === G.replayFollowAddress) continue;
+      if (hasFocus && (G.canonicalAddress?.(pt.id) || String(pt.id).toLowerCase()) === (G.canonicalAddress?.(G.replayFollowAddress) || String(G.replayFollowAddress).toLowerCase())) continue;
       const name = G.esc(pt.label);
       const color = t.color || G.THEME.accent;
       const tooltip = `${G.esc(pt.label)}${pt.alt != null ? ' · ' + G.fmtAlt(pt.alt) : ''}${Number.isFinite(pt.speed) ? ' · ' + G.fmtWindSpeed(pt.speed * 3.6) : ''}${Number.isFinite(pt.climb) ? ' · ' + G.fmtClimb(pt.climb) : ''}`;
@@ -2339,12 +2385,33 @@ export async function loadReplaySlice(forceProgress = true) {
       points = allPoints.filter(p => roster.has(G.canonicalAddress?.(p.id) || String(p.id || '').toLowerCase()));
     }
   } catch (_) {}
+  // One device can arrive under several relay ids (FNT07B5F5 + 07b5f5): the
+  // map must show one marker per aircraft (live collapses the same way).
+  // Prefer the id that is already canonical so focus/URL hex keys match.
+  {
+    const byDev = new Map();
+    const pref = x => {
+      const id = String(x?.id || '').toLowerCase();
+      return G.canonicalAddress?.(id) === id ? 1 : 0;
+    };
+    for (const pt of points) {
+      const devKey = G.deviceGroupKey
+        ? G.deviceGroupKey({ address: pt?.id })
+        : (G.canonicalAddress?.(pt?.id) || String(pt?.id || '').toLowerCase());
+      const prev = byDev.get(devKey);
+      if (!prev || pref(pt) > pref(prev)
+        || (pref(pt) === pref(prev) && (Number(pt.ts) || 0) >= (Number(prev.ts) || 0))) {
+        byDev.set(devKey, pt);
+      }
+    }
+    points = [...byDev.values()];
+  }
   G.replayPoints = points;
   const seenIds = new Set();
   points.forEach(p => {
     // The slice can contain a future fix (query window is ts ±60 s). The
     // focused G.aircraft is drawn only by the interpolated focus marker.
-    if (hasFocus && p.id === G.replayFollowAddress) return;
+    if (hasFocus && (G.canonicalAddress?.(p.id) || String(p.id).toLowerCase()) === (G.canonicalAddress?.(G.replayFollowAddress) || String(G.replayFollowAddress).toLowerCase())) return;
     seenIds.add(p.id);
     const name = G.esc(p.label);
     const dotColor = G.selectedTracks.get(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id)?.color || G.replayColorFor(p.id);

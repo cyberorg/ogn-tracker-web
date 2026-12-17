@@ -993,9 +993,27 @@ function flush_batch(
 ): array {
     $now = time();
     $cutoff = $now - EXPIRE_SECONDS;
-    $heardByStation = [];
     $pruneStats = ['deleted_rows' => 0];
     $flushOk = false;
+    // 24h heard counts are aggregation work (COUNT(DISTINCT ...) per station):
+    // compute them BEFORE taking the write lock. A station touched by this
+    // batch may undercount by these rows until the next refresh; the count is
+    // a display cache refreshed hourly by the prune anyway.
+    if ($heardBatch || $prune) {
+        $recomputeKeys = [];
+        if ($prune) {
+            foreach (array_keys($stationState) as $sidAll) $recomputeKeys[$sidAll] = true;
+        } else {
+            foreach ($heardBatch as $h) {
+                foreach (expand_station_keys($stationAliases, strtolower((string)$h['sid'])) as $aliasKey) {
+                    if (isset($stationState[$aliasKey])) $recomputeKeys[$aliasKey] = true;
+                }
+            }
+        }
+        foreach (array_keys($recomputeKeys) as $sidRecompute) {
+            refresh_station_heard_count($pdo, $stationState, $stationAliases, $stationStatsDirty, $sidRecompute, $cutoff);
+        }
+    }
     try {
         $pdo->beginTransaction();
         foreach ($posBatch as $id => $p) {
@@ -1044,8 +1062,6 @@ function flush_batch(
                 ':aid' => $h['aid'],
                 ':ts'  => $h['ts'],
             ]);
-            $sidH = strtolower((string)$h['sid']);
-            if ($sidH !== '') $heardByStation[$sidH] = true;
         }
         foreach ($trackBatch as $t) {
             $stmtInsertTrack->execute([
@@ -1086,26 +1102,6 @@ function flush_batch(
         if ($nameBatch !== []) {
             $stmtMetaNames->execute([':ts' => (string)$now]);
         }
-        // Precompute 24h station heard counts so live proxy avoids expensive aggregation.
-        // Runs BEFORE the prune deletes: a station about to expire must not
-        // have its (pre-prune) count change and be re-inserted right after the
-        // DELETE that removed it.
-        if (!empty($heardByStation) || $prune) {
-            $recomputeKeys = [];
-            if ($prune) {
-                foreach (array_keys($stationState) as $sidAll) $recomputeKeys[$sidAll] = true;
-            } else {
-                foreach (array_keys($heardByStation) as $sidTouched) {
-                    foreach (expand_station_keys($stationAliases, $sidTouched) as $aliasKey) {
-                        if (isset($stationState[$aliasKey])) $recomputeKeys[$aliasKey] = true;
-                    }
-                }
-            }
-            foreach (array_keys($recomputeKeys) as $sidRecompute) {
-                refresh_station_heard_count($pdo, $stationState, $stationAliases, $stationStatsDirty, $sidRecompute, $cutoff);
-            }
-        }
-
         if ($prune) {
             $pruneSql = [
                 'DELETE FROM aircraft WHERE timestamp < ' . $cutoff,

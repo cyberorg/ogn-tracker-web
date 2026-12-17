@@ -3481,7 +3481,7 @@ function renderCompetitionParticipants() {
   const detailEl = $('compPilotDetails');
   if (detailEl) {
     const detail = rows.find(r => r.address === compDetailAddr) || rows[0] || null;
-    if (!detail) { detailEl.textContent = ''; detailEl.innerHTML = ''; }
+    if (!detail) { writeCompHtml(detailEl, ''); }
     else {
       const t = activeTask();
       const tps = t?.turnpoints || [];
@@ -3512,9 +3512,9 @@ function renderCompetitionParticipants() {
         const pct = Math.max(0, Math.min(100, (km / maxKm) * 100));
         return `<div style="display:flex;gap:6px;align-items:center;margin:2px 0"><span style="width:72px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">${ctx.esc((r.name||r.address).slice(0,12))}</span><span style="flex:1;background:rgba(255,255,255,.08);border-radius:4px;overflow:hidden"><span style="display:block;height:8px;width:${pct.toFixed(1)}%;background:var(--accent)"></span></span><span style="width:52px;text-align:right">${km.toFixed(1)}km</span></div>`;
       }).join('');
-      detailEl.innerHTML = `<div style="margin-bottom:6px">${ctx.esc(lines.join(' · '))}</div>` +
+      writeCompHtml(detailEl, `<div style="margin-bottom:6px">${ctx.esc(lines.join(' · '))}</div>` +
         (splitRows.length ? `<div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>TP</th><th>Time</th><th>Split</th></tr></thead><tbody>${splitRows.join('')}</tbody></table></div>` : '') +
-        (chart ? `<div style="margin-top:8px"><div style="margin-bottom:4px">Progress</div>${chart}</div>` : '');
+        (chart ? `<div style="margin-top:8px"><div style="margin-bottom:4px">Progress</div>${chart}</div>` : ''));
     }
   }
 }

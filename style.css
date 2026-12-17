@@ -1083,13 +1083,14 @@ html.list-mode .list-back-to-map{display:grid}
   .bookmark-save-row input,.map-filter-panel select,.list-head-actions select{font-size:16px}
   .aircraft-list{display:grid;grid-template-columns:1fr 1fr;align-content:start;overflow:visible}
   .aircraft{padding:7px 5px}.pin-btn{opacity:.85}
-  /* Floating card: every control on row 1, the time slider full width on row
-     2. The timeline is flattened with display:contents so its vario/speed
-     buttons join the button row instead of sharing the slider row. */
+  /* Floating card: every control on row 1, then the timeline row (speed
+     buttons + time slider) and Export. The timeline stays a real flex item so
+     the speed group always shares the slider row instead of filling leftover
+     space on the button row. */
   .replay-bar{left:8px;right:8px;width:auto;max-width:none;transform:none;bottom:44px;--ctl-h:36px;--ctl-gap:3px;padding:8px;padding-right:84px;padding-bottom:8px;gap:var(--ctl-gap)}
   .replay-bar.show{display:flex;flex-wrap:wrap;justify-content:flex-start;align-items:center}
-  .replay-bar .replay-timeline{display:contents}
-  .replay-bar .replay-slider-wrap{order:3;flex:1 1 calc(100% - 40px);min-width:0;padding-top:2px}
+  .replay-bar .replay-timeline{order:3;flex:1 1 auto;min-width:0;gap:var(--ctl-gap)}
+  .replay-bar .replay-slider-wrap{order:3;flex:1 1 0;min-width:60px;padding-top:2px}
   .replay-bar .replay-slider-wrap input[type=range]{width:100%}
   .replay-bar .replay-igc-panel{order:4;flex:1 0 100%}
   /* Row 1 must never wrap onto a second controls row: heights stay at the
@@ -1102,12 +1103,11 @@ html.list-mode .list-back-to-map{display:grid}
   #replayTime{padding:0 2px;min-width:0;flex:0 1 auto}
   #replayClearFollow{flex:0 1 auto;min-width:0;padding:0 4px}
   #replayExport{order:3;flex:0 0 auto;min-width:32px;padding:0 4px}
-  .replay-bar .replay-speed-group{flex:0 1 auto;min-width:0;gap:0;padding:0}
+  .replay-bar .replay-speed-group{order:3;flex:0 1 auto;min-width:0;gap:0;padding:0}
   .replay-bar .replay-speed-group .replay-speed-arrow{flex:0 1 32px;width:auto;min-width:24px;padding:0}
   .replay-bar .replay-speed-group .replay-speed-readout{flex:0 1 32px;min-width:26px;padding:0 1px}
   .replay-bar .replay-tz-tag{display:none}
   .replay-bar .replay-collapse{top:0;right:40px;width:36px;height:36px;min-width:36px;min-height:36px}
-  .replay-timeline{flex:1 1 100%;order:10;min-width:0;gap:var(--ctl-gap)}
   .replay-bar .replay-speed-group{gap:0;padding:0}
   .replay-bar .replay-speed-readout{font-size:11px}
   #replayTime{font-size:11px;white-space:nowrap}

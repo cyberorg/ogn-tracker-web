@@ -305,15 +305,26 @@ try {
 
     // Work from a consistent snapshot in /tmp (tmpfs): the live DB is on a slow
     // disk, and a 3.7M-row tracks scan otherwise blows the 60s FastCGI timeout.
-    $snapshotFile = sys_get_temp_dir() . '/ogn_insights_snapshot_' . bin2hex(random_bytes(6)) . '.sqlite';
-    register_shutdown_function(static function () use ($snapshotFile) { @unlink($snapshotFile); });
-    $src = new SQLite3($dbFile, SQLITE3_OPEN_READONLY);
-    $dst = new SQLite3($snapshotFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
-    if (!$src->backup($dst)) throw new RuntimeException('Unable to snapshot database.');
-    $dst->close();
-    $src->close();
-
-    $pdo = new PDO('sqlite:' . $snapshotFile, null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
+    // But /tmp is RAM: snapshotting a multi-GB DB against a hard LVE memory
+    // limit can OOM the worker, so only do it when the copy comfortably fits
+    // the free space there; otherwise read the live DB directly (slower, and a
+    // timeout just leaves the cached page in place).
+    $dbSize = (int)@filesize($dbFile);
+    $tmpFree = (int)@disk_free_space(sys_get_temp_dir());
+    $snapshotFile = null;
+    if ($dbSize > 0 && $tmpFree > 0 && $dbSize * 2 < $tmpFree) {
+        $snapshotFile = sys_get_temp_dir() . '/ogn_insights_snapshot_' . bin2hex(random_bytes(6)) . '.sqlite';
+        register_shutdown_function(static function () use ($snapshotFile) { @unlink($snapshotFile); });
+        $src = new SQLite3($dbFile, SQLITE3_OPEN_READONLY);
+        $dst = new SQLite3($snapshotFile, SQLITE3_OPEN_READWRITE | SQLITE3_OPEN_CREATE);
+        if (!$src->backup($dst)) {
+            $dst->close(); $src->close(); @unlink($snapshotFile); $snapshotFile = null;
+        } else {
+            $dst->close();
+            $src->close();
+        }
+    }
+    $pdo = new PDO('sqlite:' . ($snapshotFile ?? $dbFile), null, null, [PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION]);
 
     $meta = [];
     foreach ($pdo->query('SELECT key, value FROM meta') as $r) $meta[$r['key']] = $r['value'];
@@ -350,14 +361,12 @@ try {
         $posById[$rid] = [(float)$r['lat'], (float)$r['lon']];
     }
 
-    // Max altitude per aircraft in the rolling window, rolled up by type below.
-    $altByAircraft = [];
+    // Max altitude per aircraft in the rolling window is computed by the merged
+    // track scan below (one ordered pass feeds it, the hourly traffic and the
+    // unique-aircraft count instead of three separate full scans).
     // Ignore lone altitude samples, and records not supported by another packet
-    // from the same aircraft within 500 m of the record altitude (spike filter).
-    $nearSql = number_format($altRecordNearM, 1, '.', '');
-    $altStmt = $pdo->prepare('WITH pts AS (SELECT id, alt, MAX(alt) OVER (PARTITION BY id) AS ma FROM tracks INDEXED BY sqlite_autoindex_tracks_1 WHERE ts >= :cutoff AND alt IS NOT NULL) SELECT id, ma FROM pts GROUP BY id, ma HAVING COUNT(*) >= 2 AND SUM(CASE WHEN ABS(alt - ma) <= ' . $nearSql . ' THEN 1 ELSE 0 END) >= 2');
-    $altStmt->execute([':cutoff' => $cutoff]);
-    foreach ($altStmt as $r) $altByAircraft[strtolower((string)$r['id'])] = (float)$r['ma'];
+    // from the same aircraft within 500 m of the record altitude (spike filter)
+    // is applied by the merged scan.
 
     $typeCounts = [];       // aircraft only (ground stations excluded)
     $typeById = [];         // aircraft id -> resolved type (used by the distance guard)
@@ -400,9 +409,8 @@ try {
             $label = $OGN_TYPES[$type] ?? ($type > 0 ? 'Type ' . $type : 'Unknown');
             $typeCounts[$label] = ($typeCounts[$label] ?? 0) + 1;
             // Records are only for aircraft still inside the 24h aircraft window.
-            if (isset($altByAircraft[$id]) && isset($posById[$id])) {
-                note_type_record($label, $id, $altByAircraft[$id], $typeMaxAlt, $typeMaxAltId);
-            }
+            // Deferred: the merged track scan below fills $altByAircraft.
+            if (isset($posById[$id])) $pendingAltRecords[] = [$label, $id];
         }
 
         if ((int)$row['is_emergency'] === 1) $emergencyCount++;
@@ -433,8 +441,24 @@ try {
     $trackLookbackCutoff = $hasPreWindowStmt->fetchColumn() === false
         ? $cutoff
         : $cutoff - $trackGapSeconds;
-    $trackStmt = $pdo->prepare('SELECT id, ts, lat, lon FROM tracks WHERE ts >= :cutoff ORDER BY id, ts');
+    $trackStmt = $pdo->prepare('SELECT id, ts, lat, lon, alt FROM tracks WHERE ts >= :cutoff ORDER BY id, ts');
     $trackStmt->execute([':cutoff' => $trackLookbackCutoff]);
+    // One ordered pass feeds three stats that used to be three separate full
+    // scans: altitude records (per-id max + spike filter), hourly traffic and
+    // the unique-aircraft count. Rows are ordered by (id, ts), so each id's
+    // hours are monotonic and COUNT(DISTINCT id) per hour is exact.
+    $altByAircraft = [];
+    $hourAc = []; $hourPts = []; $hourMax = [];
+    $lastHourById = [];
+    $trackIdsSeen = [];
+    $altCurId = null; $altBuf = [];
+    $flushAltSamples = function () use (&$altCurId, &$altBuf, &$altByAircraft, $altRecordNearM) {
+        if ($altCurId === null || count($altBuf) < 2) return;
+        $ma = max($altBuf);
+        $near = 0;
+        foreach ($altBuf as $sampleAlt) if (abs($sampleAlt - $ma) <= $altRecordNearM) $near++;
+        if ($near >= 2) $altByAircraft[$altCurId] = (float)$ma;
+    };
     $distPrev = [];
     $preWindow = [];
     $inWindow = [];
@@ -444,10 +468,17 @@ try {
         $tts = (int)$tr['ts'];
         $tlat = (float)$tr['lat'];
         $tlon = (float)$tr['lon'];
+        if ($tid !== $altCurId) { $flushAltSamples(); $altCurId = $tid; $altBuf = []; }
         if ($tts < $cutoff) {
             $preWindow[$tid] = ['ts' => $tts, 'lat' => $tlat, 'lon' => $tlon];
             continue;
         }
+        $trackIdsSeen[$tid] = true;
+        if ($tr['alt'] !== null) $altBuf[] = (float)$tr['alt'];
+        $hb = intdiv($tts + $tzOffset, 3600);
+        $hourPts[$hb] = ($hourPts[$hb] ?? 0) + 1;
+        if ($tr['alt'] !== null) $hourMax[$hb] = max($hourMax[$hb] ?? -1e12, (float)$tr['alt']);
+        if (($lastHourById[$tid] ?? -1) !== $hb) { $lastHourById[$tid] = $hb; $hourAc[$hb] = ($hourAc[$hb] ?? 0) + 1; }
         if (!isset($inWindow[$tid])) {
             $inWindow[$tid] = true;
             $startsInWindow = true;
@@ -492,6 +523,21 @@ try {
         if (!($trackStartsInWindow[$tid] ?? false)) continue;
         $distByAircraft[$tid] = max($distByAircraft[$tid] ?? 0.0, $km);
     }
+    $flushAltSamples();
+    // Hourly traffic, unique aircraft and max altitude from the merged pass
+    // (the three separate full scans are gone).
+    $hourly = [];
+    ksort($hourAc);
+    foreach ($hourAc as $hb => $ac) $hourly[] = [gmdate('Y-m-d H:00', $hb * 3600), $ac, $hourPts[$hb] ?? 0];
+    $trackAircraft = count($trackIdsSeen);
+    $trackPoints = array_sum($hourPts);
+    $maxAlt = $hourMax ? max($hourMax) : null;
+    // Type altitude records deferred from the aircraft rollup above.
+    foreach ($pendingAltRecords as [$label, $pid]) {
+        if (!isset($posById[$pid]) || !isset($altByAircraft[$pid])) continue;
+        note_type_record($label, $pid, $altByAircraft[$pid], $typeMaxAlt, $typeMaxAltId);
+    }
+    $pendingAltRecords = [];
     foreach ($distByAircraft as $tid => $km) {
         if (!isset($posById[$tid])) continue; // outside the 24h aircraft window
         $tt = $typeById[$tid] ?? 0;
@@ -608,22 +654,6 @@ try {
         if (isset($w['gustKmh']) && $w['gustKmh'] !== null) $wxStats['gust']++;
         if (isset($w['humidityPct']) && $w['humidityPct'] !== null) $wxStats['humidity']++;
     }
-
-    // ---- Tracks / hourly traffic (single scan) ----------------------------
-    $hourly = [];
-    $trackAircraft = 0; $trackPoints = 0; $maxAlt = null;
-    // PK (id, ts) scan is much faster here than random lookups via idx_tracks_ts.
-    $hourExpr = "strftime('%Y-%m-%d %H:00', datetime(ts + " . $tzOffset . ", 'unixepoch'))";
-    $tracksStmt = $pdo->prepare("SELECT $hourExpr AS hr, COUNT(DISTINCT id) AS ac, COUNT(*) AS pts, MAX(alt) AS ma FROM tracks INDEXED BY sqlite_autoindex_tracks_1 WHERE ts >= :cutoff GROUP BY hr ORDER BY hr");
-    $tracksStmt->execute([':cutoff' => $cutoff]);
-    foreach ($tracksStmt as $r) {
-        $hourly[] = [(string)$r['hr'], (int)$r['ac'], (int)$r['pts']];
-        $trackPoints += (int)$r['pts'];
-        if ($r['ma'] !== null) $maxAlt = max($maxAlt ?? -1e12, (float)$r['ma']);
-    }
-    $taStmt = $pdo->prepare('SELECT COUNT(DISTINCT id) FROM tracks WHERE ts >= :cutoff');
-    $taStmt->execute([':cutoff' => $cutoff]);
-    $trackAircraft = (int)$taStmt->fetchColumn();
 
     // ---- Receivers by aircraft heard --------------------------------------
     $topReceivers = [];

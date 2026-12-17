@@ -3620,9 +3620,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // Merge Flymaster history (appended by the feeder daemon). These
             // points are not in the OGN tracks table, so the results scan would
             // otherwise never see those pilots.
-            $fmPoints = []; $fmNames = []; $fmIcons = [];
+            $fmNames = []; $fmIcons = [];
             if (fm_has_table_3($fmDb3, 'flymaster_tracks')) {
-                $fmp = $fmDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC');
+                // Addresses only here: the fixes themselves are fetched per
+                // device inside the scan below, so a 150-pilot 1 Hz event can
+                // never materialise millions of rows (GBs of PHP arrays) at once.
+                $fmp = $fmDb3->prepare('SELECT DISTINCT address FROM flymaster_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon');
                 $fmp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
                 $fmp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
@@ -3632,10 +3635,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $fmRes = $fmp->execute();
                 while ($fp = $fmRes->fetchArray(SQLITE3_ASSOC)) {
                     $fa = (string)$fp['address'];
-                    $fmPoints[$fa][] = ['lat' => (float)$fp['lat'], 'lon' => (float)$fp['lon'],
-                        'alt' => (float)$fp['alt'], 'ts' => (int)intdiv((int)$fp['ts_ms'], 1000)];
+                    if (!in_array($fa, $ids, true)) $ids[] = $fa;
                 }
-                foreach (array_keys($fmPoints) as $fa) if (!in_array($fa, $ids, true)) $ids[] = $fa;
                 if (fm_has_table_3($fmDb3, 'flymaster_positions')) {
                     $fnRes = $fmDb3->query('SELECT address,name FROM flymaster_positions');
                     while ($fn = $fnRes->fetchArray(SQLITE3_ASSOC)) $fmNames[(string)$fn['address']] = clean_ogn_name((string)($fn['name'] ?? ''));
@@ -3677,14 +3678,15 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // Merge Airtribune history (its daemon's own DB), mirroring the
             // Flymaster merge above. When the task names an Airtribune race,
             // only that race's tracks are candidates.
-            $atPoints = []; $atNames = [];
+            $atNames = [];
             // Same-event A/B: a task naming no Airtribune race scores
             // OGN/Flymaster only — Airtribune candidates merge only for
             // the race its task names (client scorer mirrors this).
             $atRace = (int)($task['airtribune']['group'] ?? 0);
             if ($atRace > 0 && at_has_table_3($atDb3, 'airtribune_tracks')) {
                 $atRaceClause = ' AND race_id = :race';
-                $atp = $atDb3->prepare('SELECT address,lat,lon,alt,ts_ms FROM airtribune_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon' . $atRaceClause . ' ORDER BY ts_ms ASC');
+                // Addresses only, like the Flymaster scan above.
+                $atp = $atDb3->prepare('SELECT DISTINCT address FROM airtribune_tracks WHERE ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon' . $atRaceClause);
                 $atp->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
                 $atp->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
                 $atp->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
@@ -3695,10 +3697,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $atRes = $atp->execute();
                 while ($ap = $atRes->fetchArray(SQLITE3_ASSOC)) {
                     $aa = (string)$ap['address'];
-                    $atPoints[$aa][] = ['lat' => (float)$ap['lat'], 'lon' => (float)$ap['lon'],
-                        'alt' => (float)$ap['alt'], 'ts' => (int)intdiv((int)$ap['ts_ms'], 1000)];
+                    if (!in_array($aa, $ids, true)) $ids[] = $aa;
                 }
-                foreach (array_keys($atPoints) as $aa) if (!in_array($aa, $ids, true)) $ids[] = $aa;
                 if (at_has_table_3($atDb3, 'airtribune_roster')) {
                     $arRes = $atDb3->query('SELECT race_id, contest_number, name FROM airtribune_roster');
                     if ($arRes) {
@@ -3771,9 +3771,6 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (!$rosterSet) throw new RuntimeException('roster_empty');
                 $ids = array_values(array_filter(array_unique($ids),
                     static fn($id) => isset($rosterSet[strtolower((string)$id)])));
-                foreach (array_keys($fmPoints) as $fa) {
-                    if (!isset($rosterSet[strtolower((string)$fa)])) unset($fmPoints[$fa]);
-                }
             }
             // Airtribune roster-only mode (task.airtribune.rosterOnly): score
             // only pilots on this race's Airtribune roster, failing closed
@@ -3796,9 +3793,6 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if (!$atRosterSet) throw new RuntimeException('roster_empty');
                 $ids = array_values(array_filter(array_unique($ids),
                     static fn($id) => isset($atRosterSet[strtolower((string)$id)])));
-                foreach (array_keys($atPoints) as $aa) {
-                    if (!isset($atRosterSet[strtolower((string)$aa)])) unset($atPoints[$aa]);
-                }
             }
             // One device can arrive under several relay callsigns. Canonicalise
             // to the 24-bit hex (from the callsign or the collector's ddb_id)
@@ -3821,6 +3815,31 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             }
             $devicesByAddr = $devices;
             $devices = array_values($devices);
+            // Per-device feeder fix readers (see the address-only scans above).
+            // Prepared once, executed per alias inside the scan; the
+            // (address, ts_ms) indexes keep each read cheap, and only one
+            // device's fixes are in memory at a time.
+            $fmPtsStmt = null;
+            if (fm_has_table_3($fmDb3, 'flymaster_tracks')) {
+                $fmPtsStmt = $fmDb3->prepare('SELECT lat,lon,alt,ts_ms FROM flymaster_tracks WHERE address = :a AND ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon ORDER BY ts_ms ASC');
+                $fmPtsStmt->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
+                $fmPtsStmt->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
+                $fmPtsStmt->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+                $fmPtsStmt->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+                $fmPtsStmt->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+                $fmPtsStmt->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+            }
+            $atPtsStmt = null;
+            if ($atRace > 0 && at_has_table_3($atDb3, 'airtribune_tracks')) {
+                $atPtsStmt = $atDb3->prepare('SELECT lat,lon,alt,ts_ms FROM airtribune_tracks WHERE address = :a AND ts_ms >= :f AND ts_ms <= :t AND lat >= :minLat AND lat <= :maxLat AND lon >= :minLon AND lon <= :maxLon AND race_id = :race ORDER BY ts_ms ASC');
+                $atPtsStmt->bindValue(':f', $fromTs * 1000, SQLITE3_INTEGER);
+                $atPtsStmt->bindValue(':t', $toTs * 1000, SQLITE3_INTEGER);
+                $atPtsStmt->bindValue(':minLat', $minLat, SQLITE3_FLOAT);
+                $atPtsStmt->bindValue(':maxLat', $maxLat, SQLITE3_FLOAT);
+                $atPtsStmt->bindValue(':minLon', $minLon, SQLITE3_FLOAT);
+                $atPtsStmt->bindValue(':maxLon', $maxLon, SQLITE3_FLOAT);
+                $atPtsStmt->bindValue(':race', $atRace, SQLITE3_INTEGER);
+            }
             $results = [];
             $R = (strtoupper((string)($task['earthModel'] ?? '')) === 'FAI_SPHERE') ? 6371.0088 : 6371.0;
             $distKm = function($lat1,$lon1,$lat2,$lon2) use ($R) {
@@ -3979,8 +3998,22 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     $stt->bindValue(':toTs', $toTs, SQLITE3_INTEGER);
                     $resPts = $stt->execute();
                     while ($p = $resPts->fetchArray(SQLITE3_ASSOC)) $pts[] = $p;
-                    if (!empty($fmPoints[$pid])) $pts = array_merge($pts, $fmPoints[$pid]);
-                    if (!empty($atPoints[$pid])) $pts = array_merge($pts, $atPoints[$pid]);
+                    if ($fmPtsStmt !== null) {
+                        $fmPtsStmt->bindValue(':a', $pid, SQLITE3_TEXT);
+                        $fmPtsRes = $fmPtsStmt->execute();
+                        while ($fp = $fmPtsRes->fetchArray(SQLITE3_ASSOC)) {
+                            $pts[] = ['lat' => (float)$fp['lat'], 'lon' => (float)$fp['lon'],
+                                'alt' => (float)$fp['alt'], 'ts' => (int)intdiv((int)$fp['ts_ms'], 1000)];
+                        }
+                    }
+                    if ($atPtsStmt !== null) {
+                        $atPtsStmt->bindValue(':a', $pid, SQLITE3_TEXT);
+                        $atPtsRes = $atPtsStmt->execute();
+                        while ($ap = $atPtsRes->fetchArray(SQLITE3_ASSOC)) {
+                            $pts[] = ['lat' => (float)$ap['lat'], 'lon' => (float)$ap['lon'],
+                                'alt' => (float)$ap['alt'], 'ts' => (int)intdiv((int)$ap['ts_ms'], 1000)];
+                        }
+                    }
                 }
                 // Keep every alias fix at the same timestamp — different relays
                 // can carry different positions, and dropping one can hide a TP.
