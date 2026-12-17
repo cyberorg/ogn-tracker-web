@@ -32,6 +32,11 @@ const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once full
 // referencing that template.
 const S3D_STATION_TYPE = 15;
 const s3dMarkerTemplates = new Map();
+// Templates hold full model geometry/materials. Keys include arbitrary colours
+// (manual picker, comp colours), so cap the cache LRU-style. Eviction only
+// drops the cache reference: instances share the template's resources and keep
+// them alive, so nothing is disposed here.
+const S3D_TEMPLATE_CACHE_MAX = 120;
 
 // Complementary colour of the marker colour (hue rotated 180°), slightly
 // lightened so wingtip decorations read as soft two-tone accents against the
@@ -2888,7 +2893,12 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
   if (!THREE) return null;
   const key = s3dTemplateKey(type, colorHex, lod);
   const cached = s3dMarkerTemplates.get(key);
-  if (cached) return cached;
+  if (cached) {
+    // Refresh recency so the templates in active use survive eviction.
+    s3dMarkerTemplates.delete(key);
+    s3dMarkerTemplates.set(key, cached);
+    return cached;
+  }
   const isStation = key.startsWith('station|');
   const isParaglider = key.startsWith('paraglider|');
   const isGlider = key.startsWith('glider|');
@@ -2986,6 +2996,11 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
     ? 72
     : (isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : (isDrone ? S3D_DRONE_PX : S3D_ARROW_PX))))))));
   s3dMarkerTemplates.set(key, template);
+  while (s3dMarkerTemplates.size > S3D_TEMPLATE_CACHE_MAX) {
+    const oldest = s3dMarkerTemplates.keys().next().value;
+    if (oldest === undefined) break;
+    s3dMarkerTemplates.delete(oldest);
+  }
   return template;
 }
 

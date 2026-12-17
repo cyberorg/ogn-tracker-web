@@ -71,15 +71,29 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation: network-first, fall back to cached app shell.
+  // Navigation: network-first, fall back to the cached shell. Only a
+  // successful navigation of the app entry may refresh the shell cache:
+  // caching every navigation under './index.html' once let opening the
+  // guide overwrite the app shell, so the next offline app load booted the
+  // guide (or a 5xx error page).
   if (req.mode === 'navigate') {
+    const scopePath = new URL(self.registration.scope).pathname;
+    const isAppNav = url.pathname === scopePath || url.pathname.endsWith('/index.html');
     event.respondWith((async () => {
       try {
         const fresh = await fetch(req);
-        const cache = await caches.open(CACHE);
-        cache.put('./index.html', fresh.clone()).catch(() => {});
+        if (isAppNav && fresh.ok) {
+          const cache = await caches.open(CACHE);
+          cache.put('./index.html', fresh.clone()).catch(() => {});
+        }
         return fresh;
       } catch (_) {
+        // Offline: serve the matching cached page when there is one (the
+        // guide is precached), else the app shell.
+        if (!isAppNav) {
+          const hit = await caches.match(req, { ignoreSearch: true });
+          if (hit) return hit;
+        }
         return (await caches.match('./index.html')) || Response.error();
       }
     })());
@@ -104,10 +118,10 @@ self.addEventListener('fetch', (event) => {
         // host), splitting a fresh stamped app.js from stale modules.
         const fresh = await fetch(req, { cache: 'no-store' });
         if (fresh && fresh.ok) {
-          cache.put(req, fresh.clone()).catch(() => {});
-          // Also refresh the bare precache key, so the ignoreSearch offline
-          // fallback below resolves to the latest fetched copy of this file
-          // instead of whichever stale entry happens to match first.
+          // One entry per file: the offline fallback matches with
+          // ignoreSearch, so the bare pathname key is enough. Storing the
+          // ?v=<mtime> URL as well grew the cache by a copy of every code
+          // file on every deploy, forever.
           cache.put(new URL(url.pathname, self.location.origin).href, fresh.clone()).catch(() => {});
         }
         return fresh;
@@ -127,9 +141,12 @@ self.addEventListener('fetch', (event) => {
       const cache = await caches.open(CACHE);
       const cached = await cache.match(req, { ignoreSearch: true });
       const refresh = fetch(req).then((fresh) => {
-        if (fresh && fresh.ok) cache.put(req, fresh.clone());
+        if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
         return fresh;
       }).catch(() => null);
+      // Keep the worker alive until the revalidation write lands; without
+      // waitUntil it is best-effort and can be dropped on termination.
+      event.waitUntil(refresh);
       if (cached) return cached;
       try {
         return (await refresh) || Response.error();

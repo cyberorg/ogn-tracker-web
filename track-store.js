@@ -36,19 +36,34 @@ function pointsIn(entry, from, to) {
 }
 
 function mergePoints(entry, pts, from, to) {
-  if (!pts.length) return;
-  const byTs = new Map();
-  for (const p of entry.pts) byTs.set(p[3], p);
-  for (const p of pts) byTs.set(p[3], p); // fetched data wins
-  entry.pts = [...byTs.values()].sort((a, b) => a[3] - b[3]);
-  // Add the covered interval, merging overlaps/adjacent ranges.
-  const out = [];
-  for (const [a, b] of [...entry.cov, [from, to]].sort((x, y) => x[0] - y[0])) {
-    const last = out[out.length - 1];
-    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
-    else out.push([a, b]);
+  // Points arrive time-ordered per pilot: merge into the (also sorted) cached
+  // array in one linear pass instead of rebuilding a Map and re-sorting the
+  // whole track for every chunk.
+  if (pts.length) {
+    const out = [];
+    const push = p => {
+      if (out.length && out[out.length - 1][3] === p[3]) out[out.length - 1] = p; // fetched wins
+      else out.push(p);
+    };
+    let i = 0, j = 0;
+    while (i < entry.pts.length || j < pts.length) {
+      const a = entry.pts[i], b = pts[j];
+      if (!b || (a && a[3] < b[3])) { out.push(a); i++; }
+      else if (!a || b[3] < a[3]) { push(b); j++; }
+      else { push(b); i++; j++; } // same ts: fetched data wins
+    }
+    entry.pts = out;
   }
-  entry.cov = out;
+  // Add the covered interval, merging overlaps/adjacent ranges. An EMPTY
+  // response still covers the window: skipping it made the same gap look
+  // uncovered forever, so every rebuild/scrub re-downloaded it.
+  const outCov = [];
+  for (const [a, b] of [...entry.cov, [from, to]].sort((x, y) => x[0] - y[0])) {
+    const last = outCov[outCov.length - 1];
+    if (last && a <= last[1] + 1) last[1] = Math.max(last[1], b);
+    else outCov.push([a, b]);
+  }
+  entry.cov = outCov;
 }
 
 export function trackStoreReset() {
@@ -103,16 +118,18 @@ export async function trackStoreGet(ids, fromSec, toSec, opts = {}) {
         return decodeTrackTransport(await res.arrayBuffer());
       })();
       inFlight.set(job.key, promise);
-      promise.finally(() => { if (inFlight.get(job.key) === promise) inFlight.delete(job.key); });
+      // then(cleanup, cleanup), not finally(): the promise finally() derives
+      // rejects with the original error and is never handled here, which fired
+      // an unhandledrejection for every failed track fetch.
+      const cleanup = () => { if (inFlight.get(job.key) === promise) inFlight.delete(job.key); };
+      promise.then(cleanup, cleanup);
     }
     let decoded;
     try { decoded = await promise; }
     catch (e) { if (e?.name === 'AbortError') return; throw e; }
     if (gen !== generation) return;
     for (const id of job.batch) {
-      const pts = decoded.get(id);
-      if (!pts || !pts.length) continue;
-      mergePoints(store.get(id), pts, job.lo, job.hi);
+      mergePoints(store.get(id), decoded.get(id) || [], job.lo, job.hi);
     }
   }));
 

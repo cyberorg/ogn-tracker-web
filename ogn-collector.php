@@ -208,6 +208,7 @@ $pdo->exec('
     CREATE INDEX IF NOT EXISTS idx_aircraft_coords ON aircraft (lat, lon);
     CREATE INDEX IF NOT EXISTS idx_aircraft_ts ON aircraft (timestamp);
     CREATE INDEX IF NOT EXISTS idx_aircraft_ts_lat_lon ON aircraft (timestamp, lat, lon);
+    CREATE INDEX IF NOT EXISTS idx_aircraft_ddb ON aircraft (ddb_id);
 
     CREATE TABLE IF NOT EXISTS alerts (
         id TEXT NOT NULL,
@@ -625,7 +626,13 @@ function count_station_heard_24h(PDO $pdo, array $stationAliases, string $key, i
 function refresh_station_heard_count(PDO $pdo, array &$stationState, array $stationAliases, array &$stationStatsDirty, string $key, int $cutoff24h): void {
     $k = strtolower(trim($key));
     if ($k === '' || !isset($stationState[$k])) return;
-    $stationState[$k]['heard_24h'] = count_station_heard_24h($pdo, $stationAliases, $k, $cutoff24h);
+    $count = count_station_heard_24h($pdo, $stationAliases, $k, $cutoff24h);
+    // Only a CHANGED count dirties the row. The station upsert refreshes
+    // `updated`, and the prune expires stations by it: marking every station
+    // dirty on every run kept them all permanently "active", so the DELETE
+    // never removed a station that stopped hearing aircraft.
+    if ((int)($stationState[$k]['heard_24h'] ?? -1) === $count) return;
+    $stationState[$k]['heard_24h'] = $count;
     $stationStatsDirty[$k] = true;
 }
 
@@ -670,10 +677,9 @@ foreach ($pdo->query('SELECT s.id, n.name FROM stations s INNER JOIN names n ON 
     register_station_alias($stationAliases, (string)$nrow['id'], (string)$nrow['name']);
 }
 
-// Precompute heard_24h for existing stations so proxy can avoid heavy aggregation.
-foreach (array_keys($stationState) as $sid) {
-    refresh_station_heard_count($pdo, $stationState, $stationAliases, $stationStatsDirty, $sid, $cutoff24h);
-}
+// heard_24h for existing stations is refreshed by the hourly prune (and for
+// touched stations when packets arrive); recomputing every station at every
+// process start was pure aggregation work inside the write lock.
 
 try {
     $stmtSeed = $pdo->prepare('SELECT id, lat, lon, raw, timestamp FROM aircraft WHERE timestamp >= :cutoff AND is_emergency = 1');
@@ -980,7 +986,6 @@ function flush_batch(
     array &$thermalBatch,
     array &$touchBatch,
     array &$nameBatch,
-    array &$stationBatch,
     array &$stationState,
     array $stationAliases,
     array &$stationStatsDirty,
@@ -1081,6 +1086,26 @@ function flush_batch(
         if ($nameBatch !== []) {
             $stmtMetaNames->execute([':ts' => (string)$now]);
         }
+        // Precompute 24h station heard counts so live proxy avoids expensive aggregation.
+        // Runs BEFORE the prune deletes: a station about to expire must not
+        // have its (pre-prune) count change and be re-inserted right after the
+        // DELETE that removed it.
+        if (!empty($heardByStation) || $prune) {
+            $recomputeKeys = [];
+            if ($prune) {
+                foreach (array_keys($stationState) as $sidAll) $recomputeKeys[$sidAll] = true;
+            } else {
+                foreach (array_keys($heardByStation) as $sidTouched) {
+                    foreach (expand_station_keys($stationAliases, $sidTouched) as $aliasKey) {
+                        if (isset($stationState[$aliasKey])) $recomputeKeys[$aliasKey] = true;
+                    }
+                }
+            }
+            foreach (array_keys($recomputeKeys) as $sidRecompute) {
+                refresh_station_heard_count($pdo, $stationState, $stationAliases, $stationStatsDirty, $sidRecompute, $cutoff);
+            }
+        }
+
         if ($prune) {
             $pruneSql = [
                 'DELETE FROM aircraft WHERE timestamp < ' . $cutoff,
@@ -1097,23 +1122,6 @@ function flush_batch(
                 $stmtPr = $pdo->prepare($sql);
                 $stmtPr->execute();
                 $pruneStats['deleted_rows'] += (int)$stmtPr->rowCount();
-            }
-        }
-
-        // Precompute 24h station heard counts so live proxy avoids expensive aggregation.
-        if (!empty($heardByStation) || $prune) {
-            $recomputeKeys = [];
-            if ($prune) {
-                foreach (array_keys($stationState) as $sidAll) $recomputeKeys[$sidAll] = true;
-            } else {
-                foreach (array_keys($heardByStation) as $sidTouched) {
-                    foreach (expand_station_keys($stationAliases, $sidTouched) as $aliasKey) {
-                        if (isset($stationState[$aliasKey])) $recomputeKeys[$aliasKey] = true;
-                    }
-                }
-            }
-            foreach (array_keys($recomputeKeys) as $sidRecompute) {
-                refresh_station_heard_count($pdo, $stationState, $stationAliases, $stationStatsDirty, $sidRecompute, $cutoff);
             }
         }
 
@@ -1157,7 +1165,6 @@ function flush_batch(
         $thermalBatch   = [];
         $touchBatch     = [];
         $nameBatch      = [];
-        $stationBatch   = [];
     }
 
     return $pruneStats;
@@ -1211,7 +1218,6 @@ $trackBatch     = [];
 $thermalBatch   = [];
 $touchBatch     = [];
 $nameBatch      = [];
-$stationBatch   = [];
 $lastTrackPoint = [];
 $lastThermalPoint = [];
 $lastKnownPos   = [];
@@ -1266,7 +1272,7 @@ if ($prevUpdatedTs > 0) {
 }
 // Advance meta.updated immediately so a slow connect/seed does not extend the
 // gap seen by the app's feed-status banner.
-flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, false);
+flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationState, $stationAliases, $stationStatsDirty, false);
 $lastFlush = microtime(true);
 
 $socket = connect_aprs_socket();
@@ -1290,7 +1296,7 @@ while (microtime(true) < $deadline) {
             fclose($socket);
             $socket = null;
             clog('ogn-collector: APRS socket closed; flushing and reconnecting');
-            flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, false);
+            flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationState, $stationAliases, $stationStatsDirty, false);
             $lastFlush = microtime(true);
             sleep(3);
         }
@@ -1485,16 +1491,14 @@ while (microtime(true) < $deadline) {
                             'max_km' => 0.0, 'farthest_id' => '', 'farthest_ts' => 0,
                             'farthest_lat' => null, 'farthest_lon' => null
                         ];
-                        $stationState[$sk] = [
-                            'lat'          => $lat,
-                            'lon'          => $lon,
-                            'max_km'       => $existing['max_km'],
-                            'farthest_id'  => $existing['farthest_id'],
-                            'farthest_ts'  => $existing['farthest_ts'],
-                            'farthest_lat' => $existing['farthest_lat'] ?? null,
-                            'farthest_lon' => $existing['farthest_lon'] ?? null,
-                        ];
-                        $stationBatch[$sk] = $stationState[$sk];
+                        // Keep every remembered field (heard_24h included):
+                        // rebuilding the array dropped heard_24h, so the next
+                        // station upsert wrote 0 and reset the count.
+                        $stationState[$sk] = array_merge($existing, ['lat' => $lat, 'lon' => $lon]);
+                        // Queue the write directly: $stationBatch was never
+                        // flushed, so position updates were lost until the next
+                        // hourly heard-count recompute.
+                        $stationStatsDirty[$sk] = true;
                     }
                 } else {
                     if (preg_match('/q[A-Z]{2},([^:,]+)[:,]/', $line, $rxm)) {
@@ -1515,7 +1519,7 @@ while (microtime(true) < $deadline) {
                                     $stationState[$rxKey]['farthest_ts']  = $now;
                                     $stationState[$rxKey]['farthest_lat'] = $lat;
                                     $stationState[$rxKey]['farthest_lon'] = $lon;
-                                    $stationBatch[$rxKey] = $stationState[$rxKey];
+                                    $stationStatsDirty[$rxKey] = true;
                                 }
                             }
                         }
@@ -1641,7 +1645,7 @@ while (microtime(true) < $deadline) {
     if ((microtime(true) - $lastFlush) >= FLUSH_INTERVAL) {
         $nowTs = time();
         $doPrune = ($nowTs - $lastPruneTs) >= 3600;
-        $flushStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, $doPrune);
+        $flushStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationState, $stationAliases, $stationStatsDirty, $doPrune);
         if ($doPrune) {
             $lastPruneTs = $nowTs;
             prune_proxy_cache(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache');
@@ -1674,7 +1678,7 @@ while (microtime(true) < $deadline) {
 if ($socket) fclose($socket);
 $nowTs = time();
 $doFinalPrune = ($nowTs - $lastPruneTs) >= 3600;
-$finalStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationBatch, $stationState, $stationAliases, $stationStatsDirty, $doFinalPrune);
+$finalStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationState, $stationAliases, $stationStatsDirty, $doFinalPrune);
 if ($doFinalPrune) {
     prune_proxy_cache(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache');
     $stmtMetaKey = $pdo->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');

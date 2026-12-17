@@ -287,8 +287,14 @@ function taskTpKindLabel(kind, tpNum) {
 // show "ES"/"GO". All turnpoints sharing (nearly) the same location —
 // consecutive or repeated later in the task — collapse into ONE marker
 // labelled with every member, e.g. "TO-0", "1-3" or "ES-GO".
+const taskTpGroupsCache = new WeakMap();
 function taskTpGroups(task) {
   const tps = task?.turnpoints || [];
+  // Grouping is O(n²) haversine and this is re-entered several times per task
+  // render (labels, GeoJSON, popups): memoise per task + TP signature.
+  const sig = tps.map(tp => `${Number(tp?.lat)}|${Number(tp?.lon)}|${tp?.kind || ''}`).join(';');
+  const cached = task ? taskTpGroupsCache.get(task) : null;
+  if (cached && cached.sig === sig) return cached.groups;
   const base = [];
   let tpN = 0;
   for (const tp of tps) {
@@ -311,6 +317,7 @@ function taskTpGroups(task) {
     g.baseLabels = g.indices.map(i => base[i]);
     g.label = g.baseLabels.join('-');
   }
+  if (task) taskTpGroupsCache.set(task, { sig, groups });
   return groups;
 }
 function taskTpNumberLabels(task) {
@@ -879,7 +886,13 @@ function compAddr(value) {
   const cachedFly = flyKeyByHex.get(direct);
   if (cachedFly) return cachedFly;
   const acGen = ctx?.aircraft;
-  if (acGen !== compAddrNegGen) { compAddrNegGen = acGen; compAddrNegCache.clear(); }
+  if (acGen !== compAddrNegGen) {
+    compAddrNegGen = acGen;
+    compAddrNegCache.clear();
+    // Positive resolutions are generation-scoped too: the map otherwise grows
+    // with every address ever seen and can go stale after a device change.
+    flyKeyByHex.clear();
+  }
   if (compAddrNegCache.has(direct)) return direct;
   const foundAircraft = ctx?.findAircraftByAddress?.(direct);
   const ll = foundAircraft?.liveLabel || '';
@@ -1212,6 +1225,7 @@ async function fetchFlymasterRosterRows(group) {
 async function applyFlymasterRoster(rows, group) {
   const task = activeTask();
   if (!task) return 0;
+  const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId; // primary-scoped import (sync part below)
   const rosterSet = new Set();
   const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
@@ -1267,6 +1281,10 @@ async function applyFlymasterRoster(rows, group) {
   const entry = getActiveTaskEntry();
   if (entry) entry.pilotOverrides = competitionPilotOverrides;
   saveSavedTasks();
+  // The ctx was only needed for the synchronous participant/override work:
+  // restore it before the network push so a task switch during the request
+  // cannot route a later render or toggle to this task's store.
+  compTaskCtx = prevCtx;
   // Plant rosterOnly server-side (the results builder reads it from
   // task_json) and push overrides+participants with it, when we hold the
   // uploader/admin token for this published task.
@@ -1654,6 +1672,7 @@ async function fetchAirtribuneRosterRows(race) {
 async function applyAirtribuneRoster(rows, race) {
   const task = activeTask();
   if (!task) return 0;
+  const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId;
   const rosterSet = new Set();
   const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
@@ -1693,6 +1712,8 @@ async function applyAirtribuneRoster(rows, race) {
   const entry = getActiveTaskEntry();
   if (entry) entry.pilotOverrides = competitionPilotOverrides;
   saveSavedTasks();
+  // Restore before the network push (see applyFlymasterRoster).
+  compTaskCtx = prevCtx;
   if (entry?.serverId) {
     const token = compCurrentAuthToken(entry.serverId);
     if (token) {
@@ -1853,7 +1874,13 @@ function isAircraftLandedForComp(a, prev, now) {
 function resetCompStoreScope(scope, taskId) {
   const store = compStoreFor(scope);
   const id = taskId ?? activeTaskId;
-  if (id) { store.participants.delete(id); store.evalLast.delete(id); }
+  if (id) {
+    store.participants.delete(id);
+    store.evalLast.delete(id);
+    // Sightings are keyed `${taskId}|${task.name}|...`: a task switch or SSS
+    // edit creates a new key, so drop this task's old ones with the rest.
+    for (const k of store.prevSightings.keys()) if (k.startsWith(`${id}|`)) store.prevSightings.delete(k);
+  }
   else { store.participants.clear(); store.evalLast.clear(); store.prevSightings.clear(); }
 }
 function resetCompetitionParticipants(taskId) {
@@ -1924,19 +1951,25 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   };
   const updateLateGraze = (cur, a, prevSample, seenMs, airborneEvidence) => {
     if (!prevSample) return;
-    if (!cur._tpGrazeMin) cur._tpGrazeMin = {};
-    for (let gi = sss.index + 1; gi <= goalIdxL; gi++) {
-      const o = taskTpSegmentOutsideM(a, tpsAllL[gi], tpsAllL[gi - 1], task, prevSample);
-      if (Number.isFinite(o) && (cur._tpGrazeMin[gi] === undefined || o < cur._tpGrazeMin[gi])) cur._tpGrazeMin[gi] = o;
+    // Only gates that can still matter are evaluated: taskGrazePromotionOk
+    // skips indices already reached, so their minima are never read. This
+    // loop used to run over every gate from SSS to goal for every sample of
+    // every pilot (millions of calls in a rebuild scan).
+    const reached = Number.isInteger(cur.tpIndexReached) ? cur.tpIndexReached : sss.index;
+    if (reached < goalIdxL) {
+      if (!cur._tpGrazeMin) cur._tpGrazeMin = {};
+      for (let gi = Math.max(sss.index + 1, reached + 1); gi <= goalIdxL; gi++) {
+        const o = taskTpSegmentOutsideM(a, tpsAllL[gi], tpsAllL[gi - 1], task, prevSample);
+        if (Number.isFinite(o) && (cur._tpGrazeMin[gi] === undefined || o < cur._tpGrazeMin[gi])) cur._tpGrazeMin[gi] = o;
+      }
     }
-    if (essIdxL < goalIdxL && airborneEvidence) {
+    if (essIdxL < goalIdxL && airborneEvidence && !(cur._lateEssMs && cur._lateGoalMs)) {
       if (!cur._lateEssMs && taskTpLateReached(task, essIdxL, a, prevSample)) cur._lateEssMs = seenMs;
       if (cur._lateEssMs && !cur._lateGoalMs && seenMs >= cur._lateEssMs && taskTpLateReached(task, goalIdxL, a, prevSample)) cur._lateGoalMs = seenMs;
     }
   };
   const store = compStoreFor(compStoreScope);
-  const lastTs = store.evalLast.get(entry.id) || 0;
-  if (replayMode && lastTs && now < lastTs - 5000) {
+  const lastTs = store.evalLast.get(entry.id) || 0;  if (replayMode && lastTs && now < lastTs - 5000) {
     // scrub backward: reset derived state so standings reflect "as it happened"
     participantsFor(entry.id).clear();
     store.prevSightings.delete(sightingsTaskKey);
@@ -1946,6 +1979,15 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   const sightingsNow = new Map();
   const taskAirRace = compTaskAirRace(task, entry.id);
   let changed = false;
+  // Cheap area gate: a fix far outside the task bounds (padded past the SSS
+  // radius) cannot touch any gate. Antimeridian-crossing bounds are skipped.
+  const taskB = (task.bounds && [task.bounds.south, task.bounds.west, task.bounds.north, task.bounds.east].every(Number.isFinite))
+    ? task.bounds : null;
+  const areaPadDeg = 0.2 + Math.max(0, Number(sss.tp?.radiusM) || 0) / 111000;
+  const areaGate = taskB && taskB.west <= taskB.east ? {
+    south: taskB.south - areaPadDeg, north: taskB.north + areaPadDeg,
+    west: taskB.west - areaPadDeg, east: taskB.east + areaPadDeg
+  } : null;
   for (const a of (list || [])) {
     if (!a || !a.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
     // A pilot removed via the 🏁 button must stay out — detection would
@@ -1961,6 +2003,18 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
       && (/^air\d+_\d+x$/i.test(String(a.address || '')) || /^air\d+_\d+x$/i.test(String(a.liveLabel || '')) || /^air\d+_\d+x$/i.test(compAddr(a.address)))) continue;
     const type = ctx.getResolvedType(a);
     if (type === 15 || type === 16) continue;
+    // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
+    // Normalise once here so crossing interpolation and lastSeenMs agree.
+    const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp || a.receivedAtMs) || now;
+    if (areaGate && (a.lat < areaGate.south || a.lat > areaGate.north
+      || a.lon < areaGate.west || a.lon > areaGate.east)) {
+      // Keep the sighting (it is the wasInside baseline for a later crossing)
+      // but skip the per-gate scoring for a fix that cannot touch a gate.
+      const kFar = compAddr(a.address);
+      sightingsNow.set(kFar, { inside: false, tsMs: seenMs, distM: Infinity });
+      if (participantsFor().has(kFar)) upsertCompetitionParticipant(a.address, { lastInside: false, lastSeenMs: seenMs });
+      continue;
+    }
     const sssPrev = (task.turnpoints || [])[sss.index - 1] || null;
     const lineStart = taskTpIsLine(sss.tp);
     const distM = lineStart ? taskTpRemainingM(a, sss.tp, sssPrev, task) : taskPointDistanceM(a, sss.tp, task);
@@ -1973,9 +2027,6 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     // resurrect them with a new start newer than their landing (that produced
     // 10000+ km/h averages and poisoned the shared snapshot).
     const frozenStart = !!prev && (prev.status === 'goal' || prev.status === 'landed' || !!prev.frozen);
-    // Live packets carry lastSeen in epoch seconds; internal timestamps are ms.
-    // Normalise here so crossing interpolation and lastSeenMs stay consistent.
-    const seenMs = compEpochMs(a.lastSeen || a.seen || a.timestamp || a.receivedAtMs) || now;
     sightingsNow.set(compAddr(a.address), { inside, tsMs: seenMs, distM });
     const liveName = aircraftNameForComp(a);
     // Never let an address-like live name (numeric Flymaster device-form
@@ -2226,9 +2277,12 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
               const tp = (task.turnpoints || [])[ti];
               if (!tp) continue;
               let hitMs = seenMs;
-              const prevTs = Number(cur.lastSampleMs);
-              if (Number.isFinite(prevTs) && prevTs < seenMs && Number.isFinite(cur.lastLat) && Number.isFinite(cur.lastLon)) {
-                const prevDist = ctx.haversineKm(cur.lastLat, cur.lastLon, tp.lat, tp.lon) * 1000;
+              // prevSample is the fix before this one (captured before the
+              // last-sample state was overwritten): interpolate the actual
+              // crossing instant instead of stamping the sample time.
+              const prevTs = Number(prevSample?.receivedAtMs);
+              if (Number.isFinite(prevTs) && prevTs < seenMs && Number.isFinite(prevSample?.lat) && Number.isFinite(prevSample?.lon)) {
+                const prevDist = ctx.haversineKm(prevSample.lat, prevSample.lon, tp.lat, tp.lon) * 1000;
                 const curDist = taskPointDistanceM(a, tp, task);
                 const r = Math.max(1, Number(tp.radiusM) || 400);
                 const d1 = prevDist - r;
@@ -2300,6 +2354,11 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
     }
   }
 
+  // One sightings map per task: a task/SSS edit creates a new key, and the old
+  // one would keep a full address map alive for the whole session.
+  for (const k of store.prevSightings.keys()) {
+    if (k !== sightingsTaskKey && k.startsWith(`${entry.id}|`)) store.prevSightings.delete(k);
+  }
   store.prevSightings.set(sightingsTaskKey, sightingsNow);
 
   // Competition members stay in the standings regardless of how long ago they
@@ -2335,7 +2394,7 @@ function evaluateCompetitionStarts(list, nowMs, opts = {}) {
       // Rendering per sample re-renders the whole sidebar/Top-10 thousands of
       // times (measured 71s for an 80-pilot scrub-back) and blocks marker paint.
     } else if (changed || entries.some(e => participantsFor(e.id).size)) renderCompetitionParticipants();
-    else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; }
+    else { const c = $('compParticipantsCount'); if (c) c.textContent = ''; const el = $('compParticipantsList'); if (el) { compHtmlSig.delete(el); el.innerHTML = '<span class="airspace-empty">No participants detected yet.</span>'; } }
     // Replay scoring must never publish a shared live snapshot.
     if (compRebuildScanDepth === 0 && compStoreScope === 'live') scheduleCompetitionSnapshotPush(changed);
   });
@@ -2444,9 +2503,9 @@ function compRebuildWindow(tsMs) {
   return { fromSec: Math.max(0, Math.floor(anchorMs / 1000) - 1800), toSec: Math.ceil(tsMs / 1000) + 60, anchorMs, hasAnchor };
 }
 
-function scanCompRebuildTracks(candidates, byId, untilMs) {
-  withCompRebuildRenderSuppressed(() => {
+async function scanCompRebuildTracks(candidates, byId, untilMs, alive) {
   for (const c of candidates) {
+    if (alive && !alive()) return false;
     const raw = byId.get(c.fetchId) || [];
     if (raw.length < 2) continue;
     let pts = raw;
@@ -2455,10 +2514,15 @@ function scanCompRebuildTracks(candidates, byId, untilMs) {
       pts = raw.filter((_, i) => i % stride === 0);
     }
     const points = pts.map(pt => ({ lat: pt[0], lon: pt[1], alt: pt[2], ts: pt[3] }));
-    compRebuildResetEvalClock();
-    evaluateIgcTrackAgainstTask(activeTask(), { id: c.fetchId, label: c.label, aircraftType: c.type || 1, points }, untilMs);
+    // Suppression is per pilot (render changes are skipped, not the whole
+    // scan): the yield between pilots lets the UI paint again.
+    withCompRebuildRenderSuppressed(() => {
+      compRebuildResetEvalClock();
+      evaluateIgcTrackAgainstTask(activeTask(), { id: c.fetchId, label: c.label, aircraftType: c.type || 1, points }, untilMs);
+    });
+    await new Promise(r => setTimeout(r, 0));
   }
-  });
+  return true;
 }
 
 // The shared store deduplicates against the replay field's own track fetches
@@ -2726,7 +2790,9 @@ function decodeCompSnapshot(buf) {
       for (let b = 0; b < buckets; b++) made[b] = dv.getFloat32(mo + b * 4, true);
       const tp = new Uint8Array(buf.slice(tpBase + i * buckets, tpBase + (i + 1) * buckets));
       const status = new Uint8Array(buf.slice(stBase + i * buckets, stBase + (i + 1) * buckets));
-      const lf = Math.max(-1, Math.min(buckets - 1, Number(h.lf) || 0));
+      const lf = Number.isFinite(Number(h.lf))
+        ? Math.max(-1, Math.min(buckets - 1, Math.trunc(Number(h.lf))))
+        : -1;
       pilots.set(key, {
         address: key, name: h.n || key, type: Number(h.t) || 0, flagged: !!h.f,
         made, tp, status, lastFilled: lf,
@@ -2905,7 +2971,7 @@ function compSnapshotMembersAt(playhead) {
 // cache/fetch ('async' — caller defers the slice evaluation until the scan
 // lands) or report 'done' and let the caller score the current slice.
 function startCompReplayRebuild(ts) {
-  compRebuildSeq++;
+  const seq = ++compRebuildSeq;
   compRebuildPendingTsMs = 0;
   compRebuildAbort?.abort();
   compRebuildAbort = null;
@@ -2930,46 +2996,63 @@ function startCompReplayRebuild(ts) {
   const syncFocused = isServer && Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length > 1 && G.replayFollowAddress;
   const candidates = isServer && !atWindowStart ? compRebuildCandidates(syncFocused ? compAddr(G.replayFollowAddress) : null) : [];
   resetAllCompetitionParticipants();
-  if (!atWindowStart) withCompRebuildRenderSuppressed(() => {
+  if (atWindowStart) return 'done';
+  const alive = () => seq === compRebuildSeq && G.replayActive;
+  compRebuildPendingTsMs = ts;
+  // Fetch in parallel with the local scan: the network is independent of the
+  // in-memory scoring, and the final scan needs both.
+  let byIdPromise = null;
+  if (isServer && candidates.length && typeof G.proxyFetch === 'function') {
+    const ac = new AbortController();
+    compRebuildAbort = ac;
+    // trackStoreGet resolves immediately when the window is already covered, so
+    // repeated scrub steps cost no network without needing a second cache here.
+    byIdPromise = fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal);
+  }
+  (async () => {
+    // Local scan first (IGC tracks in memory, then the focused aircraft's
+    // loaded track), yielding between tracks so a stack of long tracks cannot
+    // block the UI thread for its whole duration.
     for (const t of replayIgcTracksForComp()) {
-      compRebuildResetEvalClock();
-      evaluateIgcTrackAgainstTask(activeTask(), t, ts);
+      if (!alive()) return;
+      withCompRebuildRenderSuppressed(() => {
+        compRebuildResetEvalClock();
+        evaluateIgcTrackAgainstTask(activeTask(), t, ts);
+      });
+      await new Promise(r => setTimeout(r, 0));
     }
-    // Server replay: rebuild focused aircraft from loaded full track points when available.
-    if (syncFocused) {
+    if (syncFocused && alive()) {
       const pseudo = { id: G.replayFollowAddress, label: (G.replayFocusLabel ? G.replayFocusLabel() : G.replayFollowAddress), aircraftType: 1, points: G.replayTrackPoints.map(p => ({ lat:p.lat, lon:p.lon, alt:p.alt, ts:p.ts, speed:p.speed, climb:p.climb, course:p.course })) };
-      compRebuildResetEvalClock();
-      evaluateIgcTrackAgainstTask(activeTask(), pseudo, ts);
+      withCompRebuildRenderSuppressed(() => {
+        compRebuildResetEvalClock();
+        evaluateIgcTrackAgainstTask(activeTask(), pseudo, ts);
+      });
+      await new Promise(r => setTimeout(r, 0));
     }
-  });
-  if (!isServer || atWindowStart || !candidates.length || typeof G.proxyFetch !== 'function') return 'done';
-  const finish = (byId) => {
+    let byId = null;
+    if (byIdPromise) {
+      try { byId = await byIdPromise; }
+      catch (err) {
+        if (!alive()) return;
+        compRebuildPendingTsMs = 0;
+        compRebuildAbort = null;
+        if (err?.name === 'AbortError') return; // superseded; the newer rebuild owns state
+        // Fetch failed (e.g. older host without tracks_bin): fall back to the
+        // previous behaviour — current slice only, on top of IGC/focused rebuilds.
+        const nowTs = Number(G.replayTsMs) || ts;
+        evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
+        return;
+      }
+      if (!alive()) return;
+    }
+    if (byId && !(await scanCompRebuildTracks(candidates, byId, ts, alive))) return;
+    if (!alive()) return;
     compRebuildPendingTsMs = 0;
     compRebuildAbort = null;
-    scanCompRebuildTracks(candidates, byId, ts);
     const nowTs = Number(G.replayTsMs) || ts;
     evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
     compForceTop10Refresh();
-  };
-  const seq = ++compRebuildSeq;
-  compRebuildPendingTsMs = ts;
-  const ac = new AbortController();
-  compRebuildAbort = ac;
-  // trackStoreGet resolves immediately when the window is already covered, so
-  // repeated scrub steps cost no network without needing a second cache here.
-  fetchCompRebuildTracks(candidates, fromSec, toSec, ac.signal).then(byId => {
-    if (seq !== compRebuildSeq || !G.replayActive) return;
-    finish(byId);
-  }).catch(err => {
-    if (seq !== compRebuildSeq) return;
-    compRebuildPendingTsMs = 0;
-    compRebuildAbort = null;
-    if (err?.name === 'AbortError') return; // superseded; the newer rebuild owns state
-    // Fetch failed (e.g. older host without tracks_bin): fall back to the
-    // previous behaviour — current slice only, on top of IGC/focused rebuilds.
-    const nowTs = Number(G.replayTsMs) || ts;
-    evaluateCompetitionStarts(compReplaySliceList(nowTs), nowTs, { replay: true });
-  });
+  })().catch(err => console.warn('comp replay rebuild failed', err));
   return 'async';
 }
 
@@ -3255,6 +3338,17 @@ function maybeRestoreCompetitionMembers() {
 }
 
 let compPilotSearchVal = '';
+// The standings table and pilot list are rebuilt on every scoring tick (4x/s
+// during replay), which resets their scroll and destroys hover/focus even when
+// nothing changed. Cache what was last written per element and skip identical
+// writes; writers that bypass the helper must clear the entry.
+const compHtmlSig = new WeakMap();
+function writeCompHtml(el, html) {
+  if (!el) return;
+  if (compHtmlSig.get(el) === html) return;
+  compHtmlSig.set(el, html);
+  el.innerHTML = html;
+}
 function renderCompPilots() {
   const sec = $('pilotsSection');
   const el = $('compPilotList');
@@ -3266,7 +3360,7 @@ function renderCompPilots() {
   const ov = overridesFor(entry.id);
   const rows = competitionListMembers(entry, participantsFor(entry.id, 'live')).filter(m =>
     !q || compDisplayName(m).toLowerCase().includes(q) || m.address.includes(q));
-  el.innerHTML = rows.map(m => {
+  writeCompHtml(el, rows.map(m => {
     const p = m.participant || {};
     const inList = compPilotIsInListFor(entry.id, m.address);
     const isRet = (ov.retrieve || []).includes(compAddr(m.address));
@@ -3276,7 +3370,7 @@ function renderCompPilots() {
       + `<span class="comp-muted">${ctx.esc(p.status || 'armed')}${km}</span>`
       + `<button type="button" class="buddy-btn${inList ? ' active' : ''}" data-pilot-flag="${ctx.esc(m.address)}" title="Toggle competition membership" aria-label="Toggle competition membership for ${ctx.esc(nm)}">🏁</button>`
       + `<button type="button" class="buddy-btn comp-retrieve-btn${isRet ? ' active' : ''}" data-pilot-retrieve="${ctx.esc(m.address)}" title="Retrieve vehicle" aria-label="Toggle retrieve vehicle for ${ctx.esc(nm)}">🚐</button></div>`;
-  }).join('') || '<span class="airspace-empty">No pilots match.</span>';
+  }).join('') || '<span class="airspace-empty">No pilots match.</span>');
 }
 // Same camera-move deferral as app.js render(): the live summary rebuild is
 // one of the expensive renders and must not land mid-pan. A 1.5 s timer
@@ -3363,7 +3457,7 @@ function renderCompetitionParticipants() {
     el.innerHTML = `<span class="airspace-empty">${ctx.esc(msg)}</span>`;
     return;
   }
-  el.innerHTML = `<div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>Start</th><th>Time/Avg</th></tr></thead><tbody>${
+  writeCompHtml(el, `<div style="overflow:auto"><table class="ins-table" style="width:100%;font-size:11px"><thead><tr><th>#</th><th>Pilot</th><th>Status</th><th>Made</th><th>Start</th><th>Time/Avg</th></tr></thead><tbody>${
     rows.map((p, i) => {
       let label = 'ARMED', cls = 'is-armed';
       if (p.status === 'goal') { label = 'GOAL'; cls = 'is-goal'; }
@@ -3382,7 +3476,7 @@ function renderCompetitionParticipants() {
       const tip = [p.name||p.address, startedTxt?`Start ${startedTxt}`:'', finishedTxt?`Goal ${finishedTxt}`:'', Number.isFinite(p.madeKm)?`Made ${p.madeKm.toFixed(1)}km`:'', avg].filter(Boolean).join(' · ');
       return `<tr class="comp-lb-row" data-comp-focus="${ctx.esc(p.address)}" title="${ctx.esc(tip)}" style="cursor:pointer"><td>${i+1}</td><td>${ctx.esc(p.name||p.address)}${p.retrieve?' <span title="Marked for retrieve">🚐</span>':''} <button type="button" class="comp-btn${p.retrieve?' active':''}" data-comp-retrieve="${ctx.esc(p.address)}" aria-pressed="${p.retrieve?'true':'false'}" title="${p.retrieve?'Remove retrieve flag':'Mark for retrieve'}" style="padding:1px 6px;margin-left:4px">🚐</button></td><td><span class="tp-kind ${cls}">${label}</span></td><td>${ctx.esc(made)}</td><td>${ctx.esc(startedTxt)}</td><td>${ctx.esc(meta)}</td></tr>`;
     }).join('')
-  }</tbody></table></div>`;
+  }</tbody></table></div>`);
 
   const detailEl = $('compPilotDetails');
   if (detailEl) {
@@ -3588,8 +3682,18 @@ function applyTaskRulesFromUI() {
   if (Number.isInteger(ess)) task.essIndex = ess;
   if (Number.isInteger(goal)) task.goalIndex = goal;
   if (Array.isArray(task.turnpoints)) {
-    if (Number.isInteger(task.essIndex) && task.turnpoints[task.essIndex]) task.turnpoints[task.essIndex].kind = 'ESS';
-    if (Number.isInteger(task.goalIndex) && task.turnpoints[task.goalIndex]) task.turnpoints[task.goalIndex].kind = 'GOAL';
+    // Demote the previous ESS/GOAL markers first: computeTaskMeta re-derives
+    // the indices from the FIRST turnpoint carrying each kind, so a stale
+    // earlier ESS would silently win over the user's new choice.
+    const essIdx = Number.isInteger(ess) ? ess : task.essIndex;
+    const goalIdx = Number.isInteger(goal) ? goal : task.goalIndex;
+    task.turnpoints.forEach((tp, i) => {
+      if (!tp) return;
+      if ((tp.kind === 'ESS' || tp.kind === 'FINISH') && i !== essIdx) tp.kind = 'TP';
+      if (tp.kind === 'GOAL' && i !== goalIdx) tp.kind = 'TP';
+    });
+    if (Number.isInteger(essIdx) && task.turnpoints[essIdx]) task.turnpoints[essIdx].kind = 'ESS';
+    if (Number.isInteger(goalIdx) && task.turnpoints[goalIdx]) task.turnpoints[goalIdx].kind = 'GOAL';
   }
   computeTaskMeta(task);
   // preserve explicit choices
@@ -4245,6 +4349,7 @@ function finalizeTaskImport() {
   if (!task) return;
   const importedEpoch = Number(task.sssEpochMs);
   const importedTime = taskTimeInputValue(task.sssTime);
+  const importedDate = String(task.date || '').trim();
   task.name = String($('taskNameInput')?.value || task.name || '').trim().slice(0, 80);
   task.date = String($('taskDateInput')?.value || '').trim();
   task.sssTime = String($('taskTimeInput')?.value || '').trim();
@@ -4286,8 +4391,10 @@ function finalizeTaskImport() {
     savedAtMs: atEnabled && atGroup != null ? (Number(prevAt.savedAtMs) || Date.now()) : null,
     rosterOnly: !!prevAt.rosterOnly };
   // Keep the UTC instant from the file when the UI still shows its local time;
-  // only recompute when the user actually changed the field.
-  task.sssEpochMs = (Number.isFinite(importedEpoch) && importedTime && task.sssTime === importedTime)
+  // only recompute when the user actually changed the field. The date counts
+  // too: editing only the date must move the epoch to the new day.
+  task.sssEpochMs = (Number.isFinite(importedEpoch) && importedTime && task.sssTime === importedTime
+    && task.date === importedDate)
     ? importedEpoch : taskLocalToEpochMs(task.date, task.sssTime, task.tz);
   // QR/XCTrack task files carry UTC time-of-day only; keep the originals for
   // epoch math, then store display-friendly HH:MM values on the task.
@@ -4894,14 +5001,12 @@ function scheduleAutoTopSync() {
         ctx.syncAutoTracks([]);
         return;
       }
+      // Gate before the standings sort: with the Display switch off (or after
+      // unselect-all) the full top-3 computation ran several times a second
+      // during replay for nothing.
+      if (!compAutoTop3Enabled || autoTopSuppressed) { ctx.syncAutoTracks([]); return; }
       const desired = stabilizedAutoTopAddresses(3);
       const key = [...desired].sort().join('|');
-      // User cleared all selections: keep auto-selection off until the task
-      // changes or the page reloads (exact-set suppression was defeated by
-      // standings churn within a tick or two during racing). The persistent
-      // Display-section switch (compAutoTop3Enabled) gates identically but
-      // survives reloads/task changes until toggled back on.
-      if (!compAutoTop3Enabled || autoTopSuppressed) { ctx.syncAutoTracks([]); return; }
       // syncAutoTracks stays idempotent and runs every tick: it re-adds a
       // top-3 pilot the user manually unselected (existing behaviour).
       if (key === [...autoTopStable].sort().join('|')) {
@@ -6358,11 +6463,16 @@ async function pollSharedNewCompetitions() {
   } catch (_) { /* silent: auxiliary banner poll */ }
   finally { compBannerPollInFlight = false; }
 }
+let compSharedLoadSeq = 0;
 async function loadSharedCompetitionById(id, opts = {}) {
   if (!id) return;
+  const seq = ++compSharedLoadSeq;
   try {
     const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(id), { cache: 'no-store' });
     const data = await res.json().catch(() => null);
+    // A newer load (another pill or a banner jump) superseded this one:
+    // applying this response would overwrite it with older state.
+    if (seq !== compSharedLoadSeq) return;
     const comp = data?.competition;
     if (!res.ok || !comp || !comp.task) { ctx.showToast('Competition not found (may have expired).', 3200); return; }
     const task = comp.task;
@@ -6559,9 +6669,16 @@ const compSnapshotSessionStartMs = Date.now();
 function scheduleCompetitionSnapshotPush(soon = false) {
   // Pushes read the live store only (replay scoring has its own isolated
   // store), so live snapshots may publish while a replay is playing.
-  const anyPushable = visibleTaskEntries().some(e => e?.serverId && participantsFor(e.id, 'live').size);
-  if (!anyPushable) return;
+  const pushable = visibleTaskEntries().filter(e => e?.serverId && participantsFor(e.id, 'live').size);
+  if (!pushable.length) return;
   if (compSnapshotPushTimer) return;
+  // Only anchors of tasks that can still push count: the anchor of a removed
+  // task would pin the minimum in the past forever and degrade the 30 s
+  // throttle to its 500 ms floor.
+  const pushableIds = new Set(pushable.map(e => e.id));
+  for (const id of compSnapshotLastPushByTask.keys()) {
+    if (!pushableIds.has(id)) compSnapshotLastPushByTask.delete(id);
+  }
   const anchors = [...compSnapshotLastPushByTask.values()];
   const anchor = anchors.length ? Math.min(...anchors) : compSnapshotSessionStartMs;
   const wait = Math.max(500, anchor + (soon ? 5000 : 30000) - Date.now());
@@ -6708,6 +6825,7 @@ async function refreshSharedTaskState(entry, opts = {}) {
   const serverId = entry?.serverId;
   if (!serverId) return;
   if (compServerIdExpired(entry)) { clearCompServerId(entry); return; }
+  let persisted = false;
   try {
     const res = await fetch('ogn-proxy.php?competition_id=' + encodeURIComponent(serverId), { cache: 'no-store' });
     const data = await res.json().catch(() => null);
@@ -6716,15 +6834,27 @@ async function refreshSharedTaskState(entry, opts = {}) {
       if (res.status === 404 || data?.error === 'not_found') clearCompServerId(entry);
       return;
     }
-    if (comp.expires_at) entry.serverExpiresAt = Number(comp.expires_at) || null;
+    if (comp.expires_at) {
+      const nextExp = Number(comp.expires_at) || null;
+      if (nextExp !== entry.serverExpiresAt) { entry.serverExpiresAt = nextExp; persisted = true; }
+    }
     if (comp.pilot_overrides && !compOverridesDirtyFor(entry.id)) {
+      if (compOverridesSig(comp.pilot_overrides) !== compOverridesSig(overridesFor(entry.id))) persisted = true;
       setOverridesFor(entry.id, comp.pilot_overrides);
       withCompStoreScope('live', () => withCompTask(entry.id, () => applyCompetitionOverrides()));
     }
     if (comp.results) {
       const newHash = String(comp.results.results_hash || '');
       const oldHash = String(entry.cachedResults?.results_hash || '');
-      if (!newHash || !oldHash || newHash !== oldHash) entry.cachedResults = comp.results;
+      // built_at orders responses: a slow older poll must not overwrite newer
+      // cached standings (the autoload refresh and the override poll overlap).
+      const newBuilt = Number(comp.results.built_at) || 0;
+      const oldBuilt = Number(entry.cachedResults?.built_at) || 0;
+      const notOlder = !entry.cachedResults || newBuilt === 0 || newBuilt >= oldBuilt;
+      if (notOlder && (!newHash || !oldHash || newHash !== oldHash)) {
+        entry.cachedResults = comp.results;
+        persisted = true;
+      }
     }
     withCompStoreScope('live', () => withCompTask(entry.id, () => {
     if (Array.isArray(comp.participants) && comp.participants.length) {
@@ -6770,7 +6900,7 @@ async function refreshSharedTaskState(entry, opts = {}) {
       if (comp.results?.seed) applyCompetitionSeed(comp.results.seed, entry.id);
     }
     }));
-    saveSavedTasks();
+    if (persisted) saveSavedTasks();
     renderTaskSummary();
     renderCompetitionParticipants();
   } catch (_) {}

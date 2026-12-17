@@ -18,7 +18,7 @@ if (PHP_SAPI !== 'cli') { http_response_code(403); exit('CLI only'); }
 // --- MessagePack decoder (subset used by the Flymaster feed) -----------------
 function fmUnpack(string $buf): array {
     $pos = 0; $len = strlen($buf);
-    $need = function (int $n) use ($pos, $len): void {
+    $need = function (int $n) use (&$pos, $len): void {
         if ($pos + $n > $len) throw new RuntimeException('short msgpack payload');
     };
     $u8 = function () use (&$pos, $buf, $need): int { $need(1); return ord($buf[$pos++]); };
@@ -385,6 +385,10 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
             vario=excluded.vario, status=excluded.status, ts_ms=excluded.ts_ms, group_id=excluded.group_id,
             recv_ms=excluded.recv_ms');
     }
+    // Prepared once per tick, not once per marker: a busy tick carries hundreds.
+    $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario)
+        SELECT :a,:lat,:lon,:alt,:ts,:spd,:brg,:var WHERE NOT EXISTS
+            (SELECT 1 FROM flymaster_tracks WHERE address=:a2 AND ts_ms=:ts2)');
     foreach ($msg['markers'] as $m) {
         if (!is_array($m) || count($m) < 9) continue;
         $sn = (string)($m[1] ?? '');
@@ -409,9 +413,6 @@ function fmStore(SQLite3 $db, array $msg, array &$pilots, int $groupId, int $pla
         static $lastTrackMs = [];
         if (!isset($lastTrackMs[$addr]) || $ts - $lastTrackMs[$addr] >= 1000) {
             $lastTrackMs[$addr] = $ts;
-            $ht = $db->prepare('INSERT INTO flymaster_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario)
-                SELECT :a,:lat,:lon,:alt,:ts,:spd,:brg,:var WHERE NOT EXISTS
-                    (SELECT 1 FROM flymaster_tracks WHERE address=:a2 AND ts_ms=:ts2)');
             $ht->bindValue(':a', $addr); $ht->bindValue(':a2', $addr);
             $ht->bindValue(':lat', $lat); $ht->bindValue(':lon', $lon);
             $ht->bindValue(':alt', (float)($m[4] ?? 0)); $ht->bindValue(':ts', $ts, SQLITE3_INTEGER);

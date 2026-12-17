@@ -482,6 +482,7 @@ try {
                 $distCur[$tid] = 0.0;
                 $trackStartsInWindow[$tid] = true;
                 if ($km > $allowedKm) continue; // corrupt hop: skip it, keep last valid point
+                if ($dt > $trackGapSeconds) continue; // gap: the track restarts at this point, do not credit the jump
             }
             $distCur[$tid] = ($distCur[$tid] ?? 0.0) + $km;
         }

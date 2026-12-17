@@ -6,7 +6,7 @@ declare(strict_types=1);
  *  use this only for ?track=1 / ?tracks_bin=1 / ?track_bin=1 payloads.
  *  Gaps longer than $maxGapSec are left as real gaps (endpoint timestamps are
  *  simply not emitted inside them) rather than fabricating a long glide. */
-function resample_points_1hz(array $points, int $maxGapSec = 300): array {
+function resample_points_1hz(array $points, int $maxGapSec = 300, int $maxOut = 20000): array {
     $pts = [];
     foreach ($points as $p) {
         if (!is_array($p) || count($p) < 4) continue;
@@ -23,6 +23,10 @@ function resample_points_1hz(array $points, int $maxGapSec = 300): array {
         $t0 = (int)$a[3];
         $t1 = (int)$b[3];
         $out[] = $a;
+        // Budget for fabricated points: callers thin to ~1500 afterwards, so a
+        // pathological sparse track must not expand ~299x per gap into
+        // millions of points. Real fixes are still all emitted below.
+        if (count($out) >= $maxOut) continue;
         if ($t1 <= $t0 + 1 || $t1 - $t0 > $maxGapSec) continue;
         $span = $t1 - $t0;
         for ($t = $t0 + 1; $t < $t1; $t++) {

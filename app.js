@@ -217,6 +217,12 @@ function s3dRefreshThemeColors() {
 }
 
 const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+// One collator for the hot name/type sorts: localeCompare with an options
+// object builds locale machinery on every comparison.
+const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
+// Cached formatter for the APRS receipt clock: toLocaleTimeString with options
+// constructs an Intl.DateTimeFormat per call and this runs per changed packet.
+const HMS_FORMAT = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
 const cleanName = s => {
   // Flymaster names sometimes carry literal tabs ("Ivan\tAnissimov"); fold
   // them into spaces before rejecting control characters.
@@ -1024,6 +1030,9 @@ windFlowCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%
 const windFlowCtx = windFlowCanvas.getContext('2d');
 let windFlowGrid = null; // {west,north,stepX,stepY,nx,ny,u[],v[]}
 let windFlowParticles = [];
+// Camera epoch for cached trail-point projections (see windFlowStepDraw).
+let windFlowCamKey = '';
+let windFlowCamEpoch = 0;
 let windFlowRaf = 0;
 let windFlowLastMs = 0;
 let windFlowCoverCheckAt = 0;
@@ -1209,8 +1218,17 @@ function windFlowStepDraw(dt) {
   const g = windFlowGrid; if (!g) return;
   seedWindFlowParticles(false);
   const zoom = windFlowZoom();
-  const centre = windFlowActiveMap()?.getCenter?.() || { lat: 0 };
+  const activeMap = windFlowActiveMap();
+  const centre = activeMap?.getCenter?.() || { lat: 0 };
   const centreLat = Number(centre.lat) || 0;
+  // Trail points are stored in lat/lon but drawn in screen space: their
+  // projection is only invalidated by a camera change. Re-projecting every
+  // trail point of every particle each frame (a DEM sample per point in 3D)
+  // was pure waste while the camera is still.
+  const camKey = activeMap
+    ? `${zoom}|${centreLat}|${Number(centre.lng) || 0}|${Number(activeMap.getBearing?.()) || 0}|${Number(activeMap.getPitch?.()) || 0}`
+    : '';
+  if (camKey !== windFlowCamKey) { windFlowCamKey = camKey; windFlowCamEpoch++; }
   const cosLat = Math.max(0.05, Math.cos(centreLat * Math.PI / 180));
   // MapLibre zoom is 512-based, Leaflet 256-based: using 256 in 3D
   // doubled mPerPx, so particles moved 2x too fast on screen.
@@ -1243,7 +1261,9 @@ function windFlowStepDraw(dt) {
     p.trailTimer = (p.trailTimer || 0) + dt;
     if (p.trailTimer >= 0.1) {
       p.trailTimer = 0;
-      p.trail.push([p.lat, p.lon]);
+      // [lat, lon, projectedPoint, cameraEpoch] — the projection is reused
+      // until the camera moves (see windFlowCamEpoch above).
+      p.trail.push([p.lat, p.lon, null, -1]);
       if (p.trail.length > 20) p.trail.shift();
     }
     if (p.age >= p.life) { windFlowSpawn(p, false); continue; }
@@ -1254,8 +1274,12 @@ function windFlowStepDraw(dt) {
     const a = (0.16 + 0.34 * sm) * Math.min(1, p.age / 0.6, (p.life - p.age) / 0.6) * fadeZoom * edge;
     if (a <= 0.01) continue;
     const pts = [];
-    for (const [la, lo] of p.trail) {
-      const pt = windFlowProject(la, lo);
+    for (const entry of p.trail) {
+      if (!entry[2] || entry[3] !== windFlowCamEpoch) {
+        entry[2] = windFlowProject(entry[0], entry[1]);
+        entry[3] = windFlowCamEpoch;
+      }
+      const pt = entry[2];
       if (!pt || pt.x < -24 || pt.x > W + 24 || pt.y < -24 || pt.y > H + 24) continue;
       pts.push(pt);
     }
@@ -2628,6 +2652,18 @@ function s3dWrapLon(lon) {
   return ((lon + 180) % 360 + 360) % 360 - 180;
 }
 
+// MapLibre's MercatorCoordinate math, mirrored for hot loops that cannot pay
+// one allocation per call. Verified numerically against maplibregl (max error
+// 7e-21): x/y are the standard mercator fractions and one mercator unit spans
+// 2π·6371008.8·cos(lat) metres (MapLibre uses the sphere radius 6371008.8,
+// NOT the WGS84 6378137).
+const S3D_MERCATOR_CIRCUMFERENCE = 2 * Math.PI * 6371008.8;
+function s3dMercatorX(lon) { return (180 + lon) / 360; }
+function s3dMercatorY(lat) {
+  return (180 - (180 / Math.PI) * Math.log(Math.tan(Math.PI / 4 + (lat * Math.PI / 180) / 2))) / 360;
+}
+function s3dMercatorUnit(lat) { return 1 / (S3D_MERCATOR_CIRCUMFERENCE * Math.cos(lat * Math.PI / 180)); }
+
 // Approximate AGL helpers. These decode the same Terrarium PNG tiles MapLibre
 // uses for 3D terrain, so the 2D popup gets a terrain sample without a server
 // endpoint or a second DEM source.
@@ -3473,20 +3509,46 @@ function s3dCurveDeviationM(curve, vecs, metersPerUnit, limitM = S3D_TRACK_SPLIN
   if (!THREE || vecs.length < 3 || !curve?.getPoint) return 0;
   const samples = Math.min(1200, Math.max(32, vecs.length * 8));
   const probe = new THREE.Vector3();
-  let worst = 0;
+  // Segment deltas and squared lengths are constant per segment: precompute
+  // them once instead of rebuilding them for every sample (that was S x N
+  // redundant vector math per check, run 5x/s per followed track).
+  const segCount = vecs.length - 1;
+  const sx = new Float64Array(segCount), sy = new Float64Array(segCount), sz = new Float64Array(segCount);
+  const slen2 = new Float64Array(segCount);
+  for (let j = 0; j < segCount; j++) {
+    const a = vecs[j], b = vecs[j + 1];
+    const vx = b.x - a.x, vy = b.y - a.y, vz = b.z - a.z;
+    sx[j] = vx; sy[j] = vy; sz[j] = vz;
+    slen2[j] = vx * vx + vy * vy + vz * vz;
+  }
+  const scaleOk = Number.isFinite(metersPerUnit) && metersPerUnit > 0;
+  const limitU2 = scaleOk ? (limitM / metersPerUnit) ** 2 : Infinity;
+  let worst2 = 0;
   for (let i = 0; i <= samples; i++) {
     curve.getPoint(i / samples, probe);
-    let nearest = Infinity;
-    for (let j = 0; j < vecs.length - 1; j++) {
-      const d = s3dPointSegmentDistance(probe, vecs[j], vecs[j + 1]);
-      if (d < nearest) nearest = d;
-      if (nearest === 0) break;
+    const px = probe.x, py = probe.y, pz = probe.z;
+    let nearest2 = Infinity;
+    for (let j = 0; j < segCount; j++) {
+      const ax = vecs[j].x, ay = vecs[j].y, az = vecs[j].z;
+      const wx = px - ax, wy = py - ay, wz = pz - az;
+      const len2 = slen2[j];
+      let d2;
+      if (len2 > 0) {
+        const t = (wx * sx[j] + wy * sy[j] + wz * sz[j]) / len2;
+        const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+        const dx = wx - tc * sx[j], dy = wy - tc * sy[j], dz = wz - tc * sz[j];
+        d2 = dx * dx + dy * dy + dz * dz;
+      } else {
+        d2 = wx * wx + wy * wy + wz * wz;
+      }
+      if (d2 < nearest2) nearest2 = d2;
+      if (nearest2 === 0) break;
     }
-    if (!Number.isFinite(nearest)) continue;
-    worst = Math.max(worst, nearest);
-    if (worst * metersPerUnit > limitM) return worst * metersPerUnit;
+    if (!Number.isFinite(nearest2)) continue;
+    if (nearest2 > worst2) worst2 = nearest2;
+    if (worst2 > limitU2) return Math.sqrt(worst2) * metersPerUnit;
   }
-  return worst * metersPerUnit;
+  return Math.sqrt(worst2) * metersPerUnit;
 }
 
 // three.js needs a Curve for TubeGeometry. This is the no-overshoot fallback:
@@ -3567,13 +3629,16 @@ function s3dCurveFromPoints(points) {
   if (vecs.length < 2) return null;
   const ref = maplibregl.MercatorCoordinate.fromLngLat([valid[0][1], valid[0][0]]);
   const unitsPerMeter = ref.meterInMercatorCoordinateUnits?.();
+  // The simplified fixes are needed again by the caller for vario colours:
+  // hand them back on the curve instead of running Douglas-Peucker twice.
+  const keepValid = curve => { if (curve) curve.__validPoints = valid; return curve; };
   if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
-    return new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
+    return keepValid(new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5));
   }
   const mPerUnit = 1 / unitsPerMeter;
   const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
   const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
-  if (deviationM <= S3D_TRACK_SPLINE_MAX_DEVIATION_M) return smooth;
+  if (deviationM <= S3D_TRACK_SPLINE_MAX_DEVIATION_M) return keepValid(smooth);
   const trimMeters = trackCornerTrimMeters(valid[0][0], map3d?.getZoom?.());
   const rounded = s3dRoundedCornerCurve(vecs, 1 / unitsPerMeter, trimMeters);
   if (rounded) {
@@ -3583,12 +3648,12 @@ function s3dCurveFromPoints(points) {
       rounded.userData.roundedFromDeviationM = deviationM;
       rounded.userData.roundedDeviationM = roundedDeviationM;
       rounded.userData.roundedBudgetM = roundedBudgetM;
-      return rounded;
+      return keepValid(rounded);
     }
   }
   const linear = s3dPolylineCurve(vecs);
   linear.userData.linearizedFromDeviationM = deviationM;
-  return linear;
+  return keepValid(linear);
 }
 
 function s3dCurvePoints(points) {
@@ -3916,7 +3981,6 @@ function s3dCreateArrowLayer() {
       s3dInvalidateViewportSize();
       s3dViewportSize();
       s3dLastMainMatrix = matrix;
-      const Mc = window.maplibregl?.MercatorCoordinate;
 
       // Render identical 3D WebGL models in both 3D terrain and globe modes.
       for (const [key, item] of map3dDomMarkers.entries()) {
@@ -3950,9 +4014,9 @@ function s3dCreateArrowLayer() {
             item.s3dProjX = undefined;
             item.s3dProjY = undefined;
           }
-        } else if (Mc && matrix) {
-          const mcTmp = Mc.fromLngLat([rLon, rLat], elevation);
-          const pt = s3dProjectMercatorWithMatrix(mcTmp.x, mcTmp.y, mcTmp.z, matrix);
+        } else if (matrix) {
+          const pt = s3dProjectMercatorWithMatrix(
+            s3dMercatorX(rLon), s3dMercatorY(rLat), elevation * s3dMercatorUnit(rLat), matrix);
           if (pt) {
             projectedPt = pt;
             s3dSetCachedScreenProjection(item, pt, matrix, projectionFrame);
@@ -4060,13 +4124,14 @@ function s3dCreateArrowLayer() {
           if (hiddenModel) hiddenModel.visible = false;
           continue;
         }
-        const mc = maplibregl.MercatorCoordinate.fromLngLat([rLon, rLat], elevation);
+        const mcX = s3dMercatorX(rLon), mcY = s3dMercatorY(rLat);
         // Convert the model to a fixed on-screen size at every zoom. The
         // template's bounding size and per-model pixel size keep each marker
         // consistent while its origin stays at lat/lon/alt.
         const metersPerPixel = 40075016.686 * Math.cos(rLat * Math.PI / 180) /
           (512 * Math.pow(2, this.map.getZoom()));
-        const unit = mc.meterInMercatorCoordinateUnits();
+        const unit = s3dMercatorUnit(rLat);
+        const mcZ = elevation * unit;
         const baseMarkerPx = model.userData.markerPx ?? S3D_ARROW_PX;
         // Keep the model readable without letting it dominate: modest zoom
         // scaling plus a slight boost for the selected/followed aircraft.
@@ -4282,7 +4347,7 @@ function s3dCreateArrowLayer() {
         item._bankSmooth = (item._bankSmooth || 0) + (bankTarget - (item._bankSmooth || 0)) * (1 - Math.exp(-dtAtt / 0.8));
 
         const m = this._scratchMatrix
-          .makeTranslation(mc.x, mc.y, mc.z)
+          .makeTranslation(mcX, mcY, mcZ)
           .scale(this._scratchScale.set(unit * appliedScale, -unit * appliedScale, unit * appliedScale))
           .multiply(this._scratchRotation.makeRotationZ(rot))
           .multiply(this._scratchRotation2.makeRotationX(item._pitchSmooth || 0))
@@ -4295,7 +4360,7 @@ function s3dCreateArrowLayer() {
         // base marker px (zoom/pitch). The ring itself stays selected-only
         // via CSS opacity; the variable is harmless on other markers.
         if (!autoGlobeActive) {
-          s3dUpdateHaloScale(item, projectedPt, elevation, matrix, mc, metersPerPixel, unit, markerPx);
+          s3dUpdateHaloScale(item, projectedPt, elevation, matrix, mcX, mcY, mcZ, metersPerPixel, unit, markerPx);
         }
       }
       for (const [key, model] of this.models) {
@@ -4468,7 +4533,9 @@ function s3dReplaceThreeLines(group, segments) {
     if (!curve) continue;
     const radius = s3dLineRadius(seg.points, seg.widthPx ?? S3D_TRACK_PX);
     if (!(radius > 0)) continue;
-    const valid = s3dSimplifyPoints(seg.points, 600);
+    // s3dCurveFromPoints already simplified these points: reuse them instead
+    // of running Douglas-Peucker a second time just for the vario colours.
+    const valid = curve.__validPoints || s3dSimplifyPoints(seg.points, 600);
     const fallback = s3dResolveColor(seg.color, THEME.accent);
     const pointColors = s3dVarioTrackColors(valid, fallback);
     const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
@@ -5292,13 +5359,12 @@ function s3dGlobePointOnFront(lng, lat, pt) {
 function s3dProject3DPoint(lng, lat, altMSL, clearance = S3D_MARKER_CLEARANCE_M, noLift = false) {
   if (!map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   if (!autoGlobeActive) {
-    const Mc = window.maplibregl?.MercatorCoordinate;
     const m = s3dGetMainProjectionMatrix();
-    if (Mc && m) {
+    if (m) {
       const elevation = s3dRenderAltitude(lng, lat, altMSL, clearance, noLift);
-      const mc = Mc.fromLngLat([lng, lat], elevation);
-      // Project at AIRCRAFT altitude (mc.z = elevation*meterInMercatorCoordinateUnits).
-      const pt = s3dProjectMercatorWithMatrix(mc.x, mc.y, mc.z, m);
+      // Project at AIRCRAFT altitude (mercator z = elevation * units-per-metre).
+      const pt = s3dProjectMercatorWithMatrix(
+        s3dMercatorX(lng), s3dMercatorY(lat), elevation * s3dMercatorUnit(lat), m);
       if (pt) return pt;
     }
     // Do NOT fall back to map3d.project([lng,lat]) ground here: halo, DOM hit-target
@@ -5325,14 +5391,21 @@ function isFollowedLiveMarker(item) {
 // dead-reckoned one on the next render, which read as the halo/name/HUD
 // jumping ahead and snapping back.
 function s3dEffectiveMarkerPos(item) {
+  // Per-item scratch: this runs twice per marker per frame in the 3D render
+  // loop; a fresh object each call was pure young-gen garbage. Every caller
+  // reads the result immediately, so reusing the item's own slot is safe.
+  const out = item._effPos || (item._effPos = { lat: 0, lon: 0, alt: null });
   if (!isFollowedLiveMarker(item)) {
-    return { lat: item?.lat, lon: item?.lon, alt: item?.alt };
+    out.lat = item?.lat; out.lon = item?.lon; out.alt = item?.alt;
+    return out;
   }
   const s = liveFollowSmooth;
   if (!s || !Number.isFinite(s.lat) || !Number.isFinite(s.lon)) {
-    return { lat: item.lat, lon: item.lon, alt: item.alt };
+    out.lat = item.lat; out.lon = item.lon; out.alt = item.alt;
+    return out;
   }
-  return { lat: s.lat, lon: s.lon, alt: s.alt != null ? s.alt : item.alt };
+  out.lat = s.lat; out.lon = s.lon; out.alt = s.alt != null ? s.alt : item.alt;
+  return out;
 }
 
 // The WebGL renderer lifts markers above terrain by a zoom-scaled clearance so
@@ -5379,8 +5452,8 @@ function s3dSetCachedScreenProjection(item, pt, matrix, frame) {
 // 30px world span covers at this position, pitch and altitude. Only haloed
 // markers pay for the extra projections, and the result is quantised so a
 // stable camera does not keep rewriting styles.
-function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersPerPixel, unit, markerPx) {
-  if (!item || !centerPt || !matrix || !mercator ||
+function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mx, my, mz, metersPerPixel, unit, markerPx) {
+  if (!item || !centerPt || !matrix || !Number.isFinite(mx) || !Number.isFinite(my) ||
       !Number.isFinite(elevation) || !Number.isFinite(metersPerPixel) ||
       !Number.isFinite(unit) || !Number.isFinite(markerPx) || markerPx <= 0) return;
   // Static camera + static marker: projected center and size are unchanged,
@@ -5389,13 +5462,13 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mercator, metersP
   item._haloCenterX = centerPt.x; item._haloCenterY = centerPt.y; item._haloMarkerPx = markerPx;
   const span = unit * metersPerPixel * markerPx;
   if (!Number.isFinite(span) || span <= 0) return;
-  const mz = Number.isFinite(mercator.z) ? mercator.z : elevation * unit;
-  const eastPt = s3dProjectMercatorWithMatrix(mercator.x + span, mercator.y, mz, matrix);
-  const northPt = s3dProjectMercatorWithMatrix(mercator.x, mercator.y - span, mz, matrix);
+  const mzUse = Number.isFinite(mz) ? mz : elevation * unit;
+  const eastPt = s3dProjectMercatorWithMatrix(mx + span, my, mzUse, matrix);
+  const northPt = s3dProjectMercatorWithMatrix(mx, my - span, mzUse, matrix);
   // Vertical span too: with a pitched camera the model's up-axis projects
   // larger than a ground-parallel span, and ignoring it made the halo smaller
   // than the model at close zoom.
-  const upPt = s3dProjectMercatorWithMatrix(mercator.x, mercator.y, mz + span, matrix);
+  const upPt = s3dProjectMercatorWithMatrix(mx, my, mzUse + span, matrix);
   if (!eastPt || !northPt || !upPt) return;
   const eastPx = Math.hypot(eastPt.x - centerPt.x, eastPt.y - centerPt.y);
   const northPx = Math.hypot(northPt.x - centerPt.x, northPt.y - centerPt.y);
@@ -5945,6 +6018,19 @@ function s3dSyncMarkerGeometry() {
   s3dMarkerGeometryDirty = false;
 }
 
+// Coalesce repaint requests: a live poll upserts hundreds of markers and each
+// upsert used to call triggerRepaint(). MapLibre merges them, but only one call
+// per frame is needed.
+let s3dRepaintQueued = false;
+function s3dRequestRepaint() {
+  if (s3dRepaintQueued) return;
+  s3dRepaintQueued = true;
+  requestAnimationFrame(() => {
+    s3dRepaintQueued = false;
+    try { map3d?.triggerRepaint?.(); } catch (_) {}
+  });
+}
+
 function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) {
   if (!map3d || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
   let item = map3dDomMarkers.get(key);
@@ -6084,7 +6170,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   // shown immediately. Without this, selecting an aircraft in 3D left only the
   // halo until the next camera/zoom move forced a render.
   if (map3dActive && !map3dPaused) {
-    try { map3d?.triggerRepaint?.(); } catch (_) {}
+    s3dRequestRepaint();
   }
 }
 
@@ -10727,7 +10813,7 @@ async function restoreCompMemberPositions(addresses) {
       lastKnownCache.set(id, {
         raw: data.raw,
         hex_id: data.hex_id || id,
-        received_at: new Date(receiptMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+        received_at: HMS_FORMAT.format(receiptMs),
         timestamp: tsMs,
         receipt: receiptMs
       });
@@ -10801,7 +10887,7 @@ async function loadHashAircraft(id) {
     lastKnownCache.set(canonicalId, {
       raw: data.raw,
       hex_id: data.hex_id || canonicalId,
-      received_at: new Date(receiptMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+      received_at: HMS_FORMAT.format(receiptMs),
       timestamp: tsMs,
       receipt: receiptMs
     });
@@ -14096,7 +14182,7 @@ function barogramChart(address, scrubIdx = null) {
     const sp = pts[scrubIdx];
     const sx = (((sp[3] - t0) / spanT) * 460).toFixed(1);
     const sy = (65 - (((sp[2] - minAlt) / spanAlt) * 58)).toFixed(1);
-    const timeStr = new Date(sp[3] * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+    const timeStr = HMS_FORMAT.format(sp[3] * 1000);
     scrubSvg = `
       <line x1="${sx}" y1="4" x2="${sx}" y2="68" stroke="${THEME.text}" stroke-width="1" stroke-dasharray="2 2" opacity="0.75" />
       <circle cx="${sx}" cy="${sy}" r="3.5" fill="${entry.color}" stroke="${THEME.bg}" stroke-width="1.5" />
@@ -15996,6 +16082,10 @@ function parseAprsLineCached(line, timestampMs) {
   const key = `${line}|${timestampMs}`;
   if (parsedLineCache.has(key)) {
     const cached = parsedLineCache.get(key);
+    // LRU touch: without it the FIFO cap evicted hot entries while one-shot
+    // packets survived.
+    parsedLineCache.delete(key);
+    parsedLineCache.set(key, cached);
     return cached ? { ...cached, weather: cached.weather ? { ...cached.weather } : null } : null;
   }
   const parsed = parseAprsLine(line, timestampMs);
@@ -16327,7 +16417,7 @@ function buildAlertRowHtml(it, nowMs) {
   // Show when the alert was first received; the age below stays "last seen",
   // matching the age shown for aircraft in the main list.
   const alertTimeMs = it.firstTsMs || it.tsMs;
-  const alertTime = new Date(alertTimeMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const alertTime = HMS_FORMAT.format(alertTimeMs);
   const label = `${it.name} - ${statusText}`;
   return `<div class="aircraft emergency" data-alert-addr="${esc(it.address)}" data-key="${esc(it.address)}" tabindex="0" role="option" aria-selected="false" aria-label="${esc(label)}">
     <div class="stripe" style="background:var(--red)"></div>
@@ -16353,6 +16443,7 @@ try {
   else if (savedBuddiesCollapsed === '1') buddiesCollapsed = true;
 } catch (e) {}
 
+let alertsSummarySig = '';
 function render24hAlertsSummary(nowMs) {
   const box = $('alerts24hSummary');
   const head = $('alertsSectionHead');
@@ -16366,12 +16457,22 @@ function render24hAlertsSummary(nowMs) {
   const allItems = [...alerts24hHistory.values()].sort((a, b) => (b.latestTsMs || b.tsMs) - (a.latestTsMs || a.tsMs));
 
   if (!allItems.length) {
+    alertsSummarySig = '';
     box.hidden = true;
     box.innerHTML = '';
     if (head) head.hidden = true;
     if (countEl) countEl.textContent = '0';
     return;
   }
+
+  // Ages tick in place via the 1 s ticker (data-ts spans); rebuild this
+  // innerHTML only on data/collapse changes and a 15 s time bucket (the
+  // outcome text is time-derived). Rebuilding it every second destroyed
+  // hover/focus and reparsed the list for nothing.
+  const sig = `${Math.floor(nowMs / 15000)}|${alertsCollapsed ? 1 : 0}|`
+    + allItems.map(it => `${it.address}|${it.status}|${it.lastStatus}|${it.tsMs}|${it.latestTsMs}|${it.name}|${it.normalAfter ? 1 : 0}${it.alertStillOn ? 1 : 0}`).join(';');
+  if (sig === alertsSummarySig) return;
+  alertsSummarySig = sig;
 
   if (head) {
     head.hidden = false;
@@ -16392,17 +16493,20 @@ function buildBuddyRowHtml(address, entry, nowMs) {
   const meta = live
     ? esc([displayRegistration(live), displayModel(live), typeName(live)].filter(Boolean).join(' · '))
     : esc(entry.name ? 'Starred · not live in current view' : address.toUpperCase());
-  const ageSec = live ? Math.max(0, Math.floor((nowMs - (displaySeenMs(live) || live.receivedAtMs)) / 1000)) : null;
+  const seenMs = live ? (displaySeenMs(live) || live.receivedAtMs) : null;
+  const ageSec = live ? Math.max(0, Math.floor((nowMs - seenMs) / 1000)) : null;
   const alt = live && Number.isFinite(live.altitude) ? fmtAlt(live.altitude) : '—';
   const age = ageSec == null ? 'saved' : fmtAge(ageSec);
+  const ageAttrs = seenMs != null ? ` data-ts="${seenMs}"` : '';
   return `<div class="aircraft selected focused buddy" data-buddy-addr="${esc(address)}" data-key="${esc(address)}" tabindex="0" role="option" aria-selected="true" aria-label="${esc(name)}">
     <div class="stripe" style="background:${color}" title="Starred"></div>
     <div><div class="callsign"><span class="track-dot" style="background:${color}" title="Starred track"></span>${esc(name)}</div>
       <div class="meta">${meta}${statusHtml}</div></div>
-    <div class="alt buddy-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age">${esc(age)}</span></div><button type="button" class="buddy-remove" data-remove-buddy="${esc(address)}" title="Remove ${esc(name)} from Starred" aria-label="Remove ${esc(name)} from Starred">×</button></div>
+    <div class="alt buddy-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age"${ageAttrs}>${esc(age)}</span></div><button type="button" class="buddy-remove" data-remove-buddy="${esc(address)}" title="Remove ${esc(name)} from Starred" aria-label="Remove ${esc(name)} from Starred">×</button></div>
   </div>`;
 }
 
+let buddiesSummarySig = '';
 function renderBuddiesSummary(nowMs) {
   const box = $('buddiesSummary');
   const head = $('buddiesSectionHead');
@@ -16412,12 +16516,27 @@ function renderBuddiesSummary(nowMs) {
   if (syncBuddyNames()) saveBuddies();
 
   if (!buddies.size) {
+    buddiesSummarySig = '';
     box.hidden = true;
     box.innerHTML = '';
     if (head) head.hidden = true;
     if (countEl) countEl.textContent = '0';
     return;
   }
+
+  const rows = [...buddies.entries()]
+    .map(([address, entry]) => ({ address, entry, name: entry.name || address.toUpperCase() }))
+    .sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
+  // Same guard as the alerts summary: ages tick in place, the rest is stable
+  // between polls (15 s time bucket for anything time-derived).
+  const sig = `${Math.floor(nowMs / 15000)}|${buddiesCollapsed ? 1 : 0}|` + rows.map(r => {
+    const live = findAircraftByAddress(r.address);
+    return `${r.address}|${r.entry.name || ''}|${r.entry.color || ''}|` + (live
+      ? `${displayName(live)}|${getDisplayStatus(live)}|${displayRegistration(live)}|${displayModel(live)}|${live.altitude ?? ''}|${displaySeenMs(live) || live.receivedAtMs}`
+      : '-');
+  }).join(';');
+  if (sig === buddiesSummarySig) return;
+  buddiesSummarySig = sig;
 
   if (head) {
     head.hidden = false;
@@ -16426,9 +16545,6 @@ function renderBuddiesSummary(nowMs) {
   if (toggle) toggle.setAttribute('aria-expanded', String(!buddiesCollapsed));
   if (countEl) countEl.textContent = String(buddies.size);
   box.hidden = buddiesCollapsed;
-  const rows = [...buddies.entries()]
-    .map(([address, entry]) => ({ address, entry, name: entry.name || address.toUpperCase() }))
-    .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base', numeric: true }));
   box.innerHTML = `<div class="aircraft-list alerts-list buddies-list" role="listbox" aria-label="Starred">${rows.map(r => buildBuddyRowHtml(r.address, r.entry, nowMs)).join('')}</div>`;
 }
 
@@ -16658,7 +16774,7 @@ function bircomToAircraft(node) {
     receivedAtMs: tsMs,
     receiptAtMs: tsMs,
     aprsPacket: '',
-    aprsReceivedAt: new Date(tsMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+    aprsReceivedAt: HMS_FORMAT.format(tsMs),
     bircom: true,
     bircomStation: isBircomStation,
     bircomNodeId: id
@@ -16701,6 +16817,7 @@ function mergeDuplicateAircraftMeta(newer, older) {
 }
 
 function rebuildAircraftArray() {
+  searchTextEpoch++;
   const now = serverNow();
   const maxAgeMs = (Number($('markerWindow').value) || 900) * 1000;
   const wxTtlMs = Math.max(maxAgeMs, WX_CACHE_TTL_MS);
@@ -17442,11 +17559,12 @@ function updateMarkerLabels() {
   const mapRect = $('map').getBoundingClientRect();
   const barRect = visibleBottomBarEl()?.getBoundingClientRect();
   const candidates = [];
+  const touched = [];
 
   const collect = (m, priority) => {
     const el = m.getElement?.();
     if (!el) return;
-    el.classList.remove('show-name');
+    touched.push(el);
     const cached = useCache ? labelRectCache.get(el) : null;
     let iconRect = cached?.iconRect || null;
     let labelRect = cached?.labelRect || null;
@@ -17488,6 +17606,12 @@ function updateMarkerLabels() {
       collect(m, priority);
     }
   }
+
+  // Clear the previous pass only after every rect has been read: removing the
+  // class before the per-marker rect reads forced a style/layout flush for each
+  // marker. The class only toggles opacity/visibility, so measured boxes are
+  // identical either way.
+  for (const el of touched) el.classList.remove('show-name');
 
   if (!candidates.length) return;
   candidates.sort((a, b) => b.priority - a.priority ||
@@ -17677,9 +17801,24 @@ function refreshOpenSoundingPopups() {
   }
 }
 
+let coverageLayerSig = '';
 function updateCoverageLayer() {
+  if (!map.hasLayer(coverageLayer)) {
+    if (coverageLayerSig) { coverageLayer.clearLayers(); coverageLayerSig = ''; }
+    return;
+  }
+  // Rebuilding every polyline/circle on each poll was the cost; this
+  // signature (data + names + theme) makes unchanged polls no-ops.
+  const parts = [`${THEME.accent}|${THEME.yellow}|${THEME.red}`];
+  for (const a of aircraft) {
+    const t = getResolvedType(a);
+    if (t === 15) parts.push(`s|${a.address}|${Number(a.lat).toFixed(4)}|${Number(a.lon).toFixed(4)}|${displayName(a)}`);
+    else if (a.snr != null) parts.push(`a|${a.address}|${a.snr}|${a.receiver || ''}|${Number(a.lat).toFixed(4)}|${Number(a.lon).toFixed(4)}|${displayName(a)}|${t}`);
+  }
+  const sig = parts.join(';');
+  if (sig === coverageLayerSig) return;
+  coverageLayerSig = sig;
   coverageLayer.clearLayers();
-  if (!map.hasLayer(coverageLayer)) return;
   const rxPos = new Map();
   for (const a of aircraft) {
     if (getResolvedType(a) === 15) {
@@ -17770,14 +17909,22 @@ function aircraftSearchTokens(q) {
   return String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
 }
 
+// Search text is rebuilt for every aircraft on every filtered() pass (several
+// per render); cache per object, invalidated whenever live data is rebuilt.
+let searchTextEpoch = 0;
+const searchTextCache = new WeakMap();
 function aircraftSearchText(a) {
+  const cached = searchTextCache.get(a);
+  if (cached && cached.epoch === searchTextEpoch) return cached.text;
   const values = [displayName(a), a.streamName, a.callsign, a.registration,
     a.model, typeName(a), a.id, a.ognId, a.ddbId, a.address, a.liveLabel];
   for (const key of [a.address, a.ddbId, a.id, a.ognId]) {
-    const cached = nameCache.get(String(key || '').trim().toLowerCase());
-    if (cached) values.push(cached);
+    const cachedName = nameCache.get(String(key || '').trim().toLowerCase());
+    if (cachedName) values.push(cachedName);
   }
-  return values.filter(Boolean).map(v => String(v).toLowerCase()).join(' ');
+  const text = values.filter(Boolean).map(v => String(v).toLowerCase()).join(' ');
+  searchTextCache.set(a, { epoch: searchTextEpoch, text });
+  return text;
 }
 
 function matchesAircraftSearch(a, q) {
@@ -18438,7 +18585,7 @@ function renderAircraftList(listVisible, now) {
   $('listCount').textContent = listVisible.length;
   rowFactsEpoch++;
   const byName = (a, b) =>
-    aircraftRowFacts(a).name.localeCompare(aircraftRowFacts(b).name, undefined, { sensitivity: 'base', numeric: true });
+    NAME_COLLATOR.compare(aircraftRowFacts(a).name, aircraftRowFacts(b).name);
   const byLatest = (x, y) =>
     (Number(y.receivedAtMs) || 0) - (Number(x.receivedAtMs) || 0);
   const statusSortCache = new WeakMap();
@@ -18473,7 +18620,7 @@ function renderAircraftList(listVisible, now) {
     const pa = pinnedAircraft.has(a.address) ? 1 : 0, pb = pinnedAircraft.has(b.address) ? 1 : 0;
     if (pa !== pb) return pb - pa;
     if (listSort === 'type') {
-      const typeCmp = typeName(a).localeCompare(typeName(b), undefined, { sensitivity: 'base', numeric: true });
+      const typeCmp = NAME_COLLATOR.compare(typeName(a), typeName(b));
       if (typeCmp) return typeCmp;
       return byName(a, b);
     }
@@ -18507,7 +18654,7 @@ function renderAircraftList(listVisible, now) {
       // Status-bearing rows stay alphabetical within their FANET/inferred
       // group. Rows with no status at all fall back to newest position first.
       if (sa.rank === 2) return byLatest(a, b) || byName(a, b);
-      const statusCmp = sa.text.localeCompare(sb.text, undefined, { sensitivity: 'base', numeric: true });
+      const statusCmp = NAME_COLLATOR.compare(sa.text, sb.text);
       if (statusCmp) return statusCmp;
       return byName(a, b);
     }
@@ -18549,12 +18696,18 @@ function renderAircraftList(listVisible, now) {
   } else {
     const existingRows = [...listEl.querySelectorAll('.aircraft[data-key]')];
     const existingMap = new Map(existingRows.map(r => [r.dataset.key, r]));
-    const frag = document.createDocumentFragment();
     // Cap rendered rows (zoomed-out views can hold thousands of aircraft;
     // building/keeping every row DOM node makes pan/zoom and polls jank).
     const cappedSorted = sorted.length > 500 ? sorted.slice(0, 500) : sorted;
-    let changedStructure = existingRows.length !== cappedSorted.length;
-
+    const truncated = cappedSorted.length < sorted.length;
+    // Decide the structure BEFORE moving any node: rows appended to a fragment
+    // are detached from the list, so checking children.length afterwards always
+    // looked "changed" and every poll re-inserted every row (the fast path was
+    // dead). Same key order + same truncation note means nothing structural.
+    let changedStructure = existingRows.length !== cappedSorted.length
+      || existingRows.some((r, i) => r.dataset.key !== cappedSorted[i].address)
+      || truncated !== !!listEl.querySelector('.airspace-empty');
+    const updates = [];
     cappedSorted.forEach(a => {
       const key = a.address;
       const sig = rowSignature(a);
@@ -18578,20 +18731,20 @@ function renderAircraftList(listVisible, now) {
         row.dataset.rowSig = sig;
         changedStructure = true;
       }
-      frag.appendChild(row);
+      updates.push(row);
     });
-    if (cappedSorted.length < sorted.length) {
-      const note = document.createElement('div');
-      note.className = 'airspace-empty';
-      note.textContent = `Showing ${cappedSorted.length} of ${sorted.length} aircraft — zoom in or search to narrow.`;
-      frag.appendChild(note);
-    }
 
     if (existingMap.size > 0) changedStructure = true;
-    if (changedStructure || listEl.children.length !== cappedSorted.length + (cappedSorted.length < sorted.length ? 1 : 0)) {
+    if (changedStructure) {
+      const frag = document.createDocumentFragment();
+      for (const row of updates) frag.appendChild(row);
+      if (truncated) {
+        const note = document.createElement('div');
+        note.className = 'airspace-empty';
+        note.textContent = `Showing ${cappedSorted.length} of ${sorted.length} aircraft — zoom in or search to narrow.`;
+        frag.appendChild(note);
+      }
       listEl.replaceChildren(frag);
-    } else {
-      // Order same and no structural change; rows were updated in place above.
     }
 
     // Restore focus/scroll to avoid disruption during periodic refresh.
@@ -20356,7 +20509,7 @@ async function fetchLive(force = false) {
         aprsCache.set(id, {
           raw,
           hex_id: deviceId,
-          received_at: new Date(receiptMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' }),
+          received_at: HMS_FORMAT.format(receiptMs),
           timestamp: tsMs,
           receipt: receiptMs
         });
@@ -23607,7 +23760,7 @@ setInterval(() => fetchBircomNodes(false), 60000);
 setInterval(() => {
   if (document.hidden || replayActive) return;
   const now = serverNow();
-  document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts]').forEach(el => {
+  document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #buddiesSummary .age[data-ts]').forEach(el => {
     const ts = Number(el.dataset.ts);
     if (!ts) return;
     const text = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));

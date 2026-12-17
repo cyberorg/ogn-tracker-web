@@ -1510,12 +1510,18 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
         $trackIds = alias_ids_for_device($pdo, $id);
 
         $placeholders = implode(',', array_fill(0, count($trackIds), '?'));
+        // Keep the NEWEST fixes when the cap binds: an ascending LIMIT
+        // silently kept the oldest part of a dense track, so a 12 h display
+        // window was truncated to its first ~5.5 h at 1 Hz (the part the map
+        // shows, near "now", was missing).
         $stmt = $pdo->prepare('
-            SELECT id, lat, lon, alt, ts
-            FROM tracks
-            WHERE id IN (' . $placeholders . ') AND ts >= ?
-            ORDER BY ts ASC
-            LIMIT ' . ($full ? 100000 : 20000) . '
+            SELECT id, lat, lon, alt, ts FROM (
+                SELECT id, lat, lon, alt, ts
+                FROM tracks
+                WHERE id IN (' . $placeholders . ') AND ts >= ?
+                ORDER BY ts DESC
+                LIMIT ' . ($full ? 100000 : 20000) . '
+            ) ORDER BY ts ASC
         ');
         $execParams = $trackIds;
         $execParams[] = $cutoff;
@@ -1548,9 +1554,11 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
                 $fmVals = feeder_address_variants($fmIds);
                 $fmPh = implode(',', array_fill(0, count($fmVals), '?'));
                 $fmTracks = $fmPdo->prepare('
-                    SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
-                    WHERE address IN (' . $fmPh . ') AND ts_ms >= ?
-                    ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                    SELECT lat, lon, alt, ts_ms FROM (
+                        SELECT lat, lon, alt, ts_ms FROM flymaster_tracks
+                        WHERE address IN (' . $fmPh . ') AND ts_ms >= ?
+                        ORDER BY ts_ms DESC LIMIT ' . ($full ? 100000 : 20000) . '
+                    ) ORDER BY ts_ms ASC
                 ');
                 $fmTracks->execute(array_merge($fmVals, [$cutoff * 1000]));
                 while ($fmRow = $fmTracks->fetch(PDO::FETCH_ASSOC)) {
@@ -1572,9 +1580,11 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
                 $atVals = feeder_address_variants($atIds);
                 $atPh = implode(',', array_fill(0, count($atVals), '?'));
                 $atTracks = $atPdo->prepare('
-                    SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
-                    WHERE address IN (' . $atPh . ') AND ts_ms >= ?
-                    ORDER BY ts_ms ASC LIMIT ' . ($full ? 100000 : 20000) . '
+                    SELECT lat, lon, alt, ts_ms FROM (
+                        SELECT lat, lon, alt, ts_ms FROM airtribune_tracks
+                        WHERE address IN (' . $atPh . ') AND ts_ms >= ?
+                        ORDER BY ts_ms DESC LIMIT ' . ($full ? 100000 : 20000) . '
+                    ) ORDER BY ts_ms ASC
                 ');
                 $atTracks->execute(array_merge($atVals, [$cutoff * 1000]));
                 while ($atRow = $atTracks->fetch(PDO::FETCH_ASSOC)) {
@@ -4520,7 +4530,9 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         if (isset($_GET['competition_id'])) {
             $id = trim((string)$_GET['competition_id']);
-            $st = $db->prepare('SELECT * FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
+            // Explicit columns: snapshot_bin (multi-MB) has its own endpoint
+            // below and must not be copied on every 15 s override poll.
+            $st = $db->prepare('SELECT id,name,task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at,pilot_overrides_json,participants_json,results_json,results_built_at FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
@@ -4545,7 +4557,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         if (is_array($ovrTask)) {
                             $ovrEndsAt = (int)($row['ends_at'] ?? 0);
                             $ovrCutoff = $compNow - (($ovrEndsAt > 0 && $compNow > $ovrEndsAt) ? 120 : 1800);
-                            $ovrClaim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
+                            $ovrClaim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND (results_built_at IS NULL OR results_built_at < :cutoff)');
                             $ovrClaim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
                             $ovrClaim->bindValue(':cutoff', $ovrCutoff, SQLITE3_INTEGER);
                             $ovrClaim->bindValue(':id', $id, SQLITE3_TEXT);
@@ -4591,7 +4603,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     // Clients score live locally, so server results are only
                     // the seed baseline — a 30 min cadence costs nothing
                     // visible while removing most rebuild saturation.
-                    $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND results_built_at < :cutoff');
+                    $claim = $db->prepare('UPDATE competitions SET results_built_at = :t WHERE id = :id AND (results_built_at IS NULL OR results_built_at < :cutoff)');
                     $claim->bindValue(':t', $compNow + 300, SQLITE3_INTEGER);
                     $claim->bindValue(':cutoff', $compNow - 1800, SQLITE3_INTEGER);
                     $claim->bindValue(':id', $id, SQLITE3_TEXT);
@@ -4666,7 +4678,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         if (isset($_GET['competitions'])) {
             $rows = [];
-            $st = $db->prepare('SELECT id,name,task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
+            $st = $db->prepare('SELECT id,name,CASE WHEN COALESCE(starts_at,0) <= 0 THEN task_json ELSE \'\' END AS task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $res = $st->execute();
             while ($r = $res->fetchArray(SQLITE3_ASSOC)) {

@@ -348,6 +348,15 @@ function atFetchRoster(SQLite3 $db, int $raceId, int $contestId): array {
 }
 
 // --- Fix storage ---------------------------------------------------------------
+/** Reuse prepared statements across calls: the daemons execute the same few
+ *  statements for every fix, and recompiling SQL per fix is pure overhead.
+ *  Keyed by connection identity so a closed/reopened DB never reuses a stale
+ *  statement. */
+function atStmt(SQLite3 $db, string $sql): SQLite3Stmt {
+    static $cache = [];
+    $key = spl_object_id($db) . '|' . $sql;
+    return $cache[$key] ??= $db->prepare($sql);
+}
 // $fix: addr,name,lat,lon,alt,ts(sec),speed(m/s|null),bearing(null),vario(null),
 //       status(5 airborne / 4 ground),race_id,contest_number,participant_id,serial,imei
 // $prevByAddr (by ref): addr => ['lat','lon','alt','ts'] of the last stored fix,
@@ -377,7 +386,7 @@ function atStoreFix(SQLite3 $db, array $fix, array &$prevByAddr, bool $historyOn
         }
     }
     $tsMs = $ts * 1000;
-    $ht = $db->prepare('INSERT INTO airtribune_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario,race_id)
+    $ht = atStmt($db, 'INSERT INTO airtribune_tracks (address,lat,lon,alt,ts_ms,speed,bearing,vario,race_id)
         SELECT :a,:lat,:lon,:alt,:ts,:spd,:brg,:var,:r WHERE NOT EXISTS
             (SELECT 1 FROM airtribune_tracks WHERE address=:a2 AND ts_ms=:ts2)');
     $ht->bindValue(':a', $addr); $ht->bindValue(':a2', $addr);
@@ -394,7 +403,7 @@ function atStoreFix(SQLite3 $db, array $fix, array &$prevByAddr, bool $historyOn
     $prevByAddr[$addr] = ['lat' => (float)$fix['lat'], 'lon' => (float)$fix['lon'],
         'alt' => $fix['alt'] !== null ? (float)$fix['alt'] : null, 'ts' => $ts];
     if (!$historyOnly) {
-        $st = $db->prepare('INSERT INTO airtribune_positions
+        $st = atStmt($db, 'INSERT INTO airtribune_positions
             (address,name,lat,lon,alt,speed,bearing,vario,status,ts_ms,race_id,contest_number,participant_id,serial,imei,recv_ms)
             VALUES (:a,:n,:lat,:lon,:alt,:spd,:brg,:var,:st,:ts,:r,:cn,:pid,:sn,:imei,:recv)
             ON CONFLICT(address) DO UPDATE SET name=excluded.name, lat=excluded.lat, lon=excluded.lon,

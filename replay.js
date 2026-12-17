@@ -164,27 +164,43 @@ export function syncReplayTrackMarks() {
   const box = G.$('replayTrackMarks');
   if (!box) return;
   const segs = G.replayFollowAddress ? G.replayTrackSegments : [];
-  const fmt = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
-  const marks = [];
-  segs.forEach((seg, i) => {
-    marks.push({ ts: seg.startTs, kind: 'start', title: `Track ${i + 1} start: ${fmt(seg.startTs)}` });
-    marks.push({ ts: seg.endTs, kind: 'end', title: `Track ${i + 1} end: ${fmt(seg.endTs)}` });
-  });
-  const sig = marks.map(m => `${m.kind}:${m.ts}`).join(',');
+  // Align-by-start shifts every track so their starts coincide; the marks are
+  // raw focused-track timestamps, so they need the same shift as the window.
+  let marksOffsetMs = 0;
+  if (G.replaySource === 'igc' && G.igcAlignMode === 'start') {
+    const b = igcTimeBounds();
+    const ft = G.igcTracks.get(G.replayFollowAddress);
+    if (b && ft) marksOffsetMs = b.startMs - (Number(ft.startMs) || 0);
+  }
+  // Cheap signature first: the mark titles below need Intl formatting, which
+  // used to run for every mark on every frame.
+  const sig = `${marksOffsetMs}:` + segs.map((seg, i) => `${i}:${seg.startTs}:${seg.endTs}`).join(',');
   if (box.dataset.sig !== sig) {
+    const fmt = t => new Date(t * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
     box.replaceChildren();
-    marks.forEach(m => {
-      const tick = document.createElement('i');
-      tick.className = `replay-track-mark ${m.kind}`;
-      tick.title = m.title;
-      box.appendChild(tick);
+    segs.forEach((seg, i) => {
+      const start = document.createElement('i');
+      start.className = 'replay-track-mark start';
+      start.title = `Track ${i + 1} start: ${fmt(seg.startTs)}`;
+      box.appendChild(start);
+      const end = document.createElement('i');
+      end.className = 'replay-track-mark end';
+      end.title = `Track ${i + 1} end: ${fmt(seg.endTs)}`;
+      box.appendChild(end);
     });
     box.dataset.sig = sig;
+    box.dataset.win = ''; // fresh ticks have no position yet
   }
-  if (!marks.length) return;
+  if (!segs.length) return;
   const { start, end } = replayWindow();
+  // Positions only depend on the window (and the align offset), which is fixed
+  // during playback.
+  const winKey = `${start}|${end}|${marksOffsetMs}`;
+  if (box.dataset.win === winKey) return;
+  box.dataset.win = winKey;
   [...box.children].forEach((tick, i) => {
-    const ratio = (marks[i].ts * 1000 - start) / Math.max(1, end - start);
+    const ts = i % 2 === 0 ? segs[(i / 2) | 0].startTs : segs[((i - 1) / 2) | 0].endTs;
+    const ratio = ((ts * 1000) + marksOffsetMs - start) / Math.max(1, end - start);
     tick.hidden = ratio < 0 || ratio > 1;
     tick.style.left = `calc(8px + (100% - 16px) * ${ratio})`;
   });
@@ -723,7 +739,7 @@ export function syncReplayFollowLabel() {
     scopeBtn.textContent = G.compactReplayUi()
       ? (G.replayOnlyFocus ? '👁' : '🎯')
       : (G.replayOnlyFocus ? '👁 All' : '🎯 Only');
-    scopeBtn.title = G.replayOnlyFocus ? 'Show all G.aircraft while staying centered' : 'Show only this G.aircraft';
+    scopeBtn.title = G.replayOnlyFocus ? 'Show all aircraft while staying centered' : 'Show only this aircraft';
     scopeBtn.setAttribute('aria-label', scopeBtn.title);
   }
   syncReplayTimeToggle();
@@ -1004,10 +1020,32 @@ export function igcTimeBounds() {
 
 export function igcEffectivePoint(track, tsMs, opts) {
   if (!track || !Array.isArray(track.points) || !track.points.length) return null;
-  const alignOffset = (G.igcAlignMode === 'start') ? (igcTimeBounds()?.startMs - track.startMs) : 0;
+  // Callers that run this per point per frame precompute the global IGC bounds
+  // once (igcTimeBounds scans every visible track).
+  const alignOffset = opts?.igcBoundsStartMs !== undefined
+    ? (G.igcAlignMode === 'start' ? (opts.igcBoundsStartMs - track.startMs) : 0)
+    : (G.igcAlignMode === 'start' ? (igcTimeBounds()?.startMs - track.startMs) : 0);
   // When aligning by start, shift this track's time so all starts coincide.
   const localTsMs = tsMs - (alignOffset || 0);
   return interpolateTrackPointsAt(track.points, localTsMs, opts);
+}
+
+function replaySegmentMetrics(a, b, skipMetrics) {
+  if (skipMetrics) return { speed: null, climb: null };
+  const dt = b[3] - a[3];
+  if (!(dt > 0)) return { speed: null, climb: null };
+  const meters = G.distMeters(a[0], a[1], b[0], b[1]);
+  return { speed: Number.isFinite(meters) ? meters / dt : null, climb: (a[2] != null && b[2] != null) ? (b[2] - a[2]) / dt : null };
+}
+function replayPointAt(p, m) {
+  return { lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m };
+}
+function replayEndpointMetrics(a, b, status, skipMetrics) {
+  if (skipMetrics) return { speed: null, climb: null, course: null, noFix: status !== 'fix', status };
+  const m = replaySegmentMetrics(a, b, skipMetrics);
+  const bad = m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS;
+  const course = (Number.isFinite(a[0]) && Number.isFinite(b[0])) ? G.bearingDeg(a[0], a[1], b[0], b[1]) : null;
+  return { ...m, course: bad ? null : course, noFix: bad || status !== 'fix', status: bad ? 'implausible' : status };
 }
 
 export function interpolateTrackPointsAt(pts, tsMs, opts) {
@@ -1016,32 +1054,17 @@ export function interpolateTrackPointsAt(pts, tsMs, opts) {
   // Field markers only need position most frames; skip the haversine/bearing
   // metrics unless the caller asks (focus HUD always gets full metrics).
   const skipMetrics = !!opts?.skipMetrics;
-  const metrics = (a, b) => {
-    if (skipMetrics) return { speed: null, climb: null };
-    const dt = b[3] - a[3];
-    if (!(dt > 0)) return { speed: null, climb: null };
-    const meters = G.distMeters(a[0], a[1], b[0], b[1]);
-    return { speed: Number.isFinite(meters) ? meters / dt : null, climb: (a[2] != null && b[2] != null) ? (b[2] - a[2]) / dt : null };
-  };
-  const at = (p, m) => ({ lat: p[0], lon: p[1], alt: p[2] ?? null, ts: p[3], interpolated: false, ...m });
-  const endpointMetrics = (a, b, status) => {
-    if (skipMetrics) return { speed: null, climb: null, course: null, noFix: status !== 'fix', status };
-    const m = metrics(a, b);
-    const bad = m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS;
-    const course = (Number.isFinite(a[0]) && Number.isFinite(b[0])) ? G.bearingDeg(a[0], a[1], b[0], b[1]) : null;
-    return { ...m, course: bad ? null : course, noFix: bad || status !== 'fix', status: bad ? 'implausible' : status };
-  };
   const t = tsMs / 1000;
   if (t < pts[0][3] - 1 || t > pts[n - 1][3] + 1) return null;
-  if (t <= pts[0][3]) return at(pts[0], endpointMetrics(pts[0], pts[1] || pts[0], 'before'));
-  if (t >= pts[n - 1][3]) return at(pts[n - 1], endpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1], 'after'));
+  if (t <= pts[0][3]) return replayPointAt(pts[0], replayEndpointMetrics(pts[0], pts[1] || pts[0], 'before', skipMetrics));
+  if (t >= pts[n - 1][3]) return replayPointAt(pts[n - 1], replayEndpointMetrics(pts[n - 2] || pts[n - 1], pts[n - 1], 'after', skipMetrics));
   let lo = 0, hi = n - 1;
   while (lo + 1 < hi) { const mid = (lo + hi) >>> 1; if (pts[mid][3] <= t) lo = mid; else hi = mid; }
   const p0 = pts[lo], p1 = pts[hi];
   const dt = p1[3] - p0[3];
-  const m = metrics(p0, p1);
-  if (!(dt > 0)) return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
-  if (m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS) return at(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  const m = replaySegmentMetrics(p0, p1, skipMetrics);
+  if (!(dt > 0)) return replayPointAt(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
+  if (m.speed != null && m.speed > G.REPLAY_MAX_INTERP_SPEED_MS) return replayPointAt(p0, { speed: null, climb: null, course: null, noFix: true, status: 'implausible' });
   const alpha = (t - p0[3]) / dt;
   const alt = (p0[2] != null && p1[2] != null) ? p0[2] + (p1[2] - p0[2]) * alpha : (p0[2] ?? p1[2] ?? null);
   // Heading interpolated toward the next segment's bearing by alpha, so yaw
@@ -1148,6 +1171,9 @@ export function interpolateReplayFocusPosition(tsMs) {
 // replay slice entry (server-resolved roster/DDB label) and comp's known
 // pilot names. Address-like values (synthetic ids, hex, "Unknown") are
 // never accepted as names at any step.
+// The slice scans are O(slice) with a string allocation per element, and this
+// runs per frame: cache the resolved label per (address, slice identities).
+let replayFocusLabelCache = { addr: '', pointsRef: null, allRef: null, label: '' };
 export function replayFocusLabel() {
   if (G.replaySource === 'igc' && G.replayFollowAddress && G.igcTracks.has(G.replayFollowAddress)) {
     return G.igcTracks.get(G.replayFollowAddress).label;
@@ -1164,18 +1190,24 @@ export function replayFocusLabel() {
   const live = G.findAircraftByAddress?.(addr);
   const liveName = live ? realName(G.displayName?.(live)) : '';
   if (liveName) return liveName;
+  const c = replayFocusLabelCache;
+  if (c.addr === addr && c.pointsRef === G.replayPoints && c.allRef === G.replayAllPoints) return c.label;
+  let label = '';
   for (const list of [G.replayPoints || [], G.replayAllPoints || []]) {
     const addrLower = addr.toLowerCase();
     let entry = list.find(p => p && String(p.id || '').toLowerCase() === addrLower);
     if (!entry && G.canonicalAddress) entry = list.find(p => p && G.canonicalAddress(p.id) === addrKey);
     const sliceName = realName(entry?.label);
-    if (sliceName) return sliceName;
+    if (sliceName) { label = sliceName; break; }
   }
-  try {
-    const compName = realName(G.compNameForAddress?.(addr));
-    if (compName) return compName;
-  } catch (_) {}
-  return addr.toUpperCase();
+  if (!label) {
+    try {
+      label = realName(G.compNameForAddress?.(addr));
+    } catch (_) {}
+  }
+  if (!label) label = addr.toUpperCase();
+  replayFocusLabelCache = { addr, pointsRef: G.replayPoints, allRef: G.replayAllPoints, label };
+  return label;
 }
 
 export function formatReplayClock(sec, compact, tz = null) {
@@ -1194,7 +1226,12 @@ export function locationTimeZone(lat, lon) {
   if (G.locationTzCache.has(key)) return G.locationTzCache.get(key) || null;
   let tz = null;
   try { tz = tzlookupFn(lat, lon) || null; } catch (e) {}
-  if (G.locationTzCache.size > 200) G.locationTzCache.clear();
+  if (G.locationTzCache.size > 200) {
+    // Evict the oldest entry, not the whole map: a wholesale clear forces a
+    // burst of tzlookup() trie walks right after.
+    const oldest = G.locationTzCache.keys().next().value;
+    if (oldest !== undefined) G.locationTzCache.delete(oldest);
+  }
   G.locationTzCache.set(key, tz);
   return tz;
 }
@@ -1301,13 +1338,20 @@ export function applyReplayHud(marker, text) {
   if (line && line.textContent !== text) line.textContent = text || '—';
 }
 
+let replayTimeReadoutBaseSig = '';
 export function updateReplayTimeReadout(tsMs = G.replayTsMs) {
   const sec = Math.floor((tsMs || replayTsFromSlider()) / 1000);
   const compact = G.compactReplayUi();
-  const tz = replayTimeZone();
   const hasFocus = !!G.replayFollowAddress;
+  // Cheap part of the signature first: replayTimeZone() interpolates the
+  // focus position, and this runs every frame while the readout changes
+  // once per second.
+  const baseSig = `${sec}:${compact}:${G.replayTimeMode}:${hasFocus ? 'focus' : 'nofocus'}`;
+  if (baseSig === replayTimeReadoutBaseSig) return;
+  replayTimeReadoutBaseSig = baseSig;
+  const tz = replayTimeZone();
   const track = G.replayTimeMode === 'track' && hasFocus && !!tz;
-  const sig = `${sec}:${compact}:${G.replayTimeMode}:${hasFocus ? 'focus' : 'nofocus'}:${tz || ''}`;
+  const sig = `${baseSig}:${tz || ''}`;
   if (sig === G.replayTimeReadoutSig) return;
   G.replayTimeReadoutSig = sig;
   const label = formatReplayClock(sec, compact, tz);
@@ -1319,7 +1363,7 @@ export function updateReplayTimeReadout(tsMs = G.replayTsMs) {
   btn.disabled = !hasFocus;
   btn.classList.toggle('track-time', track);
   if (!hasFocus) {
-    const why = 'Trackpoint time needs a focused G.aircraft';
+    const why = 'Trackpoint time needs a focused aircraft';
     btn.setAttribute('aria-label', `Replay time ${label} (browser local). ${why}.`);
     btn.title = `Replay time: ${label} (browser local). ${why}.`;
     return;
@@ -1497,7 +1541,7 @@ async function fetchFieldTrackJson(id, signal, seq, startSec, endSec) {
   const chunk = Math.floor(startSec / REPLAY_FIELD_CHUNK_SEC);
   try {
     const res = await G.proxyFetch(
-      `ogn-proxy.php?track=1&id=${encodeURIComponent(id)}&since=${startSec}`,
+      `ogn-proxy.php?track=1&id=${encodeURIComponent(id)}&since=${startSec}&until=${endSec}`,
       { signal, timeoutMs: G.PROXY_TIMEOUT_MS.fullTrack }
     );
     if (!res.ok) { noteReplayFieldChunkFailure(id, chunk); return; }
@@ -1550,6 +1594,17 @@ function ensureReplayFieldTracks() {
   if (startSec !== replayFieldWindowSec) {
     resetReplayFieldTracks();
     replayFieldWindowSec = startSec;
+  }
+  // Drop cached chunks for pilots no longer in the slice: entries otherwise
+  // accumulate for the whole replay session (each up to 8 chunks of fixes).
+  const sliceIds = new Set();
+  for (const p of G.replayPoints || []) {
+    if (p && Number.isFinite(p.lat) && Number.isFinite(p.lon)) sliceIds.add(String(p.id).toLowerCase());
+  }
+  for (const id of replayFieldTracks.keys()) {
+    if (sliceIds.has(id)) continue;
+    replayFieldTracks.delete(id);
+    replayFieldChunks.delete(id);
   }
   if (!Number.isFinite(G.replayTsMs)) return;
   const chunk = Math.floor((G.replayTsMs / 1000) / REPLAY_FIELD_CHUNK_SEC);
@@ -1634,7 +1689,11 @@ export function updateReplayFieldMarkers(tsMs) {
   // layer map and all setLatLng/tooltip writes (3D positions still sync below).
   const markers = new Map();
   if (!G.map3dActive) G.replayGroup?.eachLayer?.(l => { if (l._replayId) markers.set(l._replayId, l); });
-  const interpOpts = refreshTooltip ? undefined : { skipMetrics: true };
+  // Aligned IGC mode needs the global bounds; igcTimeBounds() scans every
+  // visible track, so resolve it once per frame instead of per replay point.
+  const igcBoundsStartMs = (G.replaySource === 'igc' && G.igcAlignMode === 'start')
+    ? (igcTimeBounds()?.startMs ?? undefined) : undefined;
+  const interpOpts = refreshTooltip ? { igcBoundsStartMs } : { skipMetrics: true, igcBoundsStartMs };
   const updates = [];
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
@@ -1701,7 +1760,10 @@ export function maybeLoadReplaySlice(wallNow) {
   if (G.replaySource === 'igc') {
     if (wallNow - G.lastReplaySliceFetchAtMs < 50) return;
     G.lastReplaySliceFetchAtMs = wallNow;
-    loadReplaySlice();
+    // Auto refresh: do not force the progress rebuild (explicit seeks still
+    // do). Forcing bypassed both the 100 ms throttle and the unchanged-key
+    // check, so every 50 ms tick cleared and rebuilt every IGC polyline.
+    loadReplaySlice(false);
     return;
   }
   if (wallNow - G.lastReplaySliceFetchAtMs < G.REPLAY_SLICE_MIN_INTERVAL_MS) return;
@@ -1784,13 +1846,14 @@ export function replayWindowTrackPoints() {
 }
 
 export function syncReplayRenderWindow() {
-  G.replayRenderSegments = computeReplayRenderSegments(replayWindowTrackPoints());
+  const pts = replayWindowTrackPoints();
+  G.replayRenderSegments = computeReplayRenderSegments(pts);
+  return pts;
 }
 
 export function replayTrackLineSignature() {
-  syncReplayRenderWindow();
+  const pts = syncReplayRenderWindow();
   const color = G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
-  const pts = replayWindowTrackPoints();
   const first = pts.length ? pts[0][3] : '';
   const last = pts.length ? pts[pts.length - 1][3] : '';
   const { start, end } = replayWindow();
@@ -1864,7 +1927,8 @@ export function igcTrackProgressPoints(track, tsMs) {
   const localTs = (tsMs - alignOffset) / 1000;
   const pts = (track.points || []).filter(p => Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) && p[3] <= localTs);
   const out = pts.map(p => [p[0], p[1], p[2], p[3]]);
-  const focus = (G.replayFollowAddress === track.id) ? interpolateReplayFocusPosition(tsMs) : igcEffectivePoint(track, tsMs);
+  const focus = (G.replayFollowAddress === track.id) ? interpolateReplayFocusPosition(tsMs)
+    : igcEffectivePoint(track, tsMs, G.igcAlignMode === 'start' ? { igcBoundsStartMs: bounds?.startMs } : undefined);
   if (focus && !focus.noFix && out.length) {
     const last = out[out.length - 1];
     if (focus.lat !== last[0] || focus.lon !== last[1]) out.push([focus.lat, focus.lon, focus.alt, localTs]);
@@ -2019,11 +2083,17 @@ export function updateReplayTrackLine(force = true) {
 }
 
 export function maybeUpdateReplayTrackLine(wallNow) {
-  const sig = replayTrackLineSignature();
-  if (sig !== G.replayTrackLineSig) {
-    rebuildReplayTrackBase();
-    updateReplayProgressLine(wallNow, true);
-    return;
+  // The signature filters the whole focus track and rebuilds the render
+  // segments: O(track) work that only changes on data/window/zoom edits, not
+  // per frame. Recompute at ~10 Hz; the progress line still updates below.
+  if (wallNow - (maybeUpdateReplayTrackLine.lastSigMs || 0) >= 100) {
+    maybeUpdateReplayTrackLine.lastSigMs = wallNow;
+    const sig = replayTrackLineSignature();
+    if (sig !== G.replayTrackLineSig) {
+      rebuildReplayTrackBase();
+      updateReplayProgressLine(wallNow, true);
+      return;
+    }
   }
   updateReplayProgressLine(wallNow);
 }
@@ -2134,7 +2204,7 @@ export async function loadReplayTrack() {
   }
 }
 
-export async function loadReplaySlice() {
+export async function loadReplaySlice(forceProgress = true) {
   if (!G.replayActive) return;
   const ts = G.replayTsMs
     ? Math.floor(G.replayTsMs / 1000)
@@ -2142,7 +2212,7 @@ export async function loadReplaySlice() {
   if (!G.replayTsMs) G.replayTsMs = ts * 1000;
   G.lastReplaySliceMinute = Math.floor(ts / 60);
   updateReplayTimeReadout(ts * 1000);
-  updateReplayProgressLine(performance.now(), true);
+  updateReplayProgressLine(performance.now(), forceProgress);
   const seq = ++G.replaySliceSeq;
   const hasFocus = !!G.replayFollowAddress;
 
@@ -2227,6 +2297,14 @@ export async function loadReplaySlice() {
     binParams.set('replay_bin', '1');
     const res = await G.proxyFetch(`ogn-proxy.php?${binParams}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
+    // Server-busy failures must not be retried as a full JSON request: that
+    // doubles load exactly when the server is shedding it. The fallback below
+    // is for hosts without the binary endpoint or an undecodable payload.
+    if (!res.ok && [429, 502, 503, 504].includes(res.status)) {
+      const err = new Error(`Replay slice HTTP ${res.status}`);
+      err.status = res.status;
+      throw err;
+    }
     if (res.ok) {
       try { data = decodeReplayTransport(await res.arrayBuffer()); } catch (_) { data = null; }
     }
@@ -2565,8 +2643,11 @@ export function focusReplayAircraft(address, opts = {}) {
   G.lastReplaySliceMinute = null;
   syncReplayTrackUi();
   G.replayTrackPromise = loadReplayTrack();
+  // Capture the request token: in an A→B→A focus sequence the address check
+  // alone can pass on A's first, superseded load and then read B's segments.
+  const focusSeq = G.replayTrackSeq;
   G.replayTrackPromise.then(() => {
-    if (!G.replayActive || G.replayFollowAddress !== addr) return;
+    if (!G.replayActive || G.replayFollowAddress !== addr || focusSeq !== G.replayTrackSeq) return;
     if (G.replayTrackSegments.length) {
       const startMs = G.replayTrackSegments[0].startTs * 1000;
       const endMs = G.replayTrackSegments[G.replayTrackSegments.length - 1].endTs * 1000;
