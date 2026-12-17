@@ -919,8 +919,11 @@ async function esriSatIsPlaceholder(z, buf) {
   return true;
 }
 
-// Best available imagery for one tile: itself, or the nearest covered
-// lower-zoom parent. Rejects like a missing tile when nothing is available.
+// Best available imagery for one tile: itself ({ buf, crop: null }) or the
+// nearest covered lower-zoom parent plus the crop rectangle of this tile
+// inside that parent. The crop matters: handing every child the whole parent
+// makes adjacent tiles show the same image and their edges disagree.
+// Rejects like a missing tile when nothing is available.
 function fetchEsriSatTile(z, x, y, signal) {
   const key = `${z}/${x}/${y}`;
   const hit = esriSatTileCache.get(key);
@@ -929,8 +932,15 @@ function fetchEsriSatTile(z, x, y, signal) {
     const res = await fetch(ESRI_SAT_TILE_URL(z, x, y), { signal });
     if (!res.ok) throw new Error(`Esri imagery ${res.status}`);
     const buf = await res.arrayBuffer();
-    if (z > 2 && await esriSatIsPlaceholder(z, buf)) return fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
-    return buf;
+    if (z > 2 && await esriSatIsPlaceholder(z, buf)) {
+      const parent = await fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
+      const c = parent.crop || { sx: 0, sy: 0, size: 256 };
+      return {
+        buf: parent.buf,
+        crop: { sx: c.sx + (x & 1) * c.size / 2, sy: c.sy + (y & 1) * c.size / 2, size: c.size / 2 }
+      };
+    }
+    return { buf, crop: null };
   })();
   esriSatTileCache.set(key, job);
   job.catch(() => esriSatTileCache.delete(key));
@@ -947,7 +957,23 @@ function registerEsriSatProtocol() {
       const m = /^esrisat:\/\/tile\/(\d+)\/(\d+)\/(\d+)/.exec(params.url || '');
       if (!m) return Promise.reject(new Error(`bad esrisat url: ${params.url}`));
       return fetchEsriSatTile(Number(m[1]), Number(m[2]), Number(m[3]), abortController?.signal)
-        .then(data => ({ data }));
+        .then(async ({ buf, crop }) => {
+          if (!crop) return { data: buf };
+          // cut this tile out of the lower-zoom parent and scale it up, which
+          // is what overzoom would render (the placeholder detection already
+          // proved createImageBitmap exists)
+          const img = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
+          const size = 256;
+          const canvas = typeof OffscreenCanvas !== 'undefined'
+            ? new OffscreenCanvas(size, size)
+            : Object.assign(document.createElement('canvas'), { width: size, height: size });
+          canvas.getContext('2d').drawImage(img, crop.sx, crop.sy, crop.size, crop.size, 0, 0, size, size);
+          img.close?.();
+          const blob = canvas.convertToBlob
+            ? await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })
+            : await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
+          return { data: await blob.arrayBuffer() };
+        });
     });
     esriSatProtocolReady = true;
     const src = MAP3D_BASE_STYLES?.satellite?.sources?.esri;
@@ -976,9 +1002,11 @@ const satelliteLayer = (() => {
       const ac = new AbortController();
       tile._ognAbort = ac;
       fetchEsriSatTile(coords.z, coords.x, coords.y, ac.signal)
-        .then(buf => createImageBitmap(new Blob([buf], { type: 'image/jpeg' })))
-        .then(img => {
-          tile.getContext('2d').drawImage(img, 0, 0, size.x, size.y);
+        .then(({ buf, crop }) => createImageBitmap(new Blob([buf], { type: 'image/jpeg' })).then(img => ({ img, crop })))
+        .then(({ img, crop }) => {
+          const ctx = tile.getContext('2d');
+          if (crop) ctx.drawImage(img, crop.sx, crop.sy, crop.size, crop.size, 0, 0, size.x, size.y);
+          else ctx.drawImage(img, 0, 0, size.x, size.y);
           img.close?.();
           done(null, tile);
         })
