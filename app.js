@@ -872,9 +872,126 @@ const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.p
   maxNativeZoom: 16, maxZoom: 18,
   attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a>'
 });
-const satelliteLayer = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 18, attribution: 'Tiles &copy; Esri'
-});
+// Esri World Imagery answers missing tiles with an opaque "Map data not yet
+// available" placeholder (HTTP 200, flat #cccccc) instead of a 404 - often at
+// high zoom while a lower zoom is covered. Both the 2D Leaflet layer and the
+// 3D MapLibre source fetch through these helpers: the placeholder is detected
+// and the nearest covered lower-zoom tile is substituted; the renderer then
+// stretches it, which looks exactly like normal overzoom.
+const ESRI_SAT_TILE_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+const esriSatTileCache = new Map();       // 'z/x/y' -> Promise<ArrayBuffer>
+const esriPlaceholderByZoom = new Map();  // z -> { len, hash } of the placeholder image
+const ESRI_SAT_CACHE_MAX = 600;
+
+function esriSatHash(buf) {
+  const bytes = new Uint8Array(buf);
+  let h = 0x811c9dc5;
+  for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
+  return h >>> 0;
+}
+
+async function esriSatLooksPlaceholder(buf) {
+  if (typeof createImageBitmap !== 'function') return false;
+  try {
+    const bmp = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
+    const n = 32;
+    const canvas = typeof OffscreenCanvas !== 'undefined'
+      ? new OffscreenCanvas(n, n)
+      : Object.assign(document.createElement('canvas'), { width: n, height: n });
+    const ctx = canvas.getContext('2d', { willReadFrequently: true });
+    ctx.drawImage(bmp, 0, 0, n, n);
+    bmp.close?.();
+    const { data } = ctx.getImageData(0, 0, n, n);
+    let flat = 0;
+    for (let i = 0; i < data.length; i += 4) {
+      if (Math.abs(data[i] - 204) <= 10 && Math.abs(data[i + 1] - 204) <= 10 && Math.abs(data[i + 2] - 204) <= 10) flat++;
+    }
+    return flat / (n * n) >= 0.8;
+  } catch (_) { return false; }
+}
+
+async function esriSatIsPlaceholder(z, buf) {
+  const known = esriPlaceholderByZoom.get(z);
+  if (known) return buf.byteLength === known.len && esriSatHash(buf) === known.hash;
+  if (buf.byteLength > 40000) return false; // the placeholder is a small flat image
+  if (!(await esriSatLooksPlaceholder(buf))) return false;
+  esriPlaceholderByZoom.set(z, { len: buf.byteLength, hash: esriSatHash(buf) });
+  return true;
+}
+
+// Best available imagery for one tile: itself, or the nearest covered
+// lower-zoom parent. Rejects like a missing tile when nothing is available.
+function fetchEsriSatTile(z, x, y, signal) {
+  const key = `${z}/${x}/${y}`;
+  const hit = esriSatTileCache.get(key);
+  if (hit) return hit;
+  const job = (async () => {
+    const res = await fetch(ESRI_SAT_TILE_URL(z, x, y), { signal });
+    if (!res.ok) throw new Error(`Esri imagery ${res.status}`);
+    const buf = await res.arrayBuffer();
+    if (z > 2 && await esriSatIsPlaceholder(z, buf)) return fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
+    return buf;
+  })();
+  esriSatTileCache.set(key, job);
+  job.catch(() => esriSatTileCache.delete(key));
+  if (esriSatTileCache.size > ESRI_SAT_CACHE_MAX) esriSatTileCache.delete(esriSatTileCache.keys().next().value);
+  return job;
+}
+
+// 3D: MapLibre custom protocol for the Esri imagery source.
+let esriSatProtocolReady = false;
+function registerEsriSatProtocol() {
+  if (esriSatProtocolReady || !window.maplibregl?.addProtocol) return esriSatProtocolReady;
+  try {
+    maplibregl.addProtocol('esrisat', (params, abortController) => {
+      const m = /^esrisat:\/\/tile\/(\d+)\/(\d+)\/(\d+)/.exec(params.url || '');
+      if (!m) return Promise.reject(new Error(`bad esrisat url: ${params.url}`));
+      return fetchEsriSatTile(Number(m[1]), Number(m[2]), Number(m[3]), abortController?.signal)
+        .then(data => ({ data }));
+    });
+    esriSatProtocolReady = true;
+    const src = MAP3D_BASE_STYLES?.satellite?.sources?.esri;
+    if (src) src.tiles = ['esrisat://tile/{z}/{x}/{y}'];
+  } catch (err) {
+    console.warn('Esri satellite protocol not registered:', err);
+  }
+  return esriSatProtocolReady;
+}
+
+// 2D: Leaflet canvas tiles with the same placeholder fallback.
+const satelliteLayer = (() => {
+  const EsriFallbackTiles = L.GridLayer.extend({
+    createTile(coords, done) {
+      const size = this.getTileSize();
+      if (typeof createImageBitmap !== 'function') {
+        const img = document.createElement('img');
+        img.onload = () => done(null, img);
+        img.onerror = err => done(err, img);
+        img.src = ESRI_SAT_TILE_URL(coords.z, coords.x, coords.y);
+        return img;
+      }
+      const tile = document.createElement('canvas');
+      tile.width = size.x;
+      tile.height = size.y;
+      const ac = new AbortController();
+      tile._ognAbort = ac;
+      fetchEsriSatTile(coords.z, coords.x, coords.y, ac.signal)
+        .then(buf => createImageBitmap(new Blob([buf], { type: 'image/jpeg' })))
+        .then(img => {
+          tile.getContext('2d').drawImage(img, 0, 0, size.x, size.y);
+          img.close?.();
+          done(null, tile);
+        })
+        .catch(err => { if (err?.name !== 'AbortError') done(err, tile); });
+      return tile;
+    },
+    _removeTile(key) {
+      this._tiles?.[key]?.el?._ognAbort?.abort();
+      return L.GridLayer.prototype._removeTile.call(this, key);
+    }
+  });
+  return new EsriFallbackTiles({ maxZoom: 18, attribution: 'Tiles &copy; Esri' });
+})();
 const satelliteLabelsLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
   maxZoom: 18, attribution: 'Labels &copy; Esri'
 });
@@ -6769,6 +6886,7 @@ async function ensure3DMap() {
     showToast('3D map could not load.');
     return false;
   }
+  registerEsriSatProtocol();
   if (map3d) return true;
   try { await ensureS3DModels(); } catch (err) { console.warn('3D models failed to load:', err); }
   const c = map.getCenter();
