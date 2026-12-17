@@ -313,7 +313,7 @@ let feedResumePending = false; // hide "collector paused" until the first poll a
 let feedPausedConfirmPolls = 0; // consecutive successful polls reporting >120 s stale collector data
 let feedSlowConfirmPolls = 0; // consecutive successful polls reporting >60 s stale collector data
 let lastStatusKind = 'connecting';
-let lastStatusText = 'Connecting…';
+let lastStatusText = 'Connecting to live feed…';
 let hashLookupMessageUntilMs = 0;
 let hashMessagePopup = null;
 let bookmarks = [];
@@ -10902,6 +10902,9 @@ function setStatus(kind, text) {
 // The sidebar status line stays compact; this banner explains degraded states
 // and offers a direct retry. Per-second age text is outside the aria-live
 // status line so screen readers are not interrupted on every tick.
+// Cold start: give the first connection attempt a grace period before
+// explaining a degraded feed — the status line already says "Connecting".
+const feedBannerGraceUntilMs = Date.now() + 10000;
 function renderFeedStatusBanner() {
   const banner = $('feedStatusBanner');
   if (!banner) return;
@@ -10910,6 +10913,9 @@ function renderFeedStatusBanner() {
   // payload timestamp until its first poll completes; that is not a collector
   // pause, so keep the banner hidden until fetchLive resolves.
   if (feedResumePending) { banner.hidden = true; return; }
+  // Nothing has ever connected and we are still inside the grace window:
+  // "Connecting…" is the expected state, not a problem to explain.
+  if (!lastFetchOkAtMs && !feedDataUpdatedMs && Date.now() < feedBannerGraceUntilMs) { banner.hidden = true; return; }
 
   const now = Date.now();
   const fetchAgeSec = lastFetchOkAtMs
@@ -10927,7 +10933,7 @@ function renderFeedStatusBanner() {
     detail = 'The browser cannot reach the proxy reliably; showing the last data received.';
     age = `last fetch ${fmtAge(fetchAgeSec)}`;
   } else if (dataAgeSec === null) {
-    title = lastFetchOkAtMs ? 'Feed status unknown' : 'Connecting…';
+    title = lastFetchOkAtMs ? 'Feed status unknown' : 'Waiting for first data…';
     detail = 'Waiting for the first successful proxy response.';
   } else if (dataAgeSec > 120 && feedPausedConfirmPolls >= 2) {
     kind = 'error';
