@@ -4645,9 +4645,6 @@ function s3dSyncThreeLines() {
   }
   if (!replayActive) {
     const liveSegments = [];
-    const smoothFollow = (!replayActive && followedAddress && !followFpvActive) ? liveFollowSmooth : null;
-    const smoothAddr = smoothFollow && Number.isFinite(smoothFollow.lat) && Number.isFinite(smoothFollow.lon)
-      ? canonicalAddress(followedAddress) : '';
     const fpvFollowAddr = followFpvActive ? canonicalAddress(followedAddress || '') : '';
     // The FPV eye state (smoothed position + dead-reckoned course) drives the
     // ahead-of-aircraft trim for the followed aircraft's own track.
@@ -4661,24 +4658,11 @@ function s3dSyncThreeLines() {
       const gapPx = s3dTrackGapPxFor(address);
       for (let i = 0; i < segs.length; i++) {
         const isLast = i === segs.length - 1;
-        let points = isLast ? trimTrackEndByPx(segs[i], gapPx) : segs[i];
-        if (isLast && smoothAddr && address === smoothAddr && points.length > 0) {
-          const last = points[points.length - 1];
-          const smoothed = [smoothFollow.lat, smoothFollow.lon, smoothFollow.alt ?? last?.[2] ?? null, last?.[3] ?? null];
-          points = points.length > 1 ? points.slice(0, -1).concat([smoothed]) : [smoothed];
-          points = trimTrackEndByPx(points, gapPx);
-        } else if (isLast && address !== fpvFollowAddr && points.length > 1) {
-          // Non-followed tracks end at the raw last fix; end them at the
-          // extrapolated pose instead so the tube cannot run ahead of (or
-          // trail) the marker it belongs to.
-          const exItem = map3dDomMarkers.get(`live:${address}`) || map3dDomMarkers.get(`live:${String(address).toLowerCase()}`);
-          const ex = exItem?._liveExtrap;
-          if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
-            const last = points[points.length - 1];
-            points = points.slice(0, -1).concat([[ex.lat, ex.lon, ex.alt ?? last?.[2] ?? null, last?.[3] ?? null]]);
-            points = trimTrackEndByPx(points, gapPx);
-          }
-        }
+        // The tube ends on the real fixes only (trimmed short of the marker).
+        // Re-fitting the head to the gliding marker pose 5x/s re-ran the spline
+        // and arc-length resampling with a slightly different end point, which
+        // made the whole tube shimmer/wiggle continuously.
+        const points = isLast ? trimTrackEndByPx(segs[i], gapPx) : segs[i];
         if (fpvDim && fpvFocus) {
           // Trim the front end: flown track never renders ahead of the aircraft.
           const runs = fpvTrimTrackAheadRuns(points, fpvFocus);
@@ -10046,12 +10030,10 @@ function s3dStepLiveExtrapolation(item, nowMs) {
 function ensureMarkerSmoothRaf() {
   if (markerSmoothRaf != null) return;
   let lastMarkerRepaintMs = 0;
-  let lastTrackHeadMs = 0;
   const step = () => {
     markerSmoothRaf = null;
     let any = false;
     let needRepaint = false;
-    let needTrackHead = false;
     const now = performance.now();
     // Only visible movers may request a repaint: off-screen markers still
     // step their extrapolator (the loop stays alive via `any`) but must not
@@ -10197,7 +10179,6 @@ function ensureMarkerSmoothRaf() {
           if (pose.alt != null) item.alt = pose.alt;
           const poseChanged = item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt;
           if (poseChanged) { any = true; repaintIfVisible(item); }
-          if (poseChanged && pose.interpolated && typeof item.key === 'string' && item.key.startsWith('live:') && selectedTracks.has(item.key.slice(5))) needTrackHead = true;
           item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
           // The custom-layer render re-projects every marker each frame. Only
           // position the DOM here when that loop is not running (2D/paused),
@@ -10251,13 +10232,6 @@ function ensureMarkerSmoothRaf() {
       for (const item of map3dDomMarkers.values()) {
         if (item && typeof item.key === 'string' && item.key.startsWith('live:')) smooth3dOne(item);
       }
-    }
-    // Keep 3D tube heads attached to extrapolating selected markers between
-    // data syncs (the followed aircraft already refreshes at 5 Hz from its
-    // own follow tick; this covers the rest), capped to ~5 Hz like it.
-    if (needTrackHead && map3dActive && map3dReady && !map3dPaused && !replayActive && tracksVisible && now - lastTrackHeadMs >= 200) {
-      lastTrackHeadMs = now;
-      s3dMarkLines({ tracks: true });
     }
     // Throttle marker-driven repaints to ~10 fps: continuously gliding
     // markers otherwise force full-scene repaints at display rate forever
@@ -12685,12 +12659,11 @@ function ensureLiveFollowSmoothRaf() {
       } else {
         centerOnFollowed(false, true, 0.25, false);
       }
-      // Keep 3D track head attached to the smoothed followed marker between
-      // data syncs. Geometry rebuilds are far more expensive than the camera
-      // move, so cap them to ~5 Hz instead of the camera cadence. FPV is
-      // included: its ahead-of-cockpit trim is computed from the eye, so it
-      // must refresh as the eye advances or the dim track juts in front.
-      if (map3dActive && map3dReady && !replayActive && tracksVisible && followedAddress &&
+      // FPV only: its ahead-of-cockpit trim is computed from the eye, so it
+      // must refresh as the eye advances or the dim track juts in front. In
+      // other modes the tube rebuilds on new data alone (re-fitting its head
+      // to the gliding marker made it wiggle every 200 ms).
+      if (followFpvActive && map3dActive && map3dReady && !replayActive && tracksVisible && followedAddress &&
           nowMs - lastLineMs >= 200) {
         lastLineMs = nowMs;
         s3dMarkLines({ tracks: true });
