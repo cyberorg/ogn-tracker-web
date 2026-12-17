@@ -879,9 +879,14 @@ const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.p
 // and the nearest covered lower-zoom tile is substituted; the renderer then
 // stretches it, which looks exactly like normal overzoom.
 const ESRI_SAT_TILE_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
-const esriSatTileCache = new Map();       // 'z/x/y' -> Promise<ArrayBuffer>
+const esriSatTileCache = new Map();       // 'z/x/y' -> Promise<{buf, crop}>
+const esriSatCroppedCache = new Map();    // 'z/x/y' -> encoded cropped JPEG (ArrayBuffer)
+const esriSatFailUntil = new Map();       // 'z/x/y' -> epoch ms before a retry is allowed
 const esriPlaceholderByZoom = new Map();  // z -> { len, hash } of the placeholder image
 const ESRI_SAT_CACHE_MAX = 600;
+const ESRI_SAT_FAIL_TTL_MS = 30000;       // negative cache so a dead tile is not hammered
+const ESRI_SAT_TIMEOUT_MS = 8000;         // a hung Esri response must not pend forever
+const ESRI_SAT_RETRIES = 1;
 
 function esriSatHash(buf) {
   const bytes = new Uint8Array(buf);
@@ -924,16 +929,50 @@ async function esriSatIsPlaceholder(z, buf) {
 // inside that parent. The crop matters: handing every child the whole parent
 // makes adjacent tiles show the same image and their edges disagree.
 // Rejects like a missing tile when nothing is available.
+// One bounded tile request: the caller's abort stays final, a timeout or
+// network error retries once. (A hung Esri response used to keep the tile
+// pending forever, so it never loaded and was never retried either.)
+function esriSatFetchBuffer(url, signal) {
+  const attempt = tryNo => new Promise((resolve, reject) => {
+    if (signal?.aborted) { reject(signal.reason || new DOMException('Aborted', 'AbortError')); return; }
+    const ac = new AbortController();
+    const onAbort = () => ac.abort(signal.reason);
+    signal?.addEventListener('abort', onAbort, { once: true });
+    const timer = setTimeout(() => ac.abort(new Error('Esri imagery timeout')), ESRI_SAT_TIMEOUT_MS);
+    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
+    fetch(url, { signal: ac.signal })
+      .then(res => { if (!res.ok) throw new Error(`Esri imagery ${res.status}`); return res.arrayBuffer(); })
+      .then(buf => { done(); resolve(buf); })
+      .catch(err => {
+        done();
+        if (signal?.aborted) { reject(signal.reason || new DOMException('Aborted', 'AbortError')); return; }
+        if (tryNo < ESRI_SAT_RETRIES) { setTimeout(() => attempt(tryNo + 1).then(resolve, reject), 250); return; }
+        reject(err);
+      });
+  });
+  return attempt(0);
+}
+
 function fetchEsriSatTile(z, x, y, signal) {
   const key = `${z}/${x}/${y}`;
   const hit = esriSatTileCache.get(key);
   if (hit) return hit;
+  const failAt = esriSatFailUntil.get(key);
+  if (failAt) {
+    if (failAt > Date.now()) return Promise.reject(new Error('Esri imagery temporarily unavailable'));
+    esriSatFailUntil.delete(key);
+  }
   const job = (async () => {
-    const res = await fetch(ESRI_SAT_TILE_URL(z, x, y), { signal });
-    if (!res.ok) throw new Error(`Esri imagery ${res.status}`);
-    const buf = await res.arrayBuffer();
+    // Once a zoom is known to be placeholder-covered, start the parent
+    // request in parallel: the chain otherwise costs one full round trip per
+    // missing zoom level, per tile.
+    const parentPromise = (z > 2 && esriPlaceholderByZoom.has(z))
+      ? fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal).catch(() => null)
+      : null;
+    const buf = await esriSatFetchBuffer(ESRI_SAT_TILE_URL(z, x, y), signal);
     if (z > 2 && await esriSatIsPlaceholder(z, buf)) {
-      const parent = await fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
+      const parent = (parentPromise ? await parentPromise : null)
+        || await fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
       const c = parent.crop || { sx: 0, sy: 0, size: 256 };
       return {
         buf: parent.buf,
@@ -943,7 +982,15 @@ function fetchEsriSatTile(z, x, y, signal) {
     return { buf, crop: null };
   })();
   esriSatTileCache.set(key, job);
-  job.catch(() => esriSatTileCache.delete(key));
+  job.catch(err => {
+    esriSatTileCache.delete(key);
+    // Caller aborts are not failures; real ones are remembered briefly so a
+    // dead tile is not re-fetched on every frame or pan.
+    if (err?.name !== 'AbortError') {
+      esriSatFailUntil.set(key, Date.now() + ESRI_SAT_FAIL_TTL_MS);
+      if (esriSatFailUntil.size > ESRI_SAT_CACHE_MAX) esriSatFailUntil.delete(esriSatFailUntil.keys().next().value);
+    }
+  });
   if (esriSatTileCache.size > ESRI_SAT_CACHE_MAX) esriSatTileCache.delete(esriSatTileCache.keys().next().value);
   return job;
 }
@@ -956,12 +1003,18 @@ function registerEsriSatProtocol() {
     maplibregl.addProtocol('esrisat', (params, abortController) => {
       const m = /^esrisat:\/\/tile\/(\d+)\/(\d+)\/(\d+)/.exec(params.url || '');
       if (!m) return Promise.reject(new Error(`bad esrisat url: ${params.url}`));
-      return fetchEsriSatTile(Number(m[1]), Number(m[2]), Number(m[3]), abortController?.signal)
+      const tz = Number(m[1]), tx = Number(m[2]), ty = Number(m[3]);
+      return fetchEsriSatTile(tz, tx, ty, abortController?.signal)
         .then(async ({ buf, crop }) => {
           if (!crop) return { data: buf };
-          // cut this tile out of the lower-zoom parent and scale it up, which
+          // Cut this tile out of the lower-zoom parent and scale it up, which
           // is what overzoom would render (the placeholder detection already
-          // proved createImageBitmap exists)
+          // proved createImageBitmap exists). Siblings share a parent, so the
+          // encoded result is cached per child instead of re-encoded on
+          // every re-request.
+          const cropKey = `${tz}/${tx}/${ty}`;
+          const cachedCrop = esriSatCroppedCache.get(cropKey);
+          if (cachedCrop) return { data: cachedCrop };
           const img = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
           const size = 256;
           const canvas = typeof OffscreenCanvas !== 'undefined'
@@ -972,7 +1025,10 @@ function registerEsriSatProtocol() {
           const blob = canvas.convertToBlob
             ? await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })
             : await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-          return { data: await blob.arrayBuffer() };
+          const out = await blob.arrayBuffer();
+          esriSatCroppedCache.set(cropKey, out);
+          if (esriSatCroppedCache.size > ESRI_SAT_CACHE_MAX) esriSatCroppedCache.delete(esriSatCroppedCache.keys().next().value);
+          return { data: out };
         });
     });
     esriSatProtocolReady = true;
