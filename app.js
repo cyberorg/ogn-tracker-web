@@ -9188,8 +9188,8 @@ const WIND_TERRAIN_SAMPLE_KM = 10;
 const windAloftTerrainCache = new Map();
 let windAloftLastPointRadius = 10;
 const AIRSPACE_CLASS_GROUPS = [
-  { id: 'controlled', label: 'CTR/TMA/CTA', color: '#f5c451', classes: ['CTR','TMA','CTA','ATZ','RMZ','TMZ'] },
-  { id: 'restricted', label: 'Restricted/Danger/Prohibited', color: '#ef4444', classes: ['R','D','P','Q','W','GP','TRA','TSA','FIR','UIR','PROHIBITED','RESTRICTED','DANGER'] },
+  { id: 'controlled', label: 'CTR/TMA/CTA', color: '#f5c451', classes: ['CTR','TMA','CTA','UTA','ATZ','MATZ','RMZ','TMZ'] },
+  { id: 'restricted', label: 'Restricted/Danger/Prohibited', color: '#ef4444', classes: ['R','D','P','Q','W','GP','TRA','TSA','MTA','WARNING','ALERT','FIR','UIR','PROHIBITED','RESTRICTED','DANGER'] },
   { id: 'glider', label: 'Glider/Wave/Sport', color: '#c084fc', classes: ['WAVE','GLD','GLIDING','GSEC','SPORT'] },
   { id: 'other', label: 'Airway/FIS/Other', color: '#60a5fa', classes: ['AWY','FIS','FIS_SECTOR','A','B','C','E','F','G','OTHER'] }
 ];
@@ -9244,15 +9244,31 @@ function saveAirspacePrefs() {
   try { localStorage.setItem(AIRSPACE_PREFS_STORAGE_KEY, JSON.stringify(airspacePrefs)); } catch (_) {}
 }
 
-function airspaceClassRaw(props) {
+function airspaceRawClass(props) {
   return String(props?.airspaceClass || props?.class || props?.category || props?.type || '').trim().toUpperCase();
 }
+function airspaceTypeRaw(props) {
+  return String(props?.airspaceType || '').trim().toUpperCase();
+}
+function airspaceClassRaw(props) {
+  const cls = airspaceRawClass(props);
+  // Extended OpenAir 2.1: special-use areas carry AC UNC and the real type in AY
+  if (!cls || cls === 'UNC' || cls === 'UNCLASSIFIED') {
+    const t = airspaceTypeRaw(props);
+    if (t) return t;
+  }
+  return cls;
+}
 function airspaceGroupId(props) {
+  // Extended OpenAir 2.1: the AY type is authoritative when present
+  // (AC UNC for special-use areas, and class D vs danger-area D is ambiguous)
+  const t = airspaceTypeRaw(props);
+  if (t && AIRSPACE_GROUP_BY_CLASS.has(t)) return AIRSPACE_GROUP_BY_CLASS.get(t);
   const ac = airspaceClassRaw(props);
   if (AIRSPACE_GROUP_BY_CLASS.has(ac)) return AIRSPACE_GROUP_BY_CLASS.get(ac);
   // heuristic
-  if (/^(CTR|TMA|CTA|ATZ|RMZ|TMZ)/.test(ac)) return 'controlled';
-  if (/^(R|D|P|Q|W|GP|TRA|TSA|PROHIB|RESTRICT|DANGER)/.test(ac)) return 'restricted';
+  if (/^(CTR|TMA|CTA|ATZ|RMZ|TMZ|MATZ)/.test(ac)) return 'controlled';
+  if (/^(R|D|P|Q|W|GP|TRA|TSA|MTA|WARNING|ALERT|PROHIB|RESTRICT|DANGER)/.test(ac)) return 'restricted';
   if (/(WAVE|GLID|GSEC|SPORT)/.test(ac)) return 'glider';
   return 'other';
 }
@@ -9319,10 +9335,13 @@ function airspaceStyleFeature(f) {
 function airspacePopupHtml(props) {
   const p = props || {};
   const name = esc(p.name || p.title || 'Airspace');
+  const rawCls = airspaceRawClass(p);
+  const typ = airspaceTypeRaw(p);
   const cls = esc(airspaceClassRaw(p) || '—');
+  const classTxt = typ && typ !== rawCls ? `${esc(rawCls || 'UNC')} · ${esc(typ)}` : cls;
   const floor = esc(p.floorLabel || p.floor || p.lower || 'GND');
   const ceil = esc(p.ceilingLabel || p.ceiling || p.upper || '—');
-  return `<b>${name}</b><br><span style="color:var(--muted)">Class ${cls}</span><br>${floor} – ${ceil}`;
+  return `<b>${name}</b><br><span style="color:var(--muted)">Class ${classTxt}</span><br>${floor} – ${ceil}`;
 }
 
 function airspaceFeaturesAtLatLng(latlng) {
@@ -20692,13 +20711,14 @@ function replaySpanMs() {
 
 function parseOpenAirToGeoJson(text) {
   const features = [];
-  let name = 'Airspace', cls = '', floor = null, ceiling = null, floorLabel = '', ceilingLabel = '', coords = [];
+  let name = 'Airspace', cls = '', type = '', floor = null, ceiling = null, floorLabel = '', ceilingLabel = '', coords = [];
   const flush = () => {
     if (coords.length >= 3) {
       const ring = coords.slice();
       const first = ring[0], last = ring[ring.length - 1];
       if (!first || !last || first[0] !== last[0] || first[1] !== last[1]) ring.push([first[0], first[1]]);
       const props = { name, airspaceClass: cls };
+      if (type) props.airspaceType = type;
       if (floorLabel) props.floorLabel = floorLabel;
       if (ceilingLabel) props.ceilingLabel = ceilingLabel;
       if (floor) { props.floorM = floor.m; props.floorRef = floor.ref; if (!props.floorLabel) props.floorLabel = floorLabel || ''; }
@@ -20714,8 +20734,10 @@ function parseOpenAirToGeoJson(text) {
       flush();
       cls = line.slice(3).trim().toUpperCase();
       name = cls || 'Airspace';
+      type = '';
       floor = null; ceiling = null; floorLabel = ''; ceilingLabel = '';
     }
+    else if (line.startsWith('AY ')) { type = line.slice(3).trim().toUpperCase(); }
     else if (line.startsWith('AN ')) { name = line.slice(3).trim() || name; }
     else if (line.startsWith('AL ')) { floorLabel = line.slice(3).trim(); floor = parseAirspaceAltToken(floorLabel); }
     else if (line.startsWith('AH ')) { ceilingLabel = line.slice(3).trim(); ceiling = parseAirspaceAltToken(ceilingLabel); }
