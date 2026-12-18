@@ -1,0 +1,118 @@
+#!/usr/bin/env node
+// Unit tests for the cinematic director module (cine.js): tour state machine,
+// shot commands and zoom policy. cine.js is node-importable by design (all app
+// state arrives through the initCinematic ctx getters, stubbed below).
+// Usage: node unit-cine.test.mjs [app-repo-path]
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import process from 'node:process';
+import assert from 'node:assert/strict';
+
+const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
+
+const aircraft = [
+  { address: 'aaa001', lat: 30.00, lon: 77.60, altitude: 1200, course: 90, speed: 45, climb: 0.5 },
+  { address: 'aaa002', lat: 30.01, lon: 77.61, altitude: 1250, course: 80, speed: 40, climb: 1.2 },
+  { address: 'aaa003', lat: 30.02, lon: 77.62, altitude: 1300, course: 70, speed: 50, climb: 0.2 },
+  { address: 'bbb001', lat: 30.05, lon: 77.80, altitude: 900, course: 180, speed: 55, climb: 2.0 },
+  { address: 'bbb002', lat: 30.051, lon: 77.801, altitude: 950, course: 170, speed: 52, climb: 2.2 },
+  { address: 'ccc001', lat: 29.95, lon: 77.55, altitude: 1500, course: 270, speed: 60, climb: -0.5 }
+];
+const selectedTracks = new Map();
+const autoSelectedTracks = new Set();
+const replayPoints = [];
+let replayActive = false;
+let replayTsMs = 0;
+
+const distMeters = (lat1, lon1, lat2, lon2) => {
+  const R = 6371000;
+  const dLat = (lat2 - lat1) * Math.PI / 180, dLon = (lon2 - lon1) * Math.PI / 180;
+  const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1 * Math.PI / 180) * Math.cos(lat2 * Math.PI / 180) * Math.sin(dLon / 2) ** 2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+};
+
+const {
+  initCinematic, cineTourSubject, cineKeyCommand, cineButtonState, cineTargetZoomFor, cineFormationActive
+} = await import('file://' + resolve(repo, 'cine.js'));
+
+initCinematic({
+  getMap3d: () => ({ getZoom: () => 14, getVerticalFieldOfView: () => 36.87 }),
+  getReplayActive: () => replayActive,
+  getReplayTsMs: () => replayTsMs,
+  getReplayPoints: () => replayPoints,
+  getAircraft: () => aircraft,
+  findAircraftByAddress: a => aircraft.find(x => x.address === a) || null,
+  canonicalAddress: a => a,
+  getSelectedTracks: () => selectedTracks,
+  getAutoSelectedTracks: () => autoSelectedTracks,
+  competitionTopAddresses: n => aircraft.map(a => a.address).slice(0, n),
+  activeTaskBounds: () => ({ south: 29.9, west: 77.5, north: 30.1, east: 77.9 }),
+  distMeters,
+  stationRangePointKm: (lat, lon, bearing, km) => {
+    const rad = bearing * Math.PI / 180;
+    return [lat + (km * 1000 * Math.cos(rad)) / 111320, lon + (km * 1000 * Math.sin(rad)) / (111320 * Math.cos(lat * Math.PI / 180))];
+  },
+  rawTerrainMaxM: () => 500,
+  s3dWrapLon: lon => ((lon + 540) % 360) - 180,
+  bearingDeg: (lat1, lon1, lat2, lon2) => {
+    const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180, Δλ = (lon2 - lon1) * Math.PI / 180;
+    const y = Math.sin(Δλ) * Math.cos(φ2);
+    const x = Math.cos(φ1) * Math.sin(φ2) - Math.sin(φ1) * Math.cos(φ2) * Math.cos(Δλ);
+    return ((Math.atan2(y, x) * 180 / Math.PI) % 360 + 360) % 360;
+  },
+  s3dViewportSize: () => ({ width: 1600, height: 900 }),
+  camEyeFromCenter: () => ({ lat: 0, lng: 0, alt: 1000 })
+});
+
+// --- tour rotation ---------------------------------------------------------
+let t = 0;
+const kinds = [];
+let prev = null, prevKind = null, maxStepM = 0;
+for (let i = 0; i < 5 * 60 * 16; i++) { // 16 minutes at 5 Hz
+  t += 200;
+  const s = cineTourSubject(t);
+  assert.ok(s, `tour resolves a subject at ${t / 1000}s`);
+  assert.ok(Number.isFinite(s.lat) && Number.isFinite(s.lon), 'finite position');
+  if (prev) maxStepM = Math.max(maxStepM, distMeters(prev.lat, prev.lon, s.lat, s.lon));
+  if (s.kind !== prevKind) { kinds.push(`${s.kind}@${Math.round(t / 1000)}s`); prevKind = s.kind; }
+  prev = s;
+}
+assert.equal(kinds[0].split('@')[0], 'leader', 'opens on the leader');
+assert.ok(kinds.some(k => k.startsWith('visit@')), 'drops in on another gaggle');
+assert.ok(kinds.some(k => k.startsWith('fulltask@')), 'periodically frames the whole task');
+assert.ok(kinds.filter(k => k.startsWith('visit@')).length >= 2, 'alternates back to gaggles');
+// Glide between subjects: at 5 Hz the framed centre steps smoothly even on a
+// ~20 km pan (capped at CINE_TOUR_PAN_MS).
+assert.ok(maxStepM < 1500, `subject transitions glide (max step ${Math.round(maxStepM)} m)`);
+
+// --- manual selection pins the subject, with a leader check-in ------------
+selectedTracks.set('ccc001', {});
+let sawCheckin = false, sawManual = false;
+for (let i = 0; i < 60 * 6; i++) {
+  t += 1000;
+  const s = cineTourSubject(t);
+  if (s.kind === 'checkin') sawCheckin = true;
+  if (s.kind === 'manual') { sawManual = true; assert.equal(s.addr, 'ccc001'); }
+}
+assert.ok(sawCheckin, 'leader check-in while manual subject is pinned');
+assert.ok(sawManual, 'manual selection becomes the main subject');
+selectedTracks.clear();
+
+// --- shot commands ---------------------------------------------------------
+const before = cineButtonState().shot;
+assert.equal(cineKeyCommand(']'), true);
+assert.notEqual(cineButtonState().shot, before, '] cycles the shot');
+assert.equal(cineButtonState().auto, false, 'manual pin turns auto off');
+assert.equal(cineKeyCommand('0'), true);
+assert.equal(cineButtonState().auto, true, '0 returns to auto');
+assert.equal(cineKeyCommand('x'), false, 'unrelated keys are not consumed');
+
+// --- zoom policy -----------------------------------------------------------
+assert.equal(cineTargetZoomFor(14, -2.2, null), 11.8, 'wide dolly is base-relative');
+assert.equal(cineTargetZoomFor(11, -2.2, null), 8.8, 'wide dolly may leave z10 (artistic liberty)');
+assert.equal(cineTargetZoomFor(8, -2.2, null), 7, 'absolute wide floor');
+assert.equal(cineTargetZoomFor(14, -8, null), 7, 'normal dolly floor');
+assert.equal(cineTargetZoomFor(14, -8, 9.5), 6, 'whole-task fit may go wider than the dolly floor');
+assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
+
+console.log('unit-cine: OK');

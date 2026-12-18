@@ -7,6 +7,7 @@ const SHELL = [
   './index.html',
   './style.css',
   './app.js',
+  './cine.js',
   './comp.js',
   './comp-scoring.js',
   './globals.js',
