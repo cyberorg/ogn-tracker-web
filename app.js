@@ -18152,19 +18152,17 @@ function popup(a) {
   const isBircom = getResolvedType(a) === BIRCOM_TYPE;
   const isStarred = buddies.has(a.address);
   // Popup actions for every aircraft popup (not just live competition
-  // participants): follow/unfollow and add/remove Starred. Both buttons use
-  // the popup's generic button styling; the active state is the standard
-  // button.active look.
-  const followBtnHtml = `<button type="button" class="follow-btn${followedAddress === a.address ? ' active' : ''}" data-follow="${esc(a.address)}" data-act="follow" data-addr="${esc(a.address)}" title="${followedAddress === a.address ? 'Unfollow' : 'Follow'} ${esc(displayName(a))}" aria-pressed="${followedAddress === a.address}">${followedAddress === a.address ? '◎ Unfollow' : '◎ Follow'}</button>`;
-  const starBtnHtml = `<button type="button"${isStarred ? ' class="active"' : ''} data-act="buddy" data-addr="${esc(a.address)}" title="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-pressed="${isStarred}">${isStarred ? '★ Starred' : '☆ Star'}</button>`;
+  // participants): add/remove Starred. The button uses the popup's generic
+  // button styling; the active state is the standard button.active look.
+  const starBtnHtml = `<button type="button"${isStarred ? ' class="active"' : ''} data-act="buddy" data-addr="${esc(a.address)}" title="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-label="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-pressed="${isStarred}">${isStarred ? '★' : '☆'}</button>`;
   const actionButtons = isStation
     ? `<button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
     : isBircom
-      ? `${followBtnHtml}${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      ? `${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
-      : `${followBtnHtml}${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      : `${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>
       <button type="button" data-act="igc" data-addr="${esc(a.address)}">⬇ IGC</button>`;
@@ -19577,12 +19575,6 @@ document.addEventListener('click', e => {
     markers.get(addr)?.closePopup();
     setReplayMode(true, { startAtTrackStart: true, play: true });
     syncReplayFollowLabel();
-    return;
-  }
-  if (act === 'follow') {
-    if (!addr) return;
-    toggleFollow(addr);
-    refreshMarkerPopup(addr);
     return;
   }
   if (act === 'buddy') {
