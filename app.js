@@ -12012,6 +12012,11 @@ const CC_DEM_SMOOTH_TAU_S = 2.0;        // eased base-DEM term: short tau made t
 // a zero-lag output.
 const CC_DEM_SMOOTH_SCALE_MAX = 8;
 const CC_ELEV_OUTPUT_TAU_S = 0.1;
+// Cinematic damps the elevation channel harder: big pitch moves swing the
+// implied eye altitude by kilometres, and the output filter + lift decay are
+// what turn that into a visible hunt. Normal chase keeps the fast response.
+const CC_ELEV_OUTPUT_TAU_CINE_S = 0.5;
+const CC_TERRAIN_DECAY_CINE_SCALE = 0.3;
 const CC_TERRAIN_TARGET_TAU_S = 1.5;    // low-pass on the corridor target
 const CC_TERRAIN_HOLD_M = 8;            // hysteresis band: hold instead of hunting
 let ccDemCenterSmooth = null;           // eased DEM at the lead point (m)
@@ -13787,7 +13792,8 @@ function ccChaseElevation(dest, orientation) {
     if (deficit > CC_TERRAIN_HOLD_M) {
       ccTerrainLift += deficit * (1 - Math.exp(-dt * speedScale / CC_TERRAIN_ATTACK_TAU_S));
     } else if (deficit < -CC_TERRAIN_HOLD_M) {
-      const rate = (CC_TERRAIN_DECAY_MPS + CC_TERRAIN_DECAY_LIFT_RATE * ccTerrainLift) * speedScale;
+      const decayScale = cinematicMode ? CC_TERRAIN_DECAY_CINE_SCALE : 1;
+      const rate = (CC_TERRAIN_DECAY_MPS + CC_TERRAIN_DECAY_LIFT_RATE * ccTerrainLift) * speedScale * decayScale;
       const step = Math.max(0, rate) * dt;
       ccTerrainLift += Math.max(-step, Math.min(step, deficit));
     }
@@ -13798,7 +13804,7 @@ function ccChaseElevation(dest, orientation) {
     const dtOut = Math.min(0.4, Math.max(0.008, (now - (ccElevAtMs || now)) / 1000));
     ccElevAtMs = now;
     if (!Number.isFinite(ccElevSmooth)) ccElevSmooth = targetElev;
-    else ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / CC_ELEV_OUTPUT_TAU_S));
+    else ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / (cinematicMode ? CC_ELEV_OUTPUT_TAU_CINE_S : CC_ELEV_OUTPUT_TAU_S)));
     if (Math.abs(ccElevSmooth - targetElev) < 0.05) ccElevSmooth = targetElev;
     return ccElevSmooth;
   } catch { return null; }
