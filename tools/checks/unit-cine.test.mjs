@@ -296,20 +296,24 @@ recordLandedAddr = '';
   setCineFramePaced(false);
 }
 
-// --- wide framing is punctuation: pulled to the action zoom after 10 s -----
+// --- auto zoom stays on the action; establishing shots are pulled in too ---
 {
   cineResetDirector();
   setCineFramePaced(true);
-  assert.ok(pinShot('gaggle_wide'), 'gaggle_wide is pinnable');
-  // The user framed at z8: the old -0.8 delta floor kept the camera at z7-8
-  // for the whole session instead of coming in to the action.
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 8 };
-  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp }); // 4 s: wide is still allowed
+  // A normal shot from a z8 framing is lifted to the action floor at once.
+  assert.ok(pinShot('gaggle_wide'), 'gaggle_wide is pinnable');
+  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
   const earlyAbs = 8 + cineUpdate({ ...inp }).zoom;
-  for (let i = 0; i < 24 * 12; i++) cineUpdate({ ...inp }); // past the 10 s budget
-  const lateAbs = 8 + cineUpdate({ ...inp }).zoom;
-  assert.ok(earlyAbs < 9, `wide framing is allowed briefly (z${earlyAbs.toFixed(1)})`);
-  assert.ok(lateAbs > 11.5, `wide framing is pulled to the action zoom after 10 s (z${lateAbs.toFixed(1)})`);
+  assert.ok(earlyAbs > 12, `normal shots never sit wide (z${earlyAbs.toFixed(1)})`);
+  // An establishing shot may open wide, but only for 10 s: then it is pulled in.
+  assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable');
+  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
+  const openAbs = 8 + cineUpdate({ ...inp }).zoom;
+  assert.ok(openAbs < 9, `establishing framing is allowed briefly (z${openAbs.toFixed(1)})`);
+  for (let i = 0; i < 24 * 12; i++) cineUpdate({ ...inp });
+  const pulledAbs = 8 + cineUpdate({ ...inp }).zoom;
+  assert.ok(pulledAbs > 13.5, `establishing framing is pulled in after 10 s (z${pulledAbs.toFixed(1)})`);
   setCineFramePaced(false);
 }
 

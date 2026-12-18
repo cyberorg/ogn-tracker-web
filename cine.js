@@ -98,8 +98,9 @@ const CINE_ZOOM_ABS_MIN = 7;
 const CINE_ZOOM_ABS_MAX = 17.5;
 // Wide framing is punctuation, not a home: after this long of a wide pose the
 // director eases back in (whole-task frames are exempt).
-const CINE_WIDE_ZOOM = 10;
-const CINE_WIDE_TARGET_ZOOM = 13; // ...the action zoom the camera is pulled to after the budget
+const CINE_WIDE_ZOOM = 13;
+const CINE_ACTION_ZOOM = 13;      // non-establishing shots never sit wider than this
+const CINE_WIDE_TARGET_ZOOM = 14; // ...and a long wide establishing frame is pulled to this
 const CINE_WIDE_MAX_MS = 10000;
 // MapLibre can never look above the horizon, so a below-the-subject shot only
 // reads with a near-horizontal axis and a vertical offset that fits inside the
@@ -613,13 +614,13 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   }
   st.kind = kind;
 
-  // Whole-task establishing frame: aim at the task bounds centre.
+  // Whole-task establishing frame: zoom out for context, but keep the subject
+  // at the centre. Jumping to the task centroid left the gaggle at the frame
+  // edge ("focused on nothing"); the fit zoom alone still gives the context.
   let tLat = target.lat, tLon = target.lon, tAlt = target.alt, fitZoom = null;
   if (kind === 'fulltask') {
     const b = ctx.activeTaskBounds?.();
     if (b && [b.south, b.west, b.north, b.east].every(Number.isFinite)) {
-      tLat = (b.south + b.north) / 2;
-      tLon = (b.west + b.east) / 2;
       if (!Number.isFinite(st.fitZoom)) st.fitZoom = cineTaskFitZoom();
       fitZoom = st.fitZoom;
     }
@@ -1257,6 +1258,13 @@ export function cineUpdate(inp) {
   //     terms: the old delta floor (-0.8) kept a user who framed at z8 at z7-8
   //     for the whole session. Whole-task frames are exempt (deliberate).
   if (!inp.fullTask) {
+    // Absolute action floor for non-establishing shots: the user's framing
+    // zoom is a starting point, not a licence for the director to sit
+    // kilometres out. Only establishing shots may open wide - and only for the
+    // budget below.
+    if (CINE_SHOTS[cineShot]?.family !== 'establishing' && Number.isFinite(inp.baseZoom)) {
+      zoom = Math.max(zoom, CINE_ACTION_ZOOM - inp.baseZoom);
+    }
     if (cineWideShot !== cineShot) {
       cineWideShot = cineShot;
       if ((CINE_SHOTS[cineShot]?.zoom || 0) > -1.5) { cineWideSinceMs = 0; cineWideSpent = false; }
@@ -1325,7 +1333,8 @@ export function cineUpdate(inp) {
   // snaps the final sub-pixel approach to the target: the exponential ease
   // otherwise keeps creeping for seconds, and any small target step in that
   // tail reads as a wobble right as the camera comes to rest.
-  const k = 1 - Math.exp(-(dt / 1000) / (Number(def.tauS) || CINE_BLEND_TAU_S));
+  const tauS = inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S);
+  const k = 1 - Math.exp(-(dt / 1000) / tauS);
   const easeTo = (cur, tgt, eps) => {
     const next = cur + (tgt - cur) * k;
     return Math.abs(tgt - next) < eps ? tgt : next;
