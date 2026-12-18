@@ -6211,32 +6211,7 @@ function s3dUpdateDomMarkerPosition(item) {
   // The arrowhead itself is rotated in WebGL. Keep the DOM hit target and its
   // name screen-aligned so the label always reads below the marker, whatever
   // the map bearing or pitch.
-  let css = `translate(-50%, -50%) translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
-  // Driving/walking markers: side-profile SVGs must rotate to point along the
-  // vehicle's heading in the pitched/rotated 3D view. The marker's raw angle
-  // is stored at upsert time (item._markerAngle = course - 90 for side profiles).
-  // MapLibre's camera bearing rotates the scene; we counter-rotate the DOM so
-  // the side profile stays aligned with the direction of travel. Pitch tilts
-  // the ground plane; we also apply the negative pitch so the SVG stays upright
-  // on the tilted plane (like it's painted on the ground).
-  const isCar = item.el?.classList?.contains('s3d-car-marker');
-  const isWalk = item.el?.classList?.contains('s3d-walking-marker');
-  // Get course/heading from popupData for all markers (not just car/walking).
-  // Car/walking use stored _markerAngle (course - 90 for side profiles).
-  // Regular aircraft use raw course from popupData.
-  const markerCourse = (isCar || isWalk) && item._markerAngle != null
-    ? item._markerAngle
-    : (Number.isFinite(item.popupData?.displayCourse) ? item.popupData.displayCourse
-       : Number.isFinite(item.popupData?.course) ? item.popupData.course
-       : null);
-  const bearing = Number(map3d.getBearing?.()) || 0;
-  const pitch = Number(map3d.getPitch?.()) || 0;
-  if (markerCourse != null) {
-    // Counter-pitch so SVG stays upright on tilted ground plane.
-    // Rotate by (course - bearing) so marker points in travel direction relative to camera.
-    const rot = `rotateX(${( -pitch).toFixed(1)}deg) rotate(${(markerCourse - bearing).toFixed(1)}deg)`;
-    css += ` ${rot}`;
-  }
+  const css = `translate(-50%, -50%) translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
   if (item.s3dLastTransform !== css) {
     item.el.style.transform = css;
     item.s3dLastTransform = css;
@@ -6525,12 +6500,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
       haloed: !!(opts.selected || opts.focused || opts.starred), _haloScale: 1
     };
-    // Store the marker angle for driving/walking side-profile rotation in 3D.
-    // Side profiles face east; angle = course - 90 (same as 2D markerIcon).
-    if (opts.isCarMarker || opts.isWalkingMarker) {
-      const rawAngle = Number.isFinite(popupData?.displayCourse) ? popupData.displayCourse : popupData?.course;
-      if (Number.isFinite(rawAngle)) item._markerAngle = rawAngle - 90;
-    }
+
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
     el.classList.toggle('s3d-walking-marker', !!opts.isWalkingMarker);
     map3dDomMarkers.set(key, item);
@@ -6562,11 +6532,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
         if (item.html) item.el.innerHTML = item.html;
         ensureS3dMarkerFx(item);
         s3dMarkerGeometryDirty = true; // label/colour may have changed
-        // Update the marker angle for driving/walking markers.
-        if (item._isCarMarker || item._isWalkingMarker) {
-          const rawAngle = Number.isFinite(popupData?.displayCourse) ? popupData.displayCourse : popupData?.course;
-          if (Number.isFinite(rawAngle)) item._markerAngle = rawAngle - 90;
-        }
+
       }
     } else if (iconHtml && item.html !== iconHtml) {
       item.html = iconHtml;
