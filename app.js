@@ -1588,7 +1588,9 @@ function syncWindFlow() {
   const container = m?.getContainer?.();
   if (container && windFlowCanvas.parentNode !== container) {
     container.appendChild(windFlowCanvas);
-    windFlowCanvas.style.zIndex = (map3dActive && map3d) ? '2' : '450';
+    // Wind flow must stay beneath all marker layers; use low z-index
+    // so it never covers aircraft icons or 3D DOM/WebGL markers.
+    windFlowCanvas.style.zIndex = (map3dActive && map3d) ? '-1' : '0';
   }
   const active = windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
     && windFlowZoom() >= WIND_FLOW_MIN_ZOOM;

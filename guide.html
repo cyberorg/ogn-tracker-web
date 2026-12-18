@@ -101,6 +101,21 @@ a:hover{color:var(--muted-strong)}
   border-radius:0 var(--radius) var(--radius) 0;padding:12px 16px;color:var(--muted-strong);font-size:15px;margin-top:16px;
 }
 .tip b{color:var(--yellow)}
+.level{display:inline-block;font-size:12px;font-weight:700;letter-spacing:.04em;text-transform:uppercase;padding:5px 10px;border-radius:999px;margin:0 0 14px 6px;border:1px solid var(--line);color:var(--muted-strong);background:var(--panel-2);vertical-align:middle}
+.level-basics{background:var(--accent);border-color:var(--accent);color:var(--accent-ink)}
+.level-expert{border-color:var(--yellow);color:var(--yellow)}
+.quickstart{background:var(--panel);border:1px solid var(--line);border-left:3px solid var(--accent);border-radius:var(--radius);padding:20px 22px;margin:26px 0 30px;max-width:640px}
+.quickstart h2{font-size:19px;margin:0 0 10px}
+.quickstart ol{margin:0 0 10px;padding-left:22px;color:var(--muted-strong)}
+.quickstart li{margin:6px 0}
+.quickstart p{margin:0;color:var(--muted);font-size:15px}
+abbr{text-decoration:underline dotted var(--accent) 1px;text-underline-offset:3px;cursor:help}
+.next-chapter{margin-top:26px;color:var(--muted-strong);font-size:16px}
+.expert-fold{margin-top:8px}
+.expert-fold summary{cursor:pointer;color:var(--accent);font-weight:600;font-size:15px;padding:6px 0}
+.expert-fold summary:hover{color:var(--muted-strong)}
+.expert-fold .checks{margin-top:8px}
+.card .expert-fold{margin-top:4px}
 .shot{min-width:0}
 .shot img{border-radius:var(--radius);border:1px solid var(--line);width:100%;height:auto;background:var(--panel)}
 .shot figcaption{color:var(--muted);font-size:14px;margin-top:10px}
@@ -189,13 +204,13 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <svg viewBox="0 0 24 24" width="22" height="22" aria-hidden="true" focusable="false"><path d="M4 7h16M4 12h16M4 17h16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
     </button>
     <nav id="tourNav" class="tour-nav" aria-label="Guide chapters">
+      <a href="#launch">First look</a>
       <a href="#plan">Plan</a>
-      <a href="#launch">Launch</a>
       <a href="#fly">Fly</a>
-      <a href="#competition">Competition</a>
       <a href="#relive">Relive</a>
       <a href="#matters">When it matters</a>
       <a href="#yours">Make it yours</a>
+      <a href="#competition">Racers</a>
       <a class="nav-cta" href="index.html">Open the map</a>
     </nav>
   </div>
@@ -208,124 +223,54 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
   <div class="wrap">
     <h1>Your sky, live.</h1>
     <p class="lead">A live map of the pilots around you — who's up, where they're climbing, and what the air is doing. On any phone or laptop, no account needed.</p>
-    <p class="claim">Everything is one tap from the map: the <strong>gear</strong> for preferences, the <strong>layers stack</strong> for overlays, the <strong>☰ menu</strong> for tools — and any dot for details. This tour takes about five minutes and follows one flying day, morning to evening.</p>
+    <p class="claim">Everything is one tap from the map: the <strong>gear</strong> for preferences, the <strong>layers stack</strong> for overlays, the <strong>☰ menu</strong> for tools — and any dot for details. This tour follows one flying day, morning to evening.</p>
+    <div class="quickstart">
+      <h2>First time here? The 60-second version</h2>
+      <ol>
+        <li><strong>Open the map</strong> — every dot is a real aircraft or station, live. Tap any dot for its name, height, climb and how fresh its fix is.</li>
+        <li><strong>The gear button</strong> — your units, trail history and saved places.</li>
+        <li><strong>The layers stack</strong> — weather pictures (wind, thermals, clouds, radar) drawn over the map.</li>
+        <li><strong>The ☰ menu</strong> — replay the day, measure, competitions, insights.</li>
+      </ol>
+      <p>That's genuinely enough for your first day — and if something matters, <a href="#matters">Chapter 5 · when it matters</a> is the one to read. Read on when you're curious: the tour follows one flying day, and every chapter leaves you knowing one more trick. Green <strong>Basics</strong> tags mark the essentials; everything else is there when you want it.</p>
+    </div>
     <div class="cta-row">
       <a class="btn btn-primary" href="index.html">Open the live map</a>
-      <a class="btn btn-ghost" href="#plan">Start the tour</a>
+      <a class="btn btn-ghost" href="#launch">Start the tour</a>
     </div>
     <p class="hero-note">No install, no login. Bookmark it, or add it to your home screen to use it like an app.</p>
   </div>
 </section>
 
-<!-- ============ CHAPTER 1 — PLAN ============ -->
-<section class="chapter" id="plan">
-  <div class="wrap">
-    <p class="chapter-kicker">Chapter 1 · the night before</p>
-    <h2>Is today flyable?</h2>
-    <p class="intro">Before the 5&nbsp;am drive, ask the map what the air is doing. The answers live in the layers stack — wind aloft and thermals once the first pilots are airborne, satellite clouds and rain radar any time — and the day's numbers are always on the Insights page.</p>
-
-    <div class="feature">
-      <div class="copy">
-        <h3>Wind aloft — what the air is doing up there</h3>
-        <span class="where">Layers stack, bottom-right → <b>Wind Aloft</b></span>
-        <p>Wind aloft reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead (forecasts by Open-Meteo; the sounding rows are measured from real flights).</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Built from the last hour of real flying — a measurement, not a forecast</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground station weather fills in the surface picture; the Weather section adds Radar and Clouds image times</span></li>
-        </ul>
-        <div class="tip"><b>Good to know:</b> it's a measurement, not a prediction. Check again once people are airborne.</div>
-      </div>
-      <figure class="shot">
-        <div class="shot-duo">
-          <img src="guide/screenshots/19-wind-chip.png" alt="Wind aloft chip expanded at Bir: station weather with cloud base, a Weather section with Current and Expect sentences and a six-row Forecast table, Radar and Clouds image times, and an honest no-sounding-yet message" width="780" height="1688" loading="lazy">
-          <img src="guide/screenshots/23-wind-sounding.jpg" alt="Wind aloft chip mid-day showing a real wind sounding: thermal top about 4,170 m and wind rows at 3500, 2750 and 2500 m, each built from circling aircraft" width="630" height="1280" loading="lazy">
-        </div>
-        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature">
-      <div class="copy">
-        <h3>Wind flow — watch the surface air move</h3>
-        <span class="where">Layers stack → <b>Wind Flow</b></span>
-        <p>Turn it on and zoom in close (11 or in) and the surface wind becomes drifting streaks over the map — each one carried by the forecast wind over that spot, from the Open-Meteo model grid. The streaks bend around ridges and down valleys as fast as the model sees them, stretch out in stronger flow, and shrink to faint dashes when the air is calm. It only animates at close range, pauses itself when the tab is hidden, you're below that zoom, or in replay, and costs almost nothing: the grid is fetched once an hour per area and shared by everyone.</p>
-        <div class="tip"><b>Pilot tip:</b> short, faint streaks on a calm morning are honest — the air really has gone quiet. Watch them stretch as the valley wind picks up.</div>
-      </div>
-      <figure class="shot">
-        <img src="guide/screenshots/31-wind-flow.jpg" alt="Satellite 3D view over Bir with animated wind streaks drifting across the valley" width="780" height="1688" loading="lazy">
-        <figcaption>Surface wind streaming over Bir in 3D — calm-air streaks at zoom 13. Zoom to 11 or in to see the flow; it stays off at wide zooms.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature flip">
-      <div class="copy">
-        <h3>Thermals — where the lift was working</h3>
-        <span class="where">Layers stack → <b>Thermals(1h)</b> or <b>(6h)</b></span>
-        <p>Real climbs reported by real trackers over the last one or six hours, drawn as a heat glow on the map. Where the map is warm, pilots were circling recently. It's the closest thing to asking the valley itself: "where's the pulse?"</p>
-        <div class="tip"><b>Pilot tip:</b> like wind aloft, this needs flying to feed it — the glow builds through the day and is honest about silence.</div>
-      </div>
-      <figure class="shot">
-        <img src="guide/screenshots/02b-thermals.png" alt="Thermal hotspots glowing on the map where pilots climbed recently" width="780" height="1688" loading="lazy">
-        <figcaption>Today's lift, still warm on the map — the glow fades as the day cools.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature">
-      <div class="copy">
-        <h3>Clouds and rain — the sky from above</h3>
-        <span class="where">Layers stack → <b>Clouds</b> or <b>Rain Radar</b></span>
-        <p>Satellite cloud cover draped over the imagery: cloud streets, convergence lines and fronts building over the ranges — visible before they're in front of you. Rain Radar swaps it for the latest rain echoes. The two share one slot in the layers stack (ticking one replaces the other), both work on the flat map and in 3D, and their image times show in the wind chip so you always know how fresh the picture is.</p>
-        <div class="tip"><b>Pilot tip:</b> watch the gaps between clouds, not just the clouds — a street forming over the ridge line is where the day will happen.</div>
-      </div>
-      <figure class="shot">
-        <img src="guide/screenshots/28-clouds.png" alt="Satellite cloud layer veiling the Fiordland ranges of New Zealand in a 3D satellite view" width="780" height="1688" loading="lazy">
-        <figcaption>Satellite cloud over Fiordland in 3D — the same layer that draws your ridge line's streets on a flying day.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature flip">
-      <div class="copy">
-        <h3>Insights — the last 24 hours in numbers</h3>
-        <span class="where"><b>insights.php</b> — a separate page, linked from the map's ☰ menu</span>
-        <p>A rolling 24-hour noticeboard for your flying area: who flew, how far and how high, which launch was busy, how many receivers are feeding the map, and any alerts from the day. Think of it as the club's evening debrief, written automatically.</p>
-        <div class="tip"><b>Pilot tip:</b> a quiet leaderboard is a better weather index than any forecast — if nobody flew, read the sky again.</div>
-      </div>
-      <figure class="shot">
-        <img src="guide/screenshots/16-insights.png" alt="Insights dashboard: network and traffic summary with leaderboards for the last 24 hours" width="1280" height="820" loading="lazy">
-        <figcaption>The daily debrief: traffic, network health and thermal samples for the last 24 hours.</figcaption>
-      </figure>
-    </div>
-  </div>
-</section>
-
-<!-- ============ CHAPTER 2 — LAUNCH ============ -->
+<!-- ============ CHAPTER 1 — FIRST LOOK ============ -->
 <section class="chapter" id="launch">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 2 · at launch</p>
+    <p class="chapter-kicker">Chapter 1 · first look · ~3 min</p>
     <h2>Who's already up?</h2>
     <p class="intro">You're standing on take-off. Open one link and the whole sky around you is on your phone — refreshed every few seconds.</p>
 
     <div class="feature">
       <div class="copy">
         <h3>Every dot is a real aircraft</h3>
-        <span class="where">Just open <b>live.paratracker.in</b> — it's already on</span>
+        <span class="where">Just open <b>live.paratracker.in</b> — it's already on</span><span class="level level-basics">Basics</span>
         <p>Paragliders, hang gliders, sailplanes, powered aircraft, balloons and even receiver stations on the ground, each in its own colour. Tap any dot for its name, altitude, climb rate, speed and how fresh the fix is. Beside the map, the list scrolls through Emergency/Alerts, your Starred pilots and the Competition field above the full Aircrafts/Stations list — with sort, search and a type filter in its head, so you can scan without zooming.</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Colour tells you the type at a glance — paragliders in vermillion, and a whole competition field in one shared colour</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>A dot that hasn't reported for a while fades — old dots are old news</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground vehicles get a van icon (including tow and retrieve vehicles, recognised from their low, fast, straight tracks) and walkers a walking figure — nearby cars merge into one badged marker you can tap to fan out</span></li>
         </ul>
-        <div class="tip"><b>Pilot tip:</b> "last heard 12&nbsp;s" means the dot is live; minutes means look before you rely on it.</div>
+        <div class="tip"><b>Pilot tip:</b> "last heard 12&nbsp;s" means the dot is live; minutes means look before you rely on it. Ages count from when the packet <em>reached the server</em> (receipt time), so a relayed or delayed fix can look fresher than it really is.</div>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/12-follow-paraglider.png" alt="A glider followed on the live map, centred with its track and a 135 km/h · 3143 m read-out" width="780" height="1688" loading="lazy">
-        <figcaption>Following one pilot: centred, named, with live speed, climb and altitude.</figcaption>
+        <img src="guide/screenshots/12-follow-paraglider.png" alt="A sailplane followed in replay over Omarama, centred on a glide with its track trailing behind and a 130 km/h · -1.7 m/s · 1072 m read-out" width="780" height="1688" loading="lazy">
+        <figcaption>Following one pilot in replay: centred over Omarama on a glide, its track trailing behind and live speed, climb and altitude in the read-out.</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>Find a pilot by name</h3>
-        <span class="where">The <b>magnifier</b> in the list head — or press <kbd>/</kbd> on a keyboard</span>
+        <span class="where">The <b>magnifier</b> in the list head — or press <kbd>/</kbd> on a keyboard</span><span class="level level-basics">Basics</span>
         <p>Type a pilot's name, a callsign, a registration or a glider model. Matches from the last 24 hours appear instantly; tap one and the map flies to them. No more "which dot is Ravi?" squinting at launch.</p>
         <div class="tip"><b>Pilot tip:</b> searching also finds aircraft that have already landed — handy for head-counts at the end of the day.</div>
       </div>
@@ -338,8 +283,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
     <div class="feature">
       <div class="copy">
         <h3>Show only the aircraft you care about</h3>
-        <span class="where">List head → <b>Filtered</b> pill → type checklist</span>
-        <p>By default the list shows Paragliders, Bircom and Wx (weather stations) only. Tick <strong>Gliders/SP</strong> for the sailplanes, Hang gliders, FANET, Other, Stations — or <strong>All</strong> — and the map and list follow. During a competition there's also a <strong>Competition</strong> tick that narrows everything to that task's roster. The hint line counts what's hidden: if the sky looks empty, this panel is the first place to check. The choice is remembered on your device.</p>
+        <span class="where">List head → <b>Filtered</b> pill → type checklist</span><span class="level level-basics">Basics</span>
+        <p>By default the list shows Paragliders, <abbr title="Bircom — pilots carrying Meshtastic mesh trackers">Bircom</abbr> and Wx (weather stations) only. Tick <strong>Gliders/SP</strong> for the sailplanes, Hang gliders, <abbr title="FANET — the lightweight tracker network most paragliders fly with">FANET</abbr>, Other, Stations — or <strong>All</strong> — and the map and list follow. During a competition there's also a <strong>Competition</strong> tick that narrows everything to that task's roster. The hint line counts what's hidden: if the sky looks empty, this panel is the first place to check. The choice is remembered on your device.</p>
         <div class="tip"><b>Pilot tip:</b> this filter lives with the list, not in the gear preferences — it's the first thing to check when the map looks empty.</div>
       </div>
       <figure class="shot">
@@ -351,7 +296,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
     <div class="feature flip">
       <div class="copy">
         <h3>Ground stations &amp; the mesh network</h3>
-        <span class="where">Dots that don't move — <b>stations and Bircom nodes</b></span>
+        <span class="where">Dots that don't move — <b>stations and Bircom nodes</b></span><span class="level level-up">Level up</span>
         <p>The grey dots are the receivers that make the map possible — some of them double as weather stations, so you can read the valley temperature and wind straight from the launch. Paratracker also carries Bircom Meshtastic trackers, so pilots on the mesh network appear on the same map as everyone else.</p>
         <div class="tip"><b>Pilot tip:</b> tapping a station shows its weather and how far it can hear — useful for knowing who can see you.</div>
       </div>
@@ -366,76 +311,148 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <p>Before blaming the valley: check the <strong>type filters</strong> (a single unchecked aircraft type can hide the whole sky — list head → <em>Filtered</em>, or tick <em>All</em>), and look at the status line under the map — <em>“9 tracking · 9 identified · updated 2s ago”</em> means the feed is healthy and the dots are simply elsewhere on the map.</p>
       <p>Dots that haven't reported for a while fade rather than vanish, and coverage is only as good as the receiver network around you — <strong>no receivers, no dots</strong>. If your regular site is dark, the fix isn't a setting: it's a receiver on that hill.</p>
     </div>
+    <p class="next-chapter">You can read the dots. Next, the night-before question — <a href="#plan">is today flyable? →</a></p>
+  </div>
+</section>
+
+<!-- ============ CHAPTER 2 — PLAN ============ -->
+<section class="chapter" id="plan">
+  <div class="wrap">
+    <p class="chapter-kicker">Chapter 2 · the night before · ~4 min</p>
+    <h2>Is today flyable?</h2>
+    <p class="intro">Before the 5&nbsp;am drive, ask the map what the air is doing. The answers live in the layers stack — wind aloft and thermals once the first pilots are airborne, satellite clouds and rain radar any time — and the day's numbers are always on the Insights page.</p>
+
+    <div class="feature">
+      <div class="copy">
+        <h3>Wind aloft — what the air is doing up there</h3>
+        <span class="where">Layers stack, bottom-right → <b>Wind Aloft</b></span><span class="level level-up">Level up</span>
+        <p>Wind aloft reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead (forecasts by Open-Meteo; the sounding rows are measured from real flights).</p>
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Built from the last hour of real flying — a measurement, not a forecast</span></li></ul><details class="expert-fold"><summary>Station weather & image times</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground station weather fills in the surface picture; the Weather section adds Radar and Clouds image times</span></li></ul></details>
+        <div class="tip"><b>Good to know:</b> it's a measurement, not a prediction. Check again once people are airborne.</div>
+      </div>
+      <figure class="shot">
+        <div class="shot-duo">
+          <img src="guide/screenshots/19-wind-chip.png" alt="Wind aloft chip expanded at Bir: station weather with cloud base, a Weather section with Current and Expect sentences and a six-row Forecast table, Radar and Clouds image times, and an honest no-sounding-yet message" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/23-wind-sounding.jpg" alt="Wind aloft chip mid-day showing a real wind sounding: thermal top about 4,170 m and wind rows at 3500, 2750 and 2500 m, each built from circling aircraft" width="630" height="1280" loading="lazy">
+        </div>
+        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top. Look for: the <em>Current:</em> and <em>Expect:</em> sentences in the Weather section (left), and the thermal-top row at the top of the sounding (right).</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <h3>Wind flow — watch the surface air move</h3>
+        <span class="where">Layers stack → <b>Wind Flow</b></span><span class="level level-up">Level up</span>
+        <p>Turn it on and zoom in close (11 or in) and the surface wind becomes drifting streaks over the map — each one carried by the forecast wind over that spot, from the Open-Meteo model grid. The streaks bend around ridges and down valleys as fast as the model sees them, stretch out in stronger flow, and shrink to faint dashes when the air is calm. It only animates at close range, pauses itself when the tab is hidden, you're below that zoom, or in replay, and costs almost nothing: the grid is fetched once an hour per area and shared by everyone.</p>
+        <div class="tip"><b>Pilot tip:</b> short, faint streaks on a calm morning are honest — the air really has gone quiet. Watch them stretch as the valley wind picks up.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/31-wind-flow.jpg" alt="Satellite 3D view over Omarama, New Zealand with animated wind streaks drifting across the valley" width="780" height="1688" loading="lazy">
+        <figcaption>Surface wind streaming over Omarama in 3D. Zoom to 11 or in to see the flow; it stays off at wide zooms.</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <h3>Thermals — where the lift was working</h3>
+        <span class="where">Layers stack → <b>Thermals(1h)</b> or <b>(6h)</b></span><span class="level level-basics">Basics</span>
+        <p>Real climbs reported by real trackers over the last one or six hours, drawn as a heat glow on the map. Where the map is warm, pilots were circling recently. It's the closest thing to asking the valley itself: "where's the pulse?"</p>
+        <div class="tip"><b>Pilot tip:</b> like wind aloft, this needs flying to feed it — the glow builds through the day and is honest about silence.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/02b-thermals.png" alt="Thermal hotspots glowing on the map where pilots climbed recently" width="780" height="1688" loading="lazy">
+        <figcaption>Today's lift, still warm on the map — the glow fades as the day cools.</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature">
+      <div class="copy">
+        <h3>Clouds and rain — the sky from above</h3>
+        <span class="where">Layers stack → <b>Clouds</b> or <b>Rain Radar</b></span><span class="level level-basics">Basics</span>
+        <p>Satellite cloud cover draped over the imagery: cloud streets, convergence lines and fronts building over the ranges — visible before they're in front of you. Rain Radar swaps it for the latest rain echoes. The two share one slot in the layers stack (ticking one replaces the other), both work on the flat map and in 3D, and their image times show in the wind chip so you always know how fresh the picture is.</p>
+        <div class="tip"><b>Pilot tip:</b> watch the gaps between clouds, not just the clouds — a street forming over the ridge line is where the day will happen.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/28-clouds.png" alt="Satellite cloud layer veiling the Fiordland ranges of New Zealand in a 3D satellite view" width="780" height="1688" loading="lazy">
+        <figcaption>Satellite cloud over Fiordland in 3D — the same layer that draws your ridge line's streets on a flying day.</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <h3>Insights — the last 24 hours in numbers</h3>
+        <span class="where"><b>insights.php</b> — a separate page, linked from the map's ☰ menu</span><span class="level level-up">Level up</span>
+        <p>A rolling 24-hour noticeboard for your flying area: who flew, how far and how high, which launch was busy, how many receivers are feeding the map, and any alerts from the day. Think of it as the club's evening debrief, written automatically.</p>
+        <div class="tip"><b>Pilot tip:</b> a quiet leaderboard is a better weather index than any forecast — if nobody flew, read the sky again.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/16-insights.png" alt="Insights dashboard: network and traffic summary with leaderboards for the last 24 hours" width="1280" height="820" loading="lazy">
+        <figcaption>The daily debrief: traffic, network health and thermal samples for the last 24 hours.</figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
 <!-- ============ CHAPTER 3 — FLY ============ -->
 <section class="chapter" id="fly">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 3 · in the air — or watching from the LZ</p>
+    <p class="chapter-kicker">Chapter 3 · in the air — or watching from the LZ · ~6 min</p>
     <h2>Ride along with the best day in the valley</h2>
     <p class="intro">Whether you're thermalling, driving down for the second slot, or holding a radio at the LZ — this is the part that feels like flying.</p>
 
     <div class="feature">
       <div class="copy">
         <h3>Follow, chase, first-person</h3>
-        <span class="where">Tap a dot → <b>Follow</b>; in 3D, switch to <b>Chase</b> or <b>FPV</b></span>
-        <p>Follow keeps one glider centred while you go about your day. Chase puts a camera behind them over real terrain — drag to tilt, scroll to zoom, and your framing sticks for the whole flight. FPV sits in the harness seat: the eye rides the glider's exact position and altitude, the view tilts with the glide angle and the horizon banks through turns. Ground crew trick: follow your pilot from the LZ and you'll know they're on final before you can see them.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, AGL, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only; the vario beeper is controlled from the 🔇 sound button on the instrument HUD — shown in replay (any view) and in live chase and first-person. With several tracks selected, the HUD and camera button step aside until one aircraft is chosen, so the instruments are never ambiguous.</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Markers glide smoothly between fixes instead of jumping every poll — a dashed halo means the position is being carried forward, and opening a pilot's popup pauses the glide while you read</span></li>
-        </ul>
+        <span class="where">Tap a dot → <b>Follow</b>; in 3D, switch to <b>Chase</b> or <b>FPV</b></span><span class="level level-basics">Basics</span>
+        <p>Follow keeps one glider centred while you go about your day. Chase puts a camera behind them over real terrain — drag to tilt, scroll to zoom, and your framing sticks for the whole flight. <abbr title="First-person view — the camera rides in the pilot's seat">FPV</abbr> sits in the harness seat: the eye rides the glider's exact position and altitude, the view tilts with the glide angle and the horizon banks through turns. Ground crew trick: follow your pilot from the LZ and you'll know they're on final before you can see them.</p>
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Follow starts from a pilot's popup (or the camera button on the map); list cards simply open the popup</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, <abbr title="Height above the ground">AGL</abbr>, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Markers glide smoothly between fixes instead of jumping every poll — a dashed halo means the position is being carried forward, and opening a pilot's popup pauses the glide while you read</span></li></ul><details class="expert-fold"><summary>The vario beeper, explained</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><strong>Vario beeper:</strong> the 🔇 button on the HUD — shown in replay (any view) and in live chase and first-person. With several tracks selected, the HUD and camera button step aside until one aircraft is chosen, so the instruments are never ambiguous</span></li></ul></details>
         <div class="tip"><b>On the hill:</b> the map polls every few seconds (less often when zoomed far out), which is easy on a phone data plan — but a lit, live map is the battery's main cost. Keep a charger in the car and dim the screen when the phone is just a spectator.</div>
       </div>
       <figure class="shot">
         <div class="shot-duo">
-          <img src="guide/screenshots/13-chase-paraglider.png" alt="Chase camera in 3D satellite terrain behind a paraglider in a Porterville race gaggle: red canopy, lines and pilot centred with the live instrument HUD showing a climb" width="780" height="1688" loading="lazy">
-          <img src="guide/screenshots/14-fpv-paraglider.png" alt="First-person view from the same paraglider over the Porterville valley, with the instrument HUD showing heading, speed, altitude and climb" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/13-chase-paraglider.png" alt="Chase camera in 3D satellite terrain behind a sailplane over Omarama, New Zealand: the glider centred with the live instrument HUD showing a climb" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/14-fpv-paraglider.png" alt="First-person view from the same sailplane over the Omarama hills, with the instrument HUD showing heading, speed, altitude and climb" width="780" height="1688" loading="lazy">
         </div>
-        <figcaption>Chase cam behind the glider (left); FPV — the harness-seat view with live instruments (right).</figcaption>
+        <figcaption>Chase cam behind the sailplane (left); FPV — the harness-seat view with live instruments (right). Look for: the camera-mode button at top-centre — cube for chase, eye for FPV — and its three dots showing the mode.</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>Terrain that finally makes sense</h3>
-        <span class="where">The <b>2D/3D</b> button on the map</span>
+        <span class="where">The <b>2D/3D</b> button on the map</span><span class="level level-basics">Basics</span>
         <p>Flip to 3D and the map becomes the valley: ridges, spurs and landing fields in real relief, with flights drawn over them. Zoom far out and it becomes a globe — zooming back in returns you to the terrain automatically. Add the satellite view when the shape of the land matters more than the lines on it. Lost the north? Tap the compass.</p>
       </div>
       <figure class="shot">
         <div class="shot-duo">
-          <img src="guide/screenshots/02-3d-view.png" alt="3D terrain view with relief shading over the Bir valley" width="360" height="800" loading="lazy">
-          <img src="guide/screenshots/10-sat3d.png" alt="3D satellite terrain over Porterville, South Africa in a race replay: dozens of labelled paraglider models over the valley" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/02-3d-view.png" alt="3D satellite terrain over the Bir valley in India in replay: four labelled tandem paragliders thermalling together above the ridges, with the instrument HUD showing heading, speed, altitude, AGL and climb" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/10-sat3d.png" alt="3D satellite replay over Omarama, New Zealand: a sailplane climbing at 71 km/h in a thermal, its track looping behind it, with the instrument HUD showing heading, speed, altitude, AGL and climb" width="780" height="1688" loading="lazy">
           <img src="guide/screenshots/22-globe-thermals.jpg" alt="Globe view with the thermals layer glowing over Europe and South Africa, aircraft clusters labelled, and the wind aloft launcher highlighted in the corner" width="621" height="1280" loading="lazy">
         </div>
-        <figcaption>3D terrain (left); satellite imagery in 3D — yesterday's Porterville race replay, whole field airborne (middle); the globe with the thermals layer on and the wind aloft launcher lit up (right).</figcaption>
+        <figcaption>Satellite 3D terrain over the Bir valley with tandem paragliders thermalling in replay (left); a sailplane climbing in thermal replay over Omarama, New Zealand (middle); the globe with the thermals layer on and the wind aloft launcher lit up (right). Look for: the little dot indicator under the 3D button when the globe kicks in (right).</figcaption>
       </figure>
     </div>
 
     <div class="feature">
       <div class="copy">
         <h3>Airspace — bring your own boundaries</h3>
-        <span class="where">Layers stack → <b>Airspace / Hazards</b>; files in <b>gear → Airspaces</b></span>
-        <p>Load your region's airspace file once — GeoJSON or the OpenAir files pilots already use — and the zones appear as coloured areas with their ceilings labelled, as real 3D volumes in the 3D view. Filter by class and by ceiling, set the opacity, and tap any zone for its floor and top. Flat or Volumes in 3D, opacity, the Max&nbsp;FL ceiling and the class ticks all live with your files in <strong>gear → Airspaces</strong>. Your file stays on your device; the map remembers it.</p>
+        <span class="where">Layers stack → <b>Airspace / Hazards</b>; files in <b>gear → Airspaces</b></span><span class="level level-up">Level up</span>
+        <p>Load your region's airspace file once — GeoJSON or the OpenAir files pilots already use — and the zones appear as coloured areas with their ceilings labelled, as real 3D volumes in the 3D view. Filter by class and by ceiling, set the opacity, and tap any zone for its floor and top. Short on files? The same panel links to <strong>Flybrief</strong> and <strong>openAIP</strong> downloads. Flat or Volumes in 3D, opacity, the Max&nbsp;FL ceiling and the class ticks all live with your files in <strong>gear → Airspaces</strong>. Your file stays on your device; the map remembers it.</p>
         <div class="tip"><b>Pilot tip:</b> the Max&nbsp;FL slider hides everything above your flying ceiling — the map shows only what can actually touch your day.</div>
       </div>
       <figure class="shot">
         <div class="shot-duo">
-          <img src="guide/screenshots/08-airspace-2d.jpg" alt="Airspace zones loaded from a pilot's own file on the 2D map, with class colours and altitude labels on every zone" width="1170" height="1968" loading="lazy">
-          <img src="guide/screenshots/09-airspace-3d.jpg" alt="The same airspace as 3D volumes over satellite imagery" width="1170" height="1948" loading="lazy">
+          <img src="guide/screenshots/08-airspace-2d.jpg" alt="Airspace zones from a real OpenAir file (the Bir 150 km set) on the 2D map, class colours over the Kangra valley" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/09-airspace-3d.jpg" alt="The same Bir airspace as translucent 3D volumes over satellite terrain" width="780" height="1688" loading="lazy">
         </div>
-        <figcaption>Airspace loaded from a pilot's own file — zones and ceilings on the 2D map (left); the same zones as volumes over satellite imagery (right).</figcaption>
+        <figcaption>Airspace from the Bir 150 km file — the valley's restricted zones on the 2D map (left); the same zones as volumes over satellite terrain (right). Look for: the translucent red slabs and their rim outlines (right).</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>Measure — the question answerer</h3>
-        <span class="where">The <b>ruler</b> tool on the map — or press <kbd>M</kbd></span>
+        <span class="where">The <b>ruler</b> tool on the map — or press <kbd>M</kbd></span><span class="level level-basics">Basics</span>
         <p>How far to that cloud street? How much higher is that ridge? Drop two points and Paratracker answers with distance, ground elevation and height difference — in the air on 3D as well as on the flat map. It's the tool you'll use without noticing you're using it.</p>
         <div class="tip"><b>Pilot tip:</b> measuring from the LZ to the last thermal tells you if the final glide story your friend told was, let's say, optimistic.</div>
       </div>
@@ -448,89 +465,43 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
     <div class="feature">
       <div class="copy">
         <h3>Terrain profile — read the ridge before you cross it</h3>
-        <span class="where">Layers stack → <b>Terrain Profile</b></span>
+        <span class="where">Layers stack → <b>Terrain Profile</b></span><span class="level level-up">Level up</span>
         <p>A ground cross-section running left-to-right across the middle of your view, with aircraft near the line plotted at their heights. In 2D it cuts west→east; in 3D it rotates with the camera, so screen-left is always the profile's left end. Minimum and maximum heights and the transect length are labelled — collapse it with the caret when you don't need it.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Screen-relative: looking east in 3D, the profile runs north→south with north on the left</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Aircraft near the line are plotted as dots at their altitude — who's above the ridge, at a glance</span></li>
-        </ul>
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Screen-relative: looking east in 3D, the profile runs north→south with north on the left</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Aircraft near the line are plotted as dots at their altitude — who's above the ridge, at a glance</span></li></ul><details class="expert-fold"><summary>Go deeper: datum line & crosshair</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the dashed <strong>datum altitude line</strong> up or down to your cruising height — ticks mark where the terrain crosses it</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the <strong>vertical crosshair</strong> along the transect: one pill reads datum altitude, height above the ground there (AGL), and signed distance from the centre (the bold <strong>0</strong> notch) — handy for "will I clear that ridge, and where?" Arrow keys nudge both lines too</span></li></ul></details>
         <div class="tip"><b>Pilot tip:</b> before committing to a crossing, compare the profile line with the lowest plotted aircraft — if everyone is skirting the high ground, there's a reason.</div>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/29-terrain-profile.png" alt="Terrain profile panel across the bottom of a 3D satellite replay of a Porterville race: the ground line over a 25.1 km transect with dozens of coloured aircraft dots plotted at their altitudes, and labelled paraglider models in a gaggle above" width="780" height="1688" loading="lazy">
-        <figcaption>The profile cuts across the centre of the view — here north–south through a Porterville race gaggle, every coloured dot an aircraft at its height above the line.</figcaption>
+        <img src="guide/screenshots/29-terrain-profile.png" alt="Terrain profile panel across the top of a satellite replay over Omarama on desktop: the dashed datum altitude line, the ground line over a 50.6 km transect, the crosshair readout pill (970 m, AGL: -408 m, +6.10 km) and a sailplane's looping track below" width="1280" height="900" loading="lazy">
+        <figcaption>The profile cuts across the centre of the view — here through an Omarama thermal under a climbing sailplane, with the dashed datum line and the crosshair pill reading altitude, height above ground and distance from centre (the bold 0).</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>More layers when you want them</h3>
-        <span class="where">Layers stack → checkboxes</span>
-        <p>Beyond wind, thermals and airspace: <strong>Clouds</strong> and <strong>Rain Radar</strong> for the weather overhead, <strong>Atmosphere</strong> for haze and fog in the 3D view, <strong>RF Coverage (SNR)</strong> to see where receivers actually hear trackers, <strong>Terrain Profile</strong> for the ridge line, <strong>Competition Task</strong> for the course, and <strong>Satellite Labels</strong> to keep place names over imagery. Thermals 1h/6h and Clouds/Rain Radar are exclusive pairs — one at a time. Everything is a checkbox — nothing is a setting hunt.</p>
+        <span class="where">Layers stack → checkboxes</span><span class="level level-up">Level up</span>
+        <p>Beyond wind, thermals and airspace: <strong>Clouds</strong> and <strong>Rain Radar</strong> for the weather overhead, <strong>Atmosphere</strong> for haze and fog in the 3D view, <strong>RF Coverage (SNR)</strong> to see where receivers actually hear trackers, <strong>Terrain Profile</strong> for the ridge line, <strong>Competition Task</strong> for the course (unticking it deactivates the task; ticking it again restores the last one), and <strong>Satellite Labels</strong> to keep place names over imagery. Thermals 1h/6h and Clouds/Rain Radar are exclusive pairs — one at a time. Everything is a checkbox — nothing is a setting hunt.</p>
       </div>
       <figure class="shot">
         <img src="guide/screenshots/17-layers.png" alt="The expanded layers panel on desktop: Standard, Terrain and Satellite base maps, then Atmosphere, Thermals, Wind Aloft, Wind Flow, RF Coverage, Airspace, Competition Task, Satellite Labels, Clouds, Rain Radar and Terrain Profile as checkboxes" width="1280" height="900" loading="lazy">
-        <figcaption>One panel, every overlay, no settings maze.</figcaption>
+        <figcaption>One panel, every overlay, no settings maze. Look for: <strong>Wind Flow</strong> and <strong>Competition Task</strong> in the checklist — unticking Competition Task deactivates the task itself.</figcaption>
       </figure>
     </div>
 
-    <div class="feature" id="competition">
-      <div class="copy">
-        <h3>Fly a competition task with the whole field</h3>
-        <span class="where">☰ menu → <b>Competitions</b> (or a shared <b>?task=</b> link)</span>
-        <p>Load an XCTrack task, pull one straight from a Flymaster group or an Airtribune race, or open a shared link — published tasks sit in the panel's <strong>Shared (24h)</strong> list for anyone watching. Pick the feed source at the top (None, Flymaster or Airtribune) and the map becomes a live task board: the course with every turnpoint cylinder, the start gate and goal, and the standings of the pilots flying it. The rules come folded in with the file — start procedure (regatta, fixed gate, elapsed), window, ESS and goal — stay editable and apply the moment you change them. The example here is a real race task, Porterville 2026 Task 2 in South Africa, with its 44 goal finishers.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Participants are detected automatically at the start gate — tap 🏁 on an aircraft to add or remove them</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Standings cards rank goal, then ESS/start, then distance made — with a progress bar ticked at each turnpoint, kilometres made, average speed and the gap to the leader</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Turn on the Flymaster or Airtribune live feed for the task and the field appears as it flies — rosters import automatically, and the feed stops itself at task end</span></li>
-        </ul>
-        <div class="tip"><b>Pilot tip:</b> the task file only carries UTC gate times, so the panel shows the SSS in the task location's timezone and puts your own local time in brackets underneath.</div>
-      </div>
-      <figure class="shot">
-        <div class="shot-duo">
-          <img src="guide/screenshots/25-competition-panel.png" alt="Competitions panel: the Shared (24h) list with Porterville 2026 Task 2 active, and the Feed source selector — None, Flymaster, Airtribune — above the Task, Pilots, Rules, Display, Saved and Admin sections" width="780" height="1688" loading="lazy">
-          <img src="guide/screenshots/25b-competition-task.png" alt="Competitions panel with the Task section expanded: Porterville 2026 Task 2 summary (10 turnpoints, 74.2 km, fixed gate), Zoom, Publish, Share and Generate results buttons, and the turnpoint list with radii, altitudes and leg distances" width="780" height="1688" loading="lazy">
-          <img src="guide/screenshots/25c-competition-pilots.png" alt="Competitions panel Pilots section: pilot search box and roster rows for goal finishers, each showing the distance made with active flag and retrieve-van buttons" width="780" height="1688" loading="lazy">
-        </div>
-        <figcaption>Top: Shared tasks and the feed-source selector. Middle: the loaded task with its actions and turnpoint list. Bottom: the Pilots roster — flag and retrieve-van toggles included.</figcaption>
-      </figure>
-    </div>
-
-    <div class="feature flip">
-      <div class="copy">
-        <h3>Watch the leaders arrive at goal</h3>
-        <span class="where">Replay bar → scrub to the finish, with <b>Competitions → Display → Volumes</b></span>
-        <p>Rewind the day and the task replays itself: every competitor drawn in 3D at its own altitude, the task line and turnpoint gates still on the map, and the goal cylinder waiting on the ground. Scrub to the finish and the leaders stack up over goal one after another, each with its track colour and a name label you can read at a glance. The sidebar's <strong>▶ Replay competition participants only</strong> button trims the replay to the task window and roster; a <strong>Top 10 panel</strong> then follows the playhead — even at 50× — and the on-map task clock counts down to the start gate, then up. <strong>Volumes</strong> draws the cylinders from the ground up to their gate altitude; <strong>Flat</strong> keeps the course on the map.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Every pilot is a real 3D model, labelled, at the replayed altitude</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>The goal cylinder is the red ring on the ground; tagging it turns the pilot into a GOAL row on the leaderboard</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Scrub, play or change speed without leaving the task</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Zoom out and each task becomes a coloured spot counting its live pilots — the course never just vanishes</span></li>
-        </ul>
-        <div class="tip"><b>Pilot tip:</b> pause on a finish and open a pilot's popup to compare arrival time, altitude and final glide with the pilots right next to them.</div>
-      </div>
-      <figure class="shot">
-        <div class="shot-duo">
-          <img src="guide/screenshots/27-task-leaders-goal.png" alt="Competition roster replay in 3D satellite view: labelled paraglider models on the dashed course with turnpoint diamonds, a Top 10 standings panel at the playhead and the T+ task clock" width="780" height="1688" loading="lazy">
-          <img src="guide/screenshots/26-competition-leaderboard.png" alt="Competition sidebar cards for Porterville Task 2: ranked GOAL finishers with turnpoint-ticked progress bars, kilometres made, average speeds, gaps to the leader and finish times" width="780" height="1688" loading="lazy">
-        </div>
-        <figcaption>Left: roster replay — the Top-10 panel rides along and the task clock counts from the gate. Right: the same race's standings cards in the sidebar.</figcaption>
-      </figure>
-    </div>
   </div>
 </section>
 
 <!-- ============ CHAPTER 4 — RELIVE ============ -->
 <section class="chapter" id="relive">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 4 · after landing</p>
+    <p class="chapter-kicker">Chapter 4 · after landing · ~3 min</p>
     <h2>How did it actually go?</h2>
     <p class="intro">The sky keeps recordings. Rewind the last 24 hours and watch any flight again — including yours, with sound.</p>
 
     <div class="feature">
       <div class="copy">
         <h3>Replay the whole day</h3>
-        <span class="where">The <b>replay</b> bar under the map</span>
+        <span class="where">The <b>replay</b> bar under the map</span><span class="level level-basics">Basics</span>
         <p>Scrub back to any moment in the last day and watch the sky move again: every glider, every tow, every landed dot. Play at 10× to follow a session, or 50× to fly the whole afternoon through in minutes. The range button cycles 15m/1h/6h/24h windows, ⏪ plays the day backwards, and the red button exports the replay as a video file — MP4 where your browser supports it. Follow one pilot through replay, or switch to the chase camera in 3D and re-fly their line.</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Scrub, play, pause, speed — like a video, but it's the sky</span></li>
@@ -540,15 +511,15 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         </ul>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/03-replay.png" alt="Replay bar docked under the satellite map over Omarama, New Zealand: play, reverse, 24h range, IGC import, speed controls, time readout and the red video-export button, with two sailplanes on the timeline" width="780" height="1688" loading="lazy">
-        <figcaption>The replay bar: time, range, speed and camera in one row — the red button exports it all as video.</figcaption>
+        <img src="guide/screenshots/03-replay.png" alt="Replay bar docked under the map over Omarama, New Zealand: play, reverse, 6h range, IGC import, speed controls on the slider row, time readout and the red video-export button, with a sailplane circling in a thermal and its track looping behind it" width="780" height="1688" loading="lazy">
+        <figcaption>The replay bar: time and range up top, speed controls on the slider row — the red-dot button exports it all as video. Look for: the <code>− 1× +</code> speed group sitting on the slider row.</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>Hear the sky — vario sound</h3>
-        <span class="where">The <b>🔇 Vario</b> button on the instrument HUD</span>
+        <span class="where">The <b>🔇 Vario</b> button on the instrument HUD</span><span class="level level-up">Level up</span>
         <p>Turn it on and the flight you're following gets a vario voice: beeps speed up and rise in pitch as the pilot climbs into lift — the same sound you'd hear on their harness. No beeps means glide, drift or sink; the instrument is being honest. Suddenly you're not watching the track, you're flying it in your head.</p>
         <div class="tip"><b>Pilot tip:</b> unmute your device first — in replay the beeper sounds in any view; in live flight it rides along in chase and first-person. It remembers your choice.</div>
       </div>
@@ -557,27 +528,22 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
           <img src="guide/screenshots/14b-replay-vario.png" alt="Replay on the 3D satellite map: a followed glider climbing with the vario sound button active on the instrument HUD" width="780" height="1688" loading="lazy">
           <img src="guide/screenshots/vario-live.png" alt="Live chase on the 3D satellite map: the instrument HUD with the vario sound button active while tracking a glider in real time" width="780" height="1688" loading="lazy">
         </div>
-        <figcaption>The vario sound button on the instrument HUD — active on a replayed climb (left) and in live chase (right). One tap, and the flight you're watching gets a vario voice.</figcaption>
+        <figcaption>The vario sound button on the instrument HUD — active on a replayed climb (left) and in live chase (right). One tap, and the flight you're watching gets a vario voice. Look for: the teal <strong>Vario</strong> button on the HUD, lit in both shots.</figcaption>
       </figure>
     </div>
 
     <div class="feature">
       <div class="copy">
         <h3>Your own flight log — replay it, read it</h3>
-        <span class="where">Replay bar → <b>IGC</b> to import; aircraft popup → <b>Download IGC</b></span>
+        <span class="where">Replay bar → <b>IGC</b> to import; aircraft popup → <b>Download IGC</b></span><span class="level level-up">Level up</span>
         <p>Drag an IGC file onto the replay and your logger track flies beside everyone else's — aligned to the same clock, same terrain, same chase cam. And the other way round: any tracked flight can be exported as an IGC file for your logbook or your contest software.</p>
-        <ul class="checks">
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Compare your logger line against the live map's line</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Export before the 24-hour window closes and the file is yours to keep</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Set each imported track's aircraft type — paraglider, hang glider, sailplane — so the 3D model matches what actually flew</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Import several flights and tap <strong>Align</strong> to start them together — the gaggle flies again</span></li>
-        </ul>
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Compare your logger line against the live map's line</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Export before the 24-hour window closes and the file is yours to keep</span></li></ul><details class="expert-fold"><summary>Go deeper: importing several flights</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Set each imported track's aircraft type — paraglider, hang glider, sailplane — so the 3D model matches what actually flew</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Import several flights and tap <strong>Align</strong> to start them together — the gaggle flies again</span></li></ul></details>
         <p>Then switch track colouring from flat to vario (gear → <strong>Track → Vario</strong>) and every trail becomes a story: warm where they climbed, cool where they glided. Combined with the altitude graph in a pilot's popup, you can read a whole flight strategy from across the room.</p>
         <div class="tip"><b>Pilot tip:</b> vario colours on replay are the fastest way to see which line to the next bowl was actually working — the shot below is exactly that: an imported IGC climb painted warm while the glides cool down, vario sound on.</div>
       </div>
       <figure class="shot">
         <img src="guide/screenshots/24-igc-vario-replay.jpg" alt="Replay with an imported IGC track flown beside the tracker feeds, the climb painted in warm vario colours and the vario sound active" width="1079" height="1890" loading="lazy">
-        <figcaption>Logger files and tracker feeds on one clock — the IGC climb glows warm in vario colours, the glides cool down, and the vario sound follows it.</figcaption>
+        <figcaption>Logger files and tracker feeds on one clock — the IGC climb glows warm in vario colours, the glides cool down, and the vario sound follows it. Look for: the warm colours where the pilot climbed.</figcaption>
       </figure>
     </div>
   </div>
@@ -586,15 +552,15 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 <!-- ============ CHAPTER 5 — WHEN IT MATTERS ============ -->
 <section class="chapter" id="matters">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 5 · when it matters</p>
+    <p class="chapter-kicker">Chapter 5 · when it matters · ~2 min</p>
     <h2>Hard to miss, ready to share</h2>
     <p class="intro">This is the part you hope never to use — and the reason the map is worth having open during a flying day.</p>
 
     <div class="feature">
       <div class="copy">
         <h3>Hard to miss when it matters</h3>
-        <span class="where">Automatic — the <b>alert banner</b> appears on top of the map</span>
-        <p>If an aircraft reports an emergency transponder code — 7700, 7600 or 7500 — or a pilot triggers a FANET status call like "need medical help", Paratracker raises a banner immediately and jumps the map to the aircraft. The list keeps an Emergency/Alerts section, and the last 24 hours of alerts stay reviewable even after the event.</p>
+        <span class="where">Automatic — the <b>alert banner</b> appears on top of the map</span><span class="level level-basics">Basics</span>
+        <p>If an aircraft reports an emergency transponder code — 7700, 7600 or 7500 — or a pilot triggers a FANET status call like "need medical help", Paratracker raises a banner immediately, with a Jump button that flies the map to the aircraft. The list keeps an Emergency/Alerts section, and the last 24 hours of alerts stay reviewable even after the event.</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--red)" d="M8 1 15 14H1L8 1zm0 5v4m0 2v.5"/></svg><span>Banner on top, red row in the list — you can't scroll past it</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--red)" d="M8 1 15 14H1L8 1zm0 5v4m0 2v.5"/></svg><span>Alerts from the last day stay visible in the list</span></li>
@@ -603,17 +569,17 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       </div>
       <figure class="shot">
         <div class="shot-duo">
-          <img src="guide/screenshots/06-emergency.png" alt="Emergency alert banner across the top of the map (demo alert)" width="360" height="800" loading="lazy">
-          <img src="guide/screenshots/07-emergency-list.png" alt="Real FANET alert listed in the sidebar: JTECHO, Need medical help, update: seems back to normal" width="1280" height="820" loading="lazy">
+          <img src="guide/screenshots/06-emergency.png" alt="Emergency alert banner across the top of the map: 1 Emergency: 115C47, with Jump and dismiss buttons" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/07-emergency-list.png" alt="Real FANET alert listed in the sidebar: FNT115C47, Need medical help, last status Airborne, update: seems back to normal" width="1280" height="820" loading="lazy">
         </div>
-        <figcaption>The banner (demo alert, left) and the real alerts list — a FANET "need medical help" call and its outcome (right).</figcaption>
+        <figcaption>The banner, staged from a real FANET "need medical help" alert near Rosenheim the day before (left), and the same aircraft in the alerts list after it recovered and flew again (right). Look for: the × sitting beside Jump, not in the corner.</figcaption>
       </figure>
     </div>
 
     <div class="feature flip">
       <div class="copy">
         <h3>SAR copy — everything rescue needs, in one clipboard</h3>
-        <span class="where">Aircraft popup → <b>SAR</b> button — or <kbd>Shift</kbd>+<kbd>C</kbd></span>
+        <span class="where">Aircraft popup → <b>SAR</b> button — or <kbd>Shift</kbd>+<kbd>C</kbd></span><span class="level level-basics">Basics</span>
         <p>One tap copies a complete, ready-to-forward summary: aircraft ID, emergency status, exact coordinates, altitude, how fresh the fix is, a Google Maps pin and a link back to the live view. Paste it into the club group chat and everyone — including rescue services — has the same numbers.</p>
         <div class="tip"><b>Pilot tip:</b> before forwarding, glance at "last heard" — a fix seconds old is a position; a fix minutes old is a place to start looking.</div>
       </div>
@@ -642,7 +608,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
 <!-- ============ CHAPTER 6 — MAKE IT YOURS ============ -->
 <section class="chapter" id="yours">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 6 · make it yours</p>
+    <p class="chapter-kicker">Chapter 6 · make it yours · ~3 min</p>
     <h2>Set it once, never think about it again</h2>
     <p class="intro">Paratracker keeps almost nothing on a server — your places, your units, your airspaces and your starred pilots live on your own device and come back exactly as you left them.</p>
 
@@ -666,59 +632,59 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     </div>
 
     <figure class="shot" style="margin-top:30px">
-      <img src="guide/screenshots/04-preferences.png" alt="The gear preferences panel: Units presets, Track on/off with Flat and Vario, Popup baro, Halo, 3D marker size S M L True, Altitude line, High contrast, Aircraft labels, Active and Track windows, Locations, Airspaces, Notify for Pinned and Starred, and Defaults" width="780" height="1688" loading="lazy">
-      <figcaption>The gear panel: everything personal, nothing scary.</figcaption>
+      <img src="guide/screenshots/04-preferences.png" alt="The gear preferences panel: Units (collapsed), Track on/off with Flat and Vario, Popup baro, Halo, 3D marker size S M L True, Altitude line, High contrast, Aircraft labels as three icons (none, decluttered, all), Active and Track windows, Locations, Airspaces, Notify for Pinned and Starred, and Defaults" width="780" height="1688" loading="lazy">
+      <figcaption>The gear panel: everything personal, nothing scary. Look for: the three label icons under Aircraft labels — none, decluttered, or all.</figcaption>
     </figure>
-    <div class="tip" style="margin-top:16px"><b>Worth knowing:</b> the gear also holds the two time windows — <strong>Active</strong> sets how recent a fix must be for an aircraft to appear at all, <strong>Track</strong> sets how much history each trail draws. Short windows keep the map clean; long ones tell the whole day's story. The same panel carries the 3D marker size (S, M, L or True scale), halo rings, altitude lines and the Aircraft labels switch.</div>
+    <div class="tip" style="margin-top:16px"><b>Worth knowing:</b> the gear also holds the two time windows — <strong>Active</strong> sets how recent a fix must be for an aircraft to appear at all, <strong>Track</strong> sets how much history each trail draws. Short windows keep the map clean; long ones tell the whole day's story. The same panel carries the 3D marker size (S, M, L or True scale), halo rings, altitude lines and the three-way Aircraft labels control (none, decluttered, or every label).</div>
 
     <div class="cards">
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 21s7-9.6 7-15a7 7 0 0 0-14 0c0 5.4 7 15 7 15z"/><circle cx="12" cy="6" r="2.5"/></svg>
         <h3>Saved places</h3>
         <p>Save your launch, the LZ, that lookout. One tap on the pin button cycles through them. On phones the map also reopens where you left it — or centres on you the very first time.</p>
-        <span class="where">Gear → <b>Locations</b> · pin button cycles</span>
+        <span class="where">Gear → <b>Locations</b> · pin button cycles</span><span class="level level-basics">Basics</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z"/></svg>
         <h3>Star &amp; notify</h3>
         <p>Star or pin your regulars and get a notification when a FANET status call — distress, need medical help, need a ride — or an emergency alert involves them. Turn the alerts on in the gear panel first.</p>
-        <span class="where">List row or popup → <b>☆ / 📌</b> · gear → <b>Notify</b></span>
+        <span class="where">List row or popup → <b>☆ / 📌</b> · gear → <b>Notify</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v12m0 0 4-4m-4 4-4-4"/></svg>
         <h3>Your units</h3>
         <p>Metric, Aviation or US — metres or feet, km/h or knots — one tap, remembered forever.</p>
-        <span class="where">Gear → <b>Units</b></span>
+        <span class="where">Gear → <b>Units</b></span><span class="level level-basics">Basics</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 5a7 7 0 0 1 7 7m0 0-3-3m3 3 3-3M12 19a7 7 0 0 1-7-7m0 0 3 3m-3-3-3 3"/></svg>
         <h3>Share a view</h3>
         <p>The link remembers the map, the zoom, the selected pilot — and, while replaying a server flight, the exact moment and camera. Send it to the group; they land exactly where you are looking. (Imported IGC replays stay on your device and can't travel in a link.)</p>
-        <span class="where">☰ menu → <b>Share view</b> — or copy the <b>address bar</b></span>
+        <span class="where">☰ menu → <b>Share view</b> — or copy the <b>address bar</b></span><span class="level level-basics">Basics</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><rect x="6" y="2" width="12" height="20" rx="3"/><path d="M10 19h4"/></svg>
         <h3>Install as an app</h3>
         <p>Android/Chrome: tap <strong>Install</strong> in the ☰ menu. iPhone/iPad: Share → <strong>Add to Home Screen</strong>. Full-screen map, one tap away — and if a new build lands while you're flying, a Refresh banner waits until you're done rather than reloading under you.</p>
-        <span class="where">☰ menu → <b>Install</b> · iOS: Share → <b>Add to Home Screen</b></span>
+        <span class="where">☰ menu → <b>Install</b> · iOS: Share → <b>Add to Home Screen</b></span><span class="level level-basics">Basics</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg>
         <h3>Fullscreen, minus the chrome</h3>
         <p>Go fullscreen and the map goes clean — zoom, layers toggle, toolbar and all step aside. One tap on the controls button brings them back when you want them; the exit button never hides.</p>
-        <span class="where">Fullscreen button → <b>controls toggle</b></span>
+        <span class="where">Fullscreen button → <b>controls toggle</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3s6 6.5 6 11a6 6 0 1 1-12 0c0-4.5 6-11 6-11z"/></svg>
         <h3>Your colours</h3>
         <p>Pick a colour for any selected pilot — their track line and marker follow. The colour dot in the Competition head recolours the whole field at once (emergency red and retrieve amber still win).</p>
-        <span class="where">Selected row <b>dot</b> · Competition head <b>colour dot</b></span>
+        <span class="where">Selected row <b>dot</b> · Competition head <b>colour dot</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><rect x="2" y="6" width="20" height="12" rx="2"/><path d="M6 10h.01M10 10h.01M14 10h.01M18 10h.01M6 14h.01M18 14h.01M9 14h6"/></svg>
         <h3>Keyboard shortcuts</h3>
         <p>For the impatient — the map already works without them.</p>
-        <div class="shortcuts">
+        <details class="expert-fold"><summary>Show all shortcuts</summary><div class="shortcuts">
           <div><kbd>/</kbd> <span>search</span></div>
           <div><kbd>R</kbd> <span>replay</span></div>
           <div><kbd>Space</kbd> <span>play / pause replay</span></div>
@@ -730,9 +696,53 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
           <div><kbd>↑</kbd> <kbd>↓</kbd> <span>move between list rows</span></div>
           <div><kbd>Esc</kbd> <span>close panels / exit measure / clear tracks</span></div>
           <div><kbd>?</kbd> <span>all shortcuts</span></div>
-        </div>
-        <span class="where">☰ menu → <b>?</b> button, or press <kbd>?</kbd></span>
+        </div></details>
+        <span class="where">☰ menu → <b>?</b> button, or press <kbd>?</kbd></span><span class="level level-expert">Expert</span>
       </div>
+    </div>
+  </div>
+</section>
+
+<!-- ============ CHAPTER 7 — COMPETITION (EXPERT) ============ -->
+<section class="chapter" id="competition">
+  <div class="wrap">
+    <p class="chapter-kicker">Chapter 7 · for racers &amp; organisers · ~4 min · optional</p>
+    <h2>Race day, scored live</h2>
+    <p class="intro">Everything in this chapter is optional — but if you fly or organise tasks, this is where Paratracker becomes a race office. A task is a course of turnpoint gates (SSS = start gate, ESS = end of the timed section, TPs in between, goal at the end): load one and the map scores everyone flying it, live.</p>
+
+<div class="feature">
+      <div class="copy">
+        <h3>Fly a competition task with the whole field</h3>
+        <span class="where">☰ menu → <b>Competitions</b> (or a shared <b>?task=</b> link)</span><span class="level level-expert">Expert</span>
+        <p>Load an XCTrack task, pull one straight from a Flymaster group or an Airtribune race, or open a shared link — published tasks sit in the panel's <strong>Shared (24h)</strong> list for anyone watching. Pick the feed source at the top (None, Flymaster or Airtribune) and the map becomes a live task board: the course with every turnpoint cylinder, the start gate and goal, and the standings of the pilots flying it. The rules come folded in with the file — start procedure (regatta, fixed gate, elapsed), window, ESS and goal — stay editable and apply the moment you change them. The example here is a real race task, Porterville 2026 Task 2 in South Africa, with its 44 goal finishers.</p>
+        <details class="expert-fold"><summary>The detail: standings, search and feeds</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Participants are detected automatically at the start gate — tap 🏁 on an aircraft to add or remove them</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Standings cards rank goal, then ESS/start, then distance made — with a progress bar ticked at each turnpoint, made / total / remaining kilometres, average speed and the gap to the leader</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>The current <strong>top 3 are auto-selected</strong> (their tracks stay drawn) — switch it off in Competitions → Display if you prefer to pick manually</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>The <strong>magnifier in the Competition head</strong> searches the standings by name; tap a participant's card or dot and their popup gains a race block — status, start/ESS/goal times, next gate, gap and average speed, plus a Follow button</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>New shared tasks arrive as a <strong>banner</strong> at the top of the map (Jump loads the task); when a task's results are final, a second banner offers its roster replay</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Turn on the Flymaster or Airtribune live feed for the task and the field appears as it flies — rosters import automatically, and the feed stops itself at task end</span></li></ul></details>
+        <div class="tip"><b>Pilot tip:</b> the task file only carries UTC gate times, so the panel shows the SSS in the task location's timezone and puts your own local time in brackets underneath.</div>
+      </div>
+      <figure class="shot">
+        <div class="shot-duo">
+          <img src="guide/screenshots/25-competition-panel.png" alt="Competitions panel: the Shared (24h) list with Porterville 2026 Task 2 active, and the Feed source selector — None, Flymaster, Airtribune — above the Task, Pilots, Rules, Display, Saved and Admin sections" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/25b-competition-task.png" alt="Competitions panel with the Task section expanded: Porterville 2026 Task 2 summary (10 turnpoints, 74.2 km, fixed gate), Zoom, Publish, Share and Generate results buttons, and the turnpoint list with radii, altitudes and leg distances" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/25c-competition-pilots.png" alt="Competitions panel Pilots section: pilot search box and roster rows for goal finishers, each showing the distance made with active flag and retrieve-van buttons" width="780" height="1688" loading="lazy">
+        </div>
+        <figcaption>Top: Shared tasks and the feed-source selector. Middle: the loaded task with its actions and turnpoint list. Bottom: the Pilots roster — flag and retrieve-van toggles included. Look for: the feed-source selector (None / Flymaster / Airtribune) at the top of the panel (top shot).</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <h3>Watch the leaders arrive at goal</h3>
+        <span class="where">Replay bar → scrub to the finish, with <b>Competitions → Display → Volumes</b></span><span class="level level-expert">Expert</span>
+        <p>Rewind the day and the task replays itself: every competitor drawn in 3D at its own altitude, the task line and turnpoint gates still on the map, and the goal cylinder waiting on the ground. Scrub to the finish and the leaders stack up over goal one after another, each with its track colour and a name label you can read at a glance. The sidebar's <strong>▶ Replay competition participants only</strong> button trims the replay to the task window and roster; a <strong>Top 10 panel</strong> then follows the playhead — even at 50× — and the on-map task clock counts down to the start gate, then up. <strong>Volumes</strong> draws the cylinders from the ground up to their gate altitude; <strong>Flat</strong> keeps the course on the map.</p>
+        <details class="expert-fold"><summary>The detail: replay timings and scoring</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Every pilot is a real 3D model, labelled, at the replayed altitude</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>The goal cylinder is the red ring on the ground; tagging it turns the pilot into a GOAL row on the leaderboard</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Scrub, play or change speed without leaving the task</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Zoom out and each task becomes a coloured spot counting its live pilots — the course never just vanishes</span></li></ul></details>
+        <div class="tip"><b>Pilot tip:</b> pause on a finish and open a pilot's popup to compare arrival time, altitude and final glide with the pilots right next to them.</div>
+      </div>
+      <figure class="shot">
+        <div class="shot-duo">
+          <img src="guide/screenshots/27-task-leaders-goal.png" alt="Competition roster replay in 3D satellite view: labelled paraglider models on the dashed course with turnpoint diamonds, a Top 10 standings panel at the playhead and the T+ task clock" width="780" height="1688" loading="lazy">
+          <img src="guide/screenshots/26-competition-leaderboard.png" alt="Competition sidebar cards for Porterville Task 2: ranked GOAL finishers with turnpoint-ticked progress bars, kilometres made, average speeds, gaps to the leader and finish times" width="780" height="1688" loading="lazy">
+        </div>
+        <figcaption>Left: roster replay — the Top-10 panel rides along and the task clock counts from the gate. Right: the same race's standings cards in the sidebar. Look for: the T+ task clock (left) and the turnpoint ticks on the progress bars (right).</figcaption>
+      </figure>
     </div>
   </div>
 </section>
@@ -753,7 +763,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
 <footer>
   <div class="wrap">
     <div>Paratracker — a live map for pilots. Free, no account, works on any modern phone or browser.</div>
-    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap — full credits shown on the map.</div>
+    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · vector labels © OpenFreeMap/OpenMapTiles · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap — full credits shown on the map.</div>
     <div>
       <a href="index.html">Live map</a> ·
       <a href="insights.php">Insights</a> ·
