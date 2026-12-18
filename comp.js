@@ -755,7 +755,7 @@ function taskRequiresMeta(task) {
     && !(String(task?.date || '').trim() && String(task?.sssTime || '').trim());
   return { nameMissing, timeMissing };
 }
-function activeTaskBounds() {
+export function activeTaskBounds() {
   const t = activeTask();
   if (!t) return null;
   const b = t.bounds;

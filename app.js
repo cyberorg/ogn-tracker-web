@@ -14,7 +14,7 @@ const __compModuleUrl = new URL('./comp.js', __appModuleUrl);
 if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
 const __compModule = await import(__compModuleUrl.href);
 const {
-  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, aircraftInActiveTaskArea,
+  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml, taskTpPopupHtmlForIndex,
@@ -1233,6 +1233,9 @@ const WIND_FLOW_PX_PER_MS = 6.5; // screen px/s per (m/s), Forsyth tuning
 const windFlowCanvas = document.createElement('canvas');
 windFlowCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;';
 const windFlowCtx = windFlowCanvas.getContext('2d');
+// Set whenever a fresh trail frame is on the canvas; the 3D custom layer
+// uploads it as a texture only when it changes (see s3dRenderWindFlowQuad).
+let windFlowDirty = false;
 let windFlowGrid = null; // {west,north,stepX,stepY,nx,ny,u[],v[]}
 let windFlowParticles = [];
 // Camera epoch for cached trail-point projections (see windFlowStepDraw).
@@ -1421,6 +1424,7 @@ function windFlowProject(lat, lon) {
 }
 function windFlowStepDraw(dt) {
   const g = windFlowGrid; if (!g) return;
+  windFlowDirty = true;
   seedWindFlowParticles(false);
   const zoom = windFlowZoom();
   const activeMap = windFlowActiveMap();
@@ -1589,15 +1593,17 @@ function windFlowResizeCanvas() {
 function syncWindFlow() {
   const m = windFlowActiveMap();
   const container = m?.getContainer?.();
-  // In 3D, attach to the canvas container (same parent as the DOM markers):
-  // z-index 1 puts the trails above the WebGL terrain canvas but below marker
-  // layers (ogn-3d-dom-marker z-index 5, focused 20). Using the map container
-  // with z-index -1 previously hid the trails behind the terrain mesh.
-  const parent3d = (map3dActive && map3d) ? (map3d.getCanvasContainer?.() || container) : container;
+  // In 3D the trails are painted inside the Three.js custom layer (see
+  // s3dRenderWindFlowQuad), so keep the source canvas in the canvas container
+  // for sizing but hide it from the DOM: a visible overlay would cover the
+  // WebGL aircraft models that share that canvas. In 2D it stays an overlay.
+  const in3d = !!(map3dActive && map3d);
+  const parent3d = in3d ? (map3d.getCanvasContainer?.() || container) : container;
   if (parent3d && windFlowCanvas.parentNode !== parent3d) {
     parent3d.appendChild(windFlowCanvas);
-    windFlowCanvas.style.zIndex = (map3dActive && map3d) ? '1' : '0';
+    windFlowCanvas.style.zIndex = in3d ? '1' : '0';
   }
+  windFlowCanvas.style.visibility = in3d ? 'hidden' : 'visible';
   const active = windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
     && windFlowZoom() >= WIND_FLOW_MIN_ZOOM;
   if (!active) {
@@ -2613,17 +2619,37 @@ const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rat
 const CINE_BANK_MAX_DEG = 14;
 const CINE_DOLLY_ZOOM_GAIN = 0.008;  // vertigo effect strength
 // Framing guards: the dolly is a delta from the zoom the user framed with.
-// Bound it so every shot still shows the subject, and never dolly out into the
-// globe blend (3D markers/models stop rendering below z5).
-const CINE_ZOOM_DELTA_MIN = -1.6;
+// Bound it so every shot still shows the subject, and stay out of the globe
+// blend where 3D markers/models stop rendering. Wide framing is allowed for
+// artistic effect but is kept brief by the dwell budget below.
+const CINE_ZOOM_DELTA_MIN = -2.2;
 const CINE_ZOOM_DELTA_MAX = 3;
-const CINE_ZOOM_ABS_MIN = 6;
+const CINE_ZOOM_ABS_MIN = 7;
 const CINE_ZOOM_ABS_MAX = 17.5;
+// Wide framing is punctuation, not a home: after this long of a wide pose the
+// director eases back in (whole-task frames are exempt).
+const CINE_WIDE_ZOOM = 10;
+const CINE_WIDE_MAX_MS = 10000;
+const CINE_PULL_IN_DELTA = -0.8;
 // MapLibre can never look above the horizon, so a below-the-subject shot only
 // reads with a near-horizontal axis and a vertical offset that fits inside the
 // vertical FOV. Otherwise the eye hugs the ground and the subject is off-screen.
 const CINE_LOW_SHOT_PITCH = 76;
 const CINE_SUBJECT_SAFE_DEG = 16;
+// Auto-subject tour (competitions): leaders first, drop-ins on other gaggles,
+// a manual selection owning the main subject (with leader check-ins) and an
+// occasional whole-task establishing frame. Timers run on the paced clock.
+const CINE_TOUR_PRIMARY_MS = 55000;        // leader segment length
+const CINE_TOUR_VISIT_MS = 28000;          // other-gaggle drop-in length
+const CINE_TOUR_MANUAL_CHECKIN_MS = 22000; // leader check-in while manual
+const CINE_TOUR_MANUAL_PERIOD_MS = 110000; // check in this often during manual
+const CINE_TOUR_PAN_MS = 4200;             // max glide between subjects
+const CINE_TOUR_GROUP_RADIUS_M = 1800;     // gaggle clustering
+const CINE_TOUR_GROUP_ALT_M = 450;
+const CINE_TOUR_GROUP_TTL_MS = 5000;
+const CINE_TOUR_FULLTASK_EVERY_MS = 240000; // whole-task frame this often
+const CINE_TOUR_FULLTASK_MS = 12000;        // ...for this long
+const CINE_TOUR_FULLTASK_PAD = 1.15;        // framing pad on the task bounds
 
 let cineShot = 'trail_classic';     // current shot id
 let cineAuto = true;                // auto director; manual pin turns it off
@@ -2652,6 +2678,13 @@ let cineSunCheckAtMs = 0;
 let cineLastRidgeRevealMs = 0;      // throttle ridge reveals
 let cineVertigoActive = false;      // vertigo dolly zoom state
 let cineVertigoBaseForward = 0;
+let cineWideShot = null;            // wide-dwell budget is per shot
+let cineWideSinceMs = 0;
+let cineWideSpent = false;
+// Tour state: current subject segment, glide between subjects, gaggle cache.
+let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
+  lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null };
+let cineTourOrder = { atMs: 0, replay: false, list: [] };
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
 let s3dFollowInputBound = false; // follow/chase input listeners registered once
@@ -4303,6 +4336,37 @@ function s3dCountFrame() {
   s3dSetFpsDisplay(fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1));
 }
 
+// Wind trails in 3D must sit above MapLibre's terrain but below the Three.js
+// models/tracks, which share the SAME WebGL canvas. A DOM canvas can only be
+// on one side of that canvas: above hides the models, below hides it behind
+// the terrain. So paint it inside the custom layer's WebGL pass instead —
+// terrain is already drawn when this runs, and the models drawn later in the
+// same scene cover the trails. depthTest/depthWrite off keeps terrain from
+// clipping the trails; no change to the particle math or the 2D path.
+function s3dRenderWindFlowQuad(layer) {
+  if (!windFlowIsActive() || !layer?.renderer || !windFlowDirty) return;
+  const THREE = s3dThree();
+  if (!THREE) return;
+  if (!layer._windQuad) {
+    const scene = new THREE.Scene();
+    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
+    const tex = new THREE.CanvasTexture(windFlowCanvas);
+    tex.minFilter = THREE.LinearFilter;
+    tex.magFilter = THREE.LinearFilter;
+    tex.generateMipmaps = false;
+    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
+    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
+    quad.frustumCulled = false;
+    scene.add(quad);
+    layer._windQuad = { scene, camera, tex };
+  }
+  windFlowDirty = false;
+  try {
+    layer._windQuad.tex.needsUpdate = true;
+    layer.renderer.render(layer._windQuad.scene, layer._windQuad.camera);
+  } catch (_) { /* keep the last uploaded frame; retry on the next dirty draw */ }
+}
+
 function s3dCreateArrowLayer() {
   const THREE = s3dThree();
   if (!THREE) return null;
@@ -4377,6 +4441,9 @@ function s3dCreateArrowLayer() {
     },
     render(gl, args) {
       if (map3dPaused) return;
+      // Paint wind trails first so every model/line/volume drawn below in this
+      // scene covers them; the DOM canvas is hidden in 3D (see syncWindFlow).
+      s3dRenderWindFlowQuad(this);
       // Clustered bulk and full 3D markers are mutually exclusive; never render both.
       if (s3dBulkZoomActive()) {
         // In bulk mode only priority markers exist as full DOM/WebGL markers.
@@ -13094,6 +13161,26 @@ function ensureLiveFollowSmoothRaf() {
   let lastFollowRepaintMs = 0;
   const tick = (nowMs) => {
     liveFollowSmoothRaf = null;
+    // Cinematic auto-subject tour: drive the camera with nothing followed.
+    if (!followedAddress && cinematicMode && !replayActive && activeTask?.()) {
+      if (!map3dActive || !map3dReady || map3dPaused) {
+        liveFollowSmoothRaf = requestAnimationFrame(tick);
+        return;
+      }
+      if (nowMs - lastCamMs >= 16) {
+        lastCamMs = nowMs;
+        centerOnFollowed(false, true, 0.28, false);
+      }
+      // Same 100 ms repaint throttle as the follow branch (per-frame requests
+      // pinned the renderer at display rate).
+      if (nowMs - lastFollowRepaintMs >= 100) {
+        lastFollowRepaintMs = nowMs;
+        try { map3d?.triggerRepaint?.(); } catch (_) {}
+      }
+      syncWatchHud();
+      liveFollowSmoothRaf = requestAnimationFrame(tick);
+      return;
+    }
     if (replayActive || !followedAddress) { liveFollowSmooth = null; return; }
     const smoothed = stepLiveFollowSmooth(nowMs);
     // Keep the DOM marker item's own lat/lon in step with the dead-reckoned
@@ -13243,6 +13330,265 @@ function cineNearbyTraffic(lat, lon, altM, nowMs) {
     ? { n, lat: sumLat / n, lon: sumLon / n, atMs: nowMs }
     : { n: 0, lat: null, lon: null, atMs: nowMs };
   return cineGaggle;
+}
+
+// ---------------------------------------------------------------------------
+// Auto-subject tour for competitions. Resolves who the director films when
+// nothing is followed: leader first, drop-ins on other gaggles, a manual
+// selection as the main subject (leaders still get check-ins), and a periodic
+// whole-task frame. Subject changes glide (position interpolates) and never
+// touch follow/selection state.
+// ---------------------------------------------------------------------------
+function cineManualSubjectAddress() {
+  for (const addr of selectedTracks.keys()) {
+    if (!autoSelectedTracks.has(addr)) return addr;
+  }
+  return null;
+}
+
+// Ordered subject addresses, standings first. Cached for 1 s; positions are
+// re-read per tick so the camera stays smooth.
+function cineTourOrderedAddresses(nowMs) {
+  if (nowMs - cineTourOrder.atMs < 1000 && cineTourOrder.replay === replayActive) return cineTourOrder.list;
+  const list = [];
+  const seen = new Set();
+  if (replayActive) {
+    const rank = new Map();
+    try {
+      (competitionTopAddresses?.(80) || []).forEach((a, i) => {
+        const k = String(canonicalAddress(a) || a).toLowerCase();
+        if (k) rank.set(k, i);
+      });
+    } catch (_) {}
+    const scored = [];
+    for (const p of replayPoints || []) {
+      if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon) || p.noFix) continue;
+      if (Number(p.aircraftType) === 15) continue; // never film ground stations
+      const k = String(canonicalAddress(p.id) || p.id).toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      scored.push({ id: p.id, r: rank.has(k) ? rank.get(k) : 1e6 });
+    }
+    scored.sort((a, b) => a.r - b.r);
+    for (const s of scored) list.push(s.id);
+  } else {
+    let ranked = [];
+    try { ranked = competitionTopAddresses?.(80) || []; } catch (_) {}
+    for (const a of ranked) {
+      if (!findAircraftByAddress(a)) continue;
+      const k = String(canonicalAddress(a) || a).toLowerCase();
+      if (seen.has(k)) continue;
+      seen.add(k);
+      list.push(a);
+    }
+  }
+  cineTourOrder = { atMs: nowMs, replay: replayActive, list };
+  return list;
+}
+
+// One subject snapshot: position, course, and the fields the director scores.
+function cineSubjectForAddress(addr) {
+  if (addr == null) return null;
+  if (replayActive) {
+    const p = (replayPoints || []).find(x => x && x.id === addr);
+    if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return null;
+    return {
+      addr: p.id, lat: p.lat, lon: p.lon, alt: Number(p.alt), course: Number(p.course),
+      speedKmh: Number(p.speed) * 3.6, climbMps: Number(p.climb), subject: p
+    };
+  }
+  const a = findAircraftByAddress(addr);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
+  return {
+    addr: a.address, lat: a.lat, lon: a.lon, alt: Number(a.altitude), course: Number(a.course),
+    speedKmh: Number(a.speed), climbMps: Number(a.climb), subject: a
+  };
+}
+
+function cineTourCandidates(nowMs) {
+  const out = [];
+  for (const addr of cineTourOrderedAddresses(nowMs)) {
+    const c = cineSubjectForAddress(addr);
+    if (c) out.push(c);
+  }
+  return out;
+}
+
+// Greedy distance clustering in standings order: the first member of each
+// group is its best-ranked pilot.
+function cineTourGroups(cands, nowMs) {
+  if (cineTour.groups.length && nowMs - cineTour.groupsAtMs < CINE_TOUR_GROUP_TTL_MS) return cineTour.groups;
+  cineTour.groupsAtMs = nowMs;
+  const groups = [];
+  const used = new Set();
+  for (const c of cands) {
+    if (used.has(c.addr)) continue;
+    used.add(c.addr);
+    const g = { members: [c], lat: c.lat, lon: c.lon, alt: c.alt, climb: Number(c.climbMps) || 0 };
+    for (const o of cands) {
+      if (used.has(o.addr)) continue;
+      if (distMeters(c.lat, c.lon, o.lat, o.lon) > CINE_TOUR_GROUP_RADIUS_M) continue;
+      if (Number.isFinite(g.alt) && Number.isFinite(o.alt) && Math.abs(o.alt - g.alt) > CINE_TOUR_GROUP_ALT_M) continue;
+      used.add(o.addr);
+      const n = g.members.length;
+      g.lat = (g.lat * n + o.lat) / (n + 1);
+      g.lon = (g.lon * n + o.lon) / (n + 1);
+      if (Number.isFinite(o.alt)) g.alt = Number.isFinite(g.alt) ? (g.alt * n + o.alt) / (n + 1) : o.alt;
+      g.climb += Number(o.climbMps) || 0;
+      g.members.push(o);
+    }
+    g.rep = g.members[0];
+    g.score = g.members.length * 2 + Math.max(0, g.climb);
+    groups.push(g);
+  }
+  cineTour.groups = groups;
+  return groups;
+}
+
+function cineTourPickVisit(cands, leaderAddr, nowMs) {
+  const groups = cineTourGroups(cands, nowMs);
+  let best = null;
+  for (const g of groups) {
+    if (!g.rep || g.rep.addr === leaderAddr) continue;
+    // Prefer variety: skip the previous visit unless it is the only gaggle.
+    if (g.rep.addr === cineTour.lastVisitAddr && groups.length > 2) continue;
+    if (!best || g.score > best.score) best = g;
+  }
+  return best ? best.rep : null;
+}
+
+// Zoom that frames the whole active task in the current viewport (pitch 30).
+function cineTaskFitZoom() {
+  const b = activeTaskBounds?.();
+  if (!b || ![b.south, b.west, b.north, b.east].every(Number.isFinite)) return null;
+  const { width, height } = s3dViewportSize();
+  if (!(width > 0) || !(height > 0)) return null;
+  const midLat = (b.south + b.north) / 2;
+  const spanN = Math.max(500, (b.north - b.south) * 111320);
+  const spanE = Math.max(500, (b.east - b.west) * 111320 * Math.max(0.05, Math.cos(midLat * Math.PI / 180)));
+  let fovDeg = 36.87;
+  try {
+    const f = map3d?.getVerticalFieldOfView?.();
+    if (Number.isFinite(f) && f > 0) fovDeg = f;
+  } catch (_) {}
+  const halfFov = (fovDeg / 2) * Math.PI / 180;
+  const axis = (90 - 30) * Math.PI / 180; // the full-task shot uses pitch 30
+  const corridorK = 1 / Math.tan(axis - halfFov) - 1 / Math.tan(axis + halfFov);
+  const distPx = (0.5 / Math.tan(halfFov)) * height;
+  const mppNeeded = Math.max(
+    spanE / width,
+    spanN / Math.max(1, distPx * Math.cos(30 * Math.PI / 180) * corridorK)
+  );
+  const mpp = mppNeeded * CINE_TOUR_FULLTASK_PAD;
+  const z = Math.log2(40075016.686 * Math.max(0.05, Math.cos(midLat * Math.PI / 180)) / (512 * mpp));
+  return Math.max(6, Math.min(15, z));
+}
+
+// Resolve the tour subject for this tick; null outside competitions.
+function cineTourSubject(nowMs) {
+  const cands = cineTourCandidates(nowMs);
+  if (!cands.length) { cineTour.addr = null; cineTour.pan = null; return null; }
+  const leader = cands[0];
+  const st = cineTour;
+  const manualAddr = cineManualSubjectAddress();
+  const manualCand = manualAddr ? cineSubjectForAddress(manualAddr) : null;
+  const elapsed = nowMs - (st.sinceMs || 0);
+
+  let wantAddr = st.addr || leader.addr;
+  let kind = st.kind || 'leader';
+  if (manualCand) {
+    if (kind === 'checkin') {
+      if (elapsed >= CINE_TOUR_MANUAL_CHECKIN_MS) {
+        wantAddr = manualCand.addr; kind = 'manual';
+        st.nextCheckinMs = nowMs + CINE_TOUR_MANUAL_PERIOD_MS;
+      }
+    } else if (nowMs >= (st.nextCheckinMs || 0) && leader.addr !== manualCand.addr) {
+      wantAddr = leader.addr; kind = 'checkin';
+    } else {
+      wantAddr = manualCand.addr; kind = 'manual';
+      if (!st.nextCheckinMs) st.nextCheckinMs = nowMs + CINE_TOUR_MANUAL_PERIOD_MS;
+    }
+  } else if (kind === 'manual' || kind === 'checkin') {
+    wantAddr = leader.addr; kind = 'leader';
+  } else if (kind === 'fulltask') {
+    if (elapsed >= CINE_TOUR_FULLTASK_MS) { st.lastFullTaskMs = nowMs; wantAddr = leader.addr; kind = 'leader'; }
+  } else if (nowMs - (st.lastFullTaskMs || 0) >= CINE_TOUR_FULLTASK_EVERY_MS && cands.length > 2) {
+    wantAddr = leader.addr; kind = 'fulltask';
+  } else if (kind === 'visit') {
+    if (elapsed >= CINE_TOUR_VISIT_MS) { wantAddr = leader.addr; kind = 'leader'; }
+  } else if (elapsed >= CINE_TOUR_PRIMARY_MS) {
+    const visit = cineTourPickVisit(cands, leader.addr, nowMs);
+    if (visit) { wantAddr = visit.addr; kind = 'visit'; st.lastVisitAddr = visit.addr; }
+  }
+
+  let target = cineSubjectForAddress(wantAddr) || leader;
+  if (kind === 'visit' && target.addr === leader.addr) kind = 'leader';
+  if (target.addr !== st.addr) {
+    const from = st.pos || { lat: target.lat, lon: target.lon, alt: target.alt, course: target.course };
+    const d = distMeters(from.lat, from.lon, target.lat, target.lon);
+    st.pan = { from, startMs: nowMs, durMs: Math.max(1800, Math.min(CINE_TOUR_PAN_MS, 1500 + d / 3)) };
+    st.addr = target.addr;
+  }
+  // A segment is (kind, subject): a kind change on the same subject (e.g. the
+  // leader check-in while a manual subject is pinned) must restart its timer.
+  const segKey = `${kind}|${target.addr}`;
+  if (segKey !== st.segKey) {
+    st.segKey = segKey;
+    st.sinceMs = nowMs;
+  }
+  st.kind = kind;
+
+  // Whole-task establishing frame: aim at the task bounds centre.
+  let tLat = target.lat, tLon = target.lon, tAlt = target.alt, fitZoom = null;
+  if (kind === 'fulltask') {
+    const b = activeTaskBounds?.();
+    if (b && [b.south, b.west, b.north, b.east].every(Number.isFinite)) {
+      tLat = (b.south + b.north) / 2;
+      tLon = (b.west + b.east) / 2;
+      if (!Number.isFinite(st.fitZoom)) st.fitZoom = cineTaskFitZoom();
+      fitZoom = st.fitZoom;
+    }
+  } else {
+    st.fitZoom = null;
+  }
+
+  // Glide between subjects: interpolate the framed position (and course).
+  let lat = tLat, lon = tLon, alt = tAlt, course = target.course;
+  let traveling = false;
+  if (st.pan) {
+    const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
+    const e = t * t * (3 - 2 * t);
+    lat = st.pan.from.lat + (tLat - st.pan.from.lat) * e;
+    lon = s3dWrapLon(st.pan.from.lon + ((((tLon - st.pan.from.lon) + 540) % 360) - 180) * e);
+    alt = (Number.isFinite(st.pan.from.alt) && Number.isFinite(tAlt))
+      ? st.pan.from.alt + (tAlt - st.pan.from.alt) * e
+      : tAlt;
+    if (Number.isFinite(st.pan.from.course) && Number.isFinite(target.course)) {
+      const d = ((target.course - st.pan.from.course + 540) % 360) - 180;
+      course = st.pan.from.course + d * e;
+    }
+    traveling = t < 1;
+    if (!traveling) st.pan = null;
+  }
+  // Replay field positions refresh once per slice minute: ease the emitted
+  // position toward the new one so the camera glides instead of stepping.
+  if (replayActive && !st.pan) {
+    const dtMs = Math.max(1, Math.min(200, nowMs - (st.posAtMs || nowMs)));
+    const k2 = 1 - Math.exp(-dtMs / 1200);
+    lat = st.pos ? st.pos.lat + (lat - st.pos.lat) * k2 : lat;
+    lon = st.pos ? st.pos.lon + (lon - st.pos.lon) * k2 : lon;
+    if (Number.isFinite(st.pos?.alt) && Number.isFinite(alt)) alt = st.pos.alt + (alt - st.pos.alt) * k2;
+  }
+  st.posAtMs = nowMs;
+  if (!Number.isFinite(course)) course = Number.isFinite(st.pos?.course) ? st.pos.course : null;
+  if (!Number.isFinite(course) && st.pan) course = bearingDeg(st.pan.from.lat, st.pan.from.lon, tLat, tLon);
+
+  st.pos = { lat, lon, alt, course };
+  return {
+    addr: target.addr, lat, lon, alt, course,
+    speedKmh: target.speedKmh, climbMps: target.climbMps,
+    subject: target.subject, kind, traveling, fitZoom
+  };
 }
 
 // A cinematic shot may only be entered when the DEM under the subject and the
@@ -13404,6 +13750,13 @@ function cineScoreShots(inp, nowMs) {
   for (const id of CINE_SHOT_IDS) {
     const count = recent.filter(s => s === id).length;
     if (count > 0) scores[id] = (scores[id] || 0) - count * 2.5;
+  }
+
+  // Gaggle visit: favour shots that circle the group.
+  if (inp.tourVisit) {
+    scores.orbit_wide += 2;
+    scores.gaggle_side += 2;
+    scores.side_profile += 1;
   }
 
   // Narrative phase bonuses
@@ -13661,18 +14014,52 @@ function cineUpdate(inp) {
     craneTarget = (def.crane * 200) * (1 - prog);
   }
 
+  // Travel between subjects: hold the orbit and pull back a little while the
+  // framed centre glides to the next subject (smooth panning, no cut).
+  if (inp.tourTravel) {
+    pitch = Math.min(Math.max(pitch, 38), 50);
+    forwardM = 0;
+    orbit = cinePose.orbit;
+    zoom = Math.min(zoom, -0.7);
+  }
+  // Whole-task establishing frame: level wide view, no orbit or lead (the
+  // zoom is the eased fit delta computed in the framing guards).
+  if (inp.fullTask) {
+    pitch = 30;
+    forwardM = 0;
+    orbit = cinePose.orbit;
+  }
+
   // --- Framing guards -------------------------------------------------------
-  // 1) Bound the dolly: it is a delta from the user's framing zoom, and shots
-  //    must never wander so far out that the subject is a speck (or into the
-  //    globe blend, where 3D markers stop rendering).
-  zoom = Math.max(CINE_ZOOM_DELTA_MIN, Math.min(CINE_ZOOM_DELTA_MAX, zoom));
+  // 1) Bound the dolly (relative to the framing zoom). The whole-task frame is
+  //    the exception: its fit zoom can sit well outside the normal range.
+  if (inp.fullTask && Number.isFinite(inp.fullTaskZoom) && Number.isFinite(inp.baseZoom)) {
+    zoom = inp.fullTaskZoom - inp.baseZoom;
+  } else {
+    zoom = Math.max(CINE_ZOOM_DELTA_MIN, Math.min(CINE_ZOOM_DELTA_MAX, zoom));
+  }
+  // 1b) Wide-dwell budget: a shot may open wide, but after CINE_WIDE_MAX_MS the
+  //     director eases back in. The budget is per shot and never resets until
+  //     the shot changes, so it cannot oscillate between wide and close.
+  if (!inp.fullTask) {
+    if (cineWideShot !== cineShot) { cineWideShot = cineShot; cineWideSinceMs = 0; cineWideSpent = false; }
+    const wide = cinePose.zoom <= -1.5 ||
+      (Number.isFinite(inp.baseZoom) && inp.baseZoom + cinePose.zoom < CINE_WIDE_ZOOM);
+    if (wide && !cineWideSpent) {
+      if (!cineWideSinceMs) cineWideSinceMs = nowMs;
+      if (nowMs - cineWideSinceMs > CINE_WIDE_MAX_MS) cineWideSpent = true;
+    }
+    if (cineWideSpent) zoom = Math.max(zoom, CINE_PULL_IN_DELTA);
+  } else {
+    cineWideSinceMs = 0;
+  }
   // 2) Below-the-subject shots: MapLibre cannot look above the horizon. At low
   //    pitches the eye sits kilometres above the framed centre, i.e. behind
   //    and above the subject, which loses it completely. Use a near-horizontal
   //    axis and cap the eye offset to what that axis can still frame.
   const belowDefM = Number(def.belowM) || 0;
   let belowWanted = 0;
-  if (belowDefM > 0 && !landing) {
+  if (belowDefM > 0 && !landing && !inp.fullTask) {
     // A manual chase pitch wins over the director's pitch; the offset cap must
     // follow the pitch actually on the camera, not the one the shot wanted.
     const p = chaseUserPitchSet
@@ -13732,13 +14119,21 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // A paused 3D map is hidden (2D mode or mobile list view); do not queue new
   // eases into it. Leaflet following still works when 3D is simply inactive.
   if (map3dActive && map3dPaused) return false;
-  const addr = activeFollowAddress();
+  // Cinematic auto-subject tour (competitions): with nothing followed, the
+  // director supplies its own subject. Follow/selection state is untouched.
+  const tourSubj = (!force && cinematicMode && map3dReady && map3dActive &&
+      !activeFollowAddress() && !replayPanGestureActive)
+    ? cineTourSubject(cinePacedMs)
+    : null;
+  const addr = activeFollowAddress() || tourSubj?.addr || null;
   if (!addr) {
     stop3DFollowAlign();
     return false;
   }
   let lat, lon, alt = null, subject = null;
-  if (replayActive) {
+  if (tourSubj) {
+    lat = tourSubj.lat; lon = tourSubj.lon; alt = tourSubj.alt ?? null; subject = tourSubj.subject;
+  } else if (replayActive) {
     const pos = interpolateReplayFocusPosition(replayTsMs);
     const p = pos || replayPoints.find(x => x.id === addr);
     if (!p) return false;
@@ -13761,7 +14156,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // camera updates until it ends; chase discards the gesture's offset so
   // follow resumes from a centred frame.
   const cameraModeActive = replayActive ? (!!replayChaseActive || !!replayFpvActive) : ((!!followChaseActive || !!followFpvActive) && !!followedAddress);
-  const chaseActive = cameraModeActive;
+  const chaseActive = cameraModeActive || !!tourSubj;
   const ccOnlyActive = chaseActive && !(replayActive ? !!replayFpvActive : !!followFpvActive);
   // In CC mode keep following during user pitch/zoom gestures; only suppress for
   // normal follow panning or FPV gestures where programmatic updates would fight.
@@ -13774,42 +14169,57 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     s3dReplaySmoothAlt = null;
   }
   const ground = L.latLng(lat, lon);
-  let chasePitch = use3D && !force && (replayChaseActive || followChaseActive)
-    ? syncChaseTerrainPitch(lat, lon, alt, replayChaseActive ? 'replay' : 'follow')
+  let chasePitch = use3D && !force && (replayChaseActive || followChaseActive || tourSubj)
+    ? (tourSubj ? REPLAY_CHASE_PITCH : syncChaseTerrainPitch(lat, lon, alt, replayChaseActive ? 'replay' : 'follow'))
     : null;
   const fpvOnly = replayActive ? !!replayFpvActive : !!followFpvActive;
   // Heading BEFORE the camera centre: the centre correction is derived from
   // the camera's bearing/pitch, and computing it from the previous frame's
   // bearing while applying a new one made the aircraft pop sideways on every
   // smoothing step (measured: lateral residual grows with replay speed).
-  let chaseHeading = (chaseActive && activeFollowAddress() && !fpvOnly)
-    ? smoothChaseBearing(chaseCourseForMode())
+  let chaseHeading = (chaseActive && addr && !fpvOnly)
+    ? smoothChaseBearing(tourSubj
+        ? (Number.isFinite(tourSubj.course) ? tourSubj.course : (Number(map3d.getBearing?.()) || 0))
+        : chaseCourseForMode())
     : null;
   // Cinematic layer: shape the chase pose only (orbit, pitch, forward lead,
   // bank, Dutch angle, elevation, zoom). It never selects a track or changes
   // the follow target, and it is skipped in FPV where the eye path owns the camera.
+  // Capture the framing zoom before the director runs so a whole-task fit can
+  // be expressed as an eased delta from it.
+  if (cinematicMode && !chaseUserAdjusted && cineBaseZoom == null && map3d) {
+    cineBaseZoom = Number(map3d.getZoom?.()) || null;
+  }
   const cine = (cinematicMode && use3D && chaseActive && !fpvOnly && !force && Number.isFinite(chaseHeading))
     ? cineUpdate({
         course: chaseHeading,
         lat, lon,
         altM: Number.isFinite(alt) ? alt : null,
-        speedKmh: replayActive ? Number(subject?.speed) * 3.6 : Number(subject?.speed),
-        climbMps: Number(subject?.climb),
+        speedKmh: tourSubj
+          ? tourSubj.speedKmh
+          : (replayActive ? Number(subject?.speed) * 3.6 : Number(subject?.speed)),
+        climbMps: tourSubj ? tourSubj.climbMps : Number(subject?.climb),
         gaggle: cinePose.gaggle || null, // pass previous gaggle for scoring continuity
+        fullTask: tourSubj?.kind === 'fulltask',
+        fullTaskZoom: tourSubj?.fitZoom,
+        baseZoom: cineBaseZoom,
+        tourVisit: tourSubj?.kind === 'visit',
+        tourTravel: !!tourSubj?.traveling
       })
     : null;
+  const fullTaskFrame = !!cine && tourSubj?.kind === 'fulltask';
   let cineTargetZoom = null;
   if (cine) {
     chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
     // Cinematic dolly: zoom in/out around the zoom the user had when
-    // cinematic started. A manual zoom gesture wins and disables it.
-    if (!chaseUserAdjusted) {
-      if (cineBaseZoom == null) cineBaseZoom = Number(map3d.getZoom?.()) || null;
-      if (Number.isFinite(cineBaseZoom)) {
-        cineTargetZoom = Math.max(CINE_ZOOM_ABS_MIN, Math.min(CINE_ZOOM_ABS_MAX, cineBaseZoom + cine.zoom));
-        cineZoomApplied = true;
-      }
+    // cinematic started. A manual zoom gesture wins and disables it. The
+    // whole-task frame allows the wider fit range instead of the z10 floor.
+    if (!chaseUserAdjusted && Number.isFinite(cineBaseZoom)) {
+      const fitRange = Number.isFinite(tourSubj?.fitZoom);
+      cineTargetZoom = Math.max(fitRange ? 6 : CINE_ZOOM_ABS_MIN,
+        Math.min(fitRange ? 15.5 : CINE_ZOOM_ABS_MAX, cineBaseZoom + cine.zoom));
+      cineZoomApplied = true;
     }
   } else if (cineZoomApplied) {
     // Leaving cinematic (toggle off or chase exited): put the user's zoom back.
@@ -13825,13 +14235,15 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     ? smoothCameraAltitude(camAltKey, Number.isFinite(alt) ? Number(alt) : null, replayActive ? 0 : 0.8)
     : alt;
   const baseCenter = use3D
-    ? ((replayActive && !force
+    ? ((replayActive && !force && !tourSubj
         ? s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch)
         : s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch)) || ground)
     : ground;
   let dest = baseCenter;
+  // Whole-task frame: the task centroid is the subject, no altitude correction.
+  if (fullTaskFrame) dest = ground;
   // Gaggle formation: shift the framed centre to the centroid when in a formation shot.
-  if (cine && CINE_SHOTS[cineShot]?.formation && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
+  if (!fullTaskFrame && cine && CINE_SHOTS[cineShot]?.formation && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
     dest = L.latLng(cine.gaggle.lat, s3dWrapLon(cine.gaggle.lon));
   }
   if (!force && !chaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
@@ -13882,7 +14294,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // point and the camera reacts to every small course change.
   // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
   // lead is for normal following only.
-  if (!force && activeFollowAddress() && chaseActive) {
+  if (!force && addr && chaseActive && !fullTaskFrame) {
     dest = chaseLeadCameraCenter(dest, chaseHeading);
     // Cinematic forward lead: shifts the framed centre along the (cinematic)
     // heading without moving the follow target.
@@ -24890,7 +25302,12 @@ function syncCineButton() {
   const btn = $('cineBtn');
   if (!btn) return;
   const followBtn = $('followChaseBtn');
-  const show = !!(followBtn && !followBtn.hidden && map3dReady && map3dActive && !map3dPaused);
+  // Competitions can tour the field with nothing followed, so the button is
+  // available there even without a follow target.
+  let compActive = false;
+  try { compActive = !!activeTask?.(); } catch (_) {}
+  const mapOk = map3dReady && map3dActive && !map3dPaused;
+  const show = !!(((followBtn && !followBtn.hidden) || compActive) && mapOk);
   const sig = `${show}|${cinematicMode}|${cineAuto}|${cineShot}`;
   if (sig === cineBtnSig) return;
   cineBtnSig = sig;
@@ -24905,13 +25322,28 @@ function syncCineButton() {
 }
 $('cineBtn')?.addEventListener('click', () => {
   cinematicMode = !cinematicMode;
-  if (!cinematicMode) cineAuto = true;
+  if (!cinematicMode) {
+    cineAuto = true;
+    // The camera loop stops with the mode, so centerOnFollowed's restore path
+    // may never run: put the framing zoom back and drop tour state here.
+    if (cineZoomApplied && Number.isFinite(cineBaseZoom) && !chaseUserAdjusted) {
+      try { map3d.setZoom(cineBaseZoom); } catch (_) {}
+    }
+    cineZoomApplied = false;
+    cineBaseZoom = null;
+    cineLoopOrbit = null;
+    cineTour.addr = null; cineTour.pan = null; cineTour.pos = null; cineTour.sinceMs = 0;
+    cineTour.segKey = ''; cineTour.kind = 'leader';
+    cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;
+  }
   // Cinematic is a chase layer: turning it on enters chase when plain follow
-  // (or FPV) is active, so the toggle always has a visible effect.
+  // (or FPV) is active, so the toggle always has a visible effect. With no
+  // target in a competition the director tours the field itself.
   if (cinematicMode) {
     try {
-      if (replayActive) { if (!replayChaseActive) setReplayChase(true); }
-      else if (!followChaseActive) setFollowChase(true);
+      if (replayActive) { if (replayFollowAddress && !replayChaseActive) setReplayChase(true); }
+      else if (followedAddress) { if (!followChaseActive) setFollowChase(true); }
+      else ensureLiveFollowSmoothRaf();
     } catch (_) {}
   }
   saveMenuPrefs();
@@ -25147,6 +25579,9 @@ setInterval(() => fetchLive(false), 3000);
 setInterval(() => fetchBircomNodes(false), 60000);
 
 setInterval(() => {
+  syncCineButton();
+  // Keep the cinematic tour alive across reloads / task activation.
+  if (!replayActive && cinematicMode && !followedAddress && activeTask?.() && !document.hidden) ensureLiveFollowSmoothRaf();
   if (document.hidden || replayActive) return;
   const now = serverNow();
   document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #buddiesSummary .age[data-ts]').forEach(el => {
