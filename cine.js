@@ -114,6 +114,10 @@ const CINE_TOUR_GROUP_TTL_MS = 5000;
 const CINE_TOUR_FULLTASK_EVERY_MS = 240000; // whole-task frame this often
 const CINE_TOUR_FULLTASK_MS = 12000;        // ...for this long
 const CINE_TOUR_FULLTASK_PAD = 1.15;        // framing pad on the task bounds
+const CINE_TOUR_STILL_M = 60;              // a subject moving less than this...
+const CINE_TOUR_STILL_MS = 15000;          // ...for this long counts as parked
+const CINE_TOUR_STUCK_MS = 120000;         // parked subjects are skipped this long
+const CINE_TERRAIN_GRACE_MS = 20000;       // change shots anyway after this DEM wait
 
 let cineShot = 'trail_classic';     // current shot id
 let cineAuto = true;                // auto director; manual pin turns it off
@@ -131,6 +135,7 @@ let cinePrevCourseMs = 0;
 let cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
 let cineTerrainOk = true;           // DEM loaded under the subject/corridor
 let cineTerrainCheckAtMs = 0;
+let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot change
 let cineShotHistory = [];           // recent shot sequence for narrative variety
 let cineNarrativePhase = 'opening'; // opening, development, climax, resolution
 let cinePhaseTimer = 0;
@@ -145,7 +150,7 @@ let cineWideSpent = false;
 // Tour state: current subject segment, glide between subjects, gaggle cache.
 let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
   lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
-  leaderAddr: '', leaderAtMs: 0 };
+  leaderAddr: '', leaderAtMs: 0, still: null };
 let cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
 
 // Director clock: replay time while replaying (so exports are deterministic),
@@ -305,6 +310,18 @@ function cineTourGroups(cands, nowMs) {
 // inference (all cheap when the aircraft is moving).
 let cineDownSince = new Map();
 let cineDownCache = new Map();
+let cineStuckUntil = new Map(); // addr -> paced ms until which a stagnant subject is skipped
+// Participant-record landed verdict for the manual subject, throttled: the
+// lookup scans the competition roster, far too heavy for every camera tick.
+let cineManualLandedCache = { addr: '', atMs: 0, landed: false };
+function cineManualRecordLanded(addr, nowMs) {
+  if (!addr || typeof ctx.competitionPilotLanded !== 'function') return false;
+  const c = cineManualLandedCache;
+  if (c.addr === addr && nowMs - c.atMs < 2000) return c.landed;
+  const landed = !!ctx.competitionPilotLanded(addr);
+  cineManualLandedCache = { addr, atMs: nowMs, landed };
+  return landed;
+}
 function cineTourIsDown(c, nowMs) {
   if (!c) return true;
   if (replayOn()) {
@@ -314,6 +331,10 @@ function cineTourIsDown(c, nowMs) {
   }
   const a = c.subject;
   if (!a) return false;
+  // A subject that barely moved for a while is parked for tour purposes even
+  // when its status/speed heuristics never say landed.
+  const stuckUntil = cineStuckUntil.get(c.addr);
+  if (stuckUntil && nowMs < stuckUntil) return true;
   const hit = cineDownCache.get(c.addr);
   if (hit && nowMs - hit.atMs < 30000) return hit.down;
   let down = false;
@@ -332,6 +353,9 @@ function cineTourIsDown(c, nowMs) {
   cineDownCache.set(c.addr, { atMs: nowMs, down });
   if (cineDownCache.size > 200) {
     for (const [k, v] of cineDownCache) if (nowMs - v.atMs > 120000) cineDownCache.delete(k);
+  }
+  if (cineStuckUntil.size > 200) {
+    for (const [k, v] of cineStuckUntil) if (v < nowMs) cineStuckUntil.delete(k);
   }
   return down;
 }
@@ -399,7 +423,9 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   let manualCand = manualAddr ? cineSubjectForAddress(manualAddr) : null;
   // A landed manual selection stops owning the camera: the tour moves on to
   // airborne pilots instead of pinning a pilot who just landed.
-  if (manualCand && cineTourIsDown(manualCand, nowMs)) manualCand = null;
+  // ...including the participant record (a parked pilot can keep a fast
+  // last packet and a noisy speed from the feeder for a long time).
+  if (manualCand && (cineTourIsDown(manualCand, nowMs) || cineManualRecordLanded(manualCand.addr, nowMs))) manualCand = null;
   const elapsed = nowMs - (st.sinceMs || 0);
 
   let wantAddr = st.addr || leader.addr;
@@ -440,6 +466,22 @@ export function cineTourSubject(nowMs = cinePacedMs) {
 
   let target = cineSubjectForAddress(wantAddr) || leader;
   if (kind === 'visit' && target.addr === leader.addr) kind = 'leader';
+  // Stagnant subject: if the framed pilot barely moves for 15 s (parked, with
+  // no reliable landed status from the feeder), suppress it for 2 min so the
+  // next pick rotates on instead of holding one frozen view for a segment.
+  // Live only: replay slice positions refresh once per minute, so an
+  // unchanged replay position is not evidence of a parked pilot.
+  if (!replayOn() && st.addr && target.addr === st.addr && ctx.distMeters) {
+    const moved = st.still ? ctx.distMeters(st.still.lat, st.still.lon, target.lat, target.lon) : Infinity;
+    if (!st.still || moved > CINE_TOUR_STILL_M || nowMs - st.still.atMs > 60000) {
+      st.still = { lat: target.lat, lon: target.lon, atMs: nowMs };
+    } else if (nowMs - st.still.atMs >= CINE_TOUR_STILL_MS) {
+      cineStuckUntil.set(target.addr, nowMs + CINE_TOUR_STUCK_MS);
+      st.still = null;
+    }
+  } else {
+    st.still = null;
+  }
   // Glide whenever the framed position is about to jump: a new subject, or
   // entering/leaving the whole-task frame (same subject address, far centre).
   const fullTaskFlip = (kind === 'fulltask') !== (st.kind === 'fulltask');
@@ -784,6 +826,12 @@ export function cineUpdate(inp) {
     cineTerrainCheckAtMs = nowMs;
     cineTerrainOk = cineTerrainReady(inp.lat, inp.lon, course);
   }
+  // The gate may only delay a change, never freeze the director: a DEM tile
+  // that never reports ready would otherwise pin one shot forever.
+  if (cineTerrainOk) cineTerrainBlockedSinceMs = 0;
+  else if (!cineTerrainBlockedSinceMs) cineTerrainBlockedSinceMs = nowMs;
+  const terrainGrace = !cineTerrainOk && cineTerrainBlockedSinceMs &&
+    nowMs - cineTerrainBlockedSinceMs >= CINE_TERRAIN_GRACE_MS;
 
   // Narrative phase & sun position (throttled).
   cineUpdateNarrativePhase(inp, dt);
@@ -795,7 +843,7 @@ export function cineUpdate(inp) {
   // Auto director: score, pick, and switch when terrain ready and min time elapsed.
   // `cineShotSinceMs` anchors the CURRENT shot (push-in/pullback timelines read
   // it): re-scoring must never reset it, or those moves restarted every window.
-  if (cineAuto && cineTerrainOk && nowMs >= cineNextScoreMs &&
+  if (cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&
       (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= CINE_MIN_SHOT_MS)) {
     cineNextScoreMs = nowMs + CINE_SCORE_INTERVAL_MS;
     const scoreObj = cineScoreShots(inp, nowMs);
@@ -1098,10 +1146,23 @@ export function cineResetDirector() {
   cineVertigoActive = false;
   cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;
   cineTour.addr = null; cineTour.pan = null; cineTour.pos = null; cineTour.sinceMs = 0;
-  cineTour.segKey = ''; cineTour.kind = 'leader';
+  cineTour.segKey = ''; cineTour.kind = 'leader'; cineTour.still = null;
+  cineStuckUntil.clear();
   cineNextScoreMs = 0;
 }
 // Chase camera exited while cinematic stays on: stop the loop/dolly state.
 export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false; }
 // Video export advances the director per output frame.
 export function setCineFramePaced(v) { cineFramePaced = !!v; }
+
+// Compact director state for the app's diagnostics line: who is framed, in
+// which segment, how long the shot has been held, and whether the DEM gate is
+// what is holding it.
+export function cineDiag() {
+  return {
+    subj: cineTour.addr || '',
+    kind: cineTour.kind || '',
+    shotAgeS: cineShotSinceMs ? Math.max(0, (cinePacedMs - cineShotSinceMs) / 1000) : 0,
+    terrainOk: !!cineTerrainOk
+  };
+}

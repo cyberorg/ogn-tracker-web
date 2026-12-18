@@ -25,6 +25,18 @@ let replayActive = false;
 let replayTsMs = 0;
 let landedAddr = '';
 let terrainBoost = 0;
+let terrainUnavailable = false;
+let recordLandedAddr = '';
+
+// Fly the mock fleet along its course so subjects are genuinely moving:
+// a static fleet is (correctly) treated as parked by the tour.
+const advanceFleet = (dtMs) => {
+  for (const a of aircraft) {
+    const d = (a.speed || 0) / 3.6 * dtMs / 1000;
+    a.lat += d * Math.cos(a.course * Math.PI / 180) / 111320;
+    a.lon += d * Math.sin(a.course * Math.PI / 180) / (111320 * Math.cos(a.lat * Math.PI / 180));
+  }
+};
 
 const distMeters = (lat1, lon1, lat2, lon2) => {
   const R = 6371000;
@@ -34,7 +46,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 const {
-  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive
+  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced
 } = await import('file://' + resolve(repo, 'cine.js'));
 
 initCinematic({
@@ -48,13 +60,15 @@ initCinematic({
   getSelectedTracks: () => selectedTracks,
   getAutoSelectedTracks: () => autoSelectedTracks,
   competitionTopAddresses: n => aircraft.map(a => a.address).slice(0, n),
+  competitionPilotLanded: a => a === recordLandedAddr,
   activeTaskBounds: () => ({ south: 29.9, west: 77.5, north: 30.1, east: 77.9 }),
   distMeters,
   stationRangePointKm: (lat, lon, bearing, km) => {
     const rad = bearing * Math.PI / 180;
     return [lat + (km * 1000 * Math.cos(rad)) / 111320, lon + (km * 1000 * Math.sin(rad)) / (111320 * Math.cos(lat * Math.PI / 180))];
   },
-  rawTerrainMaxM: (lng, lat) => (Math.abs(lat - 30) < 1e-6 && Math.abs(lng - 77.6) < 1e-6 ? 500 : 500 + terrainBoost),
+  rawTerrainMaxM: (lng, lat) => terrainUnavailable ? null
+    : (Math.abs(lat - 30) < 1e-6 && Math.abs(lng - 77.6) < 1e-6 ? 500 : 500 + terrainBoost),
   s3dWrapLon: lon => ((lon + 540) % 360) - 180,
   bearingDeg: (lat1, lon1, lat2, lon2) => {
     const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180, Δλ = (lon2 - lon1) * Math.PI / 180;
@@ -75,6 +89,7 @@ let prev = null, prevKind = null, maxStepM = 0;
 let maxTravel = 0, tailTravel = 1;
 for (let i = 0; i < 5 * 60 * 16; i++) { // 16 minutes at 5 Hz
   t += 200;
+  advanceFleet(200);
   const s = cineTourSubject(t);
   assert.ok(s, `tour resolves a subject at ${t / 1000}s`);
   assert.ok(Number.isFinite(s.lat) && Number.isFinite(s.lon), 'finite position');
@@ -100,6 +115,7 @@ selectedTracks.set('ccc001', {});
 let sawCheckin = false, sawManual = false;
 for (let i = 0; i < 60 * 6; i++) {
   t += 1000;
+  advanceFleet(1000);
   const s = cineTourSubject(t);
   if (s.kind === 'checkin') sawCheckin = true;
   if (s.kind === 'manual') { sawManual = true; assert.equal(s.addr, 'ccc001'); }
@@ -119,21 +135,68 @@ assert.equal(cineKeyCommand('x'), false, 'unrelated keys are not consumed');
 
 // --- a landed leader hands the camera to the next in the ranking -----------
 landedAddr = 'aaa001'; // device reports "Landed well"
-for (let i = 0; i < 5; i++) { t += 1000; cineTourSubject(t); }
+for (let i = 0; i < 5; i++) { t += 1000; advanceFleet(1000); cineTourSubject(t); }
 const seenAfterLanding = new Set();
-for (let i = 0; i < 120; i++) { t += 1000; const s = cineTourSubject(t); if (s) seenAfterLanding.add(s.addr); }
+for (let i = 0; i < 120; i++) { t += 1000; advanceFleet(1000); const s = cineTourSubject(t); if (s) seenAfterLanding.add(s.addr); }
 assert.ok(!seenAfterLanding.has('aaa001'), 'landed leader is not filmed anymore');
 landedAddr = '';
 
 // --- a landed manual selection is not pinned ------------------------------
 selectedTracks.set('aaa001', {});
 landedAddr = 'aaa001';
-for (let i = 0; i < 10; i++) { t += 1000; cineTourSubject(t); }
+for (let i = 0; i < 10; i++) { t += 1000; advanceFleet(1000); cineTourSubject(t); }
 const seenManual = new Set();
-for (let i = 0; i < 60; i++) { t += 1000; const s = cineTourSubject(t); if (s) seenManual.add(s.addr); }
+for (let i = 0; i < 60; i++) { t += 1000; advanceFleet(1000); const s = cineTourSubject(t); if (s) seenManual.add(s.addr); }
 assert.ok(!seenManual.has('aaa001'), 'landed manual selection hands over to airborne pilots');
 selectedTracks.clear();
 landedAddr = '';
+
+// --- participant record landed: the manual subject hands over --------------
+selectedTracks.set('aaa002', {});
+recordLandedAddr = 'aaa002';
+for (let i = 0; i < 10; i++) { t += 1000; advanceFleet(1000); cineTourSubject(t); }
+const seenRecordLanded = new Set();
+for (let i = 0; i < 60; i++) { t += 1000; advanceFleet(1000); const s = cineTourSubject(t); if (s && s.kind === 'manual') seenRecordLanded.add(s.addr); }
+assert.ok(!seenRecordLanded.has('aaa002'), 'participant-record landed manual subject hands over');
+assert.equal(seenRecordLanded.size, 0, 'no other pilot is pinned as manual either');
+selectedTracks.clear();
+recordLandedAddr = '';
+
+// --- a stagnant subject is handed over even without a landed status --------
+{
+  cineResetDirector();
+  const parked = { address: 'ddd001', lat: 31.0, lon: 78.0, altitude: 1300, course: 0, speed: 60, climb: 0 };
+  aircraft.unshift(parked); // ranked first and looks fast, but never moves
+  let firstMs = null, lastMs = null;
+  for (let i = 0; i < 90; i++) {
+    t += 1000;
+    const s = cineTourSubject(t);
+    if (s && s.addr === 'ddd001') { if (firstMs == null) firstMs = t; lastMs = t; }
+  }
+  assert.ok(firstMs != null, 'stagnant subject is framed first');
+  assert.ok(lastMs - firstMs <= 20000, `stagnant subject is dropped (held ${(lastMs - firstMs) / 1000}s)`);
+  aircraft.shift();
+}
+
+// --- the DEM gate delays shot changes but never freezes the director --------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  terrainUnavailable = true;
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+  cineKeyCommand('5');   // pin godseye (weakest shot here) ...
+  cineKeyCommand('0');   // ... then auto with its timer at zero
+  const weak = cineButtonState().shot;
+  let changed = false;
+  for (let i = 0; i < 700 && !changed; i++) {
+    cineUpdate({ ...inp, course: 0 });
+    if (cineButtonState().shot !== weak) changed = true;
+  }
+  assert.ok(changed, 'director switches after the DEM grace period');
+  assert.equal(cineDiag().terrainOk, false, 'diagnostics report the closed DEM gate');
+  terrainUnavailable = false;
+  setCineFramePaced(false);
+}
 
 // --- a shot change must not throw (it once referenced app-side UI) ---------
 {

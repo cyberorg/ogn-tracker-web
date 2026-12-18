@@ -4913,6 +4913,26 @@ export function competitionTopAddresses(n = 3) {
   }
   return out;
 }
+// A participant record's landed verdict: status landed, or a recorded landing
+// time. `landedAtMs` may be absent/null (Number(null) is 0, so never coerce a
+// bare null through Number()).
+function compParticipantLanded(p) {
+  if (!p) return false;
+  if (p.status === 'landed') return true;
+  return p.landedAtMs != null && Number.isFinite(Number(p.landedAtMs));
+}
+
+// Participant-record landed verdict for one address, for the cinematic tour's
+// manual subject: a parked pilot whose last packet still looks airborne hands
+// the camera on exactly like the ranked list does.
+export function competitionPilotLanded(address) {
+  if (!address || !activeTask()) return false;
+  const key = compAddr(address);
+  if (!key) return false;
+  const m = competitionListMembers().find(x => x.address === key);
+  return compParticipantLanded(m?.participant);
+}
+
 // Standings-ordered addresses of pilots still flying, for the cinematic tour:
 // a pilot whose participant record says landed (landedAtMs, or status landed)
 // is skipped even while their last packet still looks fast/airborne. Goal
@@ -4922,9 +4942,7 @@ export function competitionTourAddresses(n = 80) {
   const seen = new Set();
   const out = [];
   for (const m of competitionListMembers()) {
-    const p = m.participant;
-    const landed = !!p && (p.status === 'landed' || Number.isFinite(p.landedAtMs));
-    if (landed) continue;
+    if (compParticipantLanded(m.participant)) continue;
     const a = ctx.findAircraftByAddress(m.address);
     if (!a || seen.has(a.address)) continue;
     seen.add(a.address);
