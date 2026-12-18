@@ -3238,7 +3238,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         // Server-side standings scan, shared by the manual rebuild endpoint and
         // the automatic build that runs when a task is published.
-        $buildCompetitionResults = function(array $task, int $startsAt, string $id, string $source = 'manual') use ($db, $fmDb3, $atDb3, $compNow): array {
+        $buildCompetitionResults = function(array $task, int $startsAt, string $id, string $source = 'manual', bool $forceFinal = false) use ($db, $fmDb3, $atDb3, $compNow): array {
             $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
             if (count($tps) < 2) throw new RuntimeException('invalid_task');
             // Mirror comp-scoring.js: sub-30 s elapsed means broken start/stop
@@ -3820,6 +3820,9 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             }
             $devicesByAddr = $devices;
             $devices = array_values($devices);
+            // Last fix per canonical address, used by the "everyone is down"
+            // silent-closure rule below (rows themselves stay results-only).
+            $lastFixTsByAddr = [];
             // Per-device feeder fix readers (see the address-only scans above).
             // Prepared once, executed per alias inside the scan; the
             // (address, ts_ms) indexes keep each read cheap, and only one
@@ -4355,6 +4358,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     }
                     $insidePrev = $inside; $lastPt=$p;
                 }
+                $lastFixTsByAddr[$aid] = $lastPt ? (int)$lastPt['ts'] : null;
                 if ($landedTs !== null && $landedReached !== null && $reached < $landedReached) $reached = $landedReached;
                 if ($startedAt === null && $reached <= $sssIndex) continue;
                 // made km: FSComp-style sequential progress at the last
@@ -4426,6 +4430,63 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                         $snapTpParts[] = $snapTpArr ? pack('C*', ...$snapTpArr) : '';
                         $snapStParts[] = $snapStArr ? pack('C*', ...$snapStArr) : '';
                     } catch (Throwable $e) {}
+                }
+            }
+            // "Everyone is down" closure. Once the last observed finisher has
+            // been quiet for >=15 min, any starter whose own tracker has not
+            // been heard for >45 min is closed as landed at its LAST fix — no
+            // stationary tail is required (devices switched off at landing
+            // never produce one). A pilot still transmitting blocks the whole
+            // closure, so nobody is written off while data is arriving. Manual
+            // builds skip this (the panel's Final checkbox opts in explicitly),
+            // keeping fixture parity intact; the lazy/publish paths use it so a
+            // silent tracker cannot hold up `final` forever.
+            $closedSilent = 0;
+            if ($source !== 'manual' || $forceFinal) {
+                $nowMs = $compNow * 1000;
+                $terminalRefMs = 0;
+                $nonTerminal = [];
+                foreach ($results as $ri => $rr) {
+                    if (in_array((string)($rr['status'] ?? ''), ['goal','landed'], true)) {
+                        $lf = $lastFixTsByAddr[$rr['address']] ?? null;
+                        $t = $lf !== null ? (int)$lf * 1000
+                            : ((int)($rr['landedAtMs'] ?? 0) ?: (int)($rr['finishedAtMs'] ?? 0));
+                        if ($t > $terminalRefMs) $terminalRefMs = $t;
+                    } elseif (($rr['startedAtMs'] ?? null) !== null) {
+                        // Armed/DNS rows are not valid results and never block.
+                        $nonTerminal[] = $ri;
+                    }
+                }
+                if ($nonTerminal) {
+                    // No finisher at all: fall back to the task end (or SSS+6h).
+                    if ($terminalRefMs <= 0) $terminalRefMs = (int)round((float)($task['endEpochMs'] ?? ($startsAt + 6 * 3600)) * 1000);
+                    if ($forceFinal || $nowMs - $terminalRefMs >= 15 * 60 * 1000) {
+                        $allQuiet = true;
+                        foreach ($nonTerminal as $ri) {
+                            $lf = $lastFixTsByAddr[$results[$ri]['address']] ?? null;
+                            if ($lf === null || $nowMs - (int)$lf * 1000 <= 45 * 60 * 1000) { $allQuiet = false; break; }
+                        }
+                        if ($allQuiet) {
+                            foreach ($nonTerminal as $ri) {
+                                $addr = (string)$results[$ri]['address'];
+                                $lfMs = (int)($lastFixTsByAddr[$addr] ?? 0) * 1000;
+                                $results[$ri]['status'] = 'landed';
+                                $results[$ri]['landedAtMs'] = $lfMs;
+                                $closedSilent++;
+                                // Keep the replay snapshot in step with the row.
+                                foreach ($snapHeadPilots as $si => $sh) {
+                                    if (strtolower((string)($sh['k'] ?? '')) !== strtolower($addr)) continue;
+                                    if (empty($sh['l'])) $snapHeadPilots[$si]['l'] = $lfMs;
+                                    $sbi = (int)($sh['lf'] ?? -1);
+                                    $plane = $snapStParts[$si] ?? '';
+                                    if ($sbi >= 0 && $sbi < strlen((string)$plane)) {
+                                        $snapStParts[$si] = substr($plane, 0, $sbi) . chr(3) . substr($plane, $sbi + 1);
+                                    }
+                                    break;
+                                }
+                            }
+                        }
+                    }
                 }
             }
             usort($results, function($a,$b){
@@ -4532,7 +4593,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 } catch (Throwable $e) { $snapBlob = null; }
             }
             // Final = a build (any source) in which every valid participant
-            // is marked goal/landed by the scoring landed detection itself
+            // is marked goal/landed by the scoring landed detection itself (or
+            // by the silent-closure rule above)
             // (stationary-at-min-altitude proxy; ground movement after
             // that is frozen out). Publish/mid-race builds cannot stamp it
             // (someone is still started, or nobody has started); the first
@@ -4549,7 +4611,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if ($st !== 'goal' && $st !== 'landed') { $final = false; break; }
                 }
             }
-            $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'rows'=>$rowsOut];
+            $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'closed_silent'=>$closedSilent,'rows'=>$rowsOut];
             $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, snapshot_bin=:snap WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
@@ -4969,7 +5031,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             if (!$compTokenOk($row, $token)) { http_response_code(403); echo json_encode(['error'=>'forbidden']); exit; }
             $task = json_decode((string)$row['task_json'], true);
             if (!is_array($task)) { http_response_code(400); echo json_encode(['error'=>'invalid_task']); exit; }
-            try { $payload = $buildCompetitionResults($task, (int)$row['starts_at'], $id); }
+            $forceFinal = (string)($compParam('force_final') ?? '') === '1';
+            try { $payload = $buildCompetitionResults($task, (int)$row['starts_at'], $id, 'manual', $forceFinal); }
             catch (Throwable $e) { http_response_code(400); echo json_encode(['error' => $e->getMessage()]); exit; }
             echo json_encode(['ok'=>true,'id'=>$id,'results'=>$payload], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             exit;

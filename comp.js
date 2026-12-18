@@ -3716,6 +3716,7 @@ function renderTaskSummary() {
   const clearBtn = $('btnTaskClear');
   const publishBtn = $('btnTaskPublish');
   const buildBtn = $('btnTaskBuildResults');
+  const finalChk = $('btnTaskForceFinal');
   const qrBtn = $('btnTaskQr');
   const dlBtn = $('btnTaskDownload');
   const pubEl = $('taskPublishState');
@@ -3725,6 +3726,7 @@ function renderTaskSummary() {
   if (clearBtn) clearBtn.disabled = !task;
   if (publishBtn) publishBtn.disabled = !task;
   if (buildBtn) buildBtn.disabled = !task || !getActiveTaskEntry()?.serverId;
+  if (finalChk) finalChk.disabled = !task || !getActiveTaskEntry()?.serverId;
   if (qrBtn) qrBtn.disabled = !task;
   if (dlBtn) dlBtn.disabled = !task;
   if (!task) {
@@ -5960,10 +5962,13 @@ $('btnTaskBuildResults')?.addEventListener('click', async () => {
   if (!serverId) { ctx.showToast('Publish/load a shared competition first.', 2600); return; }
   const token = String($('compAdminToken')?.value || '').trim() || getTaskPublishToken(serverId);
   if (!token) { ctx.showToast('Admin token required to generate results.', 3000); return; }
-  if (!confirm('Generate standings from last 24h tracks on server? (admin action)')) return;
+  const forceFinal = !!$('btnTaskForceFinal')?.checked;
+  if (!confirm(forceFinal
+    ? 'Generate final standings? Silent starters (no fix for 45+ min after everyone else landed) will be marked landed at their last fix. (admin action)'
+    : 'Generate standings from last 24h tracks on server? (admin action)')) return;
   try {
     ctx.showToast('Generating results…', 2000); setTaskActionStatus('Generating cached results from 24h tracks…');
-    const res = await fetch('ogn-proxy.php?competition_build_results=1', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: serverId, token }) });
+    const res = await fetch('ogn-proxy.php?competition_build_results=1', { method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify({ id: serverId, token, force_final: forceFinal ? 1 : 0 }) });
     const data = await res.json().catch(()=>null);
     if (!res.ok || !data?.ok) { ctx.showToast('Generate failed: ' + (data?.error || res.status), 3500); return; }
     if (entry) { entry.cachedResults = data.results || null; saveSavedTasks(); }
@@ -5971,7 +5976,11 @@ $('btnTaskBuildResults')?.addEventListener('click', async () => {
     // immediately; subsequent live ticks keep re-scoring them.
     seedCompetitionFromResults(data.results?.rows || [], true);
     renderCachedCompetitionResults(data.results || null);
-    ctx.showToast(`Results generated (${(data.results?.rows||[]).length} pilots).`, 2800); setTaskActionStatus(`Cached results ready (${(data.results?.rows||[]).length} pilots, unofficial).`);
+    if ($('btnTaskForceFinal')) $('btnTaskForceFinal').checked = false; // one-shot override
+    const closed = Number(data.results?.closed_silent) || 0;
+    const suffix = data.results?.final ? ' · FINAL' : ' · unofficial';
+    ctx.showToast(`Results generated (${(data.results?.rows||[]).length} pilots${closed ? `, ${closed} silent closed` : ''})${suffix}.`, 2800);
+    setTaskActionStatus(`Cached results ready (${(data.results?.rows||[]).length} pilots${closed ? `, ${closed} silent closed` : ''}${suffix}).`);
   } catch (_) { ctx.showToast('Generate failed.', 2600); }
 });
 $('sharedTaskList')?.addEventListener('click', e => {
