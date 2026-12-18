@@ -46,8 +46,25 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 const {
-  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced
+  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced,
+  cineSunPosition, cineLightBucket
 } = await import('file://' + resolve(repo, 'cine.js'));
+
+// Pin a shot by cycling with ']' (auto director off).
+const pinShot = (id) => {
+  for (let i = 0; i < 60; i++) {
+    const st = cineButtonState();
+    if (st.shot === id) {
+      // A shot that is already current must still be pinned: cycle away and
+      // back so the auto director cannot switch off it mid-test.
+      if (st.auto) { cineKeyCommand(']'); cineKeyCommand('['); }
+      return cineButtonState().shot === id && !cineButtonState().auto;
+    }
+    cineKeyCommand(']');
+  }
+  return false;
+};
+const CINE_STATIC = new Set(['godseye', 'touchdown']);
 
 initCinematic({
   getMap3d: () => ({ getZoom: () => 14, getVerticalFieldOfView: () => 36.87 }),
@@ -215,15 +232,156 @@ recordLandedAddr = '';
   cineResetDirector();
   setCineFramePaced(true);
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
-  let prev = null, acc = 0, ticks = 0, minPerSec = Infinity;
+  let prev = null, acc = 0, ticks = 0, minPerSec = Infinity, staticTick = false;
   for (let i = 0; i < 1200; i++) {
     const p = cineUpdate({ ...inp });
+    if (CINE_STATIC.has(cineButtonState().shot)) staticTick = true;
     if (prev) acc += Math.abs(p.orbit - prev.orbit) + Math.abs(p.zoom - prev.zoom);
     prev = { orbit: p.orbit, zoom: p.zoom };
-    if (++ticks % 24 === 0) { minPerSec = Math.min(minPerSec, acc); acc = 0; } // ~1 s windows
+    // Static shots are deliberately still, so only moving shots are required
+    // to keep the camera alive in every ~1 s window.
+    if (++ticks % 24 === 0) { if (!staticTick) minPerSec = Math.min(minPerSec, acc); acc = 0; staticTick = false; }
   }
   assert.ok(minPerSec > 0.01, `held shot keeps moving (min move per second ${minPerSec.toFixed(3)})`);
   setCineFramePaced(false);
+}
+
+// --- H1 regression: whip pan swings once and settles (no runaway orbit) ----
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('whip_pan'), 'whip_pan is pinnable');
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+  let min = Infinity, max = -Infinity;
+  for (let i = 0; i < 240; i++) { // 10 s at 24 fps
+    const p = cineUpdate({ ...inp });
+    if (i >= 120) { min = Math.min(min, p.orbit); max = Math.max(max, p.orbit); }
+  }
+  assert.ok(max - min < 12, `whip pan settles after its 70 deg swing (range ${(max - min).toFixed(1)} deg)`);
+  setCineFramePaced(false);
+}
+
+// --- M2 regression: the below-subject offset eases instead of snapping -----
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('hero_low'), 'hero_low is pinnable');
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+  const p1 = cineUpdate({ ...inp });
+  assert.ok(p1.belowM > 0 && p1.belowM < 70, `below offset eases in (${p1.belowM.toFixed(1)} m of 70)`);
+  let prev = p1.belowM, monotonic = true;
+  for (let i = 0; i < 60; i++) {
+    const p = cineUpdate({ ...inp });
+    if (p.belowM < prev - 1e-6) monotonic = false;
+    prev = p.belowM;
+  }
+  assert.ok(monotonic, 'below offset rises monotonically');
+  assert.ok(prev > p1.belowM, 'below offset keeps easing toward the target');
+  setCineFramePaced(false);
+}
+
+// --- stillness is deliberate: static shots do not drift --------------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('godseye'), 'godseye is pinnable');
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+  let last = null, moved = 0;
+  for (let i = 0; i < 1200; i++) {
+    const p = cineUpdate({ ...inp });
+    if (i > 1080 && last) moved += Math.abs(p.orbit - last.orbit) + Math.abs(p.zoom - last.zoom);
+    last = { orbit: p.orbit, zoom: p.zoom };
+  }
+  assert.equal(moved, 0, 'static shot holds a perfectly still frame (no drift sway)');
+  setCineFramePaced(false);
+}
+
+// --- H2/R2 regression: landing is judged in AGL, not MSL -------------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  cineKeyCommand('5'); cineKeyCommand('0'); // auto, hold timer cleared
+  // 600 m MSL over a 500 m floor = 100 m AGL: a landing.
+  cineUpdate({ lat: 30, lon: 77.6, altM: 600, speedKmh: 20, climbMps: -1, course: 0, baseZoom: 14 });
+  assert.equal(cineButtonState().family, 'landing', 'landing uses AGL (100 m over a 500 m terrain floor)');
+  setCineFramePaced(false);
+}
+
+// --- R2 regression: a stopped aircraft can still score a touchdown --------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  cineKeyCommand('5'); cineKeyCommand('0');
+  // 5 m AGL, 0 km/h: the `|| 30` coercion made speed 30 and blocked touchdown.
+  cineUpdate({ lat: 30, lon: 77.6, altM: 505, speedKmh: 0, climbMps: 0.1, course: 0, baseZoom: 14 });
+  assert.equal(cineButtonState().family, 'landing', 'zero speed is not coerced to 30 km/h');
+  setCineFramePaced(false);
+}
+
+// --- R4 regression: re-entering cinematic does not pop the camera ---------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('orbit_thermal'), 'orbit_thermal is pinnable');
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 2, course: 90, baseZoom: 14 };
+  for (let i = 0; i < 600; i++) cineUpdate({ ...inp }); // 25 s of loop
+  // Static target: no drift layer to confound the measurement, and a large
+  // pose gap so the eased step size is what the clock decides.
+  assert.ok(pinShot('touchdown'), 'touchdown is pinnable');
+  const before = cineUpdate({ ...inp });
+  cineResetDirector();
+  const after = cineUpdate({ ...inp });
+  assert.ok(Math.abs(after.orbit - before.orbit) < 5,
+    `re-entry resumes without a clock pop (${Math.abs(after.orbit - before.orbit).toFixed(1)} deg step)`);
+  setCineFramePaced(false);
+}
+
+// --- R1 regression: a manual selection is framed immediately --------------
+{
+  cineResetDirector();
+  selectedTracks.set('ccc001', {});
+  t += 1000; advanceFleet(1000);
+  const s = cineTourSubject(t);
+  assert.equal(s.kind, 'manual', 'manual selection pins immediately (no 22 s leader check-in first)');
+  assert.equal(s.addr, 'ccc001');
+  // Let a check-in happen, then release and re-select: the stale timer must
+  // not send the next selection straight back into a check-in.
+  for (let i = 0; i < 140; i++) { t += 1000; advanceFleet(1000); cineTourSubject(t); }
+  selectedTracks.clear();
+  for (let i = 0; i < 3; i++) { t += 1000; advanceFleet(1000); cineTourSubject(t); }
+  selectedTracks.set('ccc001', {});
+  t += 1000; advanceFleet(1000);
+  assert.equal(cineTourSubject(t).kind, 'manual', 'stale check-in timer does not repeat after re-selection');
+  selectedTracks.clear();
+}
+
+// --- R3 regression: resolution is a mood, not a terminal phase ------------
+{
+  cineResetDirector();
+  const tick = async (o) => { await new Promise(r => setTimeout(r, 3)); return cineUpdate(o); };
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 50, climbMps: 0, course: 90, baseZoom: 14 };
+  await tick({ ...inp }); // opening -> development (AGL > 500)
+  await tick({ ...inp, climbMps: 3, course: 0 }); // turn spike -> climax
+  assert.equal(cineDiag().phase, 'climax', 'climb reaches the climax');
+  for (let i = 0; i < 14; i++) await tick({ ...inp, climbMps: 0, course: 0 });
+  assert.equal(cineDiag().phase, 'resolution', 'a straight glide resolves the arc');
+  await tick({ ...inp, climbMps: 3 });
+  assert.equal(cineDiag().phase, 'development', 'a new climb restarts the arc after resolution');
+}
+
+// --- H3/H4 regression: sun position and light buckets ---------------------
+{
+  const noon = Date.UTC(2026, 5, 21, 6, 0, 0); // ~11:30 solar time at lon 77.6
+  const s = cineSunPosition(30, 77.6, noon);
+  assert.ok(s && s.elevDeg > 55, `midday sun is high (${s ? s.elevDeg.toFixed(1) : 'null'} deg)`);
+  assert.equal(cineLightBucket(s.elevDeg), 'midday');
+  const evening = Date.UTC(2026, 5, 21, 13, 30, 0); // ~18:40 local
+  const e = cineSunPosition(30, 77.6, evening);
+  assert.ok(e && e.elevDeg > 0 && e.elevDeg <= 15, `low evening sun is golden hour (${e ? e.elevDeg.toFixed(1) : 'null'} deg)`);
+  assert.equal(cineLightBucket(e.elevDeg), 'golden');
+  assert.equal(cineSunPosition(30, 77.6, Date.UTC(2026, 5, 21, 20, 0, 0)), null, 'sun far below the horizon has no bearing');
+  assert.equal(cineLightBucket(-3), 'blue');
+  assert.equal(cineLightBucket(NaN), 'none');
 }
 
 // --- zoom policy -----------------------------------------------------------
