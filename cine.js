@@ -232,7 +232,13 @@ function cineNearbyTraffic(lat, lon, altM, nowMs) {
     return c;
   }
   const hasSubject = Number.isFinite(lat) && Number.isFinite(lon);
-  let n = 0, sumLat = 0, sumLon = 0;
+  // The framed subject is the centre of its own gaggle: the consider() filter
+  // (d >= 5) excludes the subject itself (it sits at d≈0 from the query
+  // point), so it is pre-seeded — a lone pilot is n=1, a two-ship formation
+  // n=2, and the centroid stays on what the camera is framing. (A review
+  // pass called this a double-count and removed the pre-seed; the d >= 5
+  // guard makes that wrong — the loop never counts the subject. Reverted.)
+  let n = hasSubject ? 1 : 0, sumLat = hasSubject ? lat : 0, sumLon = hasSubject ? lon : 0;
   const consider = (aLat, aLon, aAlt) => {
     if (!Number.isFinite(aLat) || !Number.isFinite(aLon)) return;
     if (Math.abs(aLat - lat) > 0.03) return;
@@ -245,11 +251,6 @@ function cineNearbyTraffic(lat, lon, altM, nowMs) {
     for (const p of replayPts()) consider(p.lat, p.lon, Number(p.alt));
   } else {
     for (const a of liveAircraftList()) consider(a.lat, a.lon, a.altitude);
-  }
-  // Subject is already included in the lists above; no need to pre-seed.
-  if (hasSubject && n === 0) {
-    // Fallback: subject had no nearby traffic but exists — count it once.
-    n = 1; sumLat = lat; sumLon = lon;
   }
   cineGaggle = {
     n,
@@ -333,7 +334,10 @@ function cineTourOrderedAddresses(nowMs) {
       list.push(a);
     }
   }
-  cineTourOrder = { atMs: nowMs, replay: replayOn(), list };
+  // Carry the rank cache across rebuilds: the replacement object must keep
+  // rank/rankSrc or the "cached rank Map" above never survives a rebuild and
+  // is rebuilt every second for nothing.
+  cineTourOrder = { atMs: nowMs, replay: replayOn(), list, rank: cineTourOrder.rank, rankSrc: cineTourOrder.rankSrc };
   return list;
 }
 
@@ -447,26 +451,32 @@ function cineTourGroups(cands, nowMs) {
     }
     g.rep = g.members[0];
     g.score = g.members.length * 2 + Math.max(0, g.climb);
-    // Formation geometry: compute bearing spread from centroid to members.
-    // If members align along a line (low spread), we have a line-astern or V.
-    // Store the dominant bearing for orbit alignment.
+    // Formation geometry: axial (doubled-angle) statistics. A line-astern or V
+    // gaggle has members on BOTH sides of the centroid — their bearings are
+    // opposite pairs, which cancel in a plain circular mean (reading a line
+    // as "circular"). Doubling each bearing maps opposite directions onto the
+    // same angle, so concentration R→1 exactly when members lie along one axis.
+    // The axis is directionless (mod 180°); frame it side-on with axis + 90.
     if (g.members.length > 1) {
-      let sumSin = 0, sumCos = 0;
+      let sumSin = 0, sumCos = 0, cnt = 0;
       for (const m of g.members) {
         if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
         const brg = ctx.bearingDeg?.(g.lat, g.lon, m.lat, m.lon);
         if (Number.isFinite(brg)) {
-          const rad = brg * Math.PI / 180;
-          sumSin += Math.sin(rad);
-          sumCos += Math.cos(rad);
+          const rad2 = brg * Math.PI / 90; // 2θ in radians
+          sumSin += Math.sin(rad2);
+          sumCos += Math.cos(rad2);
+          cnt++;
         }
       }
-      const meanBrg = Math.atan2(sumSin, sumCos) * 180 / Math.PI;
-      const R = Math.hypot(sumSin, sumCos) / g.members.length; // 0..1 concentration
-      g.formationBearing = meanBrg; // dominant axis
-      g.formationConcentration = R; // 0=circular, 1=line
+      const R = cnt ? Math.hypot(sumSin, sumCos) / cnt : 0;
+      const axisDeg = cnt
+        ? ((Math.atan2(sumSin, sumCos) * 90 / Math.PI) % 360 + 360) % 360
+        : null;
+      g.formationAxisDeg = axisDeg;       // line orientation (mod 180°, expressed 0..360)
+      g.formationConcentration = R;       // 0=circular spread, 1=straight line
     } else {
-      g.formationBearing = null;
+      g.formationAxisDeg = null;
       g.formationConcentration = 0;
     }
     groups.push(g);
@@ -888,6 +898,11 @@ function cineUpdateNarrativePhase(inp, dtMs, aglM, nowMs) {
   if (!cineFirstRidge && ridge) cineFirstRidge = true;
   const finalGlide = !thermalling && climb < -0.5 && climb > -4 && speed > 45 && agl > 80 && agl < 800;
   if (!cineFinalGlideDetected && finalGlide) cineFinalGlideDetected = true;
+  // Any climb kills the final-glide assumption (you don't climb on final):
+  // a mid-flight dolphin glide (fast sink between thermals is
+  // final-glide-shaped) latches the milestone, and the next climb self-heals
+  // it instead of collapsing the arc to resolution for the rest of the flight.
+  if (cineFinalGlideDetected && climb > 0.5) cineFinalGlideDetected = false;
 
   // Phase transitions based on milestones + flight structure
   if (cineNarrativePhase === 'opening') {
@@ -1128,6 +1143,10 @@ export function cineUpdate(inp) {
     cinePrevCourseDeg = null; cinePrevCourseMs = 0; cineTurnRateDegS = null;
     cineLoopOrbit = null;
     cineNarrativePhase = 'opening'; cinePhaseTimer = 0; cineShotHistory = [];
+    // Milestone latches are part of the story arc: a scrub (or live<->replay
+    // flip) starts a new one, so a latched first-thermal/ridge/final-glide
+    // must not carry over — otherwise "opening" exits on its first tick.
+    cineFirstThermal = false; cineFirstRidge = false; cineFinalGlideDetected = false;
   }
   const course = Number.isFinite(inp.course) ? inp.course : null;
   if (course != null && cinePrevCourseDeg != null && contentNow > cinePrevCourseMs) {
@@ -1253,21 +1272,7 @@ export function cineUpdate(inp) {
     }
     const loopSpeed = def.fast ? 540 / CINE_LOOP_SEC : def.slow ? 270 / CINE_LOOP_SEC : 360 / CINE_LOOP_SEC;
     cineLoopOrbit += loopSpeed * (dt / 1000);
-    // Formation-aware orbit: if we have a gaggle with strong linear concentration,
-    // bias orbit to frame the formation long-axis (perpendicular to bearing).
-    let formationOrbitBias = 0;
-    if (def.gaggleAware && cineTour.groups?.length) {
-      for (const g of cineTour.groups) {
-        if (g.formationConcentration > 0.6 && Number.isFinite(g.formationBearing)) {
-          // Orbit perpendicular to formation axis gives best side-on view
-          formationOrbitBias = norm180(g.formationBearing + 90);
-          break;
-        }
-      }
-    }
-    orbit = formationOrbitBias !== 0
-      ? formationOrbitBias + 360 * Math.round((cineLoopOrbit - formationOrbitBias) / 360)
-      : cineLoopOrbit;
+    orbit = cineLoopOrbit;
     // Zoom breathes with orbit (elliptical path: close on one side, wide on other)
     zoom += Math.cos((orbit * Math.PI) / 180) * (def.gaggleAware ? 1.5 : def.fast ? 0.5 : 1.2);
     if (def.gaggleAware) pitch += Math.min(10, gaggle.n * 2.5);
@@ -1339,6 +1344,23 @@ export function cineUpdate(inp) {
   // converted into the same frame inside the helper.
   if (!def.backlit && cineSunCached && !def.static) {
     orbit += cineSunSideOffset(cineSunCached.bearingDeg, course, orbit);
+  }
+
+  // Formation alignment: a strongly linear gaggle reads best side-on. For the
+  // fixed-angle formation shots (not loops — a loop must keep orbiting),
+  // nudge the orbit toward perpendicular to the formation axis. The axis is
+  // absolute (north-referenced) while orbit is heading-relative, so the
+  // course is subtracted to bring it into the same frame. Bounded ±25° like
+  // the sun-side nudge — it biases framing, never overrides shot intent.
+  if (def.formation && !def.loop && cineTour.groups?.length && Number.isFinite(course)) {
+    for (const g of cineTour.groups) {
+      if (g.formationConcentration > 0.6 && Number.isFinite(g.formationAxisDeg)) {
+        const want = g.formationAxisDeg + 90 - course; // side-on angle, heading-relative
+        const dev = norm180(want - orbit);
+        orbit += Math.max(-25, Math.min(25, dev * 0.5));
+        break;
+      }
+    }
   }
 
   // Dutch angle for tension shots
@@ -1600,7 +1622,7 @@ export function cineResetDirector() {
   cinePose.gaggle = null;
   cineDownSince.clear(); cineDownCache.clear(); cineStuckUntil.clear();
   cineManualLandedCache = { addr: '', atMs: 0, landed: false };
-  cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
+  cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, speed: NaN, result: null };
   cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
   cineReplayPointIndex = { arr: null, map: null };
   cineDriftScale = 1;
