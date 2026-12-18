@@ -222,7 +222,7 @@ function cineTourOrderedAddresses(nowMs) {
     for (const s of scored) list.push(s.id);
   } else {
     let ranked = [];
-    try { ranked = ctx.competitionTopAddresses?.(80) || []; } catch (_) {}
+    try { ranked = ctx.competitionTourAddresses?.(80) || ctx.competitionTopAddresses?.(80) || []; } catch (_) {}
     for (const a of ranked) {
       if (!ctx.findAircraftByAddress?.(a)) continue;
       const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();

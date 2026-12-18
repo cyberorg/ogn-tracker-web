@@ -15,7 +15,7 @@ const __compModuleUrl = new URL('./comp.js', __appModuleUrl);
 if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
 const __compModule = await import(__compModuleUrl.href);
 const {
-  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses,
+  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses, competitionTourAddresses,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml, taskTpPopupHtmlForIndex,
@@ -10826,6 +10826,7 @@ initCinematic({
   getSelectedTracks: () => selectedTracks,
   getAutoSelectedTracks: () => autoSelectedTracks,
   competitionTopAddresses,
+  competitionTourAddresses,
   activeTaskBounds,
   distMeters,
   stationRangePointKm,
@@ -11999,7 +12000,7 @@ const CC_TERRAIN_MAX_LIFT_M = 1800;     // covers big-relief crossings (lift is 
 const CC_TERRAIN_CORRIDOR_MS = 48;      // corridor re-sample cadence (replay-speed scaled)
 const CC_TERRAIN_CORRIDOR_STEPS = 6;    // samples along the drone-eye → lead line
 const CC_TERRAIN_LOOKAHEAD_S = 8;       // forward probe beyond the lead point
-const CC_DEM_SMOOTH_TAU_S = 0.5;        // eased base-DEM term (see ccChaseElevation)
+const CC_DEM_SMOOTH_TAU_S = 2.0;        // eased base-DEM term: short tau made the view ride every terrain bump (vertical wobble)
 // Replay-speed scaling lets the camera keep up at high playback rates, but it
 // also lets per-frame terrain-sampling noise straight through (the corridor max
 // is spiky as the lead point sweeps). Cap that scaling and add a fixed wall-time
@@ -12007,12 +12008,16 @@ const CC_DEM_SMOOTH_TAU_S = 0.5;        // eased base-DEM term (see ccChaseEleva
 // a zero-lag output.
 const CC_DEM_SMOOTH_SCALE_MAX = 8;
 const CC_ELEV_OUTPUT_TAU_S = 0.1;
+const CC_TERRAIN_TARGET_TAU_S = 1.5;    // low-pass on the corridor target
+const CC_TERRAIN_HOLD_M = 8;            // hysteresis band: hold instead of hunting
 let ccDemCenterSmooth = null;           // eased DEM at the lead point (m)
 let ccDemCenterAtMs = 0;
 let ccTerrainLift = 0;                  // current eased lift (m)
 let ccTerrainLiftAtMs = 0;
 let ccTerrainCorridorAtMs = 0;
 let ccTerrainCorridorTarget = 0;
+let ccTerrainTargetSmooth = null;       // low-passed corridor target (m)
+let ccTerrainTargetAtMs = 0;
 let ccTerrainCorridorMax = 0;           // last corridor sample max (probe telemetry)
 let ccTerrainDemCenter = 0;              // last DEM at the lead point (probe telemetry)
 let ccElevAtMs = 0;                     // output filter state
@@ -12136,6 +12141,8 @@ function resetFpvCameraState() {
   ccTerrainLiftAtMs = 0;
   ccTerrainCorridorAtMs = 0;
   ccTerrainCorridorTarget = 0;
+  ccTerrainTargetSmooth = null;
+  ccTerrainTargetAtMs = 0;
   ccTerrainCorridorMax = 0;
   ccTerrainDemCenter = 0;
   ccDemCenterSmooth = null;
@@ -13746,7 +13753,15 @@ function ccChaseElevation(dest, orientation) {
         const margin = CC_TERRAIN_MARGIN_M + spd * CC_TERRAIN_MARGIN_SPEED_S;
         const naturalEyeAlt = eye.alt;
         ccTerrainCorridorMax = corridorMax;
-        ccTerrainCorridorTarget = Math.min(CC_TERRAIN_MAX_LIFT_M, Math.max(0, corridorMax + margin - naturalEyeAlt));
+        const rawTarget = Math.min(CC_TERRAIN_MAX_LIFT_M, Math.max(0, corridorMax + margin - naturalEyeAlt));
+        // The corridor max steps as the swept line crosses ridges; chasing the
+        // raw target made the lift (and the whole view) hunt around it.
+        const tdt = Math.min(0.5, Math.max(0.016, (now - (ccTerrainTargetAtMs || now)) / 1000));
+        ccTerrainTargetAtMs = now;
+        ccTerrainTargetSmooth = ccTerrainTargetSmooth == null || !Number.isFinite(ccTerrainTargetSmooth)
+          ? rawTarget
+          : ccTerrainTargetSmooth + (rawTarget - ccTerrainTargetSmooth) * (1 - Math.exp(-tdt / CC_TERRAIN_TARGET_TAU_S));
+        ccTerrainCorridorTarget = ccTerrainTargetSmooth;
       } else {
         ccTerrainCorridorTarget = 0;
       }
@@ -13763,9 +13778,11 @@ function ccChaseElevation(dest, orientation) {
     const dt = Math.min(0.4, Math.max(0.016, (now - (ccTerrainLiftAtMs || now)) / 1000));
     ccTerrainLiftAtMs = now;
     const deficit = ccTerrainCorridorTarget - ccTerrainLift;
-    if (deficit > 0) {
+    // Hysteresis: inside the hold band do nothing, so small target wobble can
+    // no longer flip the lift between attack and decay every couple of ticks.
+    if (deficit > CC_TERRAIN_HOLD_M) {
       ccTerrainLift += deficit * (1 - Math.exp(-dt * speedScale / CC_TERRAIN_ATTACK_TAU_S));
-    } else {
+    } else if (deficit < -CC_TERRAIN_HOLD_M) {
       const rate = (CC_TERRAIN_DECAY_MPS + CC_TERRAIN_DECAY_LIFT_RATE * ccTerrainLift) * speedScale;
       const step = Math.max(0, rate) * dt;
       ccTerrainLift += Math.max(-step, Math.min(step, deficit));

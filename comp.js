@@ -4913,6 +4913,26 @@ export function competitionTopAddresses(n = 3) {
   }
   return out;
 }
+// Standings-ordered addresses of pilots still flying, for the cinematic tour:
+// a pilot whose participant record says landed (landedAtMs, or status landed)
+// is skipped even while their last packet still looks fast/airborne. Goal
+// finishers still airborne stay in.
+export function competitionTourAddresses(n = 80) {
+  if (!activeTask()) return [];
+  const seen = new Set();
+  const out = [];
+  for (const m of competitionListMembers()) {
+    const p = m.participant;
+    const landed = !!p && (p.status === 'landed' || Number.isFinite(p.landedAtMs));
+    if (landed) continue;
+    const a = ctx.findAircraftByAddress(m.address);
+    if (!a || seen.has(a.address)) continue;
+    seen.add(a.address);
+    out.push(a.address);
+    if (out.length >= n) break;
+  }
+  return out;
+}
 // Auto-selection hysteresis: the leaderboard stays exact, but the three
 // auto-selected tracks do not flicker when pilots are circling in a gaggle.
 const AUTO_TOP_MARGIN_KM = 0.15;
