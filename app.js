@@ -2632,7 +2632,10 @@ function cineTraceSummary() {
   const fps = Number.isFinite(s3dLastFps) ? s3dLastFps.toFixed(0) : '?';
   const cd = typeof cineDiag === 'function' ? cineDiag() : null;
   const tourTxt = cd
-    ? ` subj=${cd.subj || '-'} kind=${cd.kind || '-'} shotAge=${Math.max(0, Math.round(cd.shotAgeS))}s gate=${cd.terrainOk ? 'ok' : 'dem'}`
+    ? ` subj=${cd.subj || '-'} kind=${cd.kind || '-'} shotAge=${Math.max(0, Math.round(cd.shotAgeS))}s gate=${cd.terrainOk ? 'ok' : 'dem'}` +
+      ` phase=${cd.phase || '-'}${cd.reason ? `/${cd.reason}` : ''}` +
+      `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
+      `${cd.formation != null ? ` form=${cd.formation}` : ''}`
     : '';
   return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s${tourTxt} ` +
     `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +

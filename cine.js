@@ -151,6 +151,7 @@ const CINE_TOUR_GROUP_TTL_MS = 5000;
 const CINE_TOUR_FULLTASK_EVERY_MS = 240000; // whole-task frame this often
 const CINE_TOUR_FULLTASK_MS = 12000;        // ...for this long
 const CINE_TOUR_FULLTASK_PAD = 1.15;        // framing pad on the task bounds
+const CINE_TOUR_FLIP_MIN_M = 250;           // a flip moving the framed centre less than this is not a re-framing
 const CINE_TOUR_STILL_M = 60;              // a subject moving less than this...
 const CINE_TOUR_STILL_MS = 15000;          // ...for this long counts as parked
 const CINE_TOUR_STUCK_MS = 120000;         // parked subjects are skipped this long
@@ -423,6 +424,28 @@ function cineTourCandidates(nowMs) {
   return out;
 }
 
+// Axial (doubled-angle) formation statistics: a line-astern or V gaggle has
+// members on BOTH sides of the centroid — their bearings are opposite pairs,
+// which cancel in a plain circular mean (reading a line as "circular").
+// Doubling each bearing maps opposite directions onto the same angle, so
+// concentration R→1 exactly when members lie along one axis. The axis is
+// directionless (mod 180°); frame it side-on with axis + 90. Exported for the
+// unit test (pure function, no ctx).
+export function cineAxialFormationAxis(bearings) {
+  let sumSin = 0, sumCos = 0, cnt = 0;
+  for (const brg of bearings || []) {
+    if (!Number.isFinite(brg)) continue;
+    const rad2 = brg * Math.PI / 90; // 2θ in radians
+    sumSin += Math.sin(rad2);
+    sumCos += Math.cos(rad2);
+    cnt++;
+  }
+  if (!cnt) return null;
+  const concentration = Math.hypot(sumSin, sumCos) / cnt;
+  const axisDeg = ((Math.atan2(sumSin, sumCos) * 90 / Math.PI) % 360 + 360) % 360;
+  return { axisDeg, concentration };
+}
+
 // Greedy distance clustering in standings order: the first member of each
 // group is its best-ranked pilot.
 function cineTourGroups(cands, nowMs) {
@@ -451,30 +474,18 @@ function cineTourGroups(cands, nowMs) {
     }
     g.rep = g.members[0];
     g.score = g.members.length * 2 + Math.max(0, g.climb);
-    // Formation geometry: axial (doubled-angle) statistics. A line-astern or V
-    // gaggle has members on BOTH sides of the centroid — their bearings are
-    // opposite pairs, which cancel in a plain circular mean (reading a line
-    // as "circular"). Doubling each bearing maps opposite directions onto the
-    // same angle, so concentration R→1 exactly when members lie along one axis.
-    // The axis is directionless (mod 180°); frame it side-on with axis + 90.
+    // Formation geometry via axial statistics (see cineAxialFormationAxis):
+    // R→1 when the members lie along one line; the axis is mod 180°.
     if (g.members.length > 1) {
-      let sumSin = 0, sumCos = 0, cnt = 0;
+      const brgs = [];
       for (const m of g.members) {
         if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
         const brg = ctx.bearingDeg?.(g.lat, g.lon, m.lat, m.lon);
-        if (Number.isFinite(brg)) {
-          const rad2 = brg * Math.PI / 90; // 2θ in radians
-          sumSin += Math.sin(rad2);
-          sumCos += Math.cos(rad2);
-          cnt++;
-        }
+        if (Number.isFinite(brg)) brgs.push(brg);
       }
-      const R = cnt ? Math.hypot(sumSin, sumCos) / cnt : 0;
-      const axisDeg = cnt
-        ? ((Math.atan2(sumSin, sumCos) * 90 / Math.PI) % 360 + 360) % 360
-        : null;
-      g.formationAxisDeg = axisDeg;       // line orientation (mod 180°, expressed 0..360)
-      g.formationConcentration = R;       // 0=circular spread, 1=straight line
+      const ax = cineAxialFormationAxis(brgs);
+      g.formationAxisDeg = ax ? ax.axisDeg : null;
+      g.formationConcentration = ax ? ax.concentration : 0;
     } else {
       g.formationAxisDeg = null;
       g.formationConcentration = 0;
@@ -686,19 +697,28 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   } else {
     st.still = null;
   }
-  // Glide whenever the framed position is about to jump: a new subject, or
-  // entering/leaving the whole-task frame (same subject address, far centre).
+  // Glide whenever the framed position is about to jump: a new subject, or a
+  // real re-framing. A same-subject whole-task flip barely moves the framed
+  // centre any more (the frame keeps the subject centred): the old forced
+  // full-length pan was for the centroid-jump design and left a 4.2 s
+  // "traveling" flag with no motion — the pose now eases via the full-task
+  // tau instead.
   const fullTaskFlip = (kind === 'fulltask') !== (st.kind === 'fulltask');
   if (target.addr !== st.addr || fullTaskFlip) {
     const from = st.pos || { lat: target.lat, lon: target.lon, alt: target.alt, course: target.course };
-    const d = fullTaskFlip ? Infinity : (ctx.distMeters?.(from.lat, from.lon, target.lat, target.lon) || 0);
-    st.pan = { from, startMs: nowMs, durMs: Math.max(1800, Math.min(CINE_TOUR_PAN_MS, 1500 + d / 3)) };
+    const d = ctx.distMeters?.(from.lat, from.lon, target.lat, target.lon) || 0;
+    if (target.addr !== st.addr || d > CINE_TOUR_FLIP_MIN_M) {
+      st.pan = { from, startMs: nowMs, durMs: Math.max(1800, Math.min(CINE_TOUR_PAN_MS, 1500 + d / 3)) };
+    }
+    if (target.addr !== st.addr) {
+      // A new subject invalidates the turn-rate history: a heading jump between
+      // two pilots divided by one frame reads as a fake turn-rate spike (bank,
+      // dutch tilt, false thermalling). A same-subject flip keeps it — the
+      // filmed aircraft did not change.
+      cinePrevCourseDeg = null; cinePrevCourseMs = 0; cineTurnRateDegS = null;
+      cineLoopOrbit = null;
+    }
     st.addr = target.addr;
-    // A new subject invalidates the turn-rate history: a heading jump between
-    // two pilots divided by one frame reads as a fake turn-rate spike (bank,
-    // dutch tilt, false thermalling).
-    cinePrevCourseDeg = null; cinePrevCourseMs = 0; cineTurnRateDegS = null;
-    cineLoopOrbit = null;
   }
   // A segment is (kind, subject): a kind change on the same subject (e.g. the
   // leader check-in while a manual subject is pinned) must restart its timer.
@@ -1036,6 +1056,14 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // Tour travel: the framed centre is gliding to the next subject, so tight
   // detail shots would cut mid-pan. Hold a transitional wide/medium angle.
   if (Number(inp.tourTravel) > 0.5) {
+    for (const id of ['wing_tip', 'instrument', 'crash_zoom', 'pilot_pov']) scores[id] = (scores[id] || 0) - 4;
+  }
+
+  // Whole-task establishing frame: the pose is deliberately wide for the full
+  // 12 s, so a tight detail shot would mislabel what is on screen. The old
+  // forced entry pan accidentally suppressed these for its 4.2 s; make the
+  // suppression explicit for the whole frame.
+  if (inp.fullTask) {
     for (const id of ['wing_tip', 'instrument', 'crash_zoom', 'pilot_pov']) scores[id] = (scores[id] || 0) - 4;
   }
 
@@ -1651,9 +1679,16 @@ export function setCineFramePaced(v) {
 }
 
 // Compact director state for the app's diagnostics line: who is framed, in
-// which segment, how long the shot has been held, and whether the DEM gate is
-// what is holding it.
+// which segment, how long the shot has been held, whether the DEM gate is
+// what is holding it, plus the tuning surfaces added in the Dec 2026 review
+// passes (post-dramatic cooldown, milestone latches, best gaggle linearity).
 export function cineDiag() {
+  let formation = null;
+  for (const g of cineTour.groups || []) {
+    if (Number.isFinite(g.formationConcentration) && (formation == null || g.formationConcentration > formation)) {
+      formation = g.formationConcentration;
+    }
+  }
   return {
     subj: cineTour.addr || '',
     kind: cineTour.kind || '',
@@ -1661,6 +1696,9 @@ export function cineDiag() {
     terrainOk: !!cineTerrainOk,
     family: CINE_SHOTS[cineShot]?.family || '',
     reason: cineLastReason || '',
-    phase: cineNarrativePhase
+    phase: cineNarrativePhase,
+    cooldown: cineDramaticCooldown,
+    milestones: (cineFirstThermal ? 'T' : '-') + (cineFirstRidge ? 'R' : '-') + (cineFinalGlideDetected ? 'F' : '-'),
+    formation: formation == null ? null : Math.round(formation * 100) / 100
   };
 }

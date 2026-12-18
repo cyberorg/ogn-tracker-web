@@ -47,7 +47,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 
 const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced,
-  cineSunPosition, cineLightBucket
+  cineSunPosition, cineLightBucket, cineAxialFormationAxis
 } = await import('file://' + resolve(repo, 'cine.js'));
 
 // Pin a shot by cycling with ']' (auto director off).
@@ -418,5 +418,109 @@ assert.equal(cineTargetZoomFor(8, -2.2, null), 7, 'absolute wide floor');
 assert.equal(cineTargetZoomFor(14, -8, null), 7, 'normal dolly floor');
 assert.equal(cineTargetZoomFor(14, -8, 9.5), 6, 'whole-task fit may go wider than the dolly floor');
 assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
+
+// --- R5 regression: a same-subject whole-task flip is not a fake glide -----
+{
+  cineResetDirector();
+  let prev = null, flipChecked = false;
+  for (let i = 0; i < 40 && !flipChecked; i++) {
+    t += 1000; advanceFleet(1000);
+    const s = cineTourSubject(t);
+    if (i >= 3 && prev && prev.kind === 'fulltask' && s.kind !== 'fulltask' && s.addr === prev.addr) {
+      // Leaving the whole-task frame on the same subject: the framed centre
+      // never moved (the frame keeps the subject centred), so there is nothing
+      // to glide — the old forced 4.2 s pan was for the centroid-jump design.
+      assert.equal(s.traveling, false, 'same-subject full-task flip does not fake a glide');
+      flipChecked = true;
+    }
+    prev = s;
+  }
+  assert.ok(flipChecked, 'the tour passes through a same-subject whole-task exit');
+}
+
+// --- R6 regression: the framed subject is part of its own gaggle ----------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  // A review pass once read the pre-seed below as a double-count and removed
+  // it — missing that the consider() d >= 5 filter already excludes the
+  // subject (d≈0 from the query point). This locks the restored semantics.
+  const near = { address: 'eee001', lat: 30.0072, lon: 77.6, altitude: 1200, course: 90, speed: 40, climb: 2 };
+  aircraft.push(near); // ~800 m north of the query point
+  const inp = { lat: 30.0, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 2, course: 90, baseZoom: 14 };
+  const tick = async (o) => { await new Promise(r => setTimeout(r, 3)); return cineUpdate(o); };
+  await tick(inp); // seed course history
+  const r = await tick({ ...inp, course: 45 }); // turn spike -> thermalling -> gaggle scan
+  assert.ok(r.gaggle && r.gaggle.n === 2, `subject + one neighbour = n=2 (got ${r.gaggle?.n})`);
+  assert.ok(r.gaggle.lat != null && Math.abs(r.gaggle.lat - 30.0036) < 0.001,
+    `centroid sits between subject and neighbour (${r.gaggle.lat.toFixed(4)})`);
+  aircraft.pop();
+  // Move the query >500 m so the 2 s gaggle cache misses and rescans.
+  const r2 = await tick({ ...inp, lat: 30.01, course: 30 });
+  assert.ok(r2.gaggle && r2.gaggle.n === 1, `a lone subject is its own one-ship gaggle (got ${r2.gaggle?.n})`);
+  setCineFramePaced(false);
+}
+
+// --- R7 regression: a scrub resets the milestone latches, not just the phase
+{
+  cineResetDirector();
+  replayActive = true;
+  let rt = 1_000_000;
+  const tick = (o) => { replayTsMs = rt; return cineUpdate(o); };
+  // Low AGL, calm: opening holds on its own.
+  const inp = { lat: 30.0, lon: 77.6, altM: 600, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+  tick(inp);                    // seeds course history
+  rt += 1000; tick(inp);       // zero-rate tick (the smoothing needs a real baseline)
+  assert.equal(cineDiag().phase, 'opening', 'calm low flight stays opening');
+  // A 30 deg course change over one content second -> turn 9 -> thermalling:
+  // the first-thermal milestone latches and opening exits.
+  rt += 1000; tick({ ...inp, climbMps: 3, course: 60 });
+  assert.equal(cineDiag().phase, 'development', 'first thermal exits opening');
+  // Backward scrub: a new story arc. The latched milestones must reset with
+  // the phase, or "opening" exits again on its very first tick.
+  rt -= 60000;
+  tick(inp);
+  assert.equal(cineDiag().phase, 'opening', 'scrub restarts the arc');
+  assert.equal(cineDiag().milestones, '---', 'milestone latches reset with the arc');
+  rt += 1000; tick(inp);
+  rt += 1000; tick(inp);
+  assert.equal(cineDiag().phase, 'opening', 'opening holds after the scrub (a stale latch would exit at once)');
+  replayActive = false;
+}
+
+// --- R8 regression: a healed final-glide latch does not collapse the arc ---
+{
+  cineResetDirector();
+  const tick = async (o) => { await new Promise(r => setTimeout(r, 3)); return cineUpdate(o); };
+  const base = { lat: 30.0, lon: 77.6, altM: 1200, speedKmh: 50, climbMps: 0, course: 90, baseZoom: 14 };
+  await tick(base);
+  assert.equal(cineDiag().phase, 'development', 'high AGL exits opening');
+  // Final-glide-shaped dive latches the milestone and resolves the arc.
+  await tick({ ...base, climbMps: -1 });
+  await tick({ ...base, climbMps: -1 });
+  assert.equal(cineDiag().phase, 'resolution', 'a final-glide-shaped dive resolves the arc');
+  assert.equal(cineDiag().milestones, '--F', 'final-glide milestone latched');
+  // A new climb clears the latch (you don't climb on final) and restarts the arc.
+  await tick({ ...base, climbMps: 3, course: 60 });
+  assert.equal(cineDiag().phase, 'development', 'a climb restarts the arc');
+  assert.equal(cineDiag().milestones, 'T--', 'the climb healed the final-glide latch');
+  // A calm glide afterwards (NOT final-glide-shaped) must not collapse the
+  // arc through the stale latch — the pre-fix behaviour.
+  await tick({ ...base, climbMps: 0 });
+  assert.equal(cineDiag().phase, 'development', 'a healed latch keeps a calm glide in development');
+}
+
+// --- R10: axial formation statistics detect lines, not circles ------------
+{
+  const line = cineAxialFormationAxis([90, 270, 90, 270]);
+  assert.ok(line && line.concentration > 0.99, `a line-astern gaggle reads as a line (R=${line.concentration.toFixed(2)})`);
+  assert.ok(Math.abs(line.axisDeg - 90) < 1, `line axis is E-W (${line.axisDeg.toFixed(1)} deg)`);
+  const square = cineAxialFormationAxis([45, 135, 225, 315]);
+  assert.ok(square.concentration < 0.01, `a circular gaggle reads as circular (R=${square.concentration.toFixed(2)})`);
+  const v = cineAxialFormationAxis([45, 225]);
+  assert.ok(v.concentration > 0.99 && Math.abs(v.axisDeg - 45) < 1, 'a V reads as a 45 deg axis');
+  assert.equal(cineAxialFormationAxis([]), null, 'no bearings, no formation');
+  assert.equal(cineAxialFormationAxis([NaN]), null, 'non-finite bearings are skipped, none left is null');
+}
 
 console.log('unit-cine: OK');
