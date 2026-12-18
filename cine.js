@@ -77,7 +77,7 @@ const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
 const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'belowM', 'crane'];
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
-const CINE_BLEND_TAU_S = 1.8;        // pose easing time constant (paced clock)
+const CINE_BLEND_TAU_S = 1.3;        // pose easing time constant (paced clock): lower = less lag
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and both sines start at zero so entering cinematic never pops.
@@ -99,8 +99,8 @@ const CINE_ZOOM_ABS_MAX = 17.5;
 // Wide framing is punctuation, not a home: after this long of a wide pose the
 // director eases back in (whole-task frames are exempt).
 const CINE_WIDE_ZOOM = 10;
+const CINE_WIDE_TARGET_ZOOM = 12; // ...the action zoom the camera is pulled to after the budget
 const CINE_WIDE_MAX_MS = 10000;
-const CINE_PULL_IN_DELTA = -0.8;
 // MapLibre can never look above the horizon, so a below-the-subject shot only
 // reads with a near-horizontal axis and a vertical offset that fits inside the
 // vertical FOV. Otherwise the eye hugs the ground and the subject is off-screen.
@@ -282,6 +282,25 @@ function cineTourOrderedAddresses(nowMs) {
   return list;
 }
 
+// Canonical address -> replay point, rebuilt only when the replay array is
+// replaced (slice load). Per-candidate linear scans canonicalized every point
+// each tick; the array is mutated in place between loads, so identity is the
+// correct cache key.
+let cineReplayPointIndex = { arr: null, map: null };
+function cineReplayPointMap() {
+  const arr = replayPts();
+  const c = cineReplayPointIndex;
+  if (c.arr === arr && c.map) return c.map;
+  const map = new Map();
+  for (const p of arr) {
+    if (!p || p.id == null) continue;
+    const k = String(ctx.canonicalAddress?.(p.id) || p.id).toLowerCase();
+    if (!map.has(k)) map.set(k, p);
+  }
+  cineReplayPointIndex = { arr, map };
+  return map;
+}
+
 // One subject snapshot: position, course, and the fields the director scores.
 // Missing flight metrics stay null (never coerced to 0, which would read as
 // "landed" or "at sea level").
@@ -290,8 +309,7 @@ function cineSubjectForAddress(addr) {
   const numOrNull = v => (v == null || !Number.isFinite(Number(v)) ? null : Number(v));
   if (replayOn()) {
     const want = String(ctx.canonicalAddress?.(addr) || addr).toLowerCase();
-    const p = (replayPts() || []).find(x => x &&
-      String(ctx.canonicalAddress?.(x.id) || x.id).toLowerCase() === want);
+    const p = cineReplayPointMap().get(want);
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) return null;
     const spd = numOrNull(p.speed);
     return {
@@ -1192,10 +1210,6 @@ export function cineUpdate(inp) {
     orbit = cinePose.orbit;
   }
 
-  // Speed-scaled zoom breathing: widen slightly at high speed so rapid course
-  // changes never crowd the subject against the frame edge.
-  if (!landing && !inp.fullTask && speedKmh > 60) zoom -= Math.min(0.5, (speedKmh - 60) / 100);
-
   // --- Framing guards -------------------------------------------------------
   // 1) Bound the dolly (relative to the framing zoom). The whole-task frame is
   //    the exception: its fit zoom can sit well outside the normal range.
@@ -1204,18 +1218,26 @@ export function cineUpdate(inp) {
   } else {
     zoom = Math.max(CINE_ZOOM_DELTA_MIN, Math.min(CINE_ZOOM_DELTA_MAX, zoom));
   }
-  // 1b) Wide-dwell budget: a shot may open wide, but after CINE_WIDE_MAX_MS the
-  //     director eases back in. The budget is per shot and never resets until
-  //     the shot changes, so it cannot oscillate between wide and close.
+  // 1b) Wide-dwell budget: a shot may open wide, but low zoom is punctuation,
+  //     never a home. The budget is director-wide: rotating between wide shots
+  //     does not re-arm it, and only a genuinely close shot clears it. After
+  //     CINE_WIDE_MAX_MS the camera is pulled to the ACTION zoom in absolute
+  //     terms: the old delta floor (-0.8) kept a user who framed at z8 at z7-8
+  //     for the whole session. Whole-task frames are exempt (deliberate).
   if (!inp.fullTask) {
-    if (cineWideShot !== cineShot) { cineWideShot = cineShot; cineWideSinceMs = 0; cineWideSpent = false; }
-    const wide = cinePose.zoom <= -1.5 ||
-      (Number.isFinite(inp.baseZoom) && inp.baseZoom + cinePose.zoom < CINE_WIDE_ZOOM);
+    if (cineWideShot !== cineShot) {
+      cineWideShot = cineShot;
+      if ((CINE_SHOTS[cineShot]?.zoom || 0) > -1.5) { cineWideSinceMs = 0; cineWideSpent = false; }
+    }
+    const absZoom = Number.isFinite(inp.baseZoom) ? inp.baseZoom + cinePose.zoom : null;
+    const wide = cinePose.zoom <= -1.5 || (absZoom != null && absZoom < CINE_WIDE_ZOOM);
     if (wide && !cineWideSpent) {
       if (!cineWideSinceMs) cineWideSinceMs = nowMs;
       if (nowMs - cineWideSinceMs > CINE_WIDE_MAX_MS) cineWideSpent = true;
     }
-    if (cineWideSpent) zoom = Math.max(zoom, CINE_PULL_IN_DELTA);
+    if (cineWideSpent && Number.isFinite(inp.baseZoom)) {
+      zoom = Math.max(zoom, CINE_WIDE_TARGET_ZOOM - inp.baseZoom);
+    }
   } else {
     cineWideSinceMs = 0;
   }
@@ -1367,6 +1389,7 @@ export function cineResetDirector() {
   cineDownSince.clear(); cineDownCache.clear(); cineStuckUntil.clear();
   cineManualLandedCache = { addr: '', atMs: 0, landed: false };
   cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
+  cineReplayPointIndex = { arr: null, map: null };
   // Paced-clock state: keeping it made re-entry pop (drift phase resumed
   // mid-cycle and a stale wall anchor gave the first ease a 400 ms step).
   cinePacedMs = 0; cineLastWallMs = 0; cineLastTickMs = 0;

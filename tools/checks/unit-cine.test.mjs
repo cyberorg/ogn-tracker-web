@@ -296,6 +296,23 @@ recordLandedAddr = '';
   setCineFramePaced(false);
 }
 
+// --- wide framing is punctuation: pulled to the action zoom after 10 s -----
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('gaggle_wide'), 'gaggle_wide is pinnable');
+  // The user framed at z8: the old -0.8 delta floor kept the camera at z7-8
+  // for the whole session instead of coming in to the action.
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 8 };
+  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp }); // 4 s: wide is still allowed
+  const earlyAbs = 8 + cineUpdate({ ...inp }).zoom;
+  for (let i = 0; i < 24 * 12; i++) cineUpdate({ ...inp }); // past the 10 s budget
+  const lateAbs = 8 + cineUpdate({ ...inp }).zoom;
+  assert.ok(earlyAbs < 9, `wide framing is allowed briefly (z${earlyAbs.toFixed(1)})`);
+  assert.ok(lateAbs > 11.5, `wide framing is pulled to the action zoom after 10 s (z${lateAbs.toFixed(1)})`);
+  setCineFramePaced(false);
+}
+
 // --- H2/R2 regression: landing is judged in AGL, not MSL -------------------
 {
   cineResetDirector();
