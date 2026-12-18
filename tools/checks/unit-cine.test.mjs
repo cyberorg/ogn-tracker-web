@@ -125,6 +125,16 @@ for (let i = 0; i < 120; i++) { t += 1000; const s = cineTourSubject(t); if (s) 
 assert.ok(!seenAfterLanding.has('aaa001'), 'landed leader is not filmed anymore');
 landedAddr = '';
 
+// --- a landed manual selection is not pinned ------------------------------
+selectedTracks.set('aaa001', {});
+landedAddr = 'aaa001';
+for (let i = 0; i < 10; i++) { t += 1000; cineTourSubject(t); }
+const seenManual = new Set();
+for (let i = 0; i < 60; i++) { t += 1000; const s = cineTourSubject(t); if (s) seenManual.add(s.addr); }
+assert.ok(!seenManual.has('aaa001'), 'landed manual selection hands over to airborne pilots');
+selectedTracks.clear();
+landedAddr = '';
+
 // --- a shot change must not throw (it once referenced app-side UI) ---------
 {
   cineResetDirector();

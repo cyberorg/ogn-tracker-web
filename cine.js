@@ -383,15 +383,18 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       !cands.some(c => c.addr === st.leaderAddr)) {
     st.leaderAtMs = nowMs;
     st.leaderAddr = '';
-    let checked = 0;
+    // Scan the whole ranking: a big goal-finisher stack can put the first
+    // airborne pilot well past the top handful.
     for (const c of cands) {
-      if (checked++ >= 8) break;
       if (!cineTourIsDown(c, nowMs)) { st.leaderAddr = c.addr; break; }
     }
   }
   const leader = (st.leaderAddr && cands.find(c => c.addr === st.leaderAddr)) || cands[0];
   const manualAddr = cineManualSubjectAddress();
-  const manualCand = manualAddr ? cineSubjectForAddress(manualAddr) : null;
+  let manualCand = manualAddr ? cineSubjectForAddress(manualAddr) : null;
+  // A landed manual selection stops owning the camera: the tour moves on to
+  // airborne pilots instead of pinning a pilot who just landed.
+  if (manualCand && cineTourIsDown(manualCand, nowMs)) manualCand = null;
   const elapsed = nowMs - (st.sinceMs || 0);
 
   let wantAddr = st.addr || leader.addr;
