@@ -4486,13 +4486,12 @@ function s3dCreateArrowLayer() {
         const gDeviceLanded = gStale && Number.isFinite(gSpeed) && gSpeed < 5 && getDisplayStatus(item.popupData || {}) === 'Landed well';
         const gLanded = (!gStale && Number.isFinite(gSpeed) && gSpeed < 5) || gDeviceLanded;
         const isRetrieveMarker = !!(item?.popupData?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(item.popupData.address));
-        // Car markers (inferred Driving / device Vehicle, flagged at upsert
-        // time) and walking markers (FANET/inferred Walking) gate off the
-        // model like retrieve markers: the DOM SVG is the marker, in both
-        // 2D and 3D.
+        // Car markers (inferred Driving / device Vehicle) and walking markers
+        // (FANET/inferred Walking) now transition to 3D models at high zoom
+        // like other aircraft types. Only retrieve markers stay DOM-only.
         const isCarMarker = !!item._isCarMarker;
         const isWalkingMarker = !!item._isWalkingMarker;
-        const gated = isRetrieveMarker || isCarMarker || isWalkingMarker || (!emphasized && type !== S3D_STATION_TYPE &&
+        const gated = isRetrieveMarker || (!emphasized && type !== S3D_STATION_TYPE &&
           (zoomNow < S3D_MODEL_ZOOM_GATE || gLanded));
         if (gated) {
           const hiddenModel = this.models.get(key);
@@ -6222,17 +6221,36 @@ function s3dUpdateDomMarkerPosition(item) {
   // on the tilted plane (like it's painted on the ground).
   const isCar = item.el?.classList?.contains('s3d-car-marker');
   const isWalk = item.el?.classList?.contains('s3d-walking-marker');
-  if ((isCar || isWalk) && item._markerAngle != null) {
-    const bearing = Number(map3d.getBearing?.()) || 0;
-    const pitch = Number(map3d.getPitch?.()) || 0;
-    // Map bearing rotates the scene CW; we rotate the marker CCW to keep it
-    // pointing in the world direction. Pitch tilts the ground; we counter it.
-    const rot = `rotate(${(item._markerAngle - bearing).toFixed(1)}deg) rotateX(${( -pitch).toFixed(1)}deg)`;
+  // Get course/heading from popupData for all markers (not just car/walking).
+  // Car/walking use stored _markerAngle (course - 90 for side profiles).
+  // Regular aircraft use raw course from popupData.
+  const markerCourse = (isCar || isWalk) && item._markerAngle != null
+    ? item._markerAngle
+    : (Number.isFinite(item.popupData?.displayCourse) ? item.popupData.displayCourse
+       : Number.isFinite(item.popupData?.course) ? item.popupData.course
+       : null);
+  const bearing = Number(map3d.getBearing?.()) || 0;
+  const pitch = Number(map3d.getPitch?.()) || 0;
+  if (markerCourse != null) {
+    // Counter-pitch so SVG stays upright on tilted ground plane.
+    // Rotate by (course - bearing) so marker points in travel direction relative to camera.
+    const rot = `rotateX(${( -pitch).toFixed(1)}deg) rotate(${(markerCourse - bearing).toFixed(1)}deg)`;
     css += ` ${rot}`;
   }
   if (item.s3dLastTransform !== css) {
     item.el.style.transform = css;
     item.s3dLastTransform = css;
+  }
+  // Keep labels always vertical/upright: when the marker rotates, counter-rotate
+  // the label so it stays screen-upright.
+  const labelEl = item.el?.querySelector?.('.glider-label');
+  if (labelEl && markerCourse != null) {
+    // Inverse of marker rotation: un-rotate by bearing, un-pitch by pitch.
+    const labelRot = `rotateX(${pitch.toFixed(1)}deg) rotate(${(bearing - markerCourse).toFixed(1)}deg)`;
+    if (labelEl.style.transform !== labelRot) labelEl.style.transform = labelRot;
+  } else if (labelEl && labelEl.style.transform) {
+    // Non-rotated markers: ensure label has no transform.
+    labelEl.style.transform = '';
   }
   s3dUpdateMarkerFx(item, px, py, pos);
 }
@@ -18531,7 +18549,7 @@ function markerIcon(a, opts = {}) {
   // for a side-view pictogram). Retrieve vans stay unrotated (their course
   // is the pilot's flight course, not a van's heading). The cluster-count
   // badge is HTML outside the rotating SVG, so the number stays upright.
-  const angle = (rawAngle == null || type === 15 || isRetrieve) ? 0 : ((useVehicleSvg || useWalkingSvg) ? rawAngle - 90 : rawAngle);
+  const angle = (rawAngle == null || type === 15) ? 0 : ((useVehicleSvg || useWalkingSvg) ? rawAngle - 90 : rawAngle);
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
