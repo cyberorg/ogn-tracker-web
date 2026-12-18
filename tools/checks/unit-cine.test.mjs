@@ -68,12 +68,16 @@ initCinematic({
 let t = 0;
 const kinds = [];
 let prev = null, prevKind = null, maxStepM = 0;
+let maxTravel = 0, tailTravel = 1;
 for (let i = 0; i < 5 * 60 * 16; i++) { // 16 minutes at 5 Hz
   t += 200;
   const s = cineTourSubject(t);
   assert.ok(s, `tour resolves a subject at ${t / 1000}s`);
   assert.ok(Number.isFinite(s.lat) && Number.isFinite(s.lon), 'finite position');
   if (prev) maxStepM = Math.max(maxStepM, distMeters(prev.lat, prev.lon, s.lat, s.lon));
+  const tw = Number(s.travelWeight) || 0;
+  maxTravel = Math.max(maxTravel, tw);
+  if (s.traveling) tailTravel = Math.min(tailTravel, tw);
   if (s.kind !== prevKind) { kinds.push(`${s.kind}@${Math.round(t / 1000)}s`); prevKind = s.kind; }
   prev = s;
 }
@@ -84,6 +88,8 @@ assert.ok(kinds.filter(k => k.startsWith('visit@')).length >= 2, 'alternates bac
 // Glide between subjects: at 5 Hz the framed centre steps smoothly even on a
 // ~20 km pan (capped at CINE_TOUR_PAN_MS).
 assert.ok(maxStepM < 1500, `subject transitions glide (max step ${Math.round(maxStepM)} m)`);
+assert.ok(maxTravel > 0.9, 'travel pose fully engages mid-glide');
+assert.ok(tailTravel < 0.35, `travel pose fades before the glide ends (tail ${tailTravel.toFixed(2)})`);
 
 // --- manual selection pins the subject, with a leader check-in ------------
 selectedTracks.set('ccc001', {});

@@ -406,6 +406,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   // Glide between subjects: interpolate the framed position (and course).
   let lat = tLat, lon = tLon, alt = tAlt, course = target.course;
   let traveling = false;
+  let travelWeight = 0;
   if (st.pan) {
     const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
     const e = t * t * (3 - 2 * t);
@@ -419,6 +420,11 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       course = st.pan.from.course + d * e;
     }
     traveling = t < 1;
+    // Fade the travel pose out over the tail of the glide: cutting it off in
+    // one tick stepped the pitch/zoom/orbit targets right as the camera came
+    // to rest (the visible stutter at the end of a scene).
+    const fade = Math.max(0, Math.min(1, (t - 0.65) / 0.35));
+    travelWeight = 1 - fade * fade * (3 - 2 * fade);
     if (!traveling) st.pan = null;
   }
   // Replay field positions refresh once per slice minute: ease the emitted
@@ -438,7 +444,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   return {
     addr: target.addr, lat, lon, alt, course,
     speedKmh: target.speedKmh, climbMps: target.climbMps,
-    subject: target.subject, kind, traveling, fitZoom
+    subject: target.subject, kind, traveling, travelWeight, fitZoom
   };
 }
 
@@ -866,12 +872,16 @@ export function cineUpdate(inp) {
   }
 
   // Travel between subjects: hold the orbit and pull back a little while the
-  // framed centre glides to the next subject (smooth panning, no cut).
-  if (inp.tourTravel) {
-    pitch = Math.min(Math.max(pitch, 38), 50);
-    forwardM = 0;
-    orbit = cinePose.orbit;
-    zoom = Math.min(zoom, -0.7);
+  // framed centre glides to the next subject (smooth panning, no cut). The
+  // weight fades out over the tail of the glide so the pose targets return to
+  // the shot's values gracefully instead of stepping as the camera stops.
+  if (Number(inp.tourTravel) > 0) {
+    const w = Math.min(1, Number(inp.tourTravel) || 0);
+    const travelPitch = Math.min(Math.max(pitch, 38), 50);
+    pitch += (travelPitch - pitch) * w;
+    forwardM *= (1 - w);
+    orbit = cinePose.orbit + (orbit - cinePose.orbit) * (1 - w);
+    zoom += (Math.min(zoom, -0.7) - zoom) * w;
   }
   // Whole-task establishing frame: level wide view, no orbit or lead (the
   // zoom is the eased fit delta computed in the framing guards).
