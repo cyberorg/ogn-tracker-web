@@ -2609,10 +2609,10 @@ let cineRollApplied = false;
 //   the camera. The tau scales with 1/replaySpeed: the noise being rejected
 //   is content-synchronous (fix kinks every content second), so the filter
 //   runs on the content clock — at 50x the subject must still stay framed.
-const CINE_GIMBAL_TAU_S = 2.6;          // pointing ease (wall): slow deliberate pans
-const CINE_GIMBAL_DEADBAND_DEG = 2.5;   // course-noise gate: smaller wobble never moves the camera
-const CINE_COURSE_MAX_RATE_DEG_S = 22;  // gimbal slew cap: helicopter-slow at every replay speed
-const CINE_GIMBAL_CENTER_TAU_S = 0.6;   // frame isolation at 1x (scaled by 1/replaySpeed)
+const CINE_GIMBAL_TAU_S = 3.5;          // pointing ease (wall): very deliberate pans
+const CINE_GIMBAL_DEADBAND_DEG = 3.5;   // course-noise gate: smaller wobble never moves the camera
+const CINE_COURSE_MAX_RATE_DEG_S = 18;  // gimbal slew cap: helicopter-slow at every replay speed
+const CINE_GIMBAL_CENTER_TAU_S = 0.9;   // frame isolation at 1x (scaled by 1/replaySpeed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
 let cineGimbalHeadingAtMs = 0;
 let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)

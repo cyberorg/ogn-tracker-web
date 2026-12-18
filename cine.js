@@ -1493,7 +1493,9 @@ export function cineUpdate(inp) {
   // Dutch angle for tension shots
   if (def.dutch) dutchTarget = def.dutch;
   else if (turn > 25) dutchTarget = Math.sign(cineTurnRateDegS) * 8;
-  else if (thermalling && climb > 3) dutchTarget = 4 * Math.sin(nowMs / 2000);
+  // Thermalling tension used a 2 s wobble, which reads as camera jitter on a
+  // gimbal; a slow horizon drift keeps the mood without the wobble.
+  else if (thermalling && climb > 3) dutchTarget = 3 * Math.sin(nowMs / 5000);
 
   // Camera roll from turn rate (coordinated turn feel)
   rollTarget = Math.max(-CINE_BANK_MAX_DEG, Math.min(CINE_BANK_MAX_DEG,
