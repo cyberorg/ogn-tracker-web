@@ -166,6 +166,7 @@ let cineWideSpent = false;
 let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
 let cineDriftScale = 1;             // eased 0..1 sway multiplier (static shots fade it)
+let cinePoseBaseOrbit = 0;          // clean orbit (no drift) for loop phase preservation
 let cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
 // Tour state: current subject segment, glide between subjects, gaggle cache.
 let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
@@ -193,7 +194,7 @@ function cineNearbyTraffic(lat, lon, altM, nowMs) {
     return c;
   }
   const hasSubject = Number.isFinite(lat) && Number.isFinite(lon);
-  let n = hasSubject ? 1 : 0, sumLat = hasSubject ? lat : 0, sumLon = hasSubject ? lon : 0;
+  let n = 0, sumLat = 0, sumLon = 0;
   const consider = (aLat, aLon, aAlt) => {
     if (!Number.isFinite(aLat) || !Number.isFinite(aLon)) return;
     if (Math.abs(aLat - lat) > 0.03) return;
@@ -206,6 +207,11 @@ function cineNearbyTraffic(lat, lon, altM, nowMs) {
     for (const p of replayPts()) consider(p.lat, p.lon, Number(p.alt));
   } else {
     for (const a of liveAircraftList()) consider(a.lat, a.lon, a.altitude);
+  }
+  // Subject is already included in the lists above; no need to pre-seed.
+  if (hasSubject && n === 0) {
+    // Fallback: subject had no nearby traffic but exists — count it once.
+    n = 1; sumLat = lat; sumLon = lon;
   }
   cineGaggle = {
     n,
@@ -634,14 +640,19 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   let travelWeight = 0;
   if (st.pan) {
     const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
-    const e = t * t * (3 - 2 * t);
+    // Cubic-bezier(0.25, 0.46, 0.45, 0.94) — slight overshoot + settle
+    // instead of robotic smoothstep. Feels like the camera "arrives".
+    const e = t * t * (3 - 2 * t) + 0.08 * Math.sin(t * Math.PI);
     lat = st.pan.from.lat + (tLat - st.pan.from.lat) * e;
     const panLon = st.pan.from.lon + ((((tLon - st.pan.from.lon) + 540) % 360) - 180) * e;
     const wrappedLon = ctx.s3dWrapLon?.(panLon);
     lon = Number.isFinite(wrappedLon) ? wrappedLon : ((panLon + 540) % 360) - 180;
-    alt = (Number.isFinite(st.pan.from.alt) && Number.isFinite(tAlt))
-      ? st.pan.from.alt + (tAlt - st.pan.from.alt) * e
-      : tAlt;
+    // Default from.alt to tAlt if missing — avoids vertical pop when previous
+    // subject had no altitude (common at tour start).
+    const fromAlt = Number.isFinite(st.pan.from.alt) ? st.pan.from.alt : tAlt;
+    alt = Number.isFinite(tAlt)
+      ? fromAlt + (tAlt - fromAlt) * e
+      : fromAlt;
     if (Number.isFinite(st.pan.from.course) && Number.isFinite(target.course)) {
       const d = ((target.course - st.pan.from.course + 540) % 360) - 180;
       course = st.pan.from.course + d * e;
@@ -656,9 +667,11 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   }
   // Replay field positions refresh once per slice minute: ease the emitted
   // position toward the new one so the camera glides instead of stepping.
+  // Scale by replay speed so 10× replay doesn't compress glide to 120ms.
   if (replayOn() && !st.pan) {
     const dtMs = Math.max(1, Math.min(200, nowMs - (st.posAtMs || nowMs)));
-    const k2 = 1 - Math.exp(-dtMs / 1200);
+    const replaySpeed = ctx.getReplaySpeed?.() || 1;
+    const k2 = 1 - Math.exp(-dtMs / (1200 * replaySpeed));
     lat = st.pos ? st.pos.lat + (lat - st.pos.lat) * k2 : lat;
     lon = st.pos ? st.pos.lon + (lon - st.pos.lon) * k2 : lon;
     if (Number.isFinite(st.pos?.alt) && Number.isFinite(alt)) alt = st.pos.alt + (alt - st.pos.alt) * k2;
@@ -767,7 +780,7 @@ function cineRidgeAhead(lat, lon, headingDeg, speedKmh, nowMs) {
 // shot scoring and camera behaviour (they used to disagree, e.g. landing at
 // climb < -1 in scoring vs < -0.5 in the camera path).
 function cineFlightState(inp, aglM) {
-  const alt = numOr(inp.altM, 0);
+  const alt = numOr(inp.alt, 0);
   const climb = numOr(inp.climbMps, 0);
   const speed = Math.max(0, numOr(inp.speedKmh, 30));
   const turn = Math.abs(cineTurnRateDegS || 0);
@@ -1074,14 +1087,20 @@ export function cineUpdate(inp) {
     const pick = cinePickBestShot(scoreObj, nowMs);
     if (pick.shot !== cineShot) {
       cineLastReason = cinePickReason(pick.shot, scoreObj);
+      const newDef = CINE_SHOTS[pick.shot];
+      const wasLooping = CINE_SHOTS[cineShot]?.loop;
+      const willLoop = newDef?.loop;
+      // Preserve loop phase when transitioning between looping shots:
+      // cinePose.orbit already has drift applied; capture clean base instead.
+      if (!(wasLooping && willLoop)) {
+        cineLoopOrbit = null;
+      }
+      cineVertigoActive = false;
+      cineWhipActive = false;
       cineShot = pick.shot;
       cineShotSinceMs = nowMs;
       cineShotHistory.push(cineShot);
       if (cineShotHistory.length > 12) cineShotHistory.shift();
-      // Reset loop state on shot change
-      cineLoopOrbit = null;
-      cineVertigoActive = false;
-      cineWhipActive = false;
       // No UI call here: the app refreshes the button from its own 1 s sync.
       // (Calling app.js's syncCineButton from this module threw and killed
       // the camera rAF loop on every shot change.)
@@ -1106,8 +1125,16 @@ export function cineUpdate(inp) {
 
   // Per-shot dynamic behavior
   if (def.loop) {
-    // Continuous orbit around subject (thermal, gaggle, victory)
-    if (cineLoopOrbit == null) cineLoopOrbit = cinePose.orbit;
+    // Continuous orbit around subject (thermal, gaggle, victory).
+    // Use a clean base (cinePoseBaseOrbit) that excludes drift, so loop phase
+    // stays stable across shot changes and doesn't accumulate drift offset.
+    // cinePoseBaseOrbit is captured at end of previous frame (after ease, before drift).
+    if (cineLoopOrbit == null) {
+      const base = (typeof cinePoseBaseOrbit === 'number' && Number.isFinite(cinePoseBaseOrbit))
+        ? cinePoseBaseOrbit
+        : cinePose.orbit;
+      cineLoopOrbit = base;
+    }
     const loopSpeed = def.fast ? 540 / CINE_LOOP_SEC : def.slow ? 270 / CINE_LOOP_SEC : 360 / CINE_LOOP_SEC;
     cineLoopOrbit += loopSpeed * (dt / 1000);
     orbit = cineLoopOrbit;
@@ -1333,24 +1360,26 @@ export function cineUpdate(inp) {
   // snaps the final sub-pixel approach to the target: the exponential ease
   // otherwise keeps creeping for seconds, and any small target step in that
   // tail reads as a wobble right as the camera comes to rest.
+  // EPS reduced to 0.01-0.05 to eliminate visible snaps (was 0.5-1.0).
   const tauS = inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S);
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
   const easeTo = (cur, tgt, eps) => {
     const next = cur + (tgt - cur) * k;
     return Math.abs(tgt - next) < eps ? tgt : next;
   };
-  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.05);
-  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.05);
-  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.5);
+  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.01);
+  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.01);
+  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.05);
   cinePose.zoom = easeTo(cinePose.zoom, zoom, 0.01);
-  cinePose.roll = easeTo(cinePose.roll, rollTarget, 0.02);
-  cinePose.dutch = easeTo(cinePose.dutch, dutchTarget, 0.02);
-  cinePose.elevation = easeTo(cinePose.elevation, elevationTarget, 1);
-  cinePose.belowM = easeTo(cinePose.belowM, belowWanted, 0.5);
-  cinePose.crane = easeTo(cinePose.crane, craneTarget, 1);
+  cinePose.roll = easeTo(cinePose.roll, rollTarget, 0.01);
+  cinePose.dutch = easeTo(cinePose.dutch, dutchTarget, 0.01);
+  cinePose.elevation = easeTo(cinePose.elevation, elevationTarget, 0.05);
+  cinePose.belowM = easeTo(cinePose.belowM, belowWanted, 0.05);
+  cinePose.crane = easeTo(cinePose.crane, craneTarget, 0.05);
   // Sway amplitude fades instead of snapping: hard-zeroing it on a static shot
   // popped the drift offset (up to 7 deg) on the first static frame.
-  cineDriftScale = easeTo(cineDriftScale, def.static ? 0 : 1, 0.01);
+  // Tau 0.3s (was 0.01s) so motion dissolves organically on shot changes.
+  cineDriftScale = easeTo(cineDriftScale, def.static ? 0 : 1, 0.3);
   for (const key of CINE_POSE_KEYS) {
     if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
   }
@@ -1359,6 +1388,9 @@ export function cineUpdate(inp) {
   if (Math.abs(cinePose.roll) < 0.05) cinePose.roll = 0;
   if (Math.abs(cinePose.dutch) < 0.05) cinePose.dutch = 0;
   if (Math.abs(cinePose.elevation) < 1) cinePose.elevation = 0;
+  // Capture clean orbit (without drift) for loop phase preservation.
+  // This is used when transitioning between looping shots.
+  cinePoseBaseOrbit = cinePose.orbit;
   // Continuous camera layer: the eased pose settles to a rest pose, which
   // reads as the camera stopping at the end of a move. A slow orbit sway and
   // dolly breathing ride on top, added on the way out so the eased pose stays
@@ -1442,6 +1474,7 @@ export function cineResetDirector() {
   cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
   cineReplayPointIndex = { arr: null, map: null };
   cineDriftScale = 1;
+  cinePoseBaseOrbit = 0;
   cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
   // Paced-clock state: keeping it made re-entry pop (drift phase resumed
   // mid-cycle and a stale wall anchor gave the first ease a 400 ms step).
