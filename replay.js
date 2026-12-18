@@ -2542,16 +2542,17 @@ export function syncIgcReplayUi() {
     typeBtn.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
     const typeOrder = [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']];
     function typeIcon(val) {
-      if (!val) return ICONS.airplane; // Auto
+      const icons = G.ICONS || {};
+      if (!val) return icons.airplane; // Auto
       const n = Number(val);
-      if (n === 1) return ICONS.airplane;
-      if (n === 2 || n === 5 || n === 8 || n === 9 || n === 16) return ICONS.airplane;
-      if (n === 3) return ICONS.heli;
-      if (n === 4 || n === 7) return ICONS.para;
-      if (n === 6) return ICONS.hang;
-      if (n === 13) return ICONS.drone;
-      if (n === 11 || n === 12) return ICONS.balloon;
-      return ICONS.airplane;
+      if (n === 1) return icons.airplane;
+      if (n === 2 || n === 5 || n === 8 || n === 9 || n === 16) return icons.airplane;
+      if (n === 3) return icons.heli;
+      if (n === 4 || n === 7) return icons.para;
+      if (n === 6) return icons.hang;
+      if (n === 13) return icons.drone;
+      if (n === 11 || n === 12) return icons.balloon;
+      return icons.airplane;
     }
     function typeLabel(val) {
       if (!val) return 'Auto';
@@ -2674,12 +2675,25 @@ export async function importIgcFiles(fileList) {
     return;
   }
   if (G.replayActive && G.replaySource === 'igc') {
-    if (!G.replayFollowAddress || !G.igcTracks.has(G.replayFollowAddress)) G.replayFollowAddress = firstNewId;
+    const hadFollow = !!(G.replayFollowAddress && G.igcTracks.has(G.replayFollowAddress));
+    if (!hadFollow) G.replayFollowAddress = firstNewId;
     syncIgcReplayWindow();
-    loadReplayTrack();
+    const trackPromise = loadReplayTrack();
     updateReplayTrackLine(true);
     loadReplaySlice();
     syncIgcReplayUi();
+    if (!hadFollow && firstNewId) {
+      trackPromise.then(() => {
+        if (!G.replayActive || G.replaySource !== 'igc') return;
+        const first = G.replayTrackSegments?.[0]?.points?.[0];
+        const lat = Number(Array.isArray(first) ? first[0] : first?.lat);
+        const lon = Number(Array.isArray(first) ? first[1] : (first?.lon ?? first?.lng));
+        if (Number.isFinite(lat) && Number.isFinite(lon)) {
+          try { G.map.panTo([lat, lon], { animate: false }); } catch (_) {}
+        }
+        G.centerOnFollowed?.(true, false);
+      });
+    }
     G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
     return;
   }
@@ -2833,9 +2847,15 @@ export function setReplayMode(on, opts = {}) {
           }
           G.lastReplaySliceMinute = null;
           loadReplaySlice();
+          // Pan viewport to the IGC track start immediately (2D + 3D follow path).
+          const first = G.replayTrackSegments?.[0]?.points?.[0];
+          const lat = Number(Array.isArray(first) ? first[0] : first?.lat);
+          const lon = Number(Array.isArray(first) ? first[1] : (first?.lon ?? first?.lng));
+          if (Number.isFinite(lat) && Number.isFinite(lon)) {
+            try { G.map.panTo([lat, lon], { animate: false }); } catch (_) {}
+          }
+          G.centerOnFollowed?.(true, false);
           if (opts.play) startReplayPlayback();
-          // Focus the camera on the IGC aircraft
-          G.focusReplayAircraft(G.replayFollowAddress, { pan: true });
         });
       }
     } else {
