@@ -1234,9 +1234,6 @@ const WIND_FLOW_PX_PER_MS = 6.5; // screen px/s per (m/s), Forsyth tuning
 const windFlowCanvas = document.createElement('canvas');
 windFlowCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;';
 const windFlowCtx = windFlowCanvas.getContext('2d');
-// Set whenever a fresh trail frame is on the canvas; the 3D custom layer
-// uploads it as a texture only when it changes (see s3dRenderWindFlowQuad).
-let windFlowDirty = false;
 let windFlowGrid = null; // {west,north,stepX,stepY,nx,ny,u[],v[]}
 let windFlowParticles = [];
 // Camera epoch for cached trail-point projections (see windFlowStepDraw).
@@ -1423,9 +1420,40 @@ function windFlowProject(lat, lon) {
     return map.latLngToContainerPoint([lat, lon]);
   } catch (_) { return null; }
 }
+// 3D aircraft models are drawn into the WebGL canvas beneath this overlay;
+// clear a soft zone around each model so the trails never cover it. DOM-icon
+// markers are already above the canvas and need no mask. The sprite is built
+// once and reused so this stays cheap at the wind loop's display rate.
+let windFlowMaskSprite = null;
+function windFlowMask3DModels(W, H) {
+  if (!map3dActive || !map3d || !map3dDomMarkers?.size) return;
+  if (!windFlowMaskSprite) {
+    const size = 96;
+    const c = document.createElement('canvas'); c.width = c.height = size;
+    const x = c.getContext('2d');
+    const g = x.createRadialGradient(size / 2, size / 2, size * 0.18, size / 2, size / 2, size / 2);
+    g.addColorStop(0, 'rgba(0,0,0,1)');
+    g.addColorStop(1, 'rgba(0,0,0,0)');
+    x.fillStyle = g; x.fillRect(0, 0, size, size);
+    windFlowMaskSprite = c;
+  }
+  const ctx = windFlowCtx;
+  let any = false;
+  for (const item of map3dDomMarkers.values()) {
+    if (!item.onScreen || !item.el?.classList.contains('s3d-model-visible')) continue;
+    const x = item.s3dProjX, y = item.s3dProjY;
+    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
+    if (x < -48 || y < -48 || x > W + 48 || y > H + 48) continue;
+    if (!any) { ctx.save(); ctx.globalCompositeOperation = 'destination-out'; any = true; }
+    const scale = parseFloat(item.el.style.getPropertyValue('--marker-scale')) || 1;
+    const px = parseFloat(item.el.style.getPropertyValue('--marker-px')) || 72;
+    const r = Math.max(24, Math.min(110, px * scale * 0.8));
+    ctx.drawImage(windFlowMaskSprite, x - r, y - r, r * 2, r * 2);
+  }
+  if (any) ctx.restore();
+}
 function windFlowStepDraw(dt) {
   const g = windFlowGrid; if (!g) return;
-  windFlowDirty = true;
   seedWindFlowParticles(false);
   const zoom = windFlowZoom();
   const activeMap = windFlowActiveMap();
@@ -1545,6 +1573,7 @@ function windFlowStepDraw(dt) {
       ctx.stroke();
     }
   }
+  windFlowMask3DModels(W, H);
 }
 function windFlowStopLoop() {
   if (windFlowRaf) cancelAnimationFrame(windFlowRaf);
@@ -1594,17 +1623,18 @@ function windFlowResizeCanvas() {
 function syncWindFlow() {
   const m = windFlowActiveMap();
   const container = m?.getContainer?.();
-  // In 3D the trails are painted inside the Three.js custom layer (see
-  // s3dRenderWindFlowQuad), so keep the source canvas in the canvas container
-  // for sizing but hide it from the DOM: a visible overlay would cover the
-  // WebGL aircraft models that share that canvas. In 2D it stays an overlay.
+  // In 3D, attach to the canvas container (same parent as the DOM markers):
+  // z-index 1 puts the trails above the WebGL terrain canvas but below marker
+  // layers. Using the map container with z-index -1 previously hid the trails
+  // behind the terrain mesh. 3D aircraft models are covered by soft clear
+  // zones punched into the canvas after each draw (see windFlowStepDraw).
   const in3d = !!(map3dActive && map3d);
   const parent3d = in3d ? (map3d.getCanvasContainer?.() || container) : container;
   if (parent3d && windFlowCanvas.parentNode !== parent3d) {
     parent3d.appendChild(windFlowCanvas);
     windFlowCanvas.style.zIndex = in3d ? '1' : '0';
   }
-  windFlowCanvas.style.visibility = in3d ? 'hidden' : 'visible';
+  windFlowCanvas.style.visibility = 'visible';
   const active = windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
     && windFlowZoom() >= WIND_FLOW_MIN_ZOOM;
   if (!active) {
@@ -4211,37 +4241,6 @@ function s3dCountFrame() {
   s3dSetFpsDisplay(fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1));
 }
 
-// Wind trails in 3D must sit above MapLibre's terrain but below the Three.js
-// models/tracks, which share the SAME WebGL canvas. A DOM canvas can only be
-// on one side of that canvas: above hides the models, below hides it behind
-// the terrain. So paint it inside the custom layer's WebGL pass instead —
-// terrain is already drawn when this runs, and the models drawn later in the
-// same scene cover the trails. depthTest/depthWrite off keeps terrain from
-// clipping the trails; no change to the particle math or the 2D path.
-function s3dRenderWindFlowQuad(layer) {
-  if (!windFlowIsActive() || !layer?.renderer || !windFlowDirty) return;
-  const THREE = s3dThree();
-  if (!THREE) return;
-  if (!layer._windQuad) {
-    const scene = new THREE.Scene();
-    const camera = new THREE.OrthographicCamera(-1, 1, 1, -1, -1, 1);
-    const tex = new THREE.CanvasTexture(windFlowCanvas);
-    tex.minFilter = THREE.LinearFilter;
-    tex.magFilter = THREE.LinearFilter;
-    tex.generateMipmaps = false;
-    const mat = new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthTest: false, depthWrite: false });
-    const quad = new THREE.Mesh(new THREE.PlaneGeometry(2, 2), mat);
-    quad.frustumCulled = false;
-    scene.add(quad);
-    layer._windQuad = { scene, camera, tex };
-  }
-  windFlowDirty = false;
-  try {
-    layer._windQuad.tex.needsUpdate = true;
-    layer.renderer.render(layer._windQuad.scene, layer._windQuad.camera);
-  } catch (_) { /* keep the last uploaded frame; retry on the next dirty draw */ }
-}
-
 function s3dCreateArrowLayer() {
   const THREE = s3dThree();
   if (!THREE) return null;
@@ -4316,9 +4315,6 @@ function s3dCreateArrowLayer() {
     },
     render(gl, args) {
       if (map3dPaused) return;
-      // Paint wind trails first so every model/line/volume drawn below in this
-      // scene covers them; the DOM canvas is hidden in 3D (see syncWindFlow).
-      s3dRenderWindFlowQuad(this);
       // Clustered bulk and full 3D markers are mutually exclusive; never render both.
       if (s3dBulkZoomActive()) {
         // In bulk mode only priority markers exist as full DOM/WebGL markers.
@@ -10119,13 +10115,17 @@ const S3D_LIVE_EXTRAP_MAX_AGE_MS = 8000;
 const LIVE_CORRECTION_TAU_MS = 380;
 // Packet altitude is noisy between updates (source mixing baro/GNSS,
 // rounding, sparse fixes) and every poll used to pull the marker vertically
-// toward the raw value. Low-pass the target across packets and ignore
-// sub-deadband errors so neither ordinary markers nor the followed model bob
-// at the poll cadence. A genuine jump (new track, coverage gap, real climb
-// step) snaps through.
-const LIVE_ALT_DEADBAND_M = 8;
+// toward the raw value. Low-pass the target across packets so neither
+// ordinary markers nor the followed model bob at the poll cadence. A genuine
+// jump (new track, coverage gap, real climb step) snaps through.
 const LIVE_ALT_SMOOTH_ALPHA = 0.5;
 const LIVE_ALT_SNAP_M = 60;
+// Altitude corrections are spread over this much longer constant than the
+// horizontal one: a 50 m packet step then reads as a climb (~3 m per 100 ms)
+// instead of a one-second hop. No deadband: with the target already
+// low-passed, a hard band only created stick-slip (no correction until the
+// band, then a step) during steady climbs.
+const LIVE_ALT_CORRECTION_TAU_MS = 2500;
 function smoothPacketAlt(prevSmooth, prevRaw, alt) {
   if (!Number.isFinite(alt)) return { targetAlt: alt, smoothed: prevSmooth };
   const jumpM = Number.isFinite(prevRaw) ? Math.abs(alt - prevRaw) : Infinity;
@@ -10137,9 +10137,7 @@ function smoothPacketAlt(prevSmooth, prevRaw, alt) {
 }
 function altCorrectionM(poseAlt, targetAlt) {
   if (!Number.isFinite(poseAlt) || !Number.isFinite(targetAlt)) return 0;
-  const err = targetAlt - poseAlt;
-  if (Math.abs(err) < LIVE_ALT_DEADBAND_M) return 0;
-  return Math.max(-80, Math.min(80, err));
+  return Math.max(-80, Math.min(80, targetAlt - poseAlt));
 }
 // Correct a pose toward a new packet without ever walking backwards along the
 // aircraft's course: lateral/turn correction still applies, but a lagging
@@ -10383,7 +10381,7 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   s.lastStepMs = nowMs;
   if (s.alt == null && Number.isFinite(s.lastPacketAlt)) s.alt = s.lastPacketAlt;
   if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
-    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
+    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_ALT_CORRECTION_TAU_MS);
     if (s.alt == null) s.alt = s.lastPacketAlt;
     if (s.alt != null) { s.alt += s.corrAltM * k; s.corrAltM *= (1 - k); }
   }
