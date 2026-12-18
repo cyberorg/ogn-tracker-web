@@ -2591,18 +2591,31 @@ let cineBaseZoom = null;
 let cineZoomApplied = false;
 let lastLeafletMirrorMs = 0; // mirror-sync throttle while the cinematic camera runs
 let cineRollApplied = false;
-// Cinematic course-follow cap: the chase instrument's bearing follower divides
-// its easing tau by replay speed (never lag the turn at 8x), but the movie
-// camera riding that follower spins with the subject at high replay speeds
-// (a thermal at 50x rotates the course ~750 deg/s). Above 1x replay the cine
-// camera's course-following slew is capped at this WALL rate so the framing
-// stays slow and steady; the director still reads the uncapped course (turn
-// rate is per content second) and its own orbit/whip offsets ride on top
-// uncapped. 40 deg/s sits above any natural 1x rotation (tight thermal ~30)
-// so normal-speed behaviour is untouched.
-const CINE_COURSE_MAX_RATE_DEG_S = 40;
-let cineCourseHeading = null;      // slew-capped course-follow component (cine only)
-let cineCourseHeadingAtMs = 0;
+// Cinematic gimbal (user directive: the camera must NOT shake with the
+// subject — it behaves like a gyro-stabilised camera mount). The chase
+// instrument's bearing follower tracks the course closely (1.1 s tau, 1 deg
+// deadband, tau divided by replay speed) because an instrument must not lag
+// the turn; a movie camera wants the opposite on every channel it owns:
+// - Pointing: reject course noise (2.5 deg gate), pan real maneuvers through
+//   a slow WALL tau, and never rotate faster than the slew cap at any replay
+//   speed (a thermal at 50x rotates the course ~750 deg/s; the gimbal stays
+//   at <= 40 deg/s). The director still consumes the UNCAPPED course (turn
+//   rate is per content second); its own orbit/whip offsets ride on top of
+//   the gimbal heading uncapped.
+// - Frame isolation: the composed camera centre (raw subject position +
+//   screen lead + cine forward lead) jitters with fix-boundary kinks and
+//   course wobble amplified by the lead. The gimbal centre eases toward it
+//   so the subject's micro-jitter stays INSIDE the frame instead of shaking
+//   the camera. The tau scales with 1/replaySpeed: the noise being rejected
+//   is content-synchronous (fix kinks every content second), so the filter
+//   runs on the content clock — at 50x the subject must still stay framed.
+const CINE_GIMBAL_TAU_S = 1.8;          // pointing ease (wall): real maneuvers pan smoothly
+const CINE_GIMBAL_DEADBAND_DEG = 2.5;   // course-noise gate: smaller wobble never moves the camera
+const CINE_COURSE_MAX_RATE_DEG_S = 40; // gimbal slew cap (above any natural 1x rotation)
+const CINE_GIMBAL_CENTER_TAU_S = 0.45;  // frame isolation at 1x (scaled by 1/replaySpeed)
+let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
+let cineGimbalHeadingAtMs = 0;
+let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
 // a device-only stutter can be captured with one diagnostics tap.
@@ -13426,31 +13439,32 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   let cineTargetZoom = null;
   if (cine) {
     if (Number.isFinite(chaseHeading)) {
-      // Cap the course-following slew in wall terms when replay runs above 1x:
-      // smoothChaseBearing scales its tau with replay speed (chase must not
-      // lag the turn), which makes the cine camera spin with the subject at
-      // high speeds. The director already consumed the UNCAPPED course above
-      // (turn rate/sun/formation read the true flight); only the applied
-      // course-follow is rate-limited, and cine.orbit (loops, whips, shot
-      // transitions — already wall-eased) rides on top uncapped.
-      const capCourse = replayActive && (Number(replaySpeed()) || 1) > 1;
-      if (capCourse) {
-        const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-        if (!Number.isFinite(cineCourseHeading)) {
-          cineCourseHeading = chaseHeading; // seed on engagement: no snap
-        } else {
-          const dtS = Math.max(0, Math.min(0.25, (nowW - cineCourseHeadingAtMs) / 1000));
+      // Cinematic gimbal — pointing. The chase instrument's follower (which
+      // produced this heading) tracks the course closely and divides its tau
+      // by replay speed so it never lags the turn; the movie camera instead
+      // rejects course noise (deadband), pans real maneuvers through a slow
+      // wall tau, and is slew-capped so no replay speed spins it. The
+      // director already consumed the UNCAPPED course above (turn rate is
+      // per content second — sun-side/formation framing read the true
+      // flight); its own orbit/whip offsets ride on top uncapped.
+      const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const gimbalTarget = ((chaseHeading % 360) + 360) % 360;
+      if (!Number.isFinite(cineGimbalHeading)) {
+        cineGimbalHeading = gimbalTarget; // seed on engagement: no snap
+      } else {
+        const d = ((gimbalTarget - cineGimbalHeading + 540) % 360) - 180;
+        if (Math.abs(d) >= CINE_GIMBAL_DEADBAND_DEG) {
+          const dtS = Math.max(0, Math.min(0.25, (nowW - cineGimbalHeadingAtMs) / 1000));
           if (dtS > 0) {
+            // Eased pan toward the target, never faster than the slew cap.
+            const step = d * (1 - Math.exp(-dtS / CINE_GIMBAL_TAU_S));
             const maxStep = CINE_COURSE_MAX_RATE_DEG_S * dtS;
-            const d = ((chaseHeading - cineCourseHeading + 540) % 360) - 180;
-            cineCourseHeading = ((cineCourseHeading + Math.max(-maxStep, Math.min(maxStep, d))) % 360 + 360) % 360;
+            cineGimbalHeading = ((cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, step)) + 360) % 360) % 360;
           }
         }
-        cineCourseHeadingAtMs = nowW;
-        chaseHeading = cineCourseHeading;
-      } else {
-        cineCourseHeading = null; // 1x / live: uncapped; re-seed on re-engagement
       }
+      cineGimbalHeadingAtMs = nowW;
+      chaseHeading = cineGimbalHeading;
       chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     }
     if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
@@ -13469,6 +13483,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineZoomApplied = false;
     cineBaseZoom = null;
     cineStopLoop();
+    // Drop the gimbal states with the mode: the chase/follow instrument
+    // resumes its own (tighter) tracking without inheriting eased position.
+    cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
+    cineGimbalCenter = null;
   }
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -13514,6 +13532,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (force) {
     clearReplayFollowOffset();
     replayLeadCenter = null;
+    // A recenter is an explicit snap: drop the gimbal states so the next
+    // apply seeds from the recomposed target instead of easing across it.
+    cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
+    cineGimbalCenter = null;
   }
   if (force && frameZoom && !chaseActive) {
     suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -13555,6 +13577,28 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         s3dWrapLon(dest.lng + replayFollowOffset.lng)
       );
     }
+  }
+  // Cinematic gimbal — frame isolation: the composed target (raw subject
+  // position + screen lead + cine forward lead) carries fix-boundary kinks
+  // and course-wobble lead swings. Ease the camera centre toward it so the
+  // subject's micro-jitter stays INSIDE the frame instead of shaking the
+  // camera. The tau scales with 1/replaySpeed: the rejected noise is
+  // content-synchronous, so the filter runs on the content clock and the
+  // subject stays framed at any speed (a wall tau at 50x would lag it by
+  // hundreds of metres).
+  if (cine && !force && !fullTaskFrame && Number.isFinite(dest.lat) && Number.isFinite(dest.lng)) {
+    const nowC = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const spd = replayActive ? Math.max(1, Number(replaySpeed()) || 1) : 1;
+    if (!cineGimbalCenter || !Number.isFinite(cineGimbalCenter.lat) || !Number.isFinite(cineGimbalCenter.lng)) {
+      cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC };
+    } else {
+      const dtS = Math.max(0, Math.min(0.25, (nowC - (cineGimbalCenter.atMs || nowC)) / 1000));
+      const k = dtS > 0 ? 1 - Math.exp(-dtS * spd / CINE_GIMBAL_CENTER_TAU_S) : 0;
+      cineGimbalCenter.lat += (dest.lat - cineGimbalCenter.lat) * k;
+      cineGimbalCenter.lng = s3dWrapLon(cineGimbalCenter.lng + (s3dWrapLon(dest.lng - cineGimbalCenter.lng)) * k);
+      cineGimbalCenter.atMs = nowC;
+    }
+    dest = L.latLng(cineGimbalCenter.lat, cineGimbalCenter.lng);
   }
   // Leaflet is hidden in 3D. Move its state only when the mirror is meaningfully
   // off (syncing a hidden map every tick just churns its move handlers) and tag
