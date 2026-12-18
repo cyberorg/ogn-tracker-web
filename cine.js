@@ -8,6 +8,37 @@
 // aircraft/points, competition helpers and terrain sampling. It never touches
 // the DOM, the selection or the follow target.
 
+/**
+ * The app context injected via initCinematic(ctx). Getters must be live
+ * bindings (functions), never snapshots. All members optional unless noted.
+ * @typedef {Object} CineContext
+ * @property {() => boolean} [getReplayActive]               replay is running
+ * @property {() => number} [getReplayTsMs]                   replay content clock (ms)
+ * @property {() => number} [getReplaySpeed]                 replay speed multiplier
+ * @property {() => Array} [getReplayPoints]                  replay field points
+ * @property {() => Array} [getAircraft]                     live aircraft array
+ * @property {() => Object|null} [getMap3d]                   MapLibre 3D map
+ * @property {(addr: string) => Object|null} [findAircraftByAddress]
+ * @property {(a: string) => string} [canonicalAddress]
+ * @property {() => Map} [getSelectedTracks]                   manual selections
+ * @property {() => Set} [getAutoSelectedTracks]               auto top-3 selections
+ * @property {() => Array} [getFilteredAircraft]              aircraft passing map filters
+ * @property {(n: number) => string[]} [competitionTopAddresses]
+ * @property {() => string[]} [competitionTourAddresses]
+ * @property {(addr: string) => boolean} [competitionPilotLanded]
+ * @property {(lat1: number, lon1: number, lat2: number, lon2: number) => number} [distMeters]
+ * @property {(lon: number, lat: number) => number|null} [rawTerrainMaxM]   DEM max elevation
+ * @property {() => {width: number, height: number}} [s3dViewportSize]
+ * @property {(lat: number, lon: number, bearing: number, km: number) => [number, number]|null} [stationRangePointKm]
+ * @property {(lon: number) => number} [s3dWrapLon]
+ * @property {(lat1: number, lon1: number, lat2: number, lon2: number) => number} [bearingDeg]
+ * @property {(lat: number, lon: number, alt: number, zoom: number, pitch: number, course: number) => {alt: number}} [camEyeFromCenter]
+ * @property {(a: Object) => string} [getDisplayStatus]       e.g. 'Landed well'
+ * @property {(a: Object) => string} [inferActivityFor]       e.g. 'Stationary'
+ * @property {() => {south:number,west:number,north:number,east:number}|null} [activeTaskBounds]
+ */
+
+/** @type {CineContext} */
 let ctx = {};
 export function initCinematic(c) { ctx = c || {}; }
 
@@ -152,8 +183,13 @@ let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot ch
 let cineShotHistory = [];           // recent shot sequence for narrative variety
 let cineNarrativePhase = 'opening'; // opening, development, climax, resolution
 let cinePhaseTimer = 0;
+// Flight milestones for narrative phase gating (replaces wall-clock timers)
+let cineFirstThermal = false;     // first sustained climb > 1.5 m/s
+let cineFirstRidge = false;       // first ridge detection
+let cineFinalGlideDetected = false; // final glide conditions met
 let cineSunCached = null;           // cached sun position ({bearingDeg, elevDeg}) for lighting-aware composition
 let cineSunCheckAtMs = 0;
+let cineSunContentMs = 0;           // content time of the last sun compute (skip recompute when unchanged)
 let cineVertigoActive = false;      // vertigo dolly zoom state
 let cineVertigoBaseForward = 0;
 let cineWhipActive = false;         // whip pan state: fixed base angle per shot
@@ -166,6 +202,9 @@ let cineWideSpent = false;
 let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
 let cineDriftScale = 1;             // eased 0..1 sway multiplier (static shots fade it)
+// Post-dramatic cooldown: after a 'dramatic' family shot, bias toward
+// establishing/intimate for a couple of shots to avoid relentless intensity.
+let cineDramaticCooldown = 0;       // remaining shots in cooldown
 let cinePoseBaseOrbit = 0;          // clean orbit (no drift) for loop phase preservation
 let cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
 // Tour state: current subject segment, glide between subjects, gaggle cache.
@@ -243,20 +282,28 @@ function cineManualSubjectAddress() {
   return null;
 }
 
-// Ordered subject addresses, standings first. Cached for 1 s; positions are
-// re-read per tick so the camera stays smooth.
+// Ordered subject addresses, standings first. Cached for 1 s (rank Map kept
+// with the cache, not rebuilt per call); positions are re-read per tick so
+// the camera stays smooth.
 function cineTourOrderedAddresses(nowMs) {
   if (nowMs - cineTourOrder.atMs < 1000 && cineTourOrder.replay === replayOn()) return cineTourOrder.list;
   const list = [];
   const seen = new Set();
   if (replayOn()) {
-    const rank = new Map();
-    try {
-      (ctx.competitionTopAddresses?.(80) || []).forEach((a, i) => {
-        const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();
-        if (k) rank.set(k, i);
-      });
-    } catch (_) {}
+    // Reuse the cached rank Map when the ranking getter is unchanged.
+    const topAddr = ctx.competitionTopAddresses?.(80) || [];
+    if (!cineTourOrder.rank || cineTourOrder.rankSrc !== topAddr) {
+      const rank = new Map();
+      try {
+        topAddr.forEach((a, i) => {
+          const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();
+          if (k) rank.set(k, i);
+        });
+      } catch (_) {}
+      cineTourOrder.rank = rank;
+      cineTourOrder.rankSrc = topAddr;
+    }
+    const rank = cineTourOrder.rank;
     const scored = [];
     for (const p of replayPts() || []) {
       if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon) || p.noFix) continue;
@@ -293,10 +340,14 @@ function cineTourOrderedAddresses(nowMs) {
 
 // Terrain under the subject, throttled: rawTerrainMaxM() samples up to five
 // DEM points and cinematic thresholds only need ~100 m / 0.5 s resolution.
+// The longitude grid is scaled by cos(lat) so the cache cell stays ~100 m in
+// both axes (a fixed 0.001° lon cell shrinks to ~55 m at 60° lat).
 let cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
 function cineTerrainHere(lat, lon, nowMs) {
   const c = cineTerrainHereCache;
-  const rl = Math.round(numOr(lat, 0) * 1000), ro = Math.round(numOr(lon, 0) * 1000); // ~100 m grid
+  const rl = Math.round(numOr(lat, 0) * 1000);
+  const lonScale = Math.max(0.05, Math.cos(numOr(lat, 0) * Math.PI / 180));
+  const ro = Math.round(numOr(lon, 0) * 1000 / lonScale); // ~100 m grid, lat-corrected
   if (nowMs - c.atMs < 500 && c.lat === rl && c.lon === ro) return c.value;
   const value = ctx.rawTerrainMaxM?.(lon, lat);
   cineTerrainHereCache = { atMs: nowMs, lat: rl, lon: ro, value };
@@ -397,6 +448,28 @@ function cineTourGroups(cands, nowMs) {
     }
     g.rep = g.members[0];
     g.score = g.members.length * 2 + Math.max(0, g.climb);
+    // Formation geometry: compute bearing spread from centroid to members.
+    // If members align along a line (low spread), we have a line-astern or V.
+    // Store the dominant bearing for orbit alignment.
+    if (g.members.length > 1) {
+      let sumSin = 0, sumCos = 0;
+      for (const m of g.members) {
+        if (!Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
+        const brg = ctx.bearingDeg?.(g.lat, g.lon, m.lat, m.lon);
+        if (Number.isFinite(brg)) {
+          const rad = brg * Math.PI / 180;
+          sumSin += Math.sin(rad);
+          sumCos += Math.cos(rad);
+        }
+      }
+      const meanBrg = Math.atan2(sumSin, sumCos) * 180 / Math.PI;
+      const R = Math.hypot(sumSin, sumCos) / g.members.length; // 0..1 concentration
+      g.formationBearing = meanBrg; // dominant axis
+      g.formationConcentration = R; // 0=circular, 1=line
+    } else {
+      g.formationBearing = null;
+      g.formationConcentration = 0;
+    }
     groups.push(g);
   }
   cineTour.groups = groups;
@@ -419,6 +492,13 @@ function cineManualRecordLanded(addr, nowMs) {
   if (c.addr === addr && nowMs - c.atMs < 2000) return c.landed;
   let landed = false;
   try { landed = !!ctx.competitionPilotLanded(addr); } catch (_) {}
+  // Fallback: live status may show landed before server record updates.
+  if (!landed) {
+    try {
+      const a = ctx.findAircraftByAddress?.(addr);
+      if (a && ctx.getDisplayStatus?.(a) === 'Landed well') landed = true;
+    } catch (_) {}
+  }
   cineManualLandedCache = { addr, atMs: nowMs, landed };
   return landed;
 }
@@ -765,14 +845,15 @@ function cineDetectRidgeAhead(lat, lon, headingDeg, speedKmh) {
 
 // Ridge detection is queried by both scoring and the shot behaviour each tick,
 // with up to four DEM samples per call: throttle to 500 ms and re-use the
-// result while the position (~100 m grid) and heading (~10 deg) hold.
+// result while the position (~100 m grid), heading (~10 deg), and speed bucket hold.
 function cineRidgeAhead(lat, lon, headingDeg, speedKmh, nowMs) {
   const c = cineRidgeCache;
   const rl = Math.round(numOr(lat, 0) * 1000), ro = Math.round(numOr(lon, 0) * 1000);
   const rh = Math.round(numOr(headingDeg, 0) / 10) * 10;
-  if (nowMs - c.atMs < 500 && c.lat === rl && c.lon === ro && c.heading === rh) return c.result;
+  const rs = Math.round(numOr(speedKmh, 0) / 10) * 10; // speed bucket (10 km/h)
+  if (nowMs - c.atMs < 500 && c.lat === rl && c.lon === ro && c.heading === rh && c.speed === rs) return c.result;
   const result = cineDetectRidgeAhead(lat, lon, headingDeg, speedKmh);
-  cineRidgeCache = { atMs: nowMs, lat: rl, lon: ro, heading: rh, result };
+  cineRidgeCache = { atMs: nowMs, lat: rl, lon: ro, heading: rh, speed: rs, result };
   return result;
 }
 
@@ -790,27 +871,44 @@ function cineFlightState(inp, aglM) {
   return { alt, aglM, climb, speed, turn, thermalling, descending, landing };
 }
 
-// Narrative phase progression based on flight structure.
-function cineUpdateNarrativePhase(inp, dtMs, aglM) {
+// Narrative phase progression based on flight milestones (not wall-clock alone).
+// Phases: opening -> development -> climax -> resolution
+// Transitions triggered by: first thermal, first ridge, final glide detect,
+// straight glide energy spent, landing. A long-time fallback keeps phases moving.
+function cineUpdateNarrativePhase(inp, dtMs, aglM, nowMs) {
   const { aglM: agl, climb, speed, thermalling } = cineFlightState(inp, aglM);
-  // Real tick delta: cineLastTickMs is already advanced past this tick, so
-  // deriving dt here always read ~0 and phases progressed ~16x too slowly.
   const dt = Math.max(1, Math.min(400, Number(dtMs) || 16));
   cinePhaseTimer += dt;
 
+  // Detect milestones (ridge query shares the throttled cache with scoring)
+  const ridge = cineRidgeAhead(inp.lat, inp.lon, inp.course, speed, nowMs);
+  if (!cineFirstThermal && thermalling && climb > 1.5) cineFirstThermal = true;
+  if (!cineFirstRidge && ridge) cineFirstRidge = true;
+  const finalGlide = !thermalling && climb < -0.5 && climb > -4 && speed > 45 && agl > 80 && agl < 800;
+  if (!cineFinalGlideDetected && finalGlide) cineFinalGlideDetected = true;
+
+  // Phase transitions based on milestones + flight structure
   if (cineNarrativePhase === 'opening') {
-    if (cinePhaseTimer > 15000 || agl > 500) { cineNarrativePhase = 'development'; cinePhaseTimer = 0; }
+    // Exit opening on first thermal, first ridge, or climbing above 500m AGL
+    if (cineFirstThermal || cineFirstRidge || agl > 500) {
+      cineNarrativePhase = 'development'; cinePhaseTimer = 0;
+    }
   } else if (cineNarrativePhase === 'development') {
+    // Enter climax on strong thermal, high-speed ridge run, or final glide
     if (thermalling && climb > 2) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
-    else if (speed > 60 && agl > 1000) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+    else if (ridge && speed > 50) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+    else if (cineFinalGlideDetected) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+    // Fallback: after 3 min of development, force climax (long ridge soaring etc.)
     else if (cinePhaseTimer > 180000) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
   } else if (cineNarrativePhase === 'climax') {
-    if (!thermalling && climb < 0.5 && speed > 40) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
+    // Enter resolution on final glide, low/slow near ground, or straight glide
+    // at speed (energy spent: the arc winds down after the last climb).
+    if (cineFinalGlideDetected) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
     else if (agl < 200 && speed < 20) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
+    else if (!thermalling && climb < 0.5 && speed > 40) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
   } else if (cineNarrativePhase === 'resolution') {
-    // Resolution is a mood, not a terminal state: the first one used to bias
-    // every later shot (landing bonuses forever). A new climb restarts the arc;
-    // a long quiet stretch falls back to the opening.
+    // Resolution is a mood: new thermal climb restarts development
+    // Long quiet stretch falls back to opening (new flight day)
     if (thermalling && climb > 1.2) { cineNarrativePhase = 'development'; cinePhaseTimer = 0; }
     else if (cinePhaseTimer > 120000) { cineNarrativePhase = 'opening'; cinePhaseTimer = 0; }
   }
@@ -824,7 +922,8 @@ function cineSunSideOffset(sunBearingDeg, courseDeg, currentOrbit) {
   if (!Number.isFinite(sunBearingDeg)) return 0;
   const sunRel = sunBearingDeg - (Number.isFinite(courseDeg) ? courseDeg : 0);
   const ideal = norm180(sunRel - numOr(currentOrbit, 0) - 90); // deviation from ideal side-light
-  return Math.max(-30, Math.min(30, -ideal * 0.3)); // gentle nudge
+  // Gain 0.6 (was 0.3): 90° error now nudges 54° over a few seconds, perceptible.
+  return Math.max(-30, Math.min(30, -ideal * 0.6));
 }
 
 // Shot scoring with narrative awareness, terrain anticipation, and variety.
@@ -961,7 +1060,12 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
 function cinePickBestShot(scoreObj, nowMs) {
   let best = cineShot, bestScore = -Infinity;
   for (const id of CINE_SHOT_IDS) {
-    const s = scoreObj.scores[id] || 0;
+    let s = scoreObj.scores[id] || 0;
+    // Post-dramatic cooldown: penalize dramatic shots for a couple of cycles
+    // after a dramatic shot, to create "breathing room".
+    if (cineDramaticCooldown > 0 && CINE_SHOTS[id]?.family === 'dramatic') {
+      s -= 5; // strong penalty during cooldown
+    }
     if (s > bestScore) { bestScore = s; best = id; }
   }
   // Hysteresis: require meaningful improvement to switch
@@ -1066,10 +1170,13 @@ export function cineUpdate(inp) {
     nowMs - cineTerrainBlockedSinceMs >= CINE_TERRAIN_GRACE_MS;
 
   // Narrative phase & sun position (throttled). The first tick must compute
-  // the sun immediately: cineSunCheckAtMs starts at 0, not undefined.
-  cineUpdateNarrativePhase(inp, dt, aglM);
-  if (cineSunCheckAtMs === 0 || nowMs - cineSunCheckAtMs >= 5000) {
+  // the sun immediately: cineSunCheckAtMs starts at 0, not undefined. During
+  // replay at a fixed timestamp the content clock is unchanged, so the same
+  // position would be recomputed every 5 s for nothing — skip it.
+  cineUpdateNarrativePhase(inp, dt, aglM, nowMs);
+  if (cineSunCheckAtMs === 0 || (nowMs - cineSunCheckAtMs >= 5000 && contentNow !== cineSunContentMs)) {
     cineSunCheckAtMs = nowMs;
+    cineSunContentMs = contentNow;
     cineSunCached = cineSunPosition(inp.lat, inp.lon, contentNow);
   }
 
@@ -1090,6 +1197,13 @@ export function cineUpdate(inp) {
       const newDef = CINE_SHOTS[pick.shot];
       const wasLooping = CINE_SHOTS[cineShot]?.loop;
       const willLoop = newDef?.loop;
+      // Post-dramatic cooldown: after a dramatic shot, bias away from dramatic
+      // for 2 shot cycles to create breathing room.
+      if (newDef?.family === 'dramatic') {
+        cineDramaticCooldown = 2;
+      } else if (cineDramaticCooldown > 0) {
+        cineDramaticCooldown--;
+      }
       // Preserve loop phase when transitioning between looping shots:
       // cinePose.orbit already has drift applied; capture clean base instead.
       if (!(wasLooping && willLoop)) {
@@ -1137,7 +1251,21 @@ export function cineUpdate(inp) {
     }
     const loopSpeed = def.fast ? 540 / CINE_LOOP_SEC : def.slow ? 270 / CINE_LOOP_SEC : 360 / CINE_LOOP_SEC;
     cineLoopOrbit += loopSpeed * (dt / 1000);
-    orbit = cineLoopOrbit;
+    // Formation-aware orbit: if we have a gaggle with strong linear concentration,
+    // bias orbit to frame the formation long-axis (perpendicular to bearing).
+    let formationOrbitBias = 0;
+    if (def.gaggleAware && cineTour.groups?.length) {
+      for (const g of cineTour.groups) {
+        if (g.formationConcentration > 0.6 && Number.isFinite(g.formationBearing)) {
+          // Orbit perpendicular to formation axis gives best side-on view
+          formationOrbitBias = norm180(g.formationBearing + 90);
+          break;
+        }
+      }
+    }
+    orbit = formationOrbitBias !== 0
+      ? formationOrbitBias + 360 * Math.round((cineLoopOrbit - formationOrbitBias) / 360)
+      : cineLoopOrbit;
     // Zoom breathes with orbit (elliptical path: close on one side, wide on other)
     zoom += Math.cos((orbit * Math.PI) / 180) * (def.gaggleAware ? 1.5 : def.fast ? 0.5 : 1.2);
     if (def.gaggleAware) pitch += Math.min(10, gaggle.n * 2.5);
@@ -1154,12 +1282,12 @@ export function cineUpdate(inp) {
     forwardM = def.forwardM * (1 - prog * 0.5);
     zoom = (def.zoom || 0) + (def.widen ? -0.5 * prog : 0);
   } else if (def.reveal) {
-    // Ridge reveal: start wide, crane down as ridge approaches. The proximity
-    // ramp uses the detector's own speed-scaled range, so a far ridge is not
-    // pinned at 0 (the old fixed 2 km window did exactly that at 10 km).
+    // Ridge reveal: start wide, crane down as ridge approaches.
+    // Use fixed visual threshold (3 km) independent of speed-scaled detector range,
+    // so the reveal triggers at a consistent on-screen distance.
     const ridge = cineRidgeAhead(inp.lat, inp.lon, inp.course, speedKmh, nowMs);
     if (ridge) {
-      const proximity = Math.max(0, Math.min(1, 1 - ridge.distanceM / (ridge.rangeM || 2000)));
+      const proximity = Math.max(0, Math.min(1, 1 - ridge.distanceM / 3000));
       pitch = def.pitch - proximity * 10;
       zoom = (def.zoom || 0) + proximity * (def.crane || 0) * 0.5;
     }
@@ -1465,7 +1593,7 @@ export function cineResetDirector() {
   cineNarrativePhase = 'opening'; cinePhaseTimer = 0;
   cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0;
   cineTerrainOk = true; cineTerrainCheckAtMs = 0; cineTerrainBlockedSinceMs = 0;
-  cineSunCached = null; cineSunCheckAtMs = 0;
+  cineSunCached = null; cineSunCheckAtMs = 0; cineSunContentMs = 0;
   cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
   cinePose.gaggle = null;
   cineDownSince.clear(); cineDownCache.clear(); cineStuckUntil.clear();
@@ -1475,6 +1603,10 @@ export function cineResetDirector() {
   cineReplayPointIndex = { arr: null, map: null };
   cineDriftScale = 1;
   cinePoseBaseOrbit = 0;
+  cineDramaticCooldown = 0;
+  cineFirstThermal = false;
+  cineFirstRidge = false;
+  cineFinalGlideDetected = false;
   cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
   // Paced-clock state: keeping it made re-entry pop (drift phase resumed
   // mid-cycle and a stale wall anchor gave the first ease a 400 ms step).
