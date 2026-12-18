@@ -337,7 +337,6 @@ let carSpiderLegs = null;
 let carSpiderSig = '';
 let carSpiderZoom = null;
 let profilePos = null; // { top } relative to .map-wrap; null = CSS default
-let profileLastInteractionMs = 0; // ms timestamp of last user interaction with profile panel
 let profileLayerSyncing = false; // guards the pseudo-layer's onAdd/onRemove callbacks
 let profileDrag = null;
 let profileDragMoved = false;
@@ -2605,17 +2604,32 @@ const CINE_SHOTS = {
 };
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
+const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'crane'];
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
+const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
 const CINE_BLEND_TAU_S = 1.8;        // pose easing time constant (paced clock)
 const CINE_LOOP_SEC = 38;            // one full orbit loop
 const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
 const CINE_BANK_MAX_DEG = 14;
 const CINE_DOLLY_ZOOM_GAIN = 0.008;  // vertigo effect strength
+// Framing guards: the dolly is a delta from the zoom the user framed with.
+// Bound it so every shot still shows the subject, and never dolly out into the
+// globe blend (3D markers/models stop rendering below z5).
+const CINE_ZOOM_DELTA_MIN = -1.6;
+const CINE_ZOOM_DELTA_MAX = 3;
+const CINE_ZOOM_ABS_MIN = 6;
+const CINE_ZOOM_ABS_MAX = 17.5;
+// MapLibre can never look above the horizon, so a below-the-subject shot only
+// reads with a near-horizontal axis and a vertical offset that fits inside the
+// vertical FOV. Otherwise the eye hugs the ground and the subject is off-screen.
+const CINE_LOW_SHOT_PITCH = 76;
+const CINE_SUBJECT_SAFE_DEG = 16;
 
 let cineShot = 'trail_classic';     // current shot id
 let cineAuto = true;                // auto director; manual pin turns it off
 let cineShotSinceMs = 0;
-let cinePose = { orbit: 0, pitch: 55, forwardM: 0, roll: 0, zoom: 0, dutch: 0, elevation: 0 };
+let cineNextScoreMs = 0;            // throttle for director scoring
+let cinePose = { orbit: 0, pitch: 55, forwardM: 0, roll: 0, zoom: 0, dutch: 0, elevation: 0, belowM: 0, gaggle: null, crane: 0 };
 let cineLastTickMs = 0;             // paced clock of the last director tick
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
 let cineLastWallMs = 0;
@@ -2637,7 +2651,6 @@ let cineSunBearingCached = null;    // cached sun bearing for lighting-aware com
 let cineSunCheckAtMs = 0;
 let cineLastRidgeRevealMs = 0;      // throttle ridge reveals
 let cineVertigoActive = false;      // vertigo dolly zoom state
-let cineVertigoBaseZoom = 0;
 let cineVertigoBaseForward = 0;
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
@@ -13203,9 +13216,9 @@ function chaseLeadCameraCenter(dest, course) {
 }
 
 // Director clock: replay time while replaying (so exports are deterministic),
-// wall time live. Shot changes and pose blends follow it.
+// wall time live (epoch ms so sun position / lighting math stays valid).
 function cineNowMs() {
-  return replayActive && Number.isFinite(replayTsMs) ? replayTsMs : performance.now();
+  return replayActive && Number.isFinite(replayTsMs) ? replayTsMs : Date.now();
 }
 
 // Nearby traffic for the thermal orbit: count + centroid of aircraft within
@@ -13285,13 +13298,15 @@ function cineDetectRidgeAhead(lat, lon, headingDeg, speedKmh) {
 }
 
 // Narrative phase progression based on flight structure.
-function cineUpdateNarrativePhase(inp, nowMs) {
+function cineUpdateNarrativePhase(inp, dtMs) {
   const alt = Number(inp.altM) || 0;
   const climb = Number(inp.climbMps) || 0;
   const speed = Number(inp.speedKmh) || 30;
   const turn = Math.abs(cineTurnRateDegS || 0);
   const thermalling = (climb > 1.2 && turn > 3) || (turn > 8);
-  const dt = cineLastTickMs ? Math.max(1, Math.min(400, nowMs - cineLastTickMs)) : 16;
+  // Real tick delta: cineLastTickMs is already advanced past this tick, so
+  // deriving dt here always read ~0 and phases progressed ~16x too slowly.
+  const dt = Math.max(1, Math.min(400, Number(dtMs) || 16));
   cinePhaseTimer += dt;
 
   if (cineNarrativePhase === 'opening') {
@@ -13448,6 +13463,11 @@ function cinePacedNowMs() {
 // Main director tick: runs every frame, advances paced clock, scores shots,
 // switches when terrain ready, eases pose with Hollywood techniques.
 function cineUpdate(inp) {
+  // A NaN pose would absorb through every ease below (NaN + x = NaN): recover
+  // to a nominal pose instead of losing the camera for the rest of the session.
+  for (const key of CINE_POSE_KEYS) {
+    if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
+  }
   const contentNow = cineNowMs();
   const nowMs = cinePacedNowMs();
   const dt = cineLastTickMs ? Math.max(1, Math.min(400, nowMs - cineLastTickMs)) : 16;
@@ -13487,14 +13507,18 @@ function cineUpdate(inp) {
   }
 
   // Narrative phase & sun position (throttled).
-  cineUpdateNarrativePhase(inp, nowMs);
+  cineUpdateNarrativePhase(inp, dt);
   if (cineSunCheckAtMs === undefined || nowMs - (cineSunCheckAtMs || 0) >= 5000) {
     cineSunCheckAtMs = nowMs;
     cineSunBearingCached = cineSunBearing(inp.lat, inp.lon, contentNow);
   }
 
   // Auto director: score, pick, and switch when terrain ready and min time elapsed.
-  if (cineAuto && cineTerrainOk && (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= CINE_MIN_SHOT_MS)) {
+  // `cineShotSinceMs` anchors the CURRENT shot (push-in/pullback timelines read
+  // it): re-scoring must never reset it, or those moves restarted every window.
+  if (cineAuto && cineTerrainOk && nowMs >= cineNextScoreMs &&
+      (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= CINE_MIN_SHOT_MS)) {
+    cineNextScoreMs = nowMs + CINE_SCORE_INTERVAL_MS;
     const scoreObj = cineScoreShots(inp, nowMs);
     const pick = cinePickBestShot(scoreObj, nowMs);
     if (pick.shot !== cineShot) {
@@ -13506,15 +13530,18 @@ function cineUpdate(inp) {
       cineLoopOrbit = null;
       cineVertigoActive = false;
       syncCineButton();
-    } else {
-      cineShotSinceMs = nowMs;
     }
   }
   if (cineShotSinceMs === 0) cineShotSinceMs = nowMs;
 
   const def = CINE_SHOTS[cineShot] || CINE_SHOTS.trail_classic;
   let pitch = def.pitch, forwardM = def.forwardM, zoom = def.zoom || 0;
-  let orbit, rollTarget, dutchTarget = 0, elevationTarget = 0;
+  // Default orbit tracks the shot's angle on the nearest equivalent turn. Shots
+  // that don't set their own orbit (push-in, pullback, vertigo, crash zoom...)
+  // used to leave it undefined: the sun-side nudge then made it NaN and the
+  // eased pose stayed NaN forever (camera lost the subject for good).
+  let orbit = def.orbit + 360 * Math.round(((cinePose.orbit || 0) - def.orbit) / 360);
+  let rollTarget, dutchTarget = 0, elevationTarget = 0, craneTarget = 0;
   const landing = inp.altM < 200 && Number(inp.speedKmh) < 25 && (Number(inp.climbMps) || 0) < -0.5;
 
   // Per-shot dynamic behavior
@@ -13552,15 +13579,17 @@ function cineUpdate(inp) {
     const ridge = cineDetectRidgeAhead(inp.lat, inp.lon, inp.course, speedKmh);
     if (ridge) pitch = Math.min(pitch, 22);
   } else if (def.dollyZoom) {
-    // Vertigo / dolly zoom: zoom in while pulling back (or vice versa)
+    // Vertigo / dolly zoom: dolly in while the lead pulls away (background
+    // compression). `zoom` is a DELTA from the framing zoom everywhere else in
+    // this director; feeding it an absolute map zoom slammed the camera to the
+    // 18 max-zoom clamp.
     if (!cineVertigoActive) {
       cineVertigoActive = true;
-      cineVertigoBaseZoom = Number(map3d.getZoom?.()) || 14;
       cineVertigoBaseForward = cinePose.forwardM;
     }
     const elapsed = nowMs - cineShotSinceMs;
     const prog = Math.min(1, elapsed / 4000);
-    zoom = cineVertigoBaseZoom - prog * 2.5;
+    zoom = prog * 2;
     forwardM = cineVertigoBaseForward + prog * 120;
   } else if (def.snapZoom) {
     // Crash zoom: instant punch-in
@@ -13571,7 +13600,8 @@ function cineUpdate(inp) {
     // Whip pan: rapid orbit swing
     const elapsed = nowMs - cineShotSinceMs;
     const swing = Math.min(1, elapsed / 800) * 70;
-    orbit = (cinePose.orbit || 0) + swing * Math.sign(def.orbit - (cinePose.orbit || 0));
+    const dir = Math.sign(def.orbit - (cinePose.orbit || 0)) || 1;
+    orbit = (cinePose.orbit || 0) + swing * dir;
   } else {
     cineLoopOrbit = null;
     cineVertigoActive = false;
@@ -13628,8 +13658,54 @@ function cineUpdate(inp) {
   // Crane shot: vertical lift at start
   if (def.crane && nowMs - cineShotSinceMs < 3000) {
     const prog = Math.min(1, (nowMs - cineShotSinceMs) / 3000);
-    elevationTarget += (def.crane * 200) * (1 - prog);
+    craneTarget = (def.crane * 200) * (1 - prog);
   }
+
+  // --- Framing guards -------------------------------------------------------
+  // 1) Bound the dolly: it is a delta from the user's framing zoom, and shots
+  //    must never wander so far out that the subject is a speck (or into the
+  //    globe blend, where 3D markers stop rendering).
+  zoom = Math.max(CINE_ZOOM_DELTA_MIN, Math.min(CINE_ZOOM_DELTA_MAX, zoom));
+  // 2) Below-the-subject shots: MapLibre cannot look above the horizon. At low
+  //    pitches the eye sits kilometres above the framed centre, i.e. behind
+  //    and above the subject, which loses it completely. Use a near-horizontal
+  //    axis and cap the eye offset to what that axis can still frame.
+  const belowDefM = Number(def.belowM) || 0;
+  let belowWanted = 0;
+  if (belowDefM > 0 && !landing) {
+    // A manual chase pitch wins over the director's pitch; the offset cap must
+    // follow the pitch actually on the camera, not the one the shot wanted.
+    const p = chaseUserPitchSet
+      ? Math.max(8, Math.min(85, Number(chaseUserPitch) || 55))
+      : Math.max(pitch, CINE_LOW_SHOT_PITCH);
+    if (!chaseUserPitchSet) pitch = p;
+    const pRad = p * Math.PI / 180;
+    const eyeProbe = camEyeFromCenter(inp.lat, inp.lon, 0, Number(map3d.getZoom?.()), p, inp.course);
+    const horizM = eyeProbe && Number.isFinite(eyeProbe.alt) ? eyeProbe.alt * Math.tan(pRad) : null;
+    if (Number.isFinite(horizM) && horizM > 0) {
+      const allowance = Math.max(0.5, CINE_SUBJECT_SAFE_DEG - (90 - p));
+      belowWanted = Math.min(belowDefM, horizM * Math.tan(allowance * Math.PI / 180));
+    }
+  }
+  // 3) Cap the forward lead to a quarter of the visible ground span: a wide
+  //    shot's 250-400 m lead is fine while zoomed out, but at the user's
+  //    framing zoom it would shove the subject to the screen edge.
+  {
+    const zAbs = Number(map3d.getZoom?.());
+    const { height: vh } = s3dViewportSize();
+    if (Number.isFinite(zAbs) && vh > 0) {
+      const groundMpp = 40075016.686 * Math.max(0.05, Math.cos(inp.lat * Math.PI / 180)) /
+        (512 * Math.pow(2, zAbs));
+      const pitchClamped = Math.max(8, Math.min(78, pitch));
+      const spanM = groundMpp * vh / Math.max(0.25, Math.sin(pitchClamped * Math.PI / 180));
+      const cap = Math.max(40, spanM * 0.25);
+      forwardM = Math.max(-cap, Math.min(cap, forwardM));
+    }
+  }
+  cinePose.belowM = belowWanted;
+  // Formation shots frame the gaggle centroid; the centroid computed this tick
+  // must survive into the next one (it also feeds scoring continuity).
+  cinePose.gaggle = gaggle;
 
   // Ease all pose parameters on the paced clock
   const k = 1 - Math.exp(-(dt / 1000) / CINE_BLEND_TAU_S);
@@ -13640,6 +13716,10 @@ function cineUpdate(inp) {
   cinePose.roll += (rollTarget - cinePose.roll) * k;
   cinePose.dutch += (dutchTarget - cinePose.dutch) * k;
   cinePose.elevation += (elevationTarget - cinePose.elevation) * k;
+  cinePose.crane += (craneTarget - cinePose.crane) * k;
+  for (const key of CINE_POSE_KEYS) {
+    if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
+  }
 
   // Clamp small values to zero
   if (Math.abs(cinePose.roll) < 0.05) cinePose.roll = 0;
@@ -13727,7 +13807,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     if (!chaseUserAdjusted) {
       if (cineBaseZoom == null) cineBaseZoom = Number(map3d.getZoom?.()) || null;
       if (Number.isFinite(cineBaseZoom)) {
-        cineTargetZoom = Math.max(2, Math.min(18, cineBaseZoom + cine.zoom));
+        cineTargetZoom = Math.max(CINE_ZOOM_ABS_MIN, Math.min(CINE_ZOOM_ABS_MAX, cineBaseZoom + cine.zoom));
         cineZoomApplied = true;
       }
     }
@@ -13894,7 +13974,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // Low shot: aim the eye below the subject (MapLibre can't look up, so
       // this is the grazing-angle approximation of a from-below view), never
       // below the terrain under the camera. Zoom breathing makes it dolly.
-      const belowM = cine ? Number(CINE_SHOTS[cineShot]?.belowM) : 0;
+      // The offset is capped by cineUpdate's framing guard, and the
+      // terrain-riding lift still wins whenever it would put the eye into the
+      // corridor DEM (otherwise low shots lost the subject into the ground).
+      const belowM = cine ? Math.max(0, Number(cine.belowM) || 0) : 0;
       if (belowM > 0 && Number.isFinite(alt)) {
         const ref = camEyeFromCenter(dest.lat, dest.lng, 0, Number(map3d.getZoom?.()),
           Number.isFinite(orientation.pitch) ? orientation.pitch : 14,
@@ -13913,7 +13996,17 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         }
         if (Number.isFinite(floor)) eyeAlt = Math.max(eyeAlt, floor + 40);
         const centreElev = eyeAlt - offsetM;
-        if (Number.isFinite(centreElev)) orientation.elevation = centreElev;
+        if (Number.isFinite(centreElev)) {
+          orientation.elevation = Number.isFinite(chaseElev)
+            ? Math.max(centreElev, chaseElev)
+            : centreElev;
+        }
+      }
+      // Crane lift rides on top of the terrain-safe elevation: the old path
+      // fed it into cinePose.elevation, which chase elevation always
+      // overwrote, so crane shots never actually lifted.
+      if (cine && Math.abs(cine.crane) > 1) {
+        orientation.elevation = (Number.isFinite(orientation.elevation) ? orientation.elevation : 0) + cine.crane;
       }
     }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
@@ -16710,12 +16803,9 @@ function renderProfile(force = false) {
   // the nearest spot clear of aircraft dots (profileDatumReadoutPos;
   // top-left fallback). Rendered after the horizontal line so it wins grabs
   // at the crossing; dragging updates transforms/labels directly.
-  // Show the readout for 5 seconds after the last user interaction with the
-  // profile panel; hide it initially (never interacted) and after 5s of silence.
-  let showDatum = profileLastInteractionMs > 0 && (Date.now() - profileLastInteractionMs < 5000);
   let datumVHtml = '';
   const terrAtDatum = profileTerrainAt(transect, terrain, profileDatumKm);
-  if (showDatum && terrainReady && altLineY != null && terrAtDatum != null && totalKmAll > 0) {
+  if (terrainReady && altLineY != null && terrAtDatum != null && totalKmAll > 0) {
     const datumX = xOf(0.5 + profileDatumKm / totalKmAll);
     const terrY = yOf(terrAtDatum);
     const distLabel = fmtDatumDistKm(profileDatumKm);
@@ -16873,7 +16963,6 @@ function fmtDatumDistKm(km) {
       window.addEventListener('pointermove', onDatumPointerMove);
       window.addEventListener('pointerup', onDatumPointerUp);
       window.addEventListener('pointercancel', onDatumPointerUp);
-      profileLastInteractionMs = Date.now();
       const km = datumKmFromClientX(e.clientX);
       if (km != null) { profileDatumKm = km; paintDatumV(km); }
       return;
@@ -16885,7 +16974,6 @@ function fmtDatumDistKm(km) {
     window.addEventListener('pointermove', onLinePointerMove);
     window.addEventListener('pointerup', onLinePointerUp);
     window.addEventListener('pointercancel', onLinePointerUp);
-    profileLastInteractionMs = Date.now();
     const alt = altFromClientY(e.clientY);
     if (alt != null) { profileAltLineM = alt; paintAltLine(alt); }
   });
@@ -16904,6 +16992,24 @@ function fmtDatumDistKm(km) {
     const step = (e.shiftKey ? 100 : 10) * (e.key === 'ArrowUp' ? 1 : -1);
     const base = Number.isFinite(profileAltLineM) ? profileAltLineM : (altFromClientY(0) ?? 0);
     profileAltLineM = Math.round(profileClampAltLine(base + step, profileGeom) / 10) * 10;
+    renderProfile(true);
+  });
+  // Click anywhere on the plot: jump the altitude line to that level and drop
+  // the vertical datum line at that position, so the readout measures the
+  // clicked point. Bound on the panel (not #profileBody): the panel's drag
+  // capture retargets the following click, so the body never sees it.
+  $('profilePanel')?.addEventListener('click', (e) => {
+    if (profileDragMoved) return; // a panel drag ended here, not a measuring click
+    if (e.target.closest?.('.profile-dot, .profile-datumv, .profile-altline')) return;
+    const svg = profileBodyEl?.querySelector('svg.profile-svg');
+    if (!svg) return;
+    const r = svg.getBoundingClientRect();
+    if (e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom) return;
+    const km = datumKmFromClientX(e.clientX);
+    const alt = altFromClientY(e.clientY);
+    if (km == null || alt == null) return;
+    profileDatumKm = km;
+    profileAltLineM = alt;
     renderProfile(true);
   });
 }
@@ -24566,7 +24672,6 @@ $('profileToggle')?.addEventListener('click', (e) => {
     profileDrag = { id: e.pointerId, y: e.clientY, top: panel.getBoundingClientRect().top - $('mapWrap').getBoundingClientRect().top };
     profileDragMoved = false;
     try { panel.setPointerCapture(e.pointerId); } catch (_) {}
-    profileLastInteractionMs = Date.now();
   });
   panel.addEventListener('pointermove', (e) => {
     if (!profileDrag || e.pointerId !== profileDrag.id) return;
@@ -24576,7 +24681,6 @@ $('profileToggle')?.addEventListener('click', (e) => {
     e.preventDefault();
     profilePos = { top: profileDrag.top + dy };
     applyProfilePosition();
-    profileLastInteractionMs = Date.now();
   });
   const stop = (e) => {
     if (!profileDrag || e.pointerId !== profileDrag.id) return;
@@ -24587,7 +24691,6 @@ $('profileToggle')?.addEventListener('click', (e) => {
       try { localStorage.setItem('ogn_profile_position', JSON.stringify(profilePos)); } catch (_) {}
     }
     setTimeout(() => { profileDragMoved = false; }, 0);
-    profileLastInteractionMs = Date.now();
   };
   panel.addEventListener('pointerup', stop);
   panel.addEventListener('pointercancel', stop);
@@ -24611,7 +24714,6 @@ $('profileBody')?.addEventListener('click', (e) => {
     revealMapForListAction();
     return;
   }
-  profileLastInteractionMs = Date.now();
   if (!findAircraftByAddress(addr)) return;
   if (!selectedTracks.has(addr)) toggleSelection(addr, false);
   revealMapForListAction();
