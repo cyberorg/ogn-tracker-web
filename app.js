@@ -362,6 +362,8 @@ let savedS3dHaloEnabled = true;
 let s3dMarkerSize = 'L'; // 'S' | 'M' | 'L' | 'true'
 let savedS3dMarkerSize = 'L';
 let s3dTrueScaleEnabled = false; // derived: s3dMarkerSize === 'true'
+// Cinematic camera (opt-in layer over chase, live + replay; shared toggle).
+let cinematicMode = false;
 let savedReplayLabelsHidden = null;
 let replayLabelsHidden = false; // derived from labelsMode: labelsMode === 'none'
 let labelsMode = 'declutter'; // 'none' | 'declutter' | 'all' (Aircraft labels pref)
@@ -406,6 +408,7 @@ try {
   if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
   if (prefs.varioSound === true) varioSoundOn = true;
+  if (prefs.cinematicMode === true) cinematicMode = true;
   if (prefs.s3dAltitudeLine === true) s3dAltitudeLine = true;
   if (prefs.s3dHighContrast === true) s3dHighContrast = true;
   if (typeof prefs.s3dHaloEnabled === 'boolean') {
@@ -581,6 +584,7 @@ function saveMenuPrefs() {
       listSort,
       replayTimeMode,
       varioSound: varioSoundOn,
+      cinematicMode,
       s3dAltitudeLine,
       s3dHighContrast,
       s3dHaloEnabled,
@@ -2541,7 +2545,98 @@ let chaseUserPitchSet = false;
 // Screen-space look-ahead borrowed from the GPS chase reference: bias the
 // camera centre forward so more of the path ahead is visible.
 const CHASE_LEAD_SCREEN_FRACTION = 0.10;
-let ccTiltDrag = null;           // active CC pointer-drag tilt gesture
+// Cinematic camera shot library — Hollywood soaring cinematography.
+// The director layers offsets over the chase pose only; it never selects a track,
+// shows a HUD or changes the follow target; FPV excluded.
+const CINE_SHOTS = {
+  // ESTABLISHING / ENVIRONMENTAL
+  wide_establishing:  { label: 'Wide Establish', pitch: 28, orbit: 0, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5 },
+  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 32, orbit: -15, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true },
+  valley_sweep:       { label: 'Valley Sweep',   pitch: 38, orbit: 90, forwardM: 120, zoom: -0.5, belowM: 0, dolly: 1.2 },
+  cloud_street:       { label: 'Cloud Street',   pitch: 22, orbit: 0, forwardM: 300, zoom: -2.5, belowM: 0, crane: 2 },
+  godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, static: true },
+
+  // INTIMATE / CHARACTER
+  trail_classic:      { label: 'Trail Classic',  pitch: 55, orbit: 0, forwardM: 0, zoom: 0, belowM: 0 },
+  trail_tight:        { label: 'Trail Tight',    pitch: 60, orbit: 0, forwardM: -30, zoom: 1.5, belowM: 0 },
+  side_profile:       { label: 'Side Profile',   pitch: 45, orbit: -85, forwardM: -80, zoom: 1.2, belowM: 0 },
+  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 1.8, belowM: 100, lowAngle: true },
+  over_shoulder:      { label: 'Over Shoulder',  pitch: 50, orbit: -110, forwardM: -40, zoom: 1, belowM: 0, dutch: -3 },
+  lead_approach:      { label: 'Lead Approach',  pitch: 40, orbit: 160, forwardM: 60, zoom: 0.5, belowM: 0 },
+  lead_reverse:       { label: 'Lead Reverse',   pitch: 38, orbit: 170, forwardM: 80, zoom: 0.3, belowM: 0, pullback: true },
+
+  // DYNAMIC / ACTION
+  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 68, orbit: -35, forwardM: 0, zoom: 1.8, belowM: 0, loop: true, gaggleAware: true },
+  orbit_tight:        { label: 'Tight Orbit',    pitch: 72, orbit: -40, forwardM: -10, zoom: 2.5, belowM: 0, loop: true, fast: true },
+  orbit_wide:         { label: 'Wide Orbit',     pitch: 62, orbit: -20, forwardM: 40, zoom: 1, belowM: 0, loop: true, slow: true },
+  thermal_entry:      { label: 'Thermal Entry',  pitch: 55, orbit: -10, forwardM: -20, zoom: 0.8, belowM: 0, pushIn: true },
+  thermal_exit:       { label: 'Thermal Exit',   pitch: 48, orbit: 20, forwardM: 30, zoom: -0.5, belowM: 0, pullback: true, widen: true },
+  ridge_hug:          { label: 'Ridge Hug',      pitch: 30, orbit: -80, forwardM: -50, zoom: 1.5, belowM: 50, lowAngle: true, terrainFollow: true },
+
+  // DRAMATIC / STYLIZED
+  below_glider:       { label: 'Below Glider',   pitch: 12, orbit: -25, forwardM: 0, zoom: 0.7, belowM: 140, lowAngle: true, inverted: true },
+  silhouette:         { label: 'Silhouette',     pitch: 8, orbit: 180, forwardM: 50, zoom: 1, belowM: 200, backlit: true, goldenHour: true },
+  dutch_tension:      { label: 'Dutch Tension',  pitch: 50, orbit: 45, forwardM: -30, zoom: 1.2, belowM: 0, dutch: 12 },
+  vertigo_dolly:      { label: 'Vertigo Dolly',  pitch: 52, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, dollyZoom: true },
+  crash_zoom:         { label: 'Crash Zoom',     pitch: 58, orbit: 0, forwardM: -40, zoom: 3, belowM: 0, snapZoom: true },
+  whip_pan:           { label: 'Whip Pan',       pitch: 45, orbit: 90, forwardM: 0, zoom: 0.5, belowM: 0, fastPan: true },
+
+  // GAGGLE / FORMATION
+  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 40, orbit: 0, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true },
+  gaggle_tight:       { label: 'Gaggle Tight',   pitch: 50, orbit: -15, forwardM: 50, zoom: 1.5, belowM: 0, formation: true },
+  gaggle_lead:        { label: 'Gaggle Lead',    pitch: 42, orbit: 165, forwardM: 80, zoom: 0.3, belowM: 0, formation: true },
+  gaggle_side:        { label: 'Gaggle Side',    pitch: 44, orbit: -90, forwardM: -60, zoom: 1.2, belowM: 0, formation: true },
+
+  // LANDING / FINALE
+  landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 60, zoom: 0.8, belowM: 0, descent: true },
+  flare_close:        { label: 'Flare Close',    pitch: 10, orbit: -10, forwardM: -10, zoom: 2.5, belowM: 30, lowAngle: true, slow: true },
+  touchdown:          { label: 'Touchdown',      pitch: 5, orbit: 0, forwardM: 0, zoom: 3, belowM: 10, lowAngle: true, static: true },
+  victory_orbit:      { label: 'Victory Orbit',  pitch: 60, orbit: -45, forwardM: 20, zoom: 1.5, belowM: 0, loop: true, crane: 0.5, celebration: true },
+
+  // INTIMATE DETAILS
+  wing_tip:           { label: 'Wing Tip',       pitch: 50, orbit: -95, forwardM: -5, zoom: 3.5, belowM: 0, macro: true },
+  pilot_pov:          { label: 'Pilot POV',      pitch: 48, orbit: -100, forwardM: -15, zoom: 2.8, belowM: 0, pov: true },
+  instrument:         { label: 'Instrument',     pitch: 55, orbit: -5, forwardM: -20, zoom: 4, belowM: 0, macro: true },
+  cloud_base:         { label: 'Cloud Base',     pitch: -5, orbit: 0, forwardM: 20, zoom: 2, belowM: 300, inverted: true, cloudBase: true },
+  sun_burst:          { label: 'Sun Burst',      pitch: 15, orbit: 180, forwardM: 30, zoom: 1.5, belowM: 150, backlit: true, flare: true },
+};
+
+const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
+const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
+const CINE_BLEND_TAU_S = 1.8;        // pose easing time constant (paced clock)
+const CINE_LOOP_SEC = 38;            // one full orbit loop
+const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
+const CINE_BANK_MAX_DEG = 14;
+const CINE_DOLLY_ZOOM_GAIN = 0.008;  // vertigo effect strength
+
+let cineShot = 'trail_classic';     // current shot id
+let cineAuto = true;                // auto director; manual pin turns it off
+let cineShotSinceMs = 0;
+let cinePose = { orbit: 0, pitch: 55, forwardM: 0, roll: 0, zoom: 0, dutch: 0, elevation: 0 };
+let cineLastTickMs = 0;             // paced clock of the last director tick
+let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
+let cineLastWallMs = 0;
+let cineFramePaced = false;         // video capture: advance per output frame, not wall time
+let cineLoopOrbit = null;           // unwrapped orbit angle while the orbit shot loops
+let cineBaseZoom = null;            // zoom before cinematic dolly, restored on exit
+let cineZoomApplied = false;
+let cineTurnRateDegS = null;        // smoothed turn rate from the chase heading
+let cinePrevCourseDeg = null;
+let cinePrevCourseMs = 0;
+let cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
+let cineTerrainOk = true;           // DEM loaded under the subject/corridor
+let cineTerrainCheckAtMs = 0;
+let cineRollApplied = false;        // a non-zero cinematic roll is on the camera
+let cineShotHistory = [];           // recent shot sequence for narrative variety
+let cineNarrativePhase = 'opening'; // opening, development, climax, resolution
+let cinePhaseTimer = 0;
+let cineSunBearingCached = null;    // cached sun bearing for lighting-aware composition
+let cineSunCheckAtMs = 0;
+let cineLastRidgeRevealMs = 0;      // throttle ridge reveals
+let cineVertigoActive = false;      // vertigo dolly zoom state
+let cineVertigoBaseZoom = 0;
+let cineVertigoBaseForward = 0;
+let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
 let s3dFollowInputBound = false; // follow/chase input listeners registered once
 let s3dLayerEventsBound = false; // 3D hover/zoom/render listeners registered once
@@ -13103,6 +13198,452 @@ function chaseLeadCameraCenter(dest, course) {
   return L.latLng(ahead[0], s3dWrapLon(ahead[1]));
 }
 
+// Director clock: replay time while replaying (so exports are deterministic),
+// wall time live. Shot changes and pose blends follow it.
+function cineNowMs() {
+  return replayActive && Number.isFinite(replayTsMs) ? replayTsMs : performance.now();
+}
+
+// Nearby traffic for the thermal orbit: count + centroid of aircraft within
+// 2.5 km and 500 m of the subject's altitude. Cached for 2 s of director time.
+function cineNearbyTraffic(lat, lon, altM, nowMs) {
+  if (cineGaggle.atMs && nowMs - cineGaggle.atMs < 2000 && cineGaggle.lat != null) return cineGaggle;
+  let n = 0, sumLat = 0, sumLon = 0;
+  const consider = (aLat, aLon, aAlt) => {
+    if (!Number.isFinite(aLat) || !Number.isFinite(aLon)) return;
+    if (Math.abs(aLat - lat) > 0.03) return;
+    if (Number.isFinite(altM) && Number.isFinite(aAlt) && Math.abs(aAlt - altM) > 500) return;
+    const d = distMeters(lat, lon, aLat, aLon);
+    if (!(d >= 80 && d <= 2500)) return;
+    n++; sumLat += aLat; sumLon += aLon;
+  };
+  if (replayActive) {
+    for (const p of replayPoints) consider(p.lat, p.lon, Number(p.alt));
+  } else {
+    for (const a of aircraft) consider(a.lat, a.lon, a.altitude);
+  }
+  cineGaggle = n
+    ? { n, lat: sumLat / n, lon: sumLon / n, atMs: nowMs }
+    : { n: 0, lat: null, lon: null, atMs: nowMs };
+  return cineGaggle;
+}
+
+// A cinematic shot may only be entered when the DEM under the subject and the
+// corridor ahead is loaded: chase rides the terrain, and switching to a pose
+// over unloaded tiles shows a missing/flat surface until the tiles arrive.
+// Querying also primes MapLibre's DEM tile loading for that corridor.
+function cineTerrainReady(lat, lon, headingDeg) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return true;
+  if (rawTerrainMaxM(lon, lat) == null) return false;
+  if (Number.isFinite(headingDeg)) {
+    for (const dM of [500, 1500]) {
+      const pt = stationRangePointKm(lat, lon, headingDeg, dM / 1000);
+      if (pt && rawTerrainMaxM(pt[1], pt[0]) == null) return false;
+    }
+  }
+  return true;
+}
+
+// Sun position for lighting-aware composition (rough approximation, good enough
+// for cinematography). Returns bearing degrees (0=N, 90=E) of the sun.
+function cineSunBearing(lat, lon, timeMs) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(timeMs)) return null;
+  const d = new Date(timeMs);
+  const dayOfYear = Math.floor((d - new Date(d.getFullYear(), 0, 0)) / 86400000);
+  const decl = -23.44 * Math.cos((360/365) * (dayOfYear + 10) * Math.PI/180) * Math.PI/180;
+  const utcHour = d.getUTCHours() + d.getUTCMinutes()/60 + d.getUTCSeconds()/3600;
+  const hourAngle = (utcHour - 12) * 15 * Math.PI/180 + lon * Math.PI/180;
+  const latRad = lat * Math.PI/180;
+  const elev = Math.asin(Math.sin(latRad)*Math.sin(decl) + Math.cos(latRad)*Math.cos(decl)*Math.cos(hourAngle));
+  if (elev <= 0) return null; // sun below horizon
+  const az = Math.atan2(
+    -Math.sin(hourAngle),
+    Math.tan(decl)*Math.cos(latRad) - Math.sin(latRad)*Math.cos(hourAngle)
+  );
+  return ((az * 180/Math.PI) % 360 + 360) % 360;
+}
+
+// Ridge detection ahead: returns {detected: true, bearing, distanceM, heightM}
+// when a significant ridge is ahead along the current heading.
+function cineDetectRidgeAhead(lat, lon, headingDeg, speedKmh) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(headingDeg)) return null;
+  const lookAheadM = Math.max(800, speedKmh * 100); // scale with speed
+  for (const dM of [500, 1200, 2000, lookAheadM]) {
+    const pt = stationRangePointKm(lat, lon, headingDeg, dM / 1000);
+    if (!pt) continue;
+    const floor = rawTerrainMaxM(pt[1], pt[0]);
+    const here = rawTerrainMaxM(lon, lat);
+    if (floor != null && here != null && floor - here > 120) {
+      return { detected: true, bearing: headingDeg, distanceM: dM, heightM: floor - here };
+    }
+  }
+  return null;
+}
+
+// Narrative phase progression based on flight structure.
+function cineUpdateNarrativePhase(inp, nowMs) {
+  const alt = Number(inp.altM) || 0;
+  const climb = Number(inp.climbMps) || 0;
+  const speed = Number(inp.speedKmh) || 30;
+  const turn = Math.abs(cineTurnRateDegS || 0);
+  const thermalling = (climb > 1.2 && turn > 3) || (turn > 8);
+  const dt = cineLastTickMs ? Math.max(1, Math.min(400, nowMs - cineLastTickMs)) : 16;
+  cinePhaseTimer += dt;
+
+  if (cineNarrativePhase === 'opening') {
+    if (cinePhaseTimer > 15000 || alt > 500) { cineNarrativePhase = 'development'; cinePhaseTimer = 0; }
+  } else if (cineNarrativePhase === 'development') {
+    if (thermalling && climb > 2) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+    else if (speed > 60 && alt > 1000) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+    else if (cinePhaseTimer > 180000) { cineNarrativePhase = 'climax'; cinePhaseTimer = 0; }
+  } else if (cineNarrativePhase === 'climax') {
+    if (!thermalling && climb < 0.5 && speed > 40) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
+    else if (alt < 200 && speed < 20) { cineNarrativePhase = 'resolution'; cinePhaseTimer = 0; }
+  }
+}
+
+// Sun-side framing: returns preferred orbit offset (deg) to keep subject lit.
+function cineSunSideOffset(lat, lon, timeMs, currentOrbit) {
+  const sun = cineSunBearing(lat, lon, timeMs);
+  if (sun == null) return 0;
+  // We want the sun at ~45-135° from camera (side/back lighting).
+  // Camera faces subject from orbit angle; sun should be 45-135° off that.
+  const ideal = (sun - currentOrbit - 90 + 540) % 360 - 180; // difference from ideal side-light
+  return Math.max(-30, Math.min(30, -ideal * 0.3)); // gentle nudge
+}
+
+// Shot scoring with narrative awareness, terrain anticipation, and variety.
+function cineScoreShots(inp, nowMs) {
+  const alt = Number(inp.altM) || 0;
+  const climb = Number(inp.climbMps) || 0;
+  const speed = Number(inp.speedKmh) || 30;
+  const turn = Math.abs(cineTurnRateDegS || 0);
+  const thermalling = (climb > 1.2 && turn > 3) || (turn > 8);
+  const descending = climb < -1;
+  const landing = alt < 200 && speed < 25 && descending;
+  const ridge = cineDetectRidgeAhead(inp.lat, inp.lon, inp.course, speed);
+  const gaggle = inp.gaggle || { n: 0 };
+  const isGaggle = gaggle.n > 1;
+  const nearCloudBase = alt > 2000 && climb > 0.5;
+
+  const scores = {};
+
+  // --- ESTABLISHING / ENVIRONMENTAL ---
+  scores.wide_establishing = (cineNarrativePhase === 'opening') ? 8 : 2;
+  scores.ridge_reveal = ridge ? 9 : 0;
+  scores.valley_sweep = (alt > 800 && speed > 30 && !thermalling) ? 6 : 1;
+  scores.cloud_street = nearCloudBase ? 7 : 0;
+  scores.godseye = (cineNarrativePhase === 'opening' && alt > 1500) ? 5 : 1;
+
+  // --- INTIMATE / CHARACTER ---
+  scores.trail_classic = 3 + (speed > 40 ? 1 : 0);
+  scores.trail_tight = (speed > 50 && !thermalling) ? 5 : 1;
+  scores.side_profile = (!thermalling && speed > 25) ? 5 : 1;
+  scores.hero_low = (speed > 30 && alt < 500) ? 6 : 1;
+  scores.over_shoulder = (turn > 10) ? 4 : 1;
+  scores.lead_approach = (replayActive && speed > 40) ? 5 : 2;
+  scores.lead_reverse = (replayActive && thermalling) ? 4 : 1;
+
+  // --- DYNAMIC / ACTION ---
+  scores.orbit_thermal = thermalling ? 7 + Math.min(4, gaggle.n) : 0;
+  scores.orbit_tight = (thermalling && gaggle.n > 2) ? 6 : 0;
+  scores.orbit_wide = (thermalling && gaggle.n > 0) ? 5 : 1;
+  scores.thermal_entry = (climb > 1.5 && turn < 5) ? 8 : 0;
+  scores.thermal_exit = (thermalling && climb < 1 && turn > 10) ? 7 : 0;
+  scores.ridge_hug = ridge && speed > 30 ? 9 : 0;
+
+  // --- DRAMATIC / STYLIZED ---
+  scores.below_glider = (alt > 300 && speed > 25) ? 5 : 1;
+  const goldenHour = cineSunBearing(inp.lat, inp.lon, cineNowMs()) != null;
+  scores.silhouette = (goldenHour && alt > 500) ? 6 : 0;
+  scores.dutch_tension = (turn > 20 || (thermalling && climb > 3)) ? 5 : 0;
+  scores.vertigo_dolly = (replayActive && speed > 60) ? 4 : 0;
+  scores.crash_zoom = (replayActive && speed > 80) ? 3 : 0;
+  scores.whip_pan = (turn > 25) ? 4 : 0;
+
+  // --- GAGGLE / FORMATION ---
+  scores.gaggle_wide = (isGaggle && alt > 800) ? 8 : 0;
+  scores.gaggle_tight = (isGaggle && alt < 1500) ? 6 : 0;
+  scores.gaggle_lead = (isGaggle && replayActive) ? 6 : 0;
+  scores.gaggle_side = (isGaggle && speed > 20) ? 5 : 0;
+
+  // --- LANDING / FINALE ---
+  scores.landing_approach = landing ? 10 : 0;
+  scores.flare_close = (alt < 50 && speed < 15 && descending) ? 10 : 0;
+  scores.touchdown = (alt < 10 && speed < 8) ? 10 : 0;
+  scores.victory_orbit = (alt < 50 && cineNarrativePhase === 'resolution') ? 7 : 0;
+
+  // --- INTIMATE DETAILS ---
+  scores.wing_tip = (replayActive && speed > 40) ? 4 : 0;
+  scores.pilot_pov = (replayActive && thermalling) ? 4 : 0;
+  scores.instrument = (replayActive && turn > 15) ? 3 : 0;
+  scores.cloud_base = (nearCloudBase && climb > 1) ? 5 : 0;
+  scores.sun_burst = (goldenHour && alt > 500) ? 5 : 0;
+
+  // Variety penalty: don't repeat recent shots.
+  const recent = cineShotHistory.slice(-4);
+  for (const id of CINE_SHOT_IDS) {
+    const count = recent.filter(s => s === id).length;
+    if (count > 0) scores[id] = (scores[id] || 0) - count * 2.5;
+  }
+
+  // Narrative phase bonuses
+  if (cineNarrativePhase === 'opening') {
+    scores.wide_establishing += 3;
+    scores.godseye += 2;
+    scores.ridge_reveal += 2;
+  } else if (cineNarrativePhase === 'development') {
+    scores.trail_classic += 1;
+    scores.side_profile += 1;
+    scores.orbit_thermal += 1;
+  } else if (cineNarrativePhase === 'climax') {
+    scores.hero_low += 2;
+    scores.ridge_hug += 2;
+    scores.dutch_tension += 2;
+    scores.vertigo_dolly += 2;
+    scores.orbit_tight += 2;
+    scores.gaggle_tight += 2;
+  } else if (cineNarrativePhase === 'resolution') {
+    scores.landing_approach += 3;
+    scores.victory_orbit += 3;
+    scores.wide_establishing += 1;
+    scores.silhouette += 2;
+  }
+
+  return { scores, ridge, gaggle, thermalling, landing, descending, goldenHour };
+}
+
+// Pick best shot with terrain gating and hysteresis.
+function cinePickBestShot(scoreObj, nowMs) {
+  let best = cineShot, bestScore = -Infinity;
+  for (const id of CINE_SHOT_IDS) {
+    const s = scoreObj.scores[id] || 0;
+    if (s > bestScore) { bestScore = s; best = id; }
+  }
+  // Hysteresis: require meaningful improvement to switch
+  const currentScore = scoreObj.scores[cineShot] || 0;
+  if (best !== cineShot && bestScore < currentScore + 1.5) best = cineShot;
+  return { shot: best, score: bestScore, ...scoreObj };
+}
+
+// Paced clock for camera moves and shot changes: wall time normally, output
+// frame time during video capture. This keeps every move slow and readable
+// even when the replay is sped up (or exported faster than realtime).
+function cinePacedNowMs() {
+  if (cineFramePaced) {
+    cinePacedMs += 1000 / 24;
+    return cinePacedMs;
+  }
+  const w = performance.now();
+  const d = cineLastWallMs ? Math.max(0, Math.min(400, w - cineLastWallMs)) : 16;
+  cineLastWallMs = w;
+  cinePacedMs += d;
+  return cinePacedMs;
+}
+
+// Main director tick: runs every frame, advances paced clock, scores shots,
+// switches when terrain ready, eases pose with Hollywood techniques.
+function cineUpdate(inp) {
+  const contentNow = cineNowMs();
+  const nowMs = cinePacedNowMs();
+  const dt = cineLastTickMs ? Math.max(1, Math.min(400, nowMs - cineLastTickMs)) : 16;
+  cineLastTickMs = nowMs;
+
+  // Turn rate follows the content clock (deg per flight second); reset when
+  // the clock jumps between live and replay.
+  if (cinePrevCourseMs && contentNow < cinePrevCourseMs - 1000) {
+    cinePrevCourseDeg = null; cinePrevCourseMs = 0; cineLoopOrbit = null;
+  }
+  const course = Number.isFinite(inp.course) ? inp.course : null;
+  if (course != null && cinePrevCourseDeg != null && contentNow > cinePrevCourseMs) {
+    let d = course - cinePrevCourseDeg;
+    d = ((d + 540) % 360) - 180;
+    const raw = d / Math.max(0.001, (contentNow - cinePrevCourseMs) / 1000);
+    cineTurnRateDegS = cineTurnRateDegS == null
+      ? raw
+      : cineTurnRateDegS + (raw - cineTurnRateDegS) * 0.3;
+  }
+  if (course != null) { cinePrevCourseDeg = course; cinePrevCourseMs = contentNow; }
+
+  const turn = Math.abs(cineTurnRateDegS || 0);
+  const climb = Number(inp.climbMps);
+  const climbing = Number.isFinite(climb) && climb > 1.2;
+  const descending = climb < -0.5;
+  const thermalling = (climbing && turn > 3) || turn > 8;
+  const speedKmh = Number.isFinite(inp.speedKmh) ? inp.speedKmh : 30;
+  const gaggle = (thermalling || inp.gaggle?.n > 1)
+    ? cineNearbyTraffic(inp.lat, inp.lon, inp.altM, nowMs)
+    : inp.gaggle || { n: 0 };
+  inp.gaggle = gaggle; // pass to scoring
+
+  // Terrain readiness is throttled: gates shot changes only.
+  if (cineTerrainCheckAtMs === 0 || nowMs - cineTerrainCheckAtMs >= 250) {
+    cineTerrainCheckAtMs = nowMs;
+    cineTerrainOk = cineTerrainReady(inp.lat, inp.lon, course);
+  }
+
+  // Narrative phase & sun position (throttled).
+  cineUpdateNarrativePhase(inp, nowMs);
+  if (cineSunCheckAtMs === undefined || nowMs - (cineSunCheckAtMs || 0) >= 5000) {
+    cineSunCheckAtMs = nowMs;
+    cineSunBearingCached = cineSunBearing(inp.lat, inp.lon, contentNow);
+  }
+
+  // Auto director: score, pick, and switch when terrain ready and min time elapsed.
+  if (cineAuto && cineTerrainOk && (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= CINE_MIN_SHOT_MS)) {
+    const scoreObj = cineScoreShots(inp, nowMs);
+    const pick = cinePickBestShot(scoreObj, nowMs);
+    if (pick.shot !== cineShot) {
+      cineShot = pick.shot;
+      cineShotSinceMs = nowMs;
+      cineShotHistory.push(cineShot);
+      if (cineShotHistory.length > 12) cineShotHistory.shift();
+      // Reset loop state on shot change
+      cineLoopOrbit = null;
+      cineVertigoActive = false;
+      syncCineButton();
+    } else {
+      cineShotSinceMs = nowMs;
+    }
+  }
+  if (cineShotSinceMs === 0) cineShotSinceMs = nowMs;
+
+  const def = CINE_SHOTS[cineShot] || CINE_SHOTS.trail_classic;
+  let pitch = def.pitch, forwardM = def.forwardM, zoom = def.zoom || 0;
+  let orbit, rollTarget, dutchTarget = 0, elevationTarget = 0;
+  const landing = inp.altM < 200 && Number(inp.speedKmh) < 25 && (Number(inp.climbMps) || 0) < -0.5;
+
+  // Per-shot dynamic behavior
+  if (def.loop) {
+    // Continuous orbit around subject (thermal, gaggle, victory)
+    if (cineLoopOrbit == null) cineLoopOrbit = cinePose.orbit;
+    const loopSpeed = def.fast ? 540 / CINE_LOOP_SEC : def.slow ? 270 / CINE_LOOP_SEC : 360 / CINE_LOOP_SEC;
+    cineLoopOrbit += loopSpeed * (dt / 1000);
+    orbit = cineLoopOrbit;
+    // Zoom breathes with orbit (elliptical path: close on one side, wide on other)
+    zoom += Math.cos((orbit * Math.PI) / 180) * (def.gaggleAware ? 1.5 : def.fast ? 0.5 : 1.2);
+    if (def.gaggleAware) pitch += Math.min(10, gaggle.n * 2.5);
+  } else if (def.pushIn) {
+    // Thermal entry: push in smoothly over 2-3s paced time
+    const elapsed = nowMs - cineShotSinceMs;
+    const prog = Math.min(1, elapsed / 2500);
+    forwardM = def.forwardM * prog;
+    zoom = (def.zoom || 0) * prog;
+  } else if (def.pullback) {
+    // Thermal exit / lead reverse: pull back and widen
+    const elapsed = nowMs - cineShotSinceMs;
+    const prog = Math.min(1, elapsed / 3000);
+    forwardM = def.forwardM * (1 - prog * 0.5);
+    zoom = (def.zoom || 0) + (def.widen ? -0.5 * prog : 0);
+  } else if (def.reveal) {
+    // Ridge reveal: start wide, crane down as ridge approaches
+    const ridge = cineDetectRidgeAhead(inp.lat, inp.lon, inp.course, speedKmh);
+    if (ridge) {
+      const proximity = Math.max(0, 1 - ridge.distanceM / 2000);
+      pitch = def.pitch - proximity * 10;
+      zoom = (def.zoom || 0) + proximity * (def.crane || 0) * 0.5;
+    }
+  } else if (def.terrainFollow) {
+    // Ridge hug: bank with terrain, stay low
+    const ridge = cineDetectRidgeAhead(inp.lat, inp.lon, inp.course, speedKmh);
+    if (ridge) pitch = Math.min(pitch, 22);
+  } else if (def.dollyZoom) {
+    // Vertigo / dolly zoom: zoom in while pulling back (or vice versa)
+    if (!cineVertigoActive) {
+      cineVertigoActive = true;
+      cineVertigoBaseZoom = Number(map3d.getZoom?.()) || 14;
+      cineVertigoBaseForward = cinePose.forwardM;
+    }
+    const elapsed = nowMs - cineShotSinceMs;
+    const prog = Math.min(1, elapsed / 4000);
+    zoom = cineVertigoBaseZoom - prog * 2.5;
+    forwardM = cineVertigoBaseForward + prog * 120;
+  } else if (def.snapZoom) {
+    // Crash zoom: instant punch-in
+    const elapsed = nowMs - cineShotSinceMs;
+    if (elapsed < 300) zoom = (def.zoom || 0) * (elapsed / 300);
+    else zoom = def.zoom || 0;
+  } else if (def.fastPan) {
+    // Whip pan: rapid orbit swing
+    const elapsed = nowMs - cineShotSinceMs;
+    const swing = Math.min(1, elapsed / 800) * 70;
+    orbit = (cinePose.orbit || 0) + swing * Math.sign(def.orbit - (cinePose.orbit || 0));
+  } else {
+    cineLoopOrbit = null;
+    cineVertigoActive = false;
+    // Nearest equivalent angle so leaving a loop never unwinds hundreds of degrees.
+    orbit = def.orbit + 360 * Math.round((cinePose.orbit - def.orbit) / 360);
+  }
+
+  // Sun-side framing nudge (gentle, never overrides shot intent)
+  if (!def.backlit && cineSunBearingCached != null && !def.static) {
+    orbit += cineSunSideOffset(inp.lat, inp.lon, contentNow, orbit);
+  }
+
+  // Dutch angle for tension shots
+  if (def.dutch) dutchTarget = def.dutch;
+  else if (turn > 25) dutchTarget = Math.sign(cineTurnRateDegS) * 8;
+  else if (thermalling && climb > 3) dutchTarget = 4 * Math.sin(nowMs / 2000);
+
+  // Camera roll from turn rate (coordinated turn feel)
+  rollTarget = Math.max(-CINE_BANK_MAX_DEG, Math.min(CINE_BANK_MAX_DEG,
+    (cineTurnRateDegS || 0) * CINE_BANK_GAIN));
+  if (def.lowAngle) rollTarget *= 0.6; // less roll when low
+
+  // Below-glider elevation (inverted eye path)
+  if (def.belowM && def.inverted && Number.isFinite(inp.altM)) {
+    const eyeAlt = inp.altM - def.belowM;
+    const floor = rawTerrainMaxM(inp.lon, inp.lat);
+    if (floor != null) elevationTarget = Math.max(eyeAlt, floor + 50) - inp.altM;
+  }
+
+  // Landing descent: lower eye with altitude
+  if (landing) {
+    const prog = Math.max(0, Math.min(1, (200 - (inp.altM || 0)) / 200));
+    pitch = 20 - prog * 15;
+    forwardM = 60 - prog * 50;
+    elevationTarget = -prog * 40;
+  }
+
+  // Silhouette / backlit: aim camera toward sun, low pitch
+  if (def.backlit && cineSunBearingCached != null) {
+    orbit = (cineSunBearingCached + def.orbit) % 360;
+    pitch = Math.min(pitch, def.pitch);
+  }
+
+  // Golden hour flare boost
+  if (def.flare && cineSunBearingCached != null) {
+    zoom += 0.5;
+  }
+
+  // Gaggle formation: center on centroid
+  if (def.formation && gaggle.n > 1 && gaggle.lat != null) {
+    // Handled in centerOnFollowed by shifting dest to centroid
+  }
+
+  // Crane shot: vertical lift at start
+  if (def.crane && nowMs - cineShotSinceMs < 3000) {
+    const prog = Math.min(1, (nowMs - cineShotSinceMs) / 3000);
+    elevationTarget += (def.crane * 200) * (1 - prog);
+  }
+
+  // Ease all pose parameters on the paced clock
+  const k = 1 - Math.exp(-(dt / 1000) / CINE_BLEND_TAU_S);
+  cinePose.orbit += (orbit - cinePose.orbit) * k;
+  cinePose.pitch += (pitch - cinePose.pitch) * k;
+  cinePose.forwardM += (forwardM - cinePose.forwardM) * k;
+  cinePose.zoom += (zoom - cinePose.zoom) * k;
+  cinePose.roll += (rollTarget - cinePose.roll) * k;
+  cinePose.dutch += (dutchTarget - cinePose.dutch) * k;
+  cinePose.elevation += (elevationTarget - cinePose.elevation) * k;
+
+  // Clamp small values to zero
+  if (Math.abs(cinePose.roll) < 0.05) cinePose.roll = 0;
+  if (Math.abs(cinePose.dutch) < 0.05) cinePose.dutch = 0;
+  if (Math.abs(cinePose.elevation) < 1) cinePose.elevation = 0;
+  return cinePose;
+}
+
 function centerOnFollowed(force = false, animate = true, panDuration = 0.2, align3D = true, frameZoom = false) {
   // A paused 3D map is hidden (2D mode or mobile list view); do not queue new
   // eases into it. Leaflet following still works when 3D is simply inactive.
@@ -13112,15 +13653,17 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     stop3DFollowAlign();
     return false;
   }
-  let lat, lon, alt = null;
+  let lat, lon, alt = null, subject = null;
   if (replayActive) {
     const pos = interpolateReplayFocusPosition(replayTsMs);
     const p = pos || replayPoints.find(x => x.id === addr);
     if (!p) return false;
+    subject = p;
     lat = p.lat; lon = p.lon; alt = p.alt ?? null;
   } else {
     const a = aircraft.find(x => x.address === addr);
     if (!a) return false;
+    subject = a;
     const sm = liveFollowDisplayPos(addr);
     if (sm && !force) { lat = sm.lat; lon = sm.lon; alt = sm.alt ?? (a.altitude ?? null); }
     else { lat = a.lat; lon = a.lon; alt = a.altitude ?? null; }
@@ -13147,7 +13690,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     s3dReplaySmoothAlt = null;
   }
   const ground = L.latLng(lat, lon);
-  const chasePitch = use3D && !force && (replayChaseActive || followChaseActive)
+  let chasePitch = use3D && !force && (replayChaseActive || followChaseActive)
     ? syncChaseTerrainPitch(lat, lon, alt, replayChaseActive ? 'replay' : 'follow')
     : null;
   const fpvOnly = replayActive ? !!replayFpvActive : !!followFpvActive;
@@ -13155,9 +13698,49 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // the camera's bearing/pitch, and computing it from the previous frame's
   // bearing while applying a new one made the aircraft pop sideways on every
   // smoothing step (measured: lateral residual grows with replay speed).
-  const chaseHeading = (chaseActive && activeFollowAddress() && !fpvOnly)
+  let chaseHeading = (chaseActive && activeFollowAddress() && !fpvOnly)
     ? smoothChaseBearing(chaseCourseForMode())
     : null;
+  // Cinematic layer: shape the chase pose only (orbit, pitch, forward lead,
+  // bank, Dutch angle, elevation, zoom). It never selects a track or changes
+  // the follow target, and it is skipped in FPV where the eye path owns the camera.
+  const cine = (cinematicMode && use3D && chaseActive && !fpvOnly && !force && Number.isFinite(chaseHeading))
+    ? cineUpdate({
+        course: chaseHeading,
+        lat, lon,
+        altM: Number.isFinite(alt) ? alt : null,
+        speedKmh: replayActive ? Number(subject?.speed) * 3.6 : Number(subject?.speed),
+        climbMps: Number(subject?.climb),
+        gaggle: cinePose.gaggle || null, // pass previous gaggle for scoring continuity
+      })
+    : null;
+  let cineTargetZoom = null;
+  let dest = baseCenter;
+  // Gaggle formation: shift the framed centre to the centroid when in a formation shot.
+  if (cine && CINE_SHOTS[cineShot]?.formation && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
+    dest = L.latLng(cine.gaggle.lat, s3dWrapLon(cine.gaggle.lon));
+  }
+  if (cine) {
+    chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
+    if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
+    // Cinematic dolly: zoom in/out around the zoom the user had when
+    // cinematic started. A manual zoom gesture wins and disables it.
+    if (!chaseUserAdjusted) {
+      if (cineBaseZoom == null) cineBaseZoom = Number(map3d.getZoom?.()) || null;
+      if (Number.isFinite(cineBaseZoom)) {
+        cineTargetZoom = Math.max(2, Math.min(18, cineBaseZoom + cine.zoom));
+        cineZoomApplied = true;
+      }
+    }
+  } else if (cineZoomApplied) {
+    // Leaving cinematic (toggle off or chase exited): put the user's zoom back.
+    if (Number.isFinite(cineBaseZoom) && !chaseUserAdjusted) {
+      try { map3d.setZoom(cineBaseZoom); } catch (_) {}
+    }
+    cineZoomApplied = false;
+    cineBaseZoom = null;
+    cineLoopOrbit = null;
+  }
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
     ? smoothCameraAltitude(camAltKey, Number.isFinite(alt) ? Number(alt) : null, replayActive ? 0 : 0.8)
@@ -13213,11 +13796,19 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // Smooth the heading once per update and use it for both the look-ahead
   // shift and the camera bearing; otherwise the raw course wiggles the lead
   // point and the camera reacts to every small course change.
-  let dest = baseCenter;
+  // dest is already set above (baseCenter or gaggle centroid).
   // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
   // lead is for normal following only.
   if (!force && activeFollowAddress() && chaseActive) {
     dest = chaseLeadCameraCenter(dest, chaseHeading);
+    // Cinematic forward lead: shifts the framed centre along the (cinematic)
+    // heading without moving the follow target.
+    if (cine && Math.abs(cine.forwardM) > 1) {
+      const ahead = stationRangePointKm(dest.lat, dest.lng, chaseHeading, cine.forwardM / 1000);
+      if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
+        dest = L.latLng(ahead[0], s3dWrapLon(ahead[1]));
+      }
+    }
   } else if (!force && activeFollowAddress()) {
     const leadTarget = replayLeadCameraCenter(dest, replayFocusCourse());
     dest = replaySmoothedLeadCenter(leadTarget || dest) || dest;
@@ -13235,7 +13826,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   const mirrorMoved = map.getCenter().distanceTo(dest) > FOLLOW_MIRROR_MIN_M;
   if (use3D) {
     if (!fpvOnly && mirrorMoved) armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
-    arm3DCameraStop(dest.lng, dest.lat, map3d.getZoom());
+    arm3DCameraStop(dest.lng, dest.lat, cineTargetZoom != null ? cineTargetZoom : map3d.getZoom());
   }
   if (!fpvOnly && mirrorMoved) {
     map.setView(dest, map.getZoom(), { animate: use3D ? false : animate, duration: panDuration });
@@ -13271,11 +13862,56 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           : (Number.isFinite(chaseTerrainPitchValue) ? chaseTerrainPitchValue : REPLAY_CHASE_PITCH);
       }
       if (Number.isFinite(chaseHeading)) orientation.bearing = chaseHeading;
+      // Cinematic roll (bank) and Dutch angle (tilted horizon for tension)
+      if (cine && Math.abs(cine.roll) > 0.05) {
+        orientation.roll = cine.roll;
+        cineRollApplied = true;
+      } else if (cineRollApplied) {
+        orientation.roll = 0;
+        cineRollApplied = false;
+      }
+      if (cine && Math.abs(cine.dutch) > 0.05) {
+        // Dutch angle: combine with roll for tilted horizon effect
+        orientation.roll = (orientation.roll || 0) + cine.dutch;
+      }
+      // Cinematic dolly zoom
+      if (cineTargetZoom != null && Math.abs(cineTargetZoom - (Number(map3d.getZoom?.()) || 0)) > 0.01) {
+        orientation.zoom = cineTargetZoom;
+      }
+      // Cinematic elevation (crane, low shots, landing descent, etc.)
+      if (cine && Math.abs(cine.elevation) > 1) {
+        const baseElev = Number.isFinite(orientation.elevation) ? orientation.elevation : 0;
+        orientation.elevation = baseElev + cine.elevation;
+      }
       // Chase owns its elevation: the anticipatory terrain-riding lift keeps
       // the drone above the corridor DEM so MapLibre's collision raise stays
       // dormant (it re-solves pitch abruptly — the pre-P1 chase bounce).
       const chaseElev = ccChaseElevation(dest, orientation);
       if (Number.isFinite(chaseElev)) orientation.elevation = chaseElev;
+      // Low shot: aim the eye below the subject (MapLibre can't look up, so
+      // this is the grazing-angle approximation of a from-below view), never
+      // below the terrain under the camera. Zoom breathing makes it dolly.
+      const belowM = cine ? Number(CINE_SHOTS[cineShot]?.belowM) : 0;
+      if (belowM > 0 && Number.isFinite(alt)) {
+        const ref = camEyeFromCenter(dest.lat, dest.lng, 0, Number(map3d.getZoom?.()),
+          Number.isFinite(orientation.pitch) ? orientation.pitch : 14,
+          Number.isFinite(orientation.bearing) ? orientation.bearing : 0);
+        const offsetM = ref && Number.isFinite(ref.alt) ? ref.alt : 0;
+        let eyeAlt = alt - belowM;
+        // Keep the eye above the terrain ahead too, or MapLibre's collision
+        // correction re-solves the camera abruptly.
+        let floor = rawTerrainMaxM(dest.lng, dest.lat);
+        if (Number.isFinite(orientation.bearing)) {
+          for (const dM of [300, 800]) {
+            const pt = stationRangePointKm(dest.lat, dest.lng, orientation.bearing, dM / 1000);
+            const e = pt ? rawTerrainMaxM(pt[1], pt[0]) : null;
+            if (e != null && (floor == null || e > floor)) floor = e;
+          }
+        }
+        if (Number.isFinite(floor)) eyeAlt = Math.max(eyeAlt, floor + 40);
+        const centreElev = eyeAlt - offsetM;
+        if (Number.isFinite(centreElev)) orientation.elevation = centreElev;
+      }
     }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
     else {
@@ -19319,6 +19955,7 @@ function renderNow() {
   scheduleMarkerLabelUpdate();
   // Instrument HUD refresh for focused selections between follow ticks.
   syncWatchHud();
+  syncCineButton();
 }
 
 $('alertsToggle').addEventListener('click', () => {
@@ -23067,6 +23704,25 @@ document.addEventListener('keydown', event => {
   if (editable) return;
 
   const key = event.key.toLowerCase();
+  // Cinematic camera: [ / ] cycle shots, 0 returns to auto, 1-5 pin a shot.
+  if (cinematicMode && (event.key === '[' || event.key === ']' || event.key === '0' || /^[1-5]$/.test(event.key))) {
+    event.preventDefault();
+    if (event.key === '0') {
+      cineAuto = true;
+    } else if (event.key === '[' || event.key === ']') {
+      cineAuto = false;
+      const idx = Math.max(0, CINE_SHOT_IDS.indexOf(cineShot));
+      cineShot = CINE_SHOT_IDS[(idx + (event.key === ']' ? 1 : CINE_SHOT_IDS.length - 1)) % CINE_SHOT_IDS.length];
+      cineShotSinceMs = 0;
+    } else {
+      cineAuto = false;
+      cineShot = CINE_SHOT_IDS[Number(event.key) - 1] || cineShot;
+      cineShotSinceMs = 0;
+    }
+    syncCineButton();
+    render();
+    return;
+  }
   if (event.key === '?') {
     event.preventDefault();
     toggleShortcuts(true);
@@ -23506,6 +24162,9 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     const startTs = replayTsMs;
     if (!(endTs > startTs + 5000)) { showToast('Nothing to export: playhead is already at the end of the replay window.', 3200); return; }
     exporting = true; exportStop = false;
+    // Capture-paced camera: the director advances per output frame so moves
+    // stay slow in the video regardless of how much replay time a frame spans.
+    cineFramePaced = true;
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true');
     const wasPlaying = G.replayRafId !== null;
     let prevRatio = null;
@@ -23618,6 +24277,111 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
             offCtx.restore();
           } catch (_) {}
         };
+        // WYSIWYG overlays (user decision): only the HUD and the profile panel,
+        // and only while they are actually on screen. Both are DOM, so they are
+        // redrawn into the capture canvas like the name tag above.
+        const exportCssScale = () => {
+          const cRect = canvas.getBoundingClientRect?.();
+          return { s: outW / Math.max(1, cRect?.width || canvas.clientWidth || outW), cRect };
+        };
+        const drawExportHud = () => {
+          const el = $('watchHud');
+          if (!el || el.hidden || watchHudCollapsed) return;
+          const rect = el.getBoundingClientRect?.();
+          const { s, cRect } = exportCssScale();
+          if (!rect || !cRect || !rect.width || !rect.height) return;
+          const rows = [...el.querySelectorAll('.hud-row')].map(r => {
+            const k = r.querySelector('.hud-k')?.textContent?.trim() || '';
+            if (k === 'FPS') return null;
+            const v = (r.querySelector('.hud-hdg-wrap') || r.lastElementChild)?.textContent?.trim() || '';
+            return [k, v.replace(/[➤▲▼]/g, '').trim()];
+          }).filter((row) => row && row[0] && row[1] && row[1] !== '--');
+          if (!rows.length) return;
+          const x = (rect.left - cRect.left) * s;
+          const y = (rect.top - cRect.top) * s;
+          const pad = 8 * s, lh = 15 * s, keyW = 36 * s;
+          const textW = Math.max(0, ...rows.map(([, v]) => keyW + v.length * 6.4 * s));
+          const w = Math.max(120 * s, pad * 2 + textW), h = pad * 2 + rows.length * lh;
+          offCtx.save();
+          offCtx.fillStyle = 'rgba(10,20,30,.72)';
+          offCtx.strokeStyle = 'rgba(87,211,176,.35)';
+          offCtx.lineWidth = Math.max(1, s);
+          offCtx.beginPath();
+          if (offCtx.roundRect) offCtx.roundRect(x, y, w, h, 5 * s); else offCtx.rect(x, y, w, h);
+          offCtx.fill(); offCtx.stroke();
+          offCtx.textBaseline = 'top';
+          rows.forEach(([k, v], i) => {
+            const ry = y + pad + i * lh;
+            offCtx.font = `600 ${Math.max(9, Math.round(11 * s))}px system-ui, sans-serif`;
+            offCtx.fillStyle = '#8fa6b8';
+            offCtx.fillText(k, x + pad, ry);
+            offCtx.fillStyle = '#e2e8f0';
+            offCtx.fillText(v, x + pad + keyW, ry);
+          });
+          offCtx.restore();
+        };
+        const drawExportProfile = () => {
+          const panel = $('profilePanel');
+          const g = profileGeom;
+          if (!panel || panel.hidden || profileCollapsed || !g) return;
+          const rect = panel.getBoundingClientRect?.();
+          const { s, cRect } = exportCssScale();
+          if (!rect || !cRect || !rect.width || !rect.height) return;
+          const x = (rect.left - cRect.left) * s;
+          const y = (rect.top - cRect.top) * s;
+          const w = rect.width * s, h = rect.height * s;
+          const padX = 8 * s, padTop = 7 * s, padBottom = 7 * s;
+          const plotW = Math.max(10, w - padX * 2), plotH = Math.max(10, h - padTop - padBottom);
+          const span = Math.max(1, Number(g.span) || 1);
+          const terrain = Array.isArray(g.terrain) ? g.terrain : [];
+          offCtx.save();
+          offCtx.fillStyle = 'rgba(10,20,30,.78)';
+          offCtx.fillRect(x, y, w, h);
+          const pts = [];
+          terrain.forEach((alt, i) => {
+            if (!Number.isFinite(alt)) return;
+            pts.push([
+              x + padX + (i / Math.max(1, terrain.length - 1)) * plotW,
+              y + padTop + (1 - (alt - g.min) / span) * plotH,
+            ]);
+          });
+          if (pts.length > 1) {
+            const baseY = y + padTop + plotH;
+            offCtx.beginPath();
+            offCtx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) offCtx.lineTo(pts[i][0], pts[i][1]);
+            offCtx.lineTo(pts[pts.length - 1][0], baseY);
+            offCtx.lineTo(pts[0][0], baseY);
+            offCtx.closePath();
+            offCtx.fillStyle = 'rgba(87,211,176,.20)';
+            offCtx.fill();
+            offCtx.beginPath();
+            offCtx.moveTo(pts[0][0], pts[0][1]);
+            for (let i = 1; i < pts.length; i++) offCtx.lineTo(pts[i][0], pts[i][1]);
+            offCtx.strokeStyle = '#57d3b0';
+            offCtx.lineWidth = Math.max(1, 1.2 * s);
+            offCtx.stroke();
+          }
+          offCtx.restore();
+        };
+        // Terrain guarantee: a frame is never captured while the DEM under the
+        // subject/corridor is missing (unextruded terrain). Querying primes the
+        // DEM tile loads, so this also speeds the next frames up. After a few
+        // misses (offline DEM) stop paying the timeout on every frame.
+        let terrainWaitMisses = 0;
+        const waitCineTerrain = async (pos, timeoutMs = 2500) => {
+          if (terrainWaitMisses > 5) return false;
+          if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return true;
+          const course = Number.isFinite(pos.course) ? pos.course : chaseCourseForMode();
+          const t0 = performance.now();
+          while (!exportStop && performance.now() - t0 < timeoutMs) {
+            if (cineTerrainReady(pos.lat, pos.lon, Number.isFinite(course) ? course : null)) return true;
+            try { map3d.triggerRepaint?.(); } catch (_) {}
+            await new Promise(r => setTimeout(r, 80));
+          }
+          terrainWaitMisses++;
+          return false;
+        };
         let ts = startTs, frame = 0, lastSliceMinute = -1;
         while (ts < endTs && !exportStop && !encErr) {
           replayTsMs = ts;
@@ -23628,12 +24392,21 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           centerOnFollowed(false, false);
           await waitMapLoaded(1200);
           if (exportStop) break;
+          // Terrain guarantee: hold the frame until the DEM under the subject
+          // and the corridor ahead is loaded (missing/unextruded terrain).
+          await waitCineTerrain(interpolateReplayFocusPosition(replayTsMs), 2500);
+          if (exportStop) break;
+          // Profile panel is DOM/SVG rebuilt from the current view: refresh it
+          // periodically so the burned-in copy tracks the moving camera.
+          if (profileOn && frame % 15 === 0) renderProfile();
           await new Promise(res => {
             let done = false;
             const capture = () => {
               if (done) return; done = true;
               try { offCtx.drawImage(canvas, 0, 0, outW, outH); } catch (_) {}
               drawExportTag();
+              drawExportHud();
+              drawExportProfile();
               res();
             };
             try { map3d.once('render', capture); } catch (_) {}
@@ -23711,6 +24484,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       showToast('Video export failed in this browser.', 3200);
     } finally {
       exporting = false;
+      cineFramePaced = false;
       btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
       try { wakeLock?.release?.(); } catch (_) {}
       if (prevRatio > 1) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
@@ -24002,6 +24776,53 @@ $('replayReverse').addEventListener('click', () => {
   syncReplayDirectionButton();
 });
 $('followChaseBtn')?.addEventListener('click', () => cycleFollowCameraMode());
+
+// Cinematic camera toggle: shares state between live and replay, persisted
+// with the menu prefs. Shown whenever there is a follow target (it mirrors the
+// follow-mode button's visibility).
+let cineBtnSig = '';
+function syncCineButton() {
+  const btn = $('cineBtn');
+  if (!btn) return;
+  const followBtn = $('followChaseBtn');
+  const show = !!(followBtn && !followBtn.hidden && map3dReady && map3dActive && !map3dPaused);
+  const sig = `${show}|${cinematicMode}|${cineAuto}|${cineShot}`;
+  if (sig === cineBtnSig) return;
+  cineBtnSig = sig;
+  btn.hidden = !show;
+  btn.classList.toggle('active', cinematicMode);
+  btn.setAttribute('aria-pressed', String(cinematicMode));
+  const title = cinematicMode
+    ? `Cinematic camera on · ${CINE_SHOTS[cineShot]?.label || cineShot}${cineAuto ? ' (auto)' : ' (manual)'}`
+    : 'Cinematic camera off';
+  btn.title = title;
+  btn.setAttribute('aria-label', title);
+}
+$('cineBtn')?.addEventListener('click', () => {
+  cinematicMode = !cinematicMode;
+  if (!cinematicMode) cineAuto = true;
+  // Cinematic is a chase layer: turning it on enters chase when plain follow
+  // (or FPV) is active, so the toggle always has a visible effect.
+  if (cinematicMode) {
+    try {
+      if (replayActive) { if (!replayChaseActive) setReplayChase(true); }
+      else if (!followChaseActive) setFollowChase(true);
+    } catch (_) {}
+  }
+  saveMenuPrefs();
+  syncCineButton();
+  render();
+});
+// The follow-mode button's `hidden` flag is the single source of truth for
+// "there is a follow target" in both live and replay; mirror it reactively so
+// the cinematic toggle stays in sync even on replay-only render paths.
+{
+  const followBtn = $('followChaseBtn');
+  if (followBtn && typeof MutationObserver !== 'undefined') {
+    new MutationObserver(() => syncCineButton())
+      .observe(followBtn, { attributes: true, attributeFilter: ['hidden', 'disabled'] });
+  }
+}
 $('replayCollapse').addEventListener('click', () => setReplayBarCollapsed(!replayBarCollapsed));
 $('replayRange').addEventListener('click', () => {
   if (G.replayCompWindow) return; // comp replay: fixed SSS->end window (button hidden)
