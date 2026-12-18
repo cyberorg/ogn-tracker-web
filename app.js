@@ -8764,9 +8764,13 @@ function sync3DReplayPoints() {
     const selected = selectedTracks.has(selAddr);
     const course = Number.isFinite(p.course) ? p.course : (baseAc?.course ?? null);
     const iconSig = `${p.id}|${p.label ?? ''}|${selectedColor}`;
+    // Identity/appearance only: lat/lon/alt/ts/course are mutated in place
+    // every frame by updateReplayFieldMarkers() and moved by
+    // sync3DReplayFieldPositions(), so including them here made every marker
+    // re-upsert (popup rebuild + label re-schedule) on every single frame.
     const replaySig = [
-      p.id, p.lat, p.lon, p.alt ?? '', p.ts ?? '', p.label ?? '',
-      selectedColor, selected ? '1' : '0', course ?? '',
+      p.id, p.label ?? '',
+      selectedColor, selected ? '1' : '0',
       baseAc?.type ?? '', p.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '',
       igcTrack ? `igc${igcTrack.aircraftType}` : ''
     ].join('|');
