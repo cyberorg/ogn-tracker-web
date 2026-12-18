@@ -2737,7 +2737,8 @@ export async function importIgcFiles(fileList) {
         if (Number.isFinite(lat) && Number.isFinite(lon)) {
           try { G.map.panTo([lat, lon], { animate: false }); } catch (_) {}
         }
-        G.centerOnFollowed?.(true, false);
+        // Frame the aircraft with the same adaptive focus zoom as a live list selection.
+        G.centerOnFollowed?.(true, false, 0.2, true, true);
       });
     }
     G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
@@ -2833,6 +2834,9 @@ export function focusReplayAircraft(address, opts = {}) {
     }
     G.lastReplaySliceMinute = null;
     loadReplaySlice();
+    // Frame the newly focused aircraft with the same adaptive zoom as a live
+    // list selection (at the preserved replay moment).
+    G.centerOnFollowed?.(true, false, 0.2, true, true);
     syncReplayTrackUi();
     if (opts.play || wasPlaying) startReplayPlayback();
   });
@@ -2900,7 +2904,8 @@ export function setReplayMode(on, opts = {}) {
           if (Number.isFinite(lat) && Number.isFinite(lon)) {
             try { G.map.panTo([lat, lon], { animate: false }); } catch (_) {}
           }
-          G.centerOnFollowed?.(true, false);
+          // Frame the aircraft with the same adaptive focus zoom as a live list selection.
+          G.centerOnFollowed?.(true, false, 0.2, true, true);
           if (opts.play) startReplayPlayback();
         });
       }
