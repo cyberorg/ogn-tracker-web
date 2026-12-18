@@ -223,8 +223,13 @@ function cineTourOrderedAddresses(nowMs) {
   } else {
     let ranked = [];
     try { ranked = ctx.competitionTourAddresses?.(80) || ctx.competitionTopAddresses?.(80) || []; } catch (_) {}
+    // Only film aircraft the map is actually showing: a subject hidden by the
+    // type/search filters framed an empty screen.
+    const shown = new Set((ctx.getFilteredAircraft?.() || []).map(a => String(a?.address || '').toLowerCase()).filter(Boolean));
     for (const a of ranked) {
-      if (!ctx.findAircraftByAddress?.(a)) continue;
+      const live = ctx.findAircraftByAddress?.(a);
+      if (!live) continue;
+      if (shown.size && !shown.has(String(live.address || '').toLowerCase())) continue;
       const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();
       if (seen.has(k)) continue;
       seen.add(k);
@@ -310,7 +315,7 @@ function cineTourIsDown(c, nowMs) {
   const a = c.subject;
   if (!a) return false;
   const hit = cineDownCache.get(c.addr);
-  if (hit && nowMs - hit.atMs < 2000) return hit.down;
+  if (hit && nowMs - hit.atMs < 30000) return hit.down;
   let down = false;
   try { if (ctx.getDisplayStatus?.(a) === 'Landed well') down = true; } catch (_) {}
   const spd = Number(a.speed);
@@ -326,7 +331,7 @@ function cineTourIsDown(c, nowMs) {
   }
   cineDownCache.set(c.addr, { atMs: nowMs, down });
   if (cineDownCache.size > 200) {
-    for (const [k, v] of cineDownCache) if (nowMs - v.atMs > 60000) cineDownCache.delete(k);
+    for (const [k, v] of cineDownCache) if (nowMs - v.atMs > 120000) cineDownCache.delete(k);
   }
   return down;
 }
@@ -1021,16 +1026,23 @@ export function cineUpdate(inp) {
   // must survive into the next one (it also feeds scoring continuity).
   cinePose.gaggle = gaggle;
 
-  // Ease all pose parameters on the paced clock
+  // Ease all pose parameters on the paced clock. A per-parameter deadband
+  // snaps the final sub-pixel approach to the target: the exponential ease
+  // otherwise keeps creeping for seconds, and any small target step in that
+  // tail reads as a wobble right as the camera comes to rest.
   const k = 1 - Math.exp(-(dt / 1000) / CINE_BLEND_TAU_S);
-  cinePose.orbit += (orbit - cinePose.orbit) * k;
-  cinePose.pitch += (pitch - cinePose.pitch) * k;
-  cinePose.forwardM += (forwardM - cinePose.forwardM) * k;
-  cinePose.zoom += (zoom - cinePose.zoom) * k;
-  cinePose.roll += (rollTarget - cinePose.roll) * k;
-  cinePose.dutch += (dutchTarget - cinePose.dutch) * k;
-  cinePose.elevation += (elevationTarget - cinePose.elevation) * k;
-  cinePose.crane += (craneTarget - cinePose.crane) * k;
+  const easeTo = (cur, tgt, eps) => {
+    const next = cur + (tgt - cur) * k;
+    return Math.abs(tgt - next) < eps ? tgt : next;
+  };
+  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.05);
+  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.05);
+  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.5);
+  cinePose.zoom = easeTo(cinePose.zoom, zoom, 0.01);
+  cinePose.roll = easeTo(cinePose.roll, rollTarget, 0.02);
+  cinePose.dutch = easeTo(cinePose.dutch, dutchTarget, 0.02);
+  cinePose.elevation = easeTo(cinePose.elevation, elevationTarget, 1);
+  cinePose.crane = easeTo(cinePose.crane, craneTarget, 1);
   for (const key of CINE_POSE_KEYS) {
     if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
   }

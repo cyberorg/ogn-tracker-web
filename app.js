@@ -2601,7 +2601,7 @@ function cineTracePush(o) {
 }
 function cineTraceSummary() {
   if (cineTrace.length < 10) return '';
-  const stat = (key, wrap = false) => {
+  const stat = (key, wrap = false, eps = 1e-3) => {
     let rev = 0, dir = 0, min = Infinity, max = -Infinity;
     let lastRaw = null, unwrapped = 0, lastV = null;
     for (const x of cineTrace) {
@@ -2616,7 +2616,7 @@ function cineTraceSummary() {
       min = Math.min(min, v); max = Math.max(max, v);
       if (lastV != null) {
         const d = v - lastV;
-        if (Math.abs(d) > 1e-3) { const dd = Math.sign(d); if (dir && dd !== dir) rev++; dir = dd; }
+        if (Math.abs(d) > eps) { const dd = Math.sign(d); if (dir && dd !== dir) rev++; dir = dd; }
       }
       lastV = v;
     }
@@ -2627,7 +2627,7 @@ function cineTraceSummary() {
   const last = cineTrace[cineTrace.length - 1];
   const spanS = ((last.t - cineTrace[0].t) / 1000).toFixed(1);
   return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s ` +
-    `${stat('pitch')} | ${stat('bearing', true)} | ${stat('zoom')} | ${stat('elev')} | ` +
+    `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
     `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
 }
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
@@ -10827,6 +10827,8 @@ initCinematic({
   canonicalAddress,
   getSelectedTracks: () => selectedTracks,
   getAutoSelectedTracks: () => autoSelectedTracks,
+  // The list the 3D markers are actually drawn from (type/search/filter pills).
+  getFilteredAircraft: () => (typeof filtered === 'function' ? filtered() : []),
   competitionTopAddresses,
   competitionTourAddresses,
   activeTaskBounds,
