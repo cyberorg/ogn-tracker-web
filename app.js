@@ -2591,6 +2591,18 @@ let cineBaseZoom = null;
 let cineZoomApplied = false;
 let lastLeafletMirrorMs = 0; // mirror-sync throttle while the cinematic camera runs
 let cineRollApplied = false;
+// Cinematic course-follow cap: the chase instrument's bearing follower divides
+// its easing tau by replay speed (never lag the turn at 8x), but the movie
+// camera riding that follower spins with the subject at high replay speeds
+// (a thermal at 50x rotates the course ~750 deg/s). Above 1x replay the cine
+// camera's course-following slew is capped at this WALL rate so the framing
+// stays slow and steady; the director still reads the uncapped course (turn
+// rate is per content second) and its own orbit/whip offsets ride on top
+// uncapped. 40 deg/s sits above any natural 1x rotation (tight thermal ~30)
+// so normal-speed behaviour is untouched.
+const CINE_COURSE_MAX_RATE_DEG_S = 40;
+let cineCourseHeading = null;      // slew-capped course-follow component (cine only)
+let cineCourseHeadingAtMs = 0;
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
 // a device-only stutter can be captured with one diagnostics tap.
@@ -13413,7 +13425,34 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   const fullTaskFrame = !!cine && tourSubj?.kind === 'fulltask';
   let cineTargetZoom = null;
   if (cine) {
-    if (Number.isFinite(chaseHeading)) chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
+    if (Number.isFinite(chaseHeading)) {
+      // Cap the course-following slew in wall terms when replay runs above 1x:
+      // smoothChaseBearing scales its tau with replay speed (chase must not
+      // lag the turn), which makes the cine camera spin with the subject at
+      // high speeds. The director already consumed the UNCAPPED course above
+      // (turn rate/sun/formation read the true flight); only the applied
+      // course-follow is rate-limited, and cine.orbit (loops, whips, shot
+      // transitions — already wall-eased) rides on top uncapped.
+      const capCourse = replayActive && (Number(replaySpeed()) || 1) > 1;
+      if (capCourse) {
+        const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (!Number.isFinite(cineCourseHeading)) {
+          cineCourseHeading = chaseHeading; // seed on engagement: no snap
+        } else {
+          const dtS = Math.max(0, Math.min(0.25, (nowW - cineCourseHeadingAtMs) / 1000));
+          if (dtS > 0) {
+            const maxStep = CINE_COURSE_MAX_RATE_DEG_S * dtS;
+            const d = ((chaseHeading - cineCourseHeading + 540) % 360) - 180;
+            cineCourseHeading = ((cineCourseHeading + Math.max(-maxStep, Math.min(maxStep, d))) % 360 + 360) % 360;
+          }
+        }
+        cineCourseHeadingAtMs = nowW;
+        chaseHeading = cineCourseHeading;
+      } else {
+        cineCourseHeading = null; // 1x / live: uncapped; re-seed on re-engagement
+      }
+      chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
+    }
     if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
     // Cinematic dolly: zoom in/out around the zoom the user had when
     // cinematic started. A manual zoom gesture wins and disables it. The
