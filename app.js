@@ -6241,17 +6241,6 @@ function s3dUpdateDomMarkerPosition(item) {
     item.el.style.transform = css;
     item.s3dLastTransform = css;
   }
-  // Keep labels always vertical/upright: when the marker rotates, counter-rotate
-  // the label so it stays screen-upright.
-  const labelEl = item.el?.querySelector?.('.glider-label');
-  if (labelEl && markerCourse != null) {
-    // Inverse of marker rotation: un-rotate by bearing, un-pitch by pitch.
-    const labelRot = `rotateX(${pitch.toFixed(1)}deg) rotate(${(bearing - markerCourse).toFixed(1)}deg)`;
-    if (labelEl.style.transform !== labelRot) labelEl.style.transform = labelRot;
-  } else if (labelEl && labelEl.style.transform) {
-    // Non-rotated markers: ensure label has no transform.
-    labelEl.style.transform = '';
-  }
   s3dUpdateMarkerFx(item, px, py, pos);
 }
 
