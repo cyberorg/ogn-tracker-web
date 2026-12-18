@@ -78,6 +78,13 @@ const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', '
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
 const CINE_BLEND_TAU_S = 1.8;        // pose easing time constant (paced clock)
+// Continuous camera: a slow sway/breathing layer rides on top of every shot so
+// the camera never comes to rest. Incommensurate periods keep a simultaneous
+// standstill rare, and both sines start at zero so entering cinematic never pops.
+const CINE_DRIFT_ORBIT_DEG = 7;      // orbit sway amplitude (deg)
+const CINE_DRIFT_ORBIT_SEC = 37;     // ...period
+const CINE_DRIFT_ZOOM = 0.35;        // dolly breathing amplitude (zoom units)
+const CINE_DRIFT_ZOOM_SEC = 29;      // ...period
 const CINE_LOOP_SEC = 38;            // one full orbit loop
 const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
 const CINE_BANK_MAX_DEG = 14;
@@ -1100,7 +1107,17 @@ export function cineUpdate(inp) {
   if (Math.abs(cinePose.roll) < 0.05) cinePose.roll = 0;
   if (Math.abs(cinePose.dutch) < 0.05) cinePose.dutch = 0;
   if (Math.abs(cinePose.elevation) < 1) cinePose.elevation = 0;
-  return cinePose;
+  // Continuous camera layer: the eased pose settles to a rest pose, which
+  // reads as the camera stopping at the end of a move. A slow orbit sway and
+  // dolly breathing ride on top, added on the way out so the eased pose stays
+  // a clean anchor for shot changes, and keep the motion alive through holds
+  // and scene changes (no dead stops between scenes).
+  const driftT = nowMs / 1000;
+  return {
+    ...cinePose,
+    orbit: cinePose.orbit + CINE_DRIFT_ORBIT_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ORBIT_SEC),
+    zoom: cinePose.zoom + CINE_DRIFT_ZOOM * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ZOOM_SEC)
+  };
 }
 
 

@@ -210,6 +210,22 @@ recordLandedAddr = '';
   terrainBoost = 0;
 }
 
+// --- the camera never comes to rest (continuous motion layer) --------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+  let prev = null, acc = 0, ticks = 0, minPerSec = Infinity;
+  for (let i = 0; i < 1200; i++) {
+    const p = cineUpdate({ ...inp });
+    if (prev) acc += Math.abs(p.orbit - prev.orbit) + Math.abs(p.zoom - prev.zoom);
+    prev = { orbit: p.orbit, zoom: p.zoom };
+    if (++ticks % 24 === 0) { minPerSec = Math.min(minPerSec, acc); acc = 0; } // ~1 s windows
+  }
+  assert.ok(minPerSec > 0.01, `held shot keeps moving (min move per second ${minPerSec.toFixed(3)})`);
+  setCineFramePaced(false);
+}
+
 // --- zoom policy -----------------------------------------------------------
 assert.equal(cineTargetZoomFor(14, -2.2, null), 11.8, 'wide dolly is base-relative');
 assert.equal(cineTargetZoomFor(11, -2.2, null), 8.8, 'wide dolly may leave z10 (artistic liberty)');
