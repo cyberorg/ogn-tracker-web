@@ -1824,7 +1824,13 @@ export function startReplayPlayback() {
     mark('misc');
     // Chase/FPV: near display rate; normal replay throttled. On >4GB /
     // high-refresh devices (G.windFlowHighSpec) both step faster.
-    const chaseCam = G.replayChaseActive || G.replayFpvActive;
+    // The cinematic auto-subject tour (nothing followed) also drives a
+    // continuously-moving camera — centerOnFollowed forces the chase path for
+    // it — so it must run at the camera-mode cadence too: the plain-follow
+    // 50 ms gate halved the apply rate to ~12/s on a ~23 fps display and
+    // every pan read as visible steps (user-reported steppy replay, Dec 18).
+    const cineDrive = !!G.cinematicMode && !G.activeFollowAddress();
+    const chaseCam = G.replayChaseActive || G.replayFpvActive || cineDrive;
     const cameraInterval = chaseCam ? (G.windFlowHighSpec ? 8 : 16) : (G.windFlowHighSpec ? 16 : 50);
     if (wallNow - G.replayLastPanAtMs >= cameraInterval) {
       const panDur = (G.replayChaseActive || G.replayFpvActive) ? 0.4 : 0.35;
