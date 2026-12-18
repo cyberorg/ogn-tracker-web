@@ -13383,9 +13383,14 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (cinematicMode && !chaseUserAdjusted && cineBaseZoom == null && map3d) {
     cineBaseZoom = Number(map3d.getZoom?.()) || null;
   }
-  const cine = (cinematicMode && use3D && chaseActive && !fpvOnly && !force && Number.isFinite(chaseHeading))
+  // The cinematic layer must apply on every camera tick: gating it on a finite
+  // heading dropped the orbit/dolly offsets whenever the course was briefly
+  // unknown (slow fixes, no course yet), so the offsets toggled on and off at
+  // the apply rate and the bearing zig-zagged. A null course is handled by the
+  // director (turn rate and sun framing simply skip it).
+  const cine = (cinematicMode && use3D && chaseActive && !fpvOnly && !force)
     ? cineUpdate({
-        course: chaseHeading,
+        course: Number.isFinite(chaseHeading) ? chaseHeading : null,
         lat, lon,
         altM: Number.isFinite(alt) ? alt : null,
         speedKmh: tourSubj
@@ -13405,7 +13410,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   const fullTaskFrame = !!cine && tourSubj?.kind === 'fulltask';
   let cineTargetZoom = null;
   if (cine) {
-    chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
+    if (Number.isFinite(chaseHeading)) chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
     // Cinematic dolly: zoom in/out around the zoom the user had when
     // cinematic started. A manual zoom gesture wins and disables it. The
