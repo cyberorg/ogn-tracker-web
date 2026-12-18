@@ -472,7 +472,7 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .replay-icon.no-replay-fix,.ogn-3d-dom-marker.no-replay-fix{opacity:.45;--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
 /* Selected/followed aircraft: halo in the marker/track colour + always-on name and metric HUD. */
 .glider-wrap.focused{border-color:var(--marker-color);background:#2a1530e8;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
-.glider-wrap.selected{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
+.glider-wrap.selected,.glider-wrap.starred{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 /* Between recorded fixes the replay position is interpolated but still
    colour-matched to the track dot; only no-fix positions go grey (see the
    .no-replay-fix rule above). The vars live on the marker element itself —
@@ -481,8 +481,8 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .glider-wrap.focused svg{fill:var(--marker-color)}
 .leaflet-marker-icon.glider-icon.focused,.leaflet-marker-icon.replay-icon.focused{z-index:9999!important}
 .glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.s3d-replay-point .glider-label{opacity:1;visibility:visible}
-.ogn-3d-dom-marker.focused .glider-wrap,.ogn-3d-dom-marker.selected .glider-wrap{border:0!important;box-shadow:none!important}
-.ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after{opacity:1}
+.ogn-3d-dom-marker.focused .glider-wrap,.ogn-3d-dom-marker.selected .glider-wrap,.ogn-3d-dom-marker.starred .glider-wrap{border:0!important;box-shadow:none!important}
+.ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after,.ogn-3d-dom-marker.starred::after{opacity:1}
 .focus-hud .hud-line{font-variant-numeric:tabular-nums}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap{background:transparent;border-color:transparent;box-shadow:none}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap > svg{opacity:0}
@@ -563,8 +563,8 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 .ogn-3d-dom-marker:not(.s3d-model-visible) .glider-wrap>svg{display:inline!important}
 /* No WebGL 3D layer (three.js unavailable): show the DOM icon instead of an invisible hit-target */
 #map3d.no-3d-webgl .ogn-3d-dom-marker .glider-wrap>svg,#map3d.no-3d-webgl .ogn-3d-dom-marker .replay-dot{display:inline!important}
-/* Halo (::after on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused */
-#map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after{opacity:1}
+/* Halo (::after on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused/starred */
+#map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.starred::after{opacity:1}
 /* All 3D name tags are vertical above the marker (uniform with 2D/replay):
    name reads bottom-to-top, accent bar on top, bottom pointer triangle down
    at the aircraft (generic .glider-label rules). The metric HUD stays below

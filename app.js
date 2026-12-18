@@ -4274,6 +4274,7 @@ function s3dCreateArrowLayer() {
         const hasPriority = [...map3dDomMarkers.values()].some(it =>
           it.el && (it.el.classList.contains('selected') ||
             it.el.classList.contains('focused') ||
+            it.el.classList.contains('starred') ||
             isEmergency(it.popupData || {})));
         if (!hasPriority) {
           for (const m of this.models.values()) m.visible = false;
@@ -4365,11 +4366,13 @@ function s3dCreateArrowLayer() {
         // projection is stale so the focused aircraft never loses its model.
         if (item.onScreen === false && !emphasized) continue;
         // Focused gliders, paragliders and hang gliders use their track-dot
-        // colour so the 3D wing/body matches the list/track marker. Emergency
-        // aircraft are the exception: they keep the red from --marker-color.
+        // colour so the 3D wing/body matches the list/track marker. Starred
+        // aircraft without a selected track fall back to the star colour.
+        // Emergency aircraft are the exception: they keep the red from
+        // --marker-color.
         const trackDotType = type === 1 || type === 6 || type === 7 || type === 20;
         if (trackDotType && emphasized && liveAddr && !isEmergency(item.popupData || {})) {
-          const track = selectedTracks.get(liveAddr);
+          const track = selectedTracks.get(liveAddr) || buddies.get(liveAddr);
           if (track && track.color) color = s3dResolveColor(track.color, color);
         }
         // Gate: unselected aircraft get no WebGL model below the zoom gate,
@@ -6026,6 +6029,7 @@ function s3dUpdateMarkerFx(item, px, py, pos = null) {
   }
   const priority = item.el.classList.contains('selected') ||
     item.el.classList.contains('focused') ||
+    item.el.classList.contains('starred') ||
     isEmergency(item.popupData || {});
   if (!(priority && s3dAltitudeLine)) {
     line.style.display = 'none';
@@ -6355,7 +6359,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   let item = map3dDomMarkers.get(key);
   if (!item) {
     const el = document.createElement('div');
-    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}`;
+    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.starred ? ' starred' : ''}`;
     el.dataset.s3dKey = key;
     el.innerHTML = iconHtml;
     el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
@@ -6400,7 +6404,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
       popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false, _isCarMarker: !!opts.isCarMarker, _isWalkingMarker: !!opts.isWalkingMarker,
       replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
-      haloed: !!(opts.selected || opts.focused), _haloScale: 1
+      haloed: !!(opts.selected || opts.focused || opts.starred), _haloScale: 1
     };
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
     el.classList.toggle('s3d-walking-marker', !!opts.isWalkingMarker);
@@ -6442,7 +6446,8 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     }
     if (opts.focused != null) item.el.classList.toggle('focused', !!opts.focused);
     if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
-    item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused');
+    if (opts.starred != null) item.el.classList.toggle('starred', !!opts.starred);
+    item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused') || item.el.classList.contains('starred');
     s3dTriggerJustSelectedFx(item);
   }
   const isLive = typeof key === 'string' && key.startsWith('live:');
@@ -7865,7 +7870,9 @@ function sync3DLive(aircraftList) {
     // Below the LOD threshold only priority aircraft get an expensive DOM
     // marker; the rest go into the clustered native source below.
     const focused = isLiveHudActive(a.address);
-    const selected = selectedTracks.has(a.address) || buddies.has(a.address);
+    const selected = selectedTracks.has(a.address);
+    // Starred keeps its own halo/colour class without counting as selected.
+    const starred = buddies.has(a.address);
     const groupCount = carGroups.reps.get(a.address) || 1;
     const iconSig = `${liveMarkerIconSig(a, focused)}_cargrp${groupCount}`;
     const existing = map3dDomMarkers.get(key);
@@ -7882,6 +7889,7 @@ function sync3DLive(aircraftList) {
       a.altitude, iconHtml, a, {
       focused,
       selected,
+      starred,
       iconSig,
       // Car markers gate off the WebGL model in the arrow layer (see the
       // isRetrieveMarker gate there) so the DOM car SVG is the 3D marker.
@@ -10817,8 +10825,9 @@ const autoSelectedTracks = new Set();
 let lastCompTrackKey = '';
 let autoSelectionInProgress = false;
 const buddies = new Map();
-// Starred aircraft are saved only when the star button is pressed. Restoring them also
-// selects their tracks so their HUDs, halos and list feedback come back on load.
+// Starred aircraft are saved only when the star button is pressed. Restoring them
+// re-creates the star (colour + name) without selecting a track: the star owns the
+// marker halo and track-dot colour, selection stays a separate manual toggle.
 try {
   const savedBuddies = JSON.parse(localStorage.getItem(BUDDIES_STORAGE_KEY) || '[]');
   if (Array.isArray(savedBuddies)) {
@@ -10832,7 +10841,6 @@ try {
         ? item.name.trim().slice(0, 64)
         : address.toUpperCase();
       buddies.set(address, { color, name });
-      selectedTracks.set(address, { color, layer: null, points: [], reqId: 0 });
     }
   }
 } catch (e) {}
@@ -10885,13 +10893,6 @@ function addBuddy(address, color = null) {
   } else if (!savedColor) {
     existing.color = chosen;
   }
-  if (!selectedTracks.has(key)) {
-    selectedTracks.set(key, { color: chosen, layer: null, points: [], reqId: 0 });
-    activeTrackAddress = key;
-    updateUrlHash();
-    syncClearTracksButton();
-    loadTrack(key);
-  }
   saveBuddies();
   updateListHint();
   render();
@@ -10904,7 +10905,6 @@ function removeBuddy(address) {
   if (!key || !buddies.has(key)) return false;
   buddies.delete(key);
   saveBuddies();
-  removeTrack(key);
   render();
   requestAnimationFrame(() => focusListRow(key));
   return true;
@@ -17840,8 +17840,9 @@ function drivingMarkerGroups(list) {
 
 function liveMarkerIconSig(a, focused = false) {
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || '';
-  const selected = selectedTracks.has(a.address) || buddies.has(a.address) ? 1 : 0;
-  const base = `${getResolvedType(a)}_${getDisplayStatus(a)}_${getInferredStatus(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${displayName(a)}_${liveSeenDotClass(a)}`;
+  const selected = selectedTracks.has(a.address) ? 1 : 0;
+  const starred = buddies.has(a.address) ? 1 : 0;
+  const base = `${getResolvedType(a)}_${getDisplayStatus(a)}_${getInferredStatus(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${starred}_${displayName(a)}_${liveSeenDotClass(a)}`;
   if (!focused) return base;
   const hudText = shouldShowLiveHud(a) ? liveFocusHudText(a) : 'none';
   return `${base}_focus_${hudText}`;
@@ -17870,7 +17871,10 @@ function markerIcon(a, opts = {}) {
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
-  const selected = selectedTracks.has(a.address) || buddies.has(a.address);
+  // Starred is a marker style of its own (halo + saved colour), not a
+  // selection: it never implies a track, HUD or list selection.
+  const selected = selectedTracks.has(a.address);
+  const starred = buddies.has(a.address);
   const markerColor = resolveCssColor(isRetrieve ? '#f59e0b' : typeStripeColor(a), THEME.accent);
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || THEME.accent;
   const trackColorHex = resolveCssColor(trackColor, THEME.accent);
@@ -17898,8 +17902,8 @@ function markerIcon(a, opts = {}) {
   const groupCount = Number(opts?.count) || 1;
   const countBadgeHtml = groupCount > 1 ? `<span class="car-count-badge">${groupCount}</span>` : '';
   return L.divIcon({
-    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:rotate(${angle}deg)" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
+    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
+    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:rotate(${angle}deg)" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
   });
 }
 
@@ -18618,6 +18622,11 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const trackEntryKey = selectedTracks.has(a.address) ? a.address
     : (a.liveLabel && selectedTracks.has(canonicalAddress(a.liveLabel)) ? canonicalAddress(a.liveLabel) : a.address);
   const trackEntry = selectedTracks.get(trackEntryKey);
+  // The row dot also surfaces a starred aircraft's colour when it has no
+  // selected track: starring is independent of selection (no track, no HUD).
+  const buddyEntry = buddies.get(a.address);
+  const dotEntry = trackEntry || buddyEntry;
+  const dotKey = trackEntry ? trackEntryKey : a.address;
   const isSelected = trackEntry ? ' selected' : '';
   const focusedClass = isLiveHudActive(a.address) ? ' focused' : '';
   const isPinned = pinnedAircraft.has(a.address);
@@ -18642,8 +18651,8 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
   const statusHtml = statusText ? ` · <span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
-  const trackDotHtml = trackEntry
-    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(trackEntryKey)}" value="${esc(trackEntry.color)}" title="Change aircraft and track colour" aria-label="Change colour for ${nameText}">`
+  const trackDotHtml = dotEntry
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(dotKey)}" value="${esc(dotEntry.color)}" title="Change ${trackEntry ? 'aircraft and track' : 'starred marker'} colour" aria-label="Change colour for ${nameText}">`
     : '';
   const inCompArea = !!activeTask() && aircraftInActiveTaskArea(a);
   const inCompList = compPilotIsInList(a.address);
@@ -19439,7 +19448,15 @@ function onTrackColorChange(e) {
   const color = String(input.value || '').toLowerCase();
   if (!/^#[0-9a-f]{6}$/.test(color)) return;
   const entry = selectedTracks.get(addr);
-  if (!entry) return;
+  if (!entry) {
+    // Starred-only row: the dot edits the star's saved colour, not a track.
+    const buddy = buddies.get(addr);
+    if (!buddy) return;
+    buddy.color = color;
+    saveBuddies();
+    render();
+    return;
+  }
   entry.color = color;
   autoSelectedTracks.delete(addr); // a chosen colour is a manual selection
   customAircraftColors.set(addr, color);
