@@ -27,6 +27,8 @@ let landedAddr = '';
 let terrainBoost = 0;
 let terrainUnavailable = false;
 let recordLandedAddr = '';
+const retrieveAddrs = new Set();
+let drivingAddr = '';
 
 // Fly the mock fleet along its course so subjects are genuinely moving:
 // a static fleet is (correctly) treated as parked by the tour.
@@ -78,6 +80,7 @@ initCinematic({
   getAutoSelectedTracks: () => autoSelectedTracks,
   competitionTopAddresses: n => aircraft.map(a => a.address).slice(0, n),
   competitionPilotLanded: a => a === recordLandedAddr,
+  competitionPilotRetrieve: a => retrieveAddrs.has(a),
   activeTaskBounds: () => ({ south: 29.9, west: 77.5, north: 30.1, east: 77.9 }),
   distMeters,
   stationRangePointKm: (lat, lon, bearing, km) => {
@@ -96,7 +99,7 @@ initCinematic({
   s3dViewportSize: () => ({ width: 1600, height: 900 }),
   camEyeFromCenter: () => ({ lat: 0, lng: 0, alt: 1000 }),
   getDisplayStatus: a => (a?.address === landedAddr ? 'Landed well' : 'Airborne'),
-  inferActivityFor: () => ''
+  inferActivityFor: a => (a?.address && a.address === drivingAddr ? 'Driving' : '')
 });
 
 // --- tour rotation ---------------------------------------------------------
@@ -126,6 +129,20 @@ assert.ok(kinds.filter(k => k.startsWith('visit@')).length >= 2, 'alternates bac
 assert.ok(maxStepM < 1500, `subject transitions glide (max step ${Math.round(maxStepM)} m)`);
 assert.ok(maxTravel > 0.9, 'travel pose fully engages mid-glide');
 assert.ok(tailTravel < 0.35, `travel pose fades before the glide ends (tail ${tailTravel.toFixed(2)})`);
+
+// --- retrieve cars / ground trackers are never filmed -----------------------
+{
+  cineResetDirector();
+  retrieveAddrs.add('aaa001'); // top-ranked pilot is the retrieve car
+  drivingAddr = 'bbb001';      // another looks like a ground driver
+  const seen = new Set();
+  for (let i = 0; i < 120; i++) { t += 1000; advanceFleet(1000); const s = cineTourSubject(t); if (s) seen.add(s.addr); }
+  assert.ok(!seen.has('aaa001'), 'retrieve subject is not filmed');
+  assert.ok(!seen.has('bbb001'), 'driving subject is not filmed');
+  assert.ok(seen.size > 0, 'the tour still films flying pilots');
+  retrieveAddrs.clear();
+  drivingAddr = '';
+}
 
 // --- manual selection pins the subject, with a leader check-in ------------
 selectedTracks.set('ccc001', {});

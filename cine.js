@@ -25,6 +25,7 @@
  * @property {(n: number) => string[]} [competitionTopAddresses]
  * @property {() => string[]} [competitionTourAddresses]
  * @property {(addr: string) => boolean} [competitionPilotLanded]
+ * @property {(addr: string) => boolean} [competitionPilotRetrieve]  marked as retrieve/ground crew
  * @property {(lat1: number, lon1: number, lat2: number, lon2: number) => number} [distMeters]
  * @property {(lon: number, lat: number) => number|null} [rawTerrainMaxM]   DEM max elevation
  * @property {() => {width: number, height: number}} [s3dViewportSize]
@@ -105,9 +106,17 @@ const CINE_SHOTS = {
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
 const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'belowM', 'crane'];
-const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
+const CINE_MIN_SHOT_MS = 10000;      // paced-time minimum before a shot may switch (slow mount needs settle time)
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
-const CINE_BLEND_TAU_S = 0.9;        // pose easing time constant (paced clock): lower = less lag
+const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock): slow, deliberate moves
+// Slow-mount rate caps (degrees or metres per WALL second): a shot switch can
+// demand a 180 deg orbit swing, which at the blend tau peaks well over
+// 100 deg/s and reads as a snap turn. The cinematic look is a slow helicopter
+// with a gimbal camera, so angular rates are capped (landing keeps urgency:
+// the flare is a real-time event). Loops (max ~14 deg/s) and drift ride under.
+const CINE_MAX_RATE_ORBIT_DEG_S = 30;
+const CINE_MAX_RATE_PITCH_DEG_S = 12;
+const CINE_MAX_RATE_FORWARD_MPS = 100;
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and both sines start at zero so entering cinematic never pops.
@@ -140,11 +149,11 @@ const CINE_SUBJECT_SAFE_DEG = 16;
 // Auto-subject tour (competitions): leaders first, drop-ins on other gaggles,
 // a manual selection owning the main subject (with leader check-ins) and an
 // occasional whole-task establishing frame. Timers run on the paced clock.
-const CINE_TOUR_PRIMARY_MS = 55000;        // leader segment length
-const CINE_TOUR_VISIT_MS = 28000;          // other-gaggle drop-in length
+const CINE_TOUR_PRIMARY_MS = 45000;        // leader segment length
+const CINE_TOUR_VISIT_MS = 16000;          // other-gaggle drop-in length (short: back to the leaders often)
 const CINE_TOUR_MANUAL_CHECKIN_MS = 22000; // leader check-in while manual
 const CINE_TOUR_MANUAL_PERIOD_MS = 110000; // check in this often during manual
-const CINE_TOUR_PAN_MS = 4200;             // max glide between subjects
+const CINE_TOUR_PAN_MS = 7000;             // max glide between subjects (deliberate, helicopter-slow)
 const CINE_TOUR_GROUP_RADIUS_M = 1800;     // gaggle clustering
 const CINE_TOUR_GROUP_ALT_M = 450;
 const CINE_TOUR_GROUP_TTL_MS = 5000;
@@ -454,11 +463,11 @@ function cineTourGroups(cands, nowMs) {
   const groups = [];
   const used = new Set();
   for (const c of cands) {
-    if (used.has(c.addr)) continue;
+    if (used.has(c.addr) || !cineTourFilmableCheap(c)) continue;
     used.add(c.addr);
     const g = { members: [c], lat: c.lat, lon: c.lon, alt: c.alt, climb: Number(c.climbMps) || 0 };
     for (const o of cands) {
-      if (used.has(o.addr)) continue;
+      if (used.has(o.addr) || !cineTourFilmableCheap(o)) continue;
       if (ctx.distMeters?.(c.lat, c.lon, o.lat, o.lon) > CINE_TOUR_GROUP_RADIUS_M) continue;
       if (Number.isFinite(g.alt) && Number.isFinite(o.alt) && Math.abs(o.alt - g.alt) > CINE_TOUR_GROUP_ALT_M) continue;
       used.add(o.addr);
@@ -503,24 +512,71 @@ function cineTourGroups(cands, nowMs) {
 let cineDownSince = new Map();
 let cineDownCache = new Map();
 let cineStuckUntil = new Map(); // addr -> paced ms until which a stagnant subject is skipped
-// Participant-record landed verdict for the manual subject, throttled: the
-// lookup scans the competition roster, far too heavy for every camera tick.
-let cineManualLandedCache = { addr: '', atMs: 0, landed: false };
-function cineManualRecordLanded(addr, nowMs) {
+// Participant-record "landed" verdict, cached: the lookup scans the
+// competition roster and the tour asks for many addresses per tick.
+let cineRecordLandedCache = new Map(); // addr -> { atMs, landed }
+function cineTourRecordLanded(addr, nowMs) {
   if (!addr || typeof ctx.competitionPilotLanded !== 'function') return false;
-  const c = cineManualLandedCache;
-  if (c.addr === addr && nowMs - c.atMs < 2000) return c.landed;
+  const hit = cineRecordLandedCache.get(addr);
+  if (hit && nowMs - hit.atMs < 5000) return hit.landed;
   let landed = false;
   try { landed = !!ctx.competitionPilotLanded(addr); } catch (_) {}
-  // Fallback: live status may show landed before server record updates.
-  if (!landed) {
+  cineRecordLandedCache.set(addr, { atMs: nowMs, landed });
+  if (cineRecordLandedCache.size > 200) {
+    for (const [k, v] of cineRecordLandedCache) if (nowMs - v.atMs > 60000) cineRecordLandedCache.delete(k);
+  }
+  return landed;
+}
+// Participant-record landed verdict for the manual subject, plus a live
+// status fallback (the record may lag the actual landing). Throttled: the
+// lookup scans the competition roster, far too heavy for every camera tick.
+function cineManualRecordLanded(addr, nowMs) {
+  if (!addr) return false;
+  if (cineTourRecordLanded(addr, nowMs)) return true;
+  if (typeof ctx.competitionPilotLanded !== 'function') return false;
+  // Fallback: live status may show landed before the server record updates.
+  try {
+    const a = ctx.findAircraftByAddress?.(addr);
+    if (a && ctx.getDisplayStatus?.(a) === 'Landed well') return true;
+  } catch (_) {}
+  return false;
+}
+// A subject worth filming: the flying action. The standings include retrieve
+// cars, ground trackers and pilots who already landed; the tour must not spend
+// a segment on them ("it followed pilots driving for a long time"). The cheap
+// check (clustering) covers the retrieve flag, vehicle types and live activity
+// inference; the full check adds a closed participant record (live only: the
+// record is NOW-scoped and would mark a replayed old race entirely landed) and
+// a replay ground test (low AGL at road speed is a vehicle even when it
+// carries a paraglider instrument).
+function cineTourFilmableCheap(c) {
+  if (!c) return false;
+  try { if (ctx.competitionPilotRetrieve?.(c.addr)) return false; } catch (_) {}
+  if (replayOn()) {
+    if (Number(c.subject?.aircraftType) === 21) return false; // FANET vehicle
+    return true;
+  }
+  const a = c.subject;
+  if (a) {
     try {
-      const a = ctx.findAircraftByAddress?.(addr);
-      if (a && ctx.getDisplayStatus?.(a) === 'Landed well') landed = true;
+      const act = ctx.inferActivityFor?.(a);
+      if (act === 'Driving' || act === 'Walking') return false;
+    } catch (_) {}
+    try {
+      const st = ctx.getDisplayStatus?.(a);
+      if (st === 'Vehicle' || st === 'Driving') return false;
     } catch (_) {}
   }
-  cineManualLandedCache = { addr, atMs: nowMs, landed };
-  return landed;
+  return true;
+}
+function cineTourFilmable(c, nowMs) {
+  if (!cineTourFilmableCheap(c)) return false;
+  if (!replayOn() && cineTourRecordLanded(c.addr, nowMs)) return false;
+  if (replayOn() && Number.isFinite(c.alt) && Number(c.speedKmh) > 15) {
+    const terrain = ctx.rawTerrainMaxM?.(c.lon, c.lat);
+    if (Number.isFinite(terrain) && c.alt - terrain < 30) return false; // on the ground at road speed
+  }
+  return true;
 }
 function cineTourIsDown(c, nowMs) {
   if (!c) return true;
@@ -578,6 +634,7 @@ function cineTourPickVisit(cands, leaderAddr, nowMs) {
   for (const g of groups) {
     if (!g.rep || g.rep.addr === leaderAddr) continue;
     if (cineTourIsDown(g.rep, nowMs)) continue;
+    if (!cineTourFilmable(g.rep, nowMs)) continue;
     // Prefer variety: skip the previous visit unless it is the only gaggle.
     if (g.rep.addr === cineTour.lastVisitAddr && groups.length > 2) continue;
     if (!bestGroup || g.score > bestGroup.score) { best = g.rep; bestGroup = g; }
@@ -625,9 +682,10 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     st.leaderAtMs = nowMs;
     st.leaderAddr = '';
     // Scan the whole ranking: a big goal-finisher stack can put the first
-    // airborne pilot well past the top handful.
+    // airborne pilot well past the top handful. Skip landed, retrieve and
+    // ground subjects: the tour films the flying action.
     for (const c of cands) {
-      if (!cineTourIsDown(c, nowMs)) { st.leaderAddr = c.addr; break; }
+      if (!cineTourIsDown(c, nowMs) && cineTourFilmable(c, nowMs)) { st.leaderAddr = c.addr; break; }
     }
   }
   const leader = (st.leaderAddr && cands.find(c => c.addr === st.leaderAddr)) || cands[0];
@@ -708,7 +766,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     const from = st.pos || { lat: target.lat, lon: target.lon, alt: target.alt, course: target.course };
     const d = ctx.distMeters?.(from.lat, from.lon, target.lat, target.lon) || 0;
     if (target.addr !== st.addr || d > CINE_TOUR_FLIP_MIN_M) {
-      st.pan = { from, startMs: nowMs, durMs: Math.max(1800, Math.min(CINE_TOUR_PAN_MS, 1500 + d / 3)) };
+      st.pan = { from, startMs: nowMs, durMs: Math.max(2500, Math.min(CINE_TOUR_PAN_MS, 2000 + d / 2.5)) };
     }
     if (target.addr !== st.addr) {
       // A new subject invalidates the turn-rate history: a heading jump between
@@ -749,9 +807,10 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   let travelWeight = 0;
   if (st.pan) {
     const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
-    // Cubic-bezier(0.25, 0.46, 0.45, 0.94) — slight overshoot + settle
-    // instead of robotic smoothstep. Feels like the camera "arrives".
-    const e = t * t * (3 - 2 * t) + 0.08 * Math.sin(t * Math.PI);
+    // Ease-in-out with a whisper of overshoot: the camera arrives with a
+    // deliberate settle instead of stopping dead (reduced from 0.08 so the
+    // glide never reads as a rush).
+    const e = t * t * (3 - 2 * t) + 0.05 * Math.sin(t * Math.PI);
     lat = st.pan.from.lat + (tLat - st.pan.from.lat) * e;
     const panLon = st.pan.from.lon + ((((tLon - st.pan.from.lon) + 540) % 360) - 180) * e;
     const wrappedLon = ctx.s3dWrapLon?.(panLon);
@@ -767,11 +826,14 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       course = st.pan.from.course + d * e;
     }
     traveling = t < 1;
-    // Fade the travel pose out over the tail of the glide: cutting it off in
-    // one tick stepped the pitch/zoom/orbit targets right as the camera came
-    // to rest (the visible stutter at the end of a scene).
+    // Fade the travel pose in over the head and out over the tail of the
+    // glide: cutting it in/out in one tick stepped the pitch/zoom/orbit
+    // targets right as the camera started or came to rest (the visible
+    // stutter at the edges of a scene).
+    const fadeIn = Math.max(0, Math.min(1, t / 0.15));
     const fade = Math.max(0, Math.min(1, (t - 0.65) / 0.35));
-    travelWeight = 1 - fade * fade * (3 - 2 * fade);
+    const smooth = x => x * x * (3 - 2 * x);
+    travelWeight = smooth(fadeIn) * (1 - smooth(fade));
     if (!traveling) st.pan = null;
   }
   // Replay field positions refresh once per slice minute: ease the emitted
@@ -1057,6 +1119,14 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // detail shots would cut mid-pan. Hold a transitional wide/medium angle.
   if (Number(inp.tourTravel) > 0.5) {
     for (const id of ['wing_tip', 'instrument', 'crash_zoom', 'pilot_pov']) scores[id] = (scores[id] || 0) - 4;
+  }
+
+  // Tour: the camera is a slow gimbal mount on a helicopter. Frantic snap
+  // shots (whip pan, crash zoom) read as sudden turns and quick fly-aways,
+  // so they are suppressed while the tour owns the subject.
+  if (inp.tourSubject) {
+    scores.whip_pan = 0;
+    scores.crash_zoom = 0;
   }
 
   // Whole-task establishing frame: the pose is deliberately wide for the full
@@ -1541,15 +1611,23 @@ export function cineUpdate(inp) {
   // otherwise keeps creeping for seconds, and any small target step in that
   // tail reads as a wobble right as the camera comes to rest.
   // EPS reduced to 0.01-0.05 to eliminate visible snaps (was 0.5-1.0).
+  // Angular/lead rates are capped (slow-mount): a shot switch demanding a
+  // 180 deg orbit swing eases at a deliberate helicopter rate instead of
+  // snapping. Landing keeps its urgency (the flare is a real-time event).
   const tauS = inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S);
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
-  const easeTo = (cur, tgt, eps) => {
-    const next = cur + (tgt - cur) * k;
+  const capScale = def.family === 'landing' ? 0 : 1;
+  const easeTo = (cur, tgt, eps, cap = 0) => {
+    let next = cur + (tgt - cur) * k;
+    if (cap > 0) {
+      const maxStep = cap * (dt / 1000);
+      if (Math.abs(next - cur) > maxStep) next = cur + Math.sign(next - cur) * maxStep;
+    }
     return Math.abs(tgt - next) < eps ? tgt : next;
   };
-  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.01);
-  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.01);
-  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.05);
+  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.01, capScale && CINE_MAX_RATE_ORBIT_DEG_S);
+  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.01, capScale && CINE_MAX_RATE_PITCH_DEG_S);
+  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.05, capScale && CINE_MAX_RATE_FORWARD_MPS);
   cinePose.zoom = easeTo(cinePose.zoom, zoom, 0.01);
   cinePose.roll = easeTo(cinePose.roll, rollTarget, 0.01);
   cinePose.dutch = easeTo(cinePose.dutch, dutchTarget, 0.01);
@@ -1649,7 +1727,7 @@ export function cineResetDirector() {
   cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
   cinePose.gaggle = null;
   cineDownSince.clear(); cineDownCache.clear(); cineStuckUntil.clear();
-  cineManualLandedCache = { addr: '', atMs: 0, landed: false };
+  cineRecordLandedCache.clear();
   cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, speed: NaN, result: null };
   cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
   cineReplayPointIndex = { arr: null, map: null };
