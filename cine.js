@@ -1017,7 +1017,8 @@ export function cineUpdate(inp) {
         (512 * Math.pow(2, zAbs));
       const pitchClamped = Math.max(8, Math.min(78, pitch));
       const spanM = groundMpp * vh / Math.max(0.25, Math.sin(pitchClamped * Math.PI / 180));
-      const cap = Math.max(40, spanM * 0.25);
+      // The tour films a known subject: a big lead can carry it out of frame.
+      const cap = Math.max(40, spanM * (inp.tourSubject ? 0.10 : 0.25));
       forwardM = Math.max(-cap, Math.min(cap, forwardM));
     }
   }

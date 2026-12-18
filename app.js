@@ -2625,8 +2625,11 @@ function cineTraceSummary() {
   };
   const st = cineButtonState();
   const last = cineTrace[cineTrace.length - 1];
-  const spanS = ((last.t - cineTrace[0].t) / 1000).toFixed(1);
-  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s ` +
+  const spanMs = last.t - cineTrace[0].t;
+  const spanS = (spanMs / 1000).toFixed(1);
+  const applyRate = spanMs > 0 ? ((cineTrace.length - 1) * 1000 / spanMs).toFixed(0) : '?';
+  const fps = Number.isFinite(s3dLastFps) ? s3dLastFps.toFixed(0) : '?';
+  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s ` +
     `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
     `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
 }
@@ -4246,6 +4249,7 @@ let s3dFpsFrames = 0;
 let s3dFpsAtMs = 0;
 let s3dFpsLastMs = 0;
 let s3dFpsDecayTimer = null;
+let s3dLastFps = null; // last measured 3D render rate, for diagnostics
 function s3dSetFpsDisplay(txt) {
   const el = document.getElementById('hudFps');
   if (el && el.textContent !== txt) el.textContent = txt;
@@ -4276,6 +4280,7 @@ function s3dCountFrame() {
   const elapsedMs = now - s3dFpsAtMs;
   if (elapsedMs < 500) return;
   const fps = s3dFpsFrames * 1000 / elapsedMs;
+  s3dLastFps = fps;
   s3dFpsFrames = 0;
   s3dFpsAtMs = now;
   s3dSetFpsDisplay(fps >= 10 ? String(Math.round(fps)) : fps.toFixed(1));
@@ -13382,6 +13387,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         fullTask: tourSubj?.kind === 'fulltask',
         fullTaskZoom: tourSubj?.fitZoom,
         baseZoom: cineBaseZoom,
+        tourSubject: !!tourSubj,
         tourVisit: tourSubj?.kind === 'visit',
         tourTravel: Number(tourSubj?.travelWeight) || 0
       })
@@ -13472,7 +13478,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
   // lead is for normal following only.
   if (!force && addr && chaseActive && !fullTaskFrame) {
-    dest = chaseLeadCameraCenter(dest, chaseHeading);
+    // The tour frames a specific subject: the chase look-ahead only pushes it
+    // off-centre (an empty frame at high zoom). Follow keeps it.
+    if (!tourSubj) dest = chaseLeadCameraCenter(dest, chaseHeading);
     // Cinematic forward lead: shifts the framed centre along the (cinematic)
     // heading without moving the follow target.
     if (cine && Math.abs(cine.forwardM) > 1) {
