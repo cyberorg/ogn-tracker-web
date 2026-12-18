@@ -2533,24 +2533,62 @@ export function syncIgcReplayUi() {
     // Aircraft-type override: IGC headers rarely say what flew, and the wrong
     // guess draws the wrong 3D model with full-body tinting. Default is the
     // header guess; the pilot can pin the type (e.g. paraglider) explicitly.
-    const typeSel = document.createElement('select');
-    typeSel.className = 'igc-type-select';
-    typeSel.title = 'Aircraft type — drives the 3D model and its colour layout';
-    typeSel.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
-    for (const [val, name] of [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']]) {
-      const opt = document.createElement('option');
-      opt.value = val;
-      opt.textContent = name;
-      if ((t.typeOverride || null) === (val === '' ? null : Number(val)) && (val !== '' || !t.typeOverride)) opt.selected = true;
-      typeSel.appendChild(opt);
+    // Icon-only selector: click cycles through types; the current type's icon
+    // is shown with a tooltip. No dropdown — just a compact visual control.
+    const typeBtn = document.createElement('button');
+    typeBtn.type = 'button';
+    typeBtn.className = 'igc-type-btn';
+    typeBtn.title = 'Aircraft type — click to cycle (drives 3D model + colour)';
+    typeBtn.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
+    const typeOrder = [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']];
+    function typeIcon(val) {
+      if (!val) return ICONS.airplane; // Auto
+      const n = Number(val);
+      if (n === 1) return ICONS.airplane;
+      if (n === 2 || n === 5 || n === 8 || n === 9 || n === 16) return ICONS.airplane;
+      if (n === 3) return ICONS.heli;
+      if (n === 4 || n === 7) return ICONS.para;
+      if (n === 6) return ICONS.hang;
+      if (n === 13) return ICONS.drone;
+      if (n === 11 || n === 12) return ICONS.balloon;
+      return ICONS.airplane;
     }
-    typeSel.addEventListener('change', () => {
-      t.typeOverride = typeSel.value === '' ? null : Number(typeSel.value);
+    function typeLabel(val) {
+      if (!val) return 'Auto';
+      const n = Number(val);
+      if (n === 1) return 'Glider';
+      if (n === 2) return 'Tow plane';
+      if (n === 3) return 'Helicopter';
+      if (n === 4 || n === 7) return 'Paraglider';
+      if (n === 5) return 'Airplane';
+      if (n === 6) return 'Hang glider';
+      if (n === 8) return 'Powered';
+      if (n === 9) return 'Jet';
+      if (n === 11 || n === 12) return 'Balloon';
+      if (n === 13) return 'Drone';
+      if (n === 16) return 'Airplane';
+      return 'Auto';
+    }
+    function renderTypeBtn() {
+      const val = typeSelVal();
+      typeBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${typeIcon(val)}"/></svg>`;
+      typeBtn.title = `Aircraft type: ${typeLabel(val)} (click to cycle)`;
+    }
+    function typeSelVal() {
+      return (t.typeOverride || t.guessedType || '') ? String(t.typeOverride ?? t.guessedType) : '';
+    }
+    let typeIdx = typeOrder.findIndex(([v]) => v === typeSelVal());
+    if (typeIdx < 0) typeIdx = 0;
+    typeBtn.addEventListener('click', () => {
+      typeIdx = (typeIdx + 1) % typeOrder.length;
+      const val = typeOrder[typeIdx][0];
+      t.typeOverride = val === '' ? null : Number(val);
       t.aircraftType = t.typeOverride ?? t.guessedType;
       if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
       syncIgcReplayUi();
     });
-    chip.appendChild(typeSel);
+    renderTypeBtn();
+    chip.appendChild(typeBtn);
     chip.querySelector('[data-igc-act="remove"]').addEventListener('click', () => {
       G.igcTracks.delete(t.id);
       if (G.replayFollowAddress === t.id) {
@@ -2649,7 +2687,7 @@ export async function importIgcFiles(fileList) {
   const startId = firstNewId || G.replayFollowAddress;
   if (G.replayActive) setReplayMode(false);
   G.replayFollowAddress = startId;
-  setReplayMode(true);
+  setReplayMode(true, { startAtTrackStart: true, play: true });
   syncIgcReplayUi();
   G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
 }
@@ -2765,6 +2803,8 @@ export function setReplayMode(on, opts = {}) {
     G.syncTrackLayersOnMap();
     closeReplayPopups();
 
+    const startAddr = G.replayFollowAddress;
+
     if (G.replaySource === 'igc' && G.igcTracks.size > 0) {
       syncIgcReplayWindow();
       G.map.removeLayer(G.clusterGroup); G.map.removeLayer(G.emergencyGroup);
@@ -2781,6 +2821,23 @@ export function setReplayMode(on, opts = {}) {
       syncReplayFollowLabel();
       G.syncReplayChaseButton(); G.syncFollowChaseButton();
       syncIgcReplayUi();
+      // startAtTrackStart: center camera on the IGC track's start (like server replay)
+      if (opts.startAtTrackStart && G.replayFollowAddress) {
+        G.replayTrackPromise.then(() => {
+          if (!G.replayActive || G.replayFollowAddress !== startAddr) return;
+          if (G.replayTrackSegments.length) {
+            G.replayTsMs = G.replayTrackSegments[0].startTs * 1000;
+            G.replayWindowStartMs = G.replayTsMs;
+            updateReplaySliderFromTs();
+            syncReplayTrackUi();
+          }
+          G.lastReplaySliceMinute = null;
+          loadReplaySlice();
+          if (opts.play) startReplayPlayback();
+          // Focus the camera on the IGC aircraft
+          G.focusReplayAircraft(G.replayFollowAddress, { pan: true });
+        });
+      }
     } else {
       G.replaySource = 'server';
       if (G.replayFollowAddress && String(G.replayFollowAddress).startsWith('igc:')) G.replayFollowAddress = null;
