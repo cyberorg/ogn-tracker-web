@@ -22823,14 +22823,18 @@ $('btnDiagnostics')?.addEventListener('click', (event) => {
 $('btnHardRefresh')?.addEventListener('click', async (event) => {
   event.preventDefault();
   closeToolbarMenu(false);
+  // Non-destructive refresh: update the worker (activating a waiting one) and
+  // reload under it. The old handler unregistered the worker AND deleted every
+  // cache before reloading, so one failed asset fetch afterwards left a blank,
+  // dead app on mobile. Cache clearing lives in the boot-failure fallback,
+  // where it is only used when the app is actually broken.
   try {
     if ('serviceWorker' in navigator) {
-      const regs = await navigator.serviceWorker.getRegistrations();
-      await Promise.all(regs.map(r => r.unregister()));
-    }
-    if (window.caches) {
-      const keys = await caches.keys();
-      await Promise.all(keys.map(k => caches.delete(k)));
+      const reg = await navigator.serviceWorker.getRegistration();
+      if (reg) {
+        await reg.update().catch(() => {});
+        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
     }
   } catch (_) {}
   window.location.reload();
