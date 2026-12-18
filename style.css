@@ -388,10 +388,7 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .aircraft:hover .pin-btn,.pin-btn.pinned,.pin-btn:focus-visible{opacity:1}
 .pin-btn:hover{background:var(--line);color:var(--text);border-color:#3a5264}
 .pin-btn.pinned{color:var(--red);filter:none}
-.follow-btn{display:inline-flex;align-items:center;justify-content:center;padding:1px 5px;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);font-size:10px;line-height:1.3;white-space:nowrap;min-width:32px;min-height:32px;margin-top:3px}
-.follow-btn:hover{background:var(--line);color:var(--text);border-color:var(--line)}
-.follow-btn.active{color:var(--yellow);border-color:#7d672a;background:#4a3d1a}
-.follow-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+/* Follow/Star popup actions use the generic popup button styling below. */
 .buddy-btn{background:transparent;border:1px solid transparent;padding:2px 6px;border-radius:5px;font-size:15px;line-height:1;color:var(--muted);opacity:.7;cursor:pointer;flex:none;min-width:32px;min-height:32px;filter:none}
 .aircraft:hover .buddy-btn,.buddy-btn.active,.buddy-btn:focus-visible{opacity:1}
 .buddy-btn:hover{background:var(--line);color:var(--text);border-color:#3a5264}
@@ -431,7 +428,7 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .map-wrap.has-bottom-bar .leaflet-popup-content{max-height:var(--popup-max-h,min(70dvh,560px))}
 .popup-pane-raised{position:absolute;left:0;top:0;z-index:var(--overlay-z)}
 .leaflet-fade-anim .popup-pane-raised .leaflet-popup{opacity:1!important}
-.popup-actions{display:flex;flex-wrap:wrap;gap:6px;margin-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
+.popup-actions{display:flex;flex-wrap:nowrap;gap:6px;margin-top:10px;padding-bottom:10px;border-bottom:1px solid var(--line)}
 .popup-comp{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:11px;margin-top:10px}
 .popup-comp .popup-full{grid-column:1/-1}
 .popup-comp-task{color:var(--muted);font-size:11px;margin:-2px 0 4px}
@@ -439,7 +436,7 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .popup-baro .baro-head{margin-bottom:3px;font-size:10px;color:var(--muted)}
 .popup-baro .baro-head strong{font-weight:700;white-space:normal}
 .popup-baro-svg{height:58px}
-.popup-actions button{padding:4px 8px;font-size:11px;border-radius:6px}
+.popup-actions button{flex:0 1 auto;min-width:0;padding:4px 8px;font-size:11px;border-radius:6px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .popup-details{margin-top:8px;border-top:1px solid var(--line);padding-top:6px}
 .popup-details summary{cursor:pointer;color:var(--muted);font-size:11px;font-weight:600;user-select:none}
 .popup-details[open] summary{margin-bottom:4px}
@@ -1139,7 +1136,7 @@ html.list-mode .list-back-to-map{display:grid}
   header{display:none!important}
   .map-wrap{height:calc(100dvh - 26px)}
   .aircraft{padding:7px 5px;gap:8px}
-  .pin-btn,.buddy-btn,.follow-btn,.buddy-remove{min-width:32px;min-height:32px}
+  .pin-btn,.buddy-btn,.buddy-remove{min-width:32px;min-height:32px}
   .footer{height:24px;padding:0 8px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 @media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}.replay-bar{--ctl-h:34px;--ctl-gap:3px;gap:3px;padding:6px;padding-right:42px;padding-bottom:6px}#replayTime,#replayClearFollow{font-size:10px}}
