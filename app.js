@@ -15,7 +15,7 @@ const __compModuleUrl = new URL('./comp.js', __appModuleUrl);
 if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
 const __compModule = await import(__compModuleUrl.href);
 const {
-  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses, competitionTourAddresses, competitionPilotLanded,
+  initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses, competitionTourAddresses, competitionRankedAddresses, competitionPilotLanded,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
   sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml, taskTpPopupHtmlForIndex,
@@ -2660,7 +2660,8 @@ function cineTraceSummary() {
     ? ` subj=${cd.subj || '-'} kind=${cd.kind || '-'} shotAge=${Math.max(0, Math.round(cd.shotAgeS))}s gate=${cd.terrainOk ? 'ok' : 'dem'}` +
       ` phase=${cd.phase || '-'}${cd.reason ? `/${cd.reason}` : ''}` +
       `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
-      `${cd.formation != null ? ` form=${cd.formation}` : ''}`
+      `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
+      ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups}`
     : '';
   return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s${tourTxt} ` +
     `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
@@ -10873,6 +10874,7 @@ initCinematic({
   getFilteredAircraft: () => (typeof filtered === 'function' ? filtered() : []),
   competitionTopAddresses,
   competitionTourAddresses,
+  competitionRankedAddresses,
   competitionPilotLanded,
   competitionPilotRetrieve: addr => (typeof compIsRetrieve === 'function' ? compIsRetrieve(addr) : false),
   activeTaskBounds,

@@ -28,6 +28,7 @@ let terrainBoost = 0;
 let terrainUnavailable = false;
 let recordLandedAddr = '';
 const retrieveAddrs = new Set();
+const rankedReplayAddrs = [];
 let drivingAddr = '';
 
 // Fly the mock fleet along its course so subjects are genuinely moving:
@@ -79,6 +80,7 @@ initCinematic({
   getSelectedTracks: () => selectedTracks,
   getAutoSelectedTracks: () => autoSelectedTracks,
   competitionTopAddresses: n => aircraft.map(a => a.address).slice(0, n),
+  competitionRankedAddresses: n => rankedReplayAddrs.slice(0, n),
   competitionPilotLanded: a => a === recordLandedAddr,
   competitionPilotRetrieve: a => retrieveAddrs.has(a),
   activeTaskBounds: () => ({ south: 29.9, west: 77.5, north: 30.1, east: 77.9 }),
@@ -142,6 +144,25 @@ assert.ok(tailTravel < 0.35, `travel pose fades before the glide ends (tail ${ta
   assert.ok(seen.size > 0, 'the tour still films flying pilots');
   retrieveAddrs.clear();
   drivingAddr = '';
+}
+
+// --- replay tour ranks by standings, not slice order -----------------------
+{
+  cineResetDirector();
+  replayActive = true;
+  replayTsMs = 2_000_000;
+  // Slice order puts the unranked pilot first; the standings rank the other.
+  replayPoints.push(
+    { id: 'zzz001', lat: 30.0, lon: 77.6, alt: 1500, speed: 12, course: 90, climb: 0.5, aircraftType: 1 },
+    { id: 'aaa009', lat: 30.02, lon: 77.62, alt: 1600, speed: 12, course: 90, climb: 0.5, aircraftType: 1 }
+  );
+  rankedReplayAddrs.push('aaa009', 'zzz001');
+  const s = cineTourSubject(t + 5000);
+  assert.equal(s.addr, 'aaa009', 'replay leader comes from the standings ranking, not slice order');
+  rankedReplayAddrs.length = 0;
+  replayPoints.length = 0;
+  replayActive = false;
+  cineResetDirector();
 }
 
 // --- manual selection pins the subject, with a leader check-in ------------

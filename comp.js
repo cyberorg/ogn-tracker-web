@@ -4953,6 +4953,25 @@ export function competitionTourAddresses(n = 80) {
   }
   return out;
 }
+// Standings-ordered participant addresses with NO liveness or landed
+// requirement: the replay tour matches these against the replay slice's own
+// points, where findAircraftByAddress (live NOW) and the participant's final
+// landed record say nothing about who was flying at the replayed moment. A
+// finished race otherwise ranks every replay point equally and the camera
+// films arbitrary pilots (retrieve drivers included).
+export function competitionRankedAddresses(n = 80) {
+  if (!activeTask()) return [];
+  const seen = new Set();
+  const out = [];
+  for (const m of competitionListMembers()) {
+    const key = m.address;
+    if (!key || seen.has(key)) continue;
+    seen.add(key);
+    out.push(key);
+    if (out.length >= n) break;
+  }
+  return out;
+}
 // Auto-selection hysteresis: the leaderboard stays exact, but the three
 // auto-selected tracks do not flicker when pilots are circling in a gaggle.
 const AUTO_TOP_MARGIN_KM = 0.15;

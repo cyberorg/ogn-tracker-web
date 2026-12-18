@@ -60,20 +60,23 @@ const CINE_SHOTS = {
   godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, static: true, family: 'establishing' },
 
   // INTIMATE / CHARACTER
-  trail_classic:      { label: 'Trail Classic',  pitch: 55, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, family: 'intimate' },
-  trail_tight:        { label: 'Trail Tight',    pitch: 60, orbit: 0, forwardM: -30, zoom: 1.5, belowM: 0, family: 'intimate', minMs: 6000 },
-  side_profile:       { label: 'Side Profile',   pitch: 45, orbit: -85, forwardM: -80, zoom: 1.2, belowM: 0, family: 'intimate' },
+  // Pitch is MapLibre pitch: low = looking down, high = level with the subject
+  // (85 is almost horizontal). The action shots sit high so the aircraft and
+  // gaggles are framed air-to-air, not from above (user directive).
+  trail_classic:      { label: 'Trail Classic',  pitch: 60, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, family: 'intimate' },
+  trail_tight:        { label: 'Trail Tight',    pitch: 66, orbit: 0, forwardM: -30, zoom: 1.5, belowM: 0, family: 'intimate', minMs: 6000 },
+  side_profile:       { label: 'Side Profile',   pitch: 78, orbit: -85, forwardM: -80, zoom: 1.2, belowM: 0, family: 'intimate' },
   hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 1.0, belowM: 70, lowAngle: true, family: 'intimate' },
-  over_shoulder:      { label: 'Over Shoulder',  pitch: 50, orbit: -110, forwardM: -40, zoom: 1, belowM: 0, dutch: -3, family: 'intimate' },
-  lead_approach:      { label: 'Lead Approach',  pitch: 40, orbit: 160, forwardM: 60, zoom: 0.5, belowM: 0, family: 'dynamic' },
-  lead_reverse:       { label: 'Lead Reverse',   pitch: 38, orbit: 170, forwardM: 80, zoom: 0.3, belowM: 0, pullback: true, family: 'dynamic' },
+  over_shoulder:      { label: 'Over Shoulder',  pitch: 64, orbit: -110, forwardM: -40, zoom: 1, belowM: 0, dutch: -3, family: 'intimate' },
+  lead_approach:      { label: 'Lead Approach',  pitch: 56, orbit: 160, forwardM: 60, zoom: 0.5, belowM: 0, family: 'dynamic' },
+  lead_reverse:       { label: 'Lead Reverse',   pitch: 54, orbit: 170, forwardM: 80, zoom: 0.3, belowM: 0, pullback: true, family: 'dynamic' },
 
   // DYNAMIC / ACTION
-  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 68, orbit: -35, forwardM: 0, zoom: 1.8, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 16000 },
-  orbit_tight:        { label: 'Tight Orbit',    pitch: 72, orbit: -40, forwardM: -10, zoom: 2.5, belowM: 0, loop: true, fast: true, family: 'dynamic', minMs: 16000 },
-  orbit_wide:         { label: 'Wide Orbit',     pitch: 62, orbit: -20, forwardM: 40, zoom: 1, belowM: 0, loop: true, slow: true, family: 'gaggle', minMs: 16000 },
-  thermal_entry:      { label: 'Thermal Entry',  pitch: 55, orbit: -10, forwardM: -20, zoom: 0.8, belowM: 0, pushIn: true, family: 'dynamic' },
-  thermal_exit:       { label: 'Thermal Exit',   pitch: 48, orbit: 20, forwardM: 30, zoom: -0.5, belowM: 0, pullback: true, widen: true, family: 'dynamic' },
+  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 76, orbit: -35, forwardM: 0, zoom: 1.8, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 16000 },
+  orbit_tight:        { label: 'Tight Orbit',    pitch: 78, orbit: -40, forwardM: -10, zoom: 2.5, belowM: 0, loop: true, fast: true, family: 'dynamic', minMs: 16000 },
+  orbit_wide:         { label: 'Wide Orbit',     pitch: 76, orbit: -20, forwardM: 40, zoom: 1, belowM: 0, loop: true, slow: true, formation: true, family: 'gaggle', minMs: 16000 },
+  thermal_entry:      { label: 'Thermal Entry',  pitch: 70, orbit: -10, forwardM: -20, zoom: 0.8, belowM: 0, pushIn: true, family: 'dynamic' },
+  thermal_exit:       { label: 'Thermal Exit',   pitch: 64, orbit: 20, forwardM: 30, zoom: -0.5, belowM: 0, pullback: true, widen: true, family: 'dynamic' },
   ridge_hug:          { label: 'Ridge Hug',      pitch: 30, orbit: -80, forwardM: -50, zoom: 1.5, belowM: 50, lowAngle: true, terrainFollow: true, family: 'dynamic', minMs: 5000, tauS: 0.9 },
 
   // DRAMATIC / STYLIZED
@@ -85,21 +88,21 @@ const CINE_SHOTS = {
   whip_pan:           { label: 'Whip Pan',       pitch: 45, orbit: 90, forwardM: 0, zoom: 0.5, belowM: 0, fastPan: true, family: 'dramatic', minMs: 5000, tauS: 0.8 },
 
   // GAGGLE / FORMATION
-  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 40, orbit: 0, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true, family: 'gaggle' },
-  gaggle_tight:       { label: 'Gaggle Tight',   pitch: 50, orbit: -15, forwardM: 50, zoom: 1.5, belowM: 0, formation: true, family: 'gaggle' },
-  gaggle_lead:        { label: 'Gaggle Lead',    pitch: 42, orbit: 165, forwardM: 80, zoom: 0.3, belowM: 0, formation: true, family: 'gaggle' },
-  gaggle_side:        { label: 'Gaggle Side',    pitch: 44, orbit: -90, forwardM: -60, zoom: 1.2, belowM: 0, formation: true, family: 'gaggle' },
+  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 68, orbit: 0, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true, family: 'gaggle' },
+  gaggle_tight:       { label: 'Gaggle Tight',   pitch: 78, orbit: -15, forwardM: 50, zoom: 1.5, belowM: 0, formation: true, family: 'gaggle' },
+  gaggle_lead:        { label: 'Gaggle Lead',    pitch: 74, orbit: 165, forwardM: 80, zoom: 0.3, belowM: 0, formation: true, family: 'gaggle' },
+  gaggle_side:        { label: 'Gaggle Side',    pitch: 76, orbit: -90, forwardM: -60, zoom: 1.2, belowM: 0, formation: true, family: 'gaggle' },
 
   // LANDING / FINALE
   landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 60, zoom: 0.8, belowM: 0, family: 'landing', minMs: 4000, tauS: 0.6 },
   flare_close:        { label: 'Flare Close',    pitch: 10, orbit: -10, forwardM: -10, zoom: 2.5, belowM: 30, lowAngle: true, slow: true, family: 'landing', minMs: 4000, tauS: 0.6 },
   touchdown:          { label: 'Touchdown',      pitch: 5, orbit: 0, forwardM: 0, zoom: 3, belowM: 10, lowAngle: true, static: true, family: 'landing', minMs: 4000, tauS: 0.6 },
-  victory_orbit:      { label: 'Victory Orbit',  pitch: 60, orbit: -45, forwardM: 20, zoom: 1.5, belowM: 0, loop: true, crane: 0.5, family: 'landing' },
+  victory_orbit:      { label: 'Victory Orbit',  pitch: 76, orbit: -45, forwardM: 20, zoom: 1.5, belowM: 0, loop: true, crane: 0.5, family: 'landing' },
 
   // INTIMATE DETAILS
-  wing_tip:           { label: 'Wing Tip',       pitch: 50, orbit: -95, forwardM: -5, zoom: 3.5, belowM: 0, family: 'detail' },
-  pilot_pov:          { label: 'Pilot POV',      pitch: 48, orbit: -100, forwardM: -15, zoom: 2.8, belowM: 0, family: 'detail' },
-  instrument:         { label: 'Instrument',     pitch: 55, orbit: -5, forwardM: -20, zoom: 4, belowM: 0, family: 'detail' },
+  wing_tip:           { label: 'Wing Tip',       pitch: 62, orbit: -95, forwardM: -5, zoom: 3.5, belowM: 0, family: 'detail' },
+  pilot_pov:          { label: 'Pilot POV',      pitch: 64, orbit: -100, forwardM: -15, zoom: 2.8, belowM: 0, family: 'detail' },
+  instrument:         { label: 'Instrument',     pitch: 66, orbit: -5, forwardM: -20, zoom: 4, belowM: 0, family: 'detail' },
   cloud_base:         { label: 'Cloud Base',     pitch: 76, orbit: 0, forwardM: 20, zoom: 2, belowM: 300, family: 'establishing' },
   sun_burst:          { label: 'Sun Burst',      pitch: 15, orbit: 180, forwardM: 30, zoom: 1.5, belowM: 150, backlit: true, flare: true, family: 'dramatic' },
 };
@@ -141,6 +144,10 @@ const CINE_WIDE_ZOOM = 13;
 const CINE_ACTION_ZOOM = 13;      // non-establishing shots never sit wider than this
 const CINE_WIDE_TARGET_ZOOM = 14; // ...and a long wide establishing frame is pulled to this
 const CINE_WIDE_MAX_MS = 10000;
+// Top-down punctuation is rationed (user directive): the god's-eye shot at
+// most once per 5 minutes. Not reset by cineResetDirector: the ration spans
+// cinematic toggles within a play session.
+const CINE_GODSEYE_MIN_GAP_MS = 300000;
 // MapLibre can never look above the horizon, so a below-the-subject shot only
 // reads with a near-horizontal axis and a vertical offset that fits inside the
 // vertical FOV. Otherwise the eye hugs the ground and the subject is off-screen.
@@ -157,7 +164,7 @@ const CINE_TOUR_PAN_MS = 7000;             // max glide between subjects (delibe
 const CINE_TOUR_GROUP_RADIUS_M = 1800;     // gaggle clustering
 const CINE_TOUR_GROUP_ALT_M = 450;
 const CINE_TOUR_GROUP_TTL_MS = 5000;
-const CINE_TOUR_FULLTASK_EVERY_MS = 240000; // whole-task frame this often
+const CINE_TOUR_FULLTASK_EVERY_MS = 300000; // whole-task frame this often (5 min, same as the god's-eye ration)
 const CINE_TOUR_FULLTASK_MS = 12000;        // ...for this long
 const CINE_TOUR_FULLTASK_PAD = 1.15;        // framing pad on the task bounds
 const CINE_TOUR_FLIP_MIN_M = 250;           // a flip moving the framed centre less than this is not a re-framing
@@ -208,6 +215,7 @@ let cineWhipDir = 1;
 let cineWideShot = null;            // wide-dwell budget is per shot
 let cineWideSinceMs = 0;
 let cineWideSpent = false;
+let cineLastGodseyeMs = -Infinity;  // ration: god's eye at most once per 5 min (deliberately not reset)
 let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
 let cineDriftScale = 1;             // eased 0..1 sway multiplier (static shots fade it)
@@ -300,18 +308,27 @@ function cineTourOrderedAddresses(nowMs) {
   const list = [];
   const seen = new Set();
   if (replayOn()) {
-    // Reuse the cached rank Map when the ranking getter is unchanged.
-    const topAddr = ctx.competitionTopAddresses?.(80) || [];
-    if (!cineTourOrder.rank || cineTourOrder.rankSrc !== topAddr) {
+    // Replay ranks against the participant standings WITHOUT the liveness or
+    // landed requirement (competitionRankedAddresses): during a replay of a
+    // finished race, the live aircraft list is empty for most participants
+    // and every record reads landed, so the live-only lists would rank
+    // nothing and the tour would film arbitrary points (drivers included).
+    // Who is actually flying at the replayed moment is decided by the
+    // replay slice's own points and cineTourIsDown below.
+    const topAddr = ctx.competitionRankedAddresses?.(80) || ctx.competitionTopAddresses?.(80) || [];
+    // Content signature (not array identity): the getter builds a fresh
+    // array each call, and identity would rebuild the rank Map every second.
+    const rankSig = topAddr.length ? `${topAddr.length}|${topAddr[0]}` : '';
+    if (!cineTourOrder.rank || cineTourOrder.rankSig !== rankSig) {
       const rank = new Map();
       try {
         topAddr.forEach((a, i) => {
           const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();
-          if (k) rank.set(k, i);
+          if (k && !rank.has(k)) rank.set(k, i);
         });
       } catch (_) {}
       cineTourOrder.rank = rank;
-      cineTourOrder.rankSrc = topAddr;
+      cineTourOrder.rankSig = rankSig;
     }
     const rank = cineTourOrder.rank;
     const scored = [];
@@ -345,9 +362,9 @@ function cineTourOrderedAddresses(nowMs) {
     }
   }
   // Carry the rank cache across rebuilds: the replacement object must keep
-  // rank/rankSrc or the "cached rank Map" above never survives a rebuild and
+  // rank/rankSig or the "cached rank Map" above never survives a rebuild and
   // is rebuilt every second for nothing.
-  cineTourOrder = { atMs: nowMs, replay: replayOn(), list, rank: cineTourOrder.rank, rankSrc: cineTourOrder.rankSrc };
+  cineTourOrder = { atMs: nowMs, replay: replayOn(), list, rank: cineTourOrder.rank, rankSig: cineTourOrder.rankSig };
   return list;
 }
 
@@ -1115,6 +1132,13 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
     scores.side_profile += 1;
   }
 
+  // Leader segment with company: once in a while, a slow orbit around the
+  // leading gaggle (orbit_wide frames the group centroid and loops at ~7 deg/s
+  // — the deliberate slow orbit; the variety penalty keeps it occasional).
+  if (inp.tourSubject && !inp.tourVisit && gaggle.n > 1) {
+    scores.orbit_wide += 2.5;
+  }
+
   // Tour travel: the framed centre is gliding to the next subject, so tight
   // detail shots would cut mid-pan. Hold a transitional wide/medium angle.
   if (Number(inp.tourTravel) > 0.5) {
@@ -1167,6 +1191,10 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
     scores.wide_establishing += 1;
     scores.silhouette += 2;
   }
+
+  // Top-down is rationed (user directive): god's eye at most once per 5 min.
+  // Applied after every bonus so the opening-phase boost cannot outvote it.
+  if (nowMs - cineLastGodseyeMs < CINE_GODSEYE_MIN_GAP_MS) scores.godseye = 0;
 
   return { scores, ridge, gaggle, thermalling, landing, descending, goldenHour, light, finalGlide };
 }
@@ -1313,6 +1341,7 @@ export function cineUpdate(inp) {
     const pick = cinePickBestShot(scoreObj, nowMs);
     if (pick.shot !== cineShot) {
       cineLastReason = cinePickReason(pick.shot, scoreObj);
+      if (pick.shot === 'godseye') cineLastGodseyeMs = nowMs; // start the 5 min ration
       const newDef = CINE_SHOTS[pick.shot];
       const wasLooping = CINE_SHOTS[cineShot]?.loop;
       const willLoop = newDef?.loop;
@@ -1777,6 +1806,9 @@ export function cineDiag() {
     phase: cineNarrativePhase,
     cooldown: cineDramaticCooldown,
     milestones: (cineFirstThermal ? 'T' : '-') + (cineFirstRidge ? 'R' : '-') + (cineFinalGlideDetected ? 'F' : '-'),
-    formation: formation == null ? null : Math.round(formation * 100) / 100
+    formation: formation == null ? null : Math.round(formation * 100) / 100,
+    leader: cineTour.leaderAddr || '',
+    cands: cineCandCache.list.length,
+    groups: (cineTour.groups || []).length
   };
 }
