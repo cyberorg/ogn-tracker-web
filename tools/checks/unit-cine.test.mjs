@@ -345,11 +345,17 @@ recordLandedAddr = '';
   // Static target: no drift layer to confound the measurement, and a large
   // pose gap so the eased step size is what the clock decides.
   assert.ok(pinShot('touchdown'), 'touchdown is pinnable');
-  const before = cineUpdate({ ...inp });
+  const before1 = cineUpdate({ ...inp });
+  const before2 = cineUpdate({ ...inp });
+  const preStep = Math.abs(before2.orbit - before1.orbit);
   cineResetDirector();
   const after = cineUpdate({ ...inp });
-  assert.ok(Math.abs(after.orbit - before.orbit) < 5,
-    `re-entry resumes without a clock pop (${Math.abs(after.orbit - before.orbit).toFixed(1)} deg step)`);
+  const postStep = Math.abs(after.orbit - before2.orbit);
+  // The first tick after reset must use a normal frame delta, not the 400 ms
+  // clamp from a stale wall anchor: its step stays in the range of the frame
+  // steps just before it (the old code jumped ~8x further).
+  assert.ok(postStep < Math.max(1.5 * preStep, 1),
+    `re-entry resumes without a clock pop (${postStep.toFixed(1)} deg vs ${preStep.toFixed(1)} deg/frame)`);
   setCineFramePaced(false);
 }
 

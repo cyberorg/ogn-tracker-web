@@ -22,10 +22,10 @@ const mapInstance = () => ctx.getMap3d?.() || null;
 // shows a HUD or changes the follow target; FPV excluded.
 const CINE_SHOTS = {
   // ESTABLISHING / ENVIRONMENTAL
-  wide_establishing:  { label: 'Wide Establish', pitch: 28, orbit: 0, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5, family: 'establishing', minMs: 14000, tauS: 2.5 },
-  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 32, orbit: -15, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true, family: 'establishing', tauS: 2.2 },
-  valley_sweep:       { label: 'Valley Sweep',   pitch: 38, orbit: 90, forwardM: 120, zoom: -0.5, belowM: 0, family: 'establishing', minMs: 14000, tauS: 2.5 },
-  cloud_street:       { label: 'Cloud Street',   pitch: 22, orbit: 0, forwardM: 300, zoom: -2.5, belowM: 0, crane: 2, family: 'establishing', minMs: 14000, tauS: 2.5 },
+  wide_establishing:  { label: 'Wide Establish', pitch: 28, orbit: 0, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
+  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 32, orbit: -15, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true, family: 'establishing', tauS: 1.3 },
+  valley_sweep:       { label: 'Valley Sweep',   pitch: 38, orbit: 90, forwardM: 120, zoom: -0.5, belowM: 0, family: 'establishing', minMs: 14000, tauS: 1.4 },
+  cloud_street:       { label: 'Cloud Street',   pitch: 22, orbit: 0, forwardM: 300, zoom: -2.5, belowM: 0, crane: 2, family: 'establishing', minMs: 14000, tauS: 1.4 },
   godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, static: true, family: 'establishing' },
 
   // INTIMATE / CHARACTER
@@ -77,7 +77,7 @@ const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
 const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'belowM', 'crane'];
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
-const CINE_BLEND_TAU_S = 1.3;        // pose easing time constant (paced clock): lower = less lag
+const CINE_BLEND_TAU_S = 0.9;        // pose easing time constant (paced clock): lower = less lag
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and both sines start at zero so entering cinematic never pops.
@@ -164,6 +164,8 @@ let cineWideSinceMs = 0;
 let cineWideSpent = false;
 let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
+let cineDriftScale = 1;             // eased 0..1 sway multiplier (static shots fade it)
+let cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
 // Tour state: current subject segment, glide between subjects, gaggle cache.
 let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
   lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
@@ -282,6 +284,18 @@ function cineTourOrderedAddresses(nowMs) {
   return list;
 }
 
+// Terrain under the subject, throttled: rawTerrainMaxM() samples up to five
+// DEM points and cinematic thresholds only need ~100 m / 0.5 s resolution.
+let cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
+function cineTerrainHere(lat, lon, nowMs) {
+  const c = cineTerrainHereCache;
+  const rl = Math.round(numOr(lat, 0) * 1000), ro = Math.round(numOr(lon, 0) * 1000); // ~100 m grid
+  if (nowMs - c.atMs < 500 && c.lat === rl && c.lon === ro) return c.value;
+  const value = ctx.rawTerrainMaxM?.(lon, lat);
+  cineTerrainHereCache = { atMs: nowMs, lat: rl, lon: ro, value };
+  return value;
+}
+
 // Canonical address -> replay point, rebuilt only when the replay array is
 // replaced (slice load). Per-candidate linear scans canonicalized every point
 // each tick; the array is mutated in place between loads, so identity is the
@@ -326,11 +340,25 @@ function cineSubjectForAddress(addr) {
 }
 
 function cineTourCandidates(nowMs) {
-  const out = [];
-  for (const addr of cineTourOrderedAddresses(nowMs)) {
-    const c = cineSubjectForAddress(addr);
-    if (c) out.push(c);
+  const order = cineTourOrderedAddresses(nowMs);
+  const c = cineCandCache;
+  const sig = order.length ? `${order.length}|${order[0]}` : '';
+  if (c.atMs && nowMs - c.atMs < 1000 && c.replay === replayOn() && c.sig === sig) {
+    // The active subject is the framed centre: its snapshot must stay fresh
+    // every tick even while the rest of the candidate list is cached.
+    const active = cineTour.addr ? cineSubjectForAddress(cineTour.addr) : null;
+    if (active) {
+      const i = c.list.findIndex(x => x.addr === active.addr);
+      if (i >= 0) c.list[i] = active;
+    }
+    return c.list;
   }
+  const out = [];
+  for (const addr of order) {
+    const s = cineSubjectForAddress(addr);
+    if (s) out.push(s);
+  }
+  cineCandCache = { atMs: nowMs, replay: replayOn(), sig, list: out };
   return out;
 }
 
@@ -653,11 +681,15 @@ export function cineTourSubject(nowMs = cinePacedMs) {
 export function cineTerrainReady(lat, lon, headingDeg) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return true;
   if (ctx.rawTerrainMaxM?.(lon, lat) == null) return false;
-  if (Number.isFinite(headingDeg)) {
-    for (const dM of [500, 1500]) {
-      const pt = ctx.stationRangePointKm?.(lat, lon, headingDeg, dM / 1000);
-      if (pt && ctx.rawTerrainMaxM?.(pt[1], pt[0]) == null) return false;
-    }
+  // Probe the corridor AHEAD plus the terrain around the eye: a cut to an
+  // orbit, side profile or below shot frames what is behind and beside the
+  // subject too, and an unloaded tile there hitches mid-glide.
+  const probes = Number.isFinite(headingDeg)
+    ? [[headingDeg, 500], [headingDeg, 1500], [headingDeg + 180, 500], [headingDeg + 90, 500], [headingDeg - 90, 500]]
+    : [[0, 500]];
+  for (const [dirDeg, dM] of probes) {
+    const pt = ctx.stationRangePointKm?.(lat, lon, dirDeg, dM / 1000);
+    if (pt && ctx.rawTerrainMaxM?.(pt[1], pt[0]) == null) return false;
   }
   return true;
 }
@@ -993,7 +1025,7 @@ export function cineUpdate(inp) {
   // cloud base) is only meaningful as AGL. One terrain lookup per tick.
   const altM = Number.isFinite(inp.altM) ? inp.altM : null;
   const terrainHere = Number.isFinite(inp.lat) && Number.isFinite(inp.lon)
-    ? ctx.rawTerrainMaxM?.(inp.lon, inp.lat)
+    ? cineTerrainHere(inp.lat, inp.lon, nowMs)
     : null;
   const aglM = altM != null && Number.isFinite(terrainHere)
     ? Math.max(0, altM - terrainHere)
@@ -1241,6 +1273,12 @@ export function cineUpdate(inp) {
   } else {
     cineWideSinceMs = 0;
   }
+  // Framing guards read the director's own zoom (base + eased delta) instead
+  // of the live map zoom: the map zoom is last frame's output, so the guards
+  // were feeding on themselves.
+  const framingZoom = Number.isFinite(inp.baseZoom)
+    ? inp.baseZoom + cinePose.zoom
+    : Number(mapInstance()?.getZoom?.());
   // 2) Below-the-subject shots: MapLibre cannot look above the horizon. At low
   //    pitches the eye sits kilometres above the framed centre, i.e. behind
   //    and above the subject, which loses it completely. Use a near-horizontal
@@ -1255,7 +1293,7 @@ export function cineUpdate(inp) {
       : Math.max(pitch, CINE_LOW_SHOT_PITCH);
     if (!inp.manualPitchSet) pitch = p;
     const pRad = p * Math.PI / 180;
-    const eyeProbe = ctx.camEyeFromCenter?.(inp.lat, inp.lon, 0, Number(mapInstance()?.getZoom?.()), p, inp.course);
+    const eyeProbe = ctx.camEyeFromCenter?.(inp.lat, inp.lon, 0, framingZoom, p, inp.course);
     const horizM = eyeProbe && Number.isFinite(eyeProbe.alt) ? eyeProbe.alt * Math.tan(pRad) : null;
     if (Number.isFinite(horizM) && horizM > 0) {
       const allowance = Math.max(0.5, CINE_SUBJECT_SAFE_DEG - (90 - p));
@@ -1266,7 +1304,7 @@ export function cineUpdate(inp) {
   //    shot's 250-400 m lead is fine while zoomed out, but at the user's
   //    framing zoom it would shove the subject to the screen edge.
   {
-    const zAbs = Number(mapInstance()?.getZoom?.());
+    const zAbs = framingZoom;
     const vp = ctx.s3dViewportSize?.();
     const vh = vp?.height;
     if (Number.isFinite(zAbs) && vh > 0) {
@@ -1301,6 +1339,9 @@ export function cineUpdate(inp) {
   cinePose.elevation = easeTo(cinePose.elevation, elevationTarget, 1);
   cinePose.belowM = easeTo(cinePose.belowM, belowWanted, 0.5);
   cinePose.crane = easeTo(cinePose.crane, craneTarget, 1);
+  // Sway amplitude fades instead of snapping: hard-zeroing it on a static shot
+  // popped the drift offset (up to 7 deg) on the first static frame.
+  cineDriftScale = easeTo(cineDriftScale, def.static ? 0 : 1, 0.01);
   for (const key of CINE_POSE_KEYS) {
     if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
   }
@@ -1314,7 +1355,7 @@ export function cineUpdate(inp) {
   // dolly breathing ride on top, added on the way out so the eased pose stays
   // a clean anchor for shot changes, and keep the motion alive through holds
   // and scene changes (no dead stops between scenes). Static shots opt out.
-  const driftScale = def.static ? 0 : 1;
+  const driftScale = cineDriftScale;
   const driftT = nowMs / 1000;
   return {
     ...cinePose,
@@ -1389,7 +1430,10 @@ export function cineResetDirector() {
   cineDownSince.clear(); cineDownCache.clear(); cineStuckUntil.clear();
   cineManualLandedCache = { addr: '', atMs: 0, landed: false };
   cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
+  cineTerrainHereCache = { atMs: 0, lat: NaN, lon: NaN, value: null };
   cineReplayPointIndex = { arr: null, map: null };
+  cineDriftScale = 1;
+  cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
   // Paced-clock state: keeping it made re-entry pop (drift phase resumed
   // mid-cycle and a stale wall anchor gave the first ease a 400 ms step).
   cinePacedMs = 0; cineLastWallMs = 0; cineLastTickMs = 0;
