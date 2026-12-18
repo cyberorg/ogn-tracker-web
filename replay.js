@@ -2538,8 +2538,9 @@ export function syncIgcReplayUi() {
     const typeOrder = [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']];
     function typeIcon(val) {
       const icons = G.ICONS || {};
-      if (!val) return icons.airplane; // Auto
-      const n = Number(val);
+      // Auto is not a generic plane: show the aircraft the app actually
+      // detected from the IGC header, so the icon matches what will be flown.
+      const n = Number(val || t.guessedType || 1);
       if (n === 1) return icons.airplane;
       if (n === 2 || n === 5 || n === 8 || n === 9 || n === 16) return icons.airplane;
       if (n === 3) return icons.heli;
@@ -2566,7 +2567,9 @@ export function syncIgcReplayUi() {
       return 'Auto';
     }
     function typeSelVal() {
-      return (t.typeOverride || t.guessedType || '') ? String(t.typeOverride ?? t.guessedType) : '';
+      // Only an explicit choice counts as a selection; the header guess leaves
+      // the control in Auto (whose icon still shows the detected aircraft).
+      return t.typeOverride ? String(t.typeOverride) : '';
     }
     const typeWrap = document.createElement('div');
     typeWrap.className = 'custom-select igc-type-select-wrap';
@@ -2587,7 +2590,9 @@ export function syncIgcReplayUi() {
       const val = typeSelVal();
       typeTrigger.innerHTML = `<span class="igc-type-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${typeIcon(val)}"/></svg></span>` +
         `<svg class="custom-select-arrow" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
-      typeTrigger.title = `Aircraft type: ${typeLabel(val)}`;
+      typeTrigger.title = val
+        ? `Aircraft type: ${typeLabel(val)}`
+        : `Aircraft type: Auto — ${typeLabel(String(t.guessedType || 1))}`;
     }
     function renderTypeMenu() {
       typeMenu.innerHTML = '';
@@ -2603,9 +2608,12 @@ export function syncIgcReplayUi() {
         const check = document.createElement('span');
         check.className = 'custom-select-check';
         check.textContent = '✓';
+        const icon = document.createElement('span');
+        icon.className = 'igc-type-icon';
+        icon.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${typeIcon(val)}"/></svg>`;
         const label = document.createElement('span');
         label.textContent = name;
-        opt.append(check, label);
+        opt.append(check, icon, label);
         opt.addEventListener('click', (e) => {
           e.preventDefault(); e.stopPropagation();
           t.typeOverride = val === '' ? null : Number(val);

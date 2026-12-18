@@ -254,6 +254,7 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
 .igc-type-select-wrap{width:32px;height:32px;flex:0 0 32px}
 .igc-type-select-wrap .custom-select-trigger.igc-type-btn{width:32px;height:32px;min-width:32px;min-height:32px;padding:0;border:1px solid transparent;border-radius:6px;background:transparent;color:var(--muted);display:flex;align-items:center;justify-content:center;gap:2px;cursor:pointer}
 .igc-type-select-wrap .igc-type-icon svg{width:18px;height:18px;fill:currentColor;display:block}
+.igc-type-select-wrap .custom-select-option .igc-type-icon svg{width:16px;height:16px}
 .igc-type-select-wrap .custom-select-trigger.igc-type-btn:hover,.igc-type-select-wrap.open .custom-select-trigger.igc-type-btn{color:var(--accent);border-color:var(--line);background:var(--hover)}
 .igc-type-select-wrap .custom-select-arrow{display:none;width:8px;height:8px}
 .igc-type-select-wrap .custom-select-menu{left:auto;right:0;top:auto;bottom:calc(100% + 6px);min-width:130px;max-height:260px}
