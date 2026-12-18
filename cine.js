@@ -99,7 +99,7 @@ const CINE_ZOOM_ABS_MAX = 17.5;
 // Wide framing is punctuation, not a home: after this long of a wide pose the
 // director eases back in (whole-task frames are exempt).
 const CINE_WIDE_ZOOM = 10;
-const CINE_WIDE_TARGET_ZOOM = 12; // ...the action zoom the camera is pulled to after the budget
+const CINE_WIDE_TARGET_ZOOM = 13; // ...the action zoom the camera is pulled to after the budget
 const CINE_WIDE_MAX_MS = 10000;
 // MapLibre can never look above the horizon, so a below-the-subject shot only
 // reads with a near-horizontal axis and a vertical offset that fits inside the
