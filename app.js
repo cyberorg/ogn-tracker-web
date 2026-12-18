@@ -2590,6 +2590,46 @@ const CHASE_LEAD_SCREEN_FRACTION = 0.10;
 let cineBaseZoom = null;
 let cineZoomApplied = false;
 let cineRollApplied = false;
+// Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
+// of camera applies, summarised as per-channel range + direction reversals so
+// a device-only stutter can be captured with one diagnostics tap.
+const CINE_TRACE_MAX = 900;
+const cineTrace = [];
+function cineTracePush(o) {
+  cineTrace.push(o);
+  if (cineTrace.length > CINE_TRACE_MAX) cineTrace.shift();
+}
+function cineTraceSummary() {
+  if (cineTrace.length < 10) return '';
+  const stat = (key, wrap = false) => {
+    let rev = 0, dir = 0, min = Infinity, max = -Infinity;
+    let lastRaw = null, unwrapped = 0, lastV = null;
+    for (const x of cineTrace) {
+      const raw = x[key];
+      if (!Number.isFinite(raw)) continue;
+      let v = raw;
+      if (wrap) {
+        if (lastRaw != null) unwrapped += ((raw - lastRaw + 540) % 360) - 180;
+        lastRaw = raw;
+        v = unwrapped;
+      }
+      min = Math.min(min, v); max = Math.max(max, v);
+      if (lastV != null) {
+        const d = v - lastV;
+        if (Math.abs(d) > 1e-3) { const dd = Math.sign(d); if (dir && dd !== dir) rev++; dir = dd; }
+      }
+      lastV = v;
+    }
+    if (!Number.isFinite(min)) return `${key} -`;
+    return `${key} ${min.toFixed(1)}..${max.toFixed(1)} rev${rev}`;
+  };
+  const st = cineButtonState();
+  const last = cineTrace[cineTrace.length - 1];
+  const spanS = ((last.t - cineTrace[0].t) / 1000).toFixed(1);
+  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s ` +
+    `${stat('pitch')} | ${stat('bearing', true)} | ${stat('zoom')} | ${stat('elev')} | ` +
+    `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
+}
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
 let s3dFollowInputBound = false; // follow/chase input listeners registered once
@@ -13540,6 +13580,17 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         orientation.elevation = (Number.isFinite(orientation.elevation) ? orientation.elevation : 0) + cine.crane;
       }
     }
+    if (cine) {
+      cineTracePush({
+        t: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+        pitch: Number.isFinite(orientation.pitch) ? orientation.pitch : NaN,
+        bearing: Number.isFinite(orientation.bearing) ? orientation.bearing : NaN,
+        zoom: Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(map3d.getZoom?.()),
+        elev: Number.isFinite(orientation.elevation) ? orientation.elevation : NaN,
+        below: Number(cine.belowM) || 0,
+        travel: Number(tourSubj?.travelWeight) || 0
+      });
+    }
     if (ease3D) map3d.easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
     else {
       const reqZoom = map3d.getZoom();
@@ -22692,6 +22743,7 @@ function collectDiagnostics() {
   } catch (_) {}
   let styleLoaded = '?';
   try { styleLoaded = map3d ? !!map3d.isStyleLoaded?.() : '?'; } catch (_) {}
+  const cineLine = cineTraceSummary();
   return [
     `Paratracker diagnostics — ${new Date().toISOString()}`,
     `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
@@ -22700,6 +22752,7 @@ function collectDiagnostics() {
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
     `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
+    ...(cineLine ? [cineLine] : []),
     `url: ${location.href}`,
     `ua: ${navigator.userAgent}`
   ].join('\n');
