@@ -1780,6 +1780,16 @@ export function maybeLoadReplaySlice(wallNow) {
   loadReplaySlice();
 }
 
+// Per-section cost of the replay tick (EMA, ms). The cinematic camera is
+// applied from inside this callback, so its cadence IS the step rate: when the
+// step is slow the camera stutters no matter how fast WebGL renders.
+const replayStepStats = {};
+export function replayStepTiming() {
+  const out = {};
+  for (const [k, v] of Object.entries(replayStepStats)) out[k] = Math.round(v.ema * 10) / 10;
+  return out;
+}
+
 export function startReplayPlayback() {
   if (G.replayRafId !== null) return;
   if (!G.replayTsMs) G.replayTsMs = replayTsFromSlider();
@@ -1788,6 +1798,13 @@ export function startReplayPlayback() {
   G.$('replayPlay').setAttribute('aria-label', 'Pause replay');
   const step = wallNow => {
     if (!G.replayActive || G.replayRafId === null) return;
+    let markPrev = performance.now();
+    const mark = name => {
+      const t = performance.now();
+      const s = replayStepStats[name] || (replayStepStats[name] = { ema: t - markPrev });
+      s.ema += (t - markPrev - s.ema) * 0.1;
+      markPrev = t;
+    };
     // Clamp so a backgrounded tab does not jump forward by its whole hidden time.
     const elapsedMs = Math.min(250, Math.max(0, wallNow - G.replayLastTickMs));
     G.replayLastTickMs = wallNow;
@@ -1797,10 +1814,14 @@ export function startReplayPlayback() {
     else if (G.replayTsMs < start) G.replayTsMs = end;
     updateReplaySliderFromTs();
     updateReplayTimeReadout(G.replayTsMs);
+    mark('bar');
     maybeUpdateReplayTrackLine(wallNow);
+    mark('track');
     updateReplayFocusMarker({ throttled: true });
+    mark('focus');
     G.updateVarioAudio?.(wallNow);
     G.syncRecenterButton();
+    mark('misc');
     // Chase/FPV: near display rate; normal replay throttled. On >4GB /
     // high-refresh devices (G.windFlowHighSpec) both step faster.
     const chaseCam = G.replayChaseActive || G.replayFpvActive;
@@ -1810,10 +1831,14 @@ export function startReplayPlayback() {
       G.centerOnFollowed(false, true, panDur, false);
       G.replayLastPanAtMs = wallNow;
     }
+    mark('cam');
     // Instrument HUD (follow/CC/FPV) rides the replay tick; throttled internally.
     G.syncWatchHud?.();
+    mark('hud');
     syncReplayTrackUi();
+    mark('ui');
     maybeLoadReplaySlice(wallNow);
+    mark('slice');
     G.replayRafId = requestAnimationFrame(step);
   };
   G.replayRafId = requestAnimationFrame(step);
