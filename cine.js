@@ -14,7 +14,6 @@
  * @typedef {Object} CineContext
  * @property {() => boolean} [getReplayActive]               replay is running
  * @property {() => number} [getReplayTsMs]                   replay content clock (ms)
- * @property {() => number} [getReplaySpeed]                 replay speed multiplier
  * @property {() => Array} [getReplayPoints]                  replay field points
  * @property {() => Array} [getAircraft]                     live aircraft array
  * @property {() => Object|null} [getMap3d]                   MapLibre 3D map
@@ -747,11 +746,14 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   }
   // Replay field positions refresh once per slice minute: ease the emitted
   // position toward the new one so the camera glides instead of stepping.
-  // Scale by replay speed so 10× replay doesn't compress glide to 120ms.
+  // The tau is WALL time on the paced clock, so it is already independent of
+  // replay speed: at 50x the refresh steps arrive ~every 1.2 s of wall time
+  // and a 1.2 s tau tracks them continuously; at 1x each step glides over
+  // 1.2 s. (Scaling the tau by replay speed was tried and reverted: it made
+  // the eased position trail the subject by up to a minute of content at 50x.)
   if (replayOn() && !st.pan) {
     const dtMs = Math.max(1, Math.min(200, nowMs - (st.posAtMs || nowMs)));
-    const replaySpeed = ctx.getReplaySpeed?.() || 1;
-    const k2 = 1 - Math.exp(-dtMs / (1200 * replaySpeed));
+    const k2 = 1 - Math.exp(-dtMs / 1200);
     lat = st.pos ? st.pos.lat + (lat - st.pos.lat) * k2 : lat;
     lon = st.pos ? st.pos.lon + (lon - st.pos.lon) * k2 : lon;
     if (Number.isFinite(st.pos?.alt) && Number.isFinite(alt)) alt = st.pos.alt + (alt - st.pos.alt) * k2;

@@ -10835,7 +10835,6 @@ initCinematic({
   getMap3d: () => map3d,
   getReplayActive: () => replayActive,
   getReplayTsMs: () => replayTsMs,
-  getReplaySpeed: () => replaySpeedValue,
   getReplayPoints: () => replayPoints,
   getAircraft: () => aircraft,
   findAircraftByAddress,
