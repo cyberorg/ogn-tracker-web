@@ -4490,12 +4490,14 @@ function s3dCreateArrowLayer() {
         const gLanded = gDeviceLanded || (gInferredStationary && !(Number.isFinite(gAgl) && gAgl > 40));
         const isRetrieveMarker = !!(item?.popupData?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(item.popupData.address));
         // Car markers (inferred Driving / device Vehicle) and walking markers
-        // (FANET/inferred Walking) now transition to 3D models at high zoom
-        // like other aircraft types. Only retrieve markers stay DOM-only.
+        // (FANET/inferred Walking) are DOM markers by design: the van/walker
+        // SVG is the 3D marker, so the aircraft model must never cover it -
+        // emphasized or not. Retrieve markers stay DOM-only too.
         const isCarMarker = !!item._isCarMarker;
         const isWalkingMarker = !!item._isWalkingMarker;
-        const gated = isRetrieveMarker || (!emphasized && type !== S3D_STATION_TYPE &&
-          (zoomNow < S3D_MODEL_ZOOM_GATE || gLanded));
+        const gated = isRetrieveMarker || isCarMarker || isWalkingMarker ||
+          (!emphasized && type !== S3D_STATION_TYPE &&
+            (zoomNow < S3D_MODEL_ZOOM_GATE || gLanded));
         if (gated) {
           const hiddenModel = this.models.get(key);
           if (hiddenModel) hiddenModel.visible = false;
