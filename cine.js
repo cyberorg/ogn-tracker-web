@@ -144,7 +144,8 @@ let cineWideSinceMs = 0;
 let cineWideSpent = false;
 // Tour state: current subject segment, glide between subjects, gaggle cache.
 let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
-  lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null };
+  lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
+  leaderAddr: '', leaderAtMs: 0 };
 let cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
 
 // Director clock: replay time while replaying (so exports are deterministic),
@@ -293,16 +294,55 @@ function cineTourGroups(cands, nowMs) {
   return groups;
 }
 
+// The leader slot must be a pilot still flying: a landed or goal finisher stays
+// on top of the standings but should hand the camera to the next active pilot.
+// Signals: device status, sustained sub-5 km/h speed, and the shared stationary
+// inference (all cheap when the aircraft is moving).
+let cineDownSince = new Map();
+let cineDownCache = new Map();
+function cineTourIsDown(c, nowMs) {
+  if (!c) return true;
+  if (replayOn()) {
+    const spd = Number(c.speedKmh);
+    if (!Number.isFinite(spd)) return false;
+    return spd < 5 && !(Number(c.climbMps) > 0.3);
+  }
+  const a = c.subject;
+  if (!a) return false;
+  const hit = cineDownCache.get(c.addr);
+  if (hit && nowMs - hit.atMs < 2000) return hit.down;
+  let down = false;
+  try { if (ctx.getDisplayStatus?.(a) === 'Landed well') down = true; } catch (_) {}
+  const spd = Number(a.speed);
+  if (!down && Number.isFinite(spd) && spd < 5) {
+    const since = cineDownSince.get(c.addr) ?? nowMs;
+    cineDownSince.set(c.addr, since);
+    if (nowMs - since > 30000) down = true;
+  } else if (Number.isFinite(spd) && spd >= 5) {
+    cineDownSince.delete(c.addr);
+  }
+  if (!down) {
+    try { if (ctx.inferActivityFor?.(a) === 'Stationary') down = true; } catch (_) {}
+  }
+  cineDownCache.set(c.addr, { atMs: nowMs, down });
+  if (cineDownCache.size > 200) {
+    for (const [k, v] of cineDownCache) if (nowMs - v.atMs > 60000) cineDownCache.delete(k);
+  }
+  return down;
+}
+
 function cineTourPickVisit(cands, leaderAddr, nowMs) {
   const groups = cineTourGroups(cands, nowMs);
   let best = null;
+  let bestGroup = null;
   for (const g of groups) {
     if (!g.rep || g.rep.addr === leaderAddr) continue;
+    if (cineTourIsDown(g.rep, nowMs)) continue;
     // Prefer variety: skip the previous visit unless it is the only gaggle.
     if (g.rep.addr === cineTour.lastVisitAddr && groups.length > 2) continue;
-    if (!best || g.score > best.score) best = g;
+    if (!bestGroup || g.score > bestGroup.score) { best = g.rep; bestGroup = g; }
   }
-  return best ? best.rep : null;
+  return best;
 }
 
 // Zoom that frames the whole active task in the current viewport (pitch 30).
@@ -336,8 +376,20 @@ function cineTaskFitZoom() {
 export function cineTourSubject(nowMs = cinePacedMs) {
   const cands = cineTourCandidates(nowMs);
   if (!cands.length) { cineTour.addr = null; cineTour.pan = null; return null; }
-  const leader = cands[0];
   const st = cineTour;
+  // Leader = first ranked pilot still flying (re-checked every 2 s: a landed
+  // leader hands over to the next in the ranking).
+  if (nowMs - (st.leaderAtMs || 0) >= 2000 || !st.leaderAddr ||
+      !cands.some(c => c.addr === st.leaderAddr)) {
+    st.leaderAtMs = nowMs;
+    st.leaderAddr = '';
+    let checked = 0;
+    for (const c of cands) {
+      if (checked++ >= 8) break;
+      if (!cineTourIsDown(c, nowMs)) { st.leaderAddr = c.addr; break; }
+    }
+  }
+  const leader = (st.leaderAddr && cands.find(c => c.addr === st.leaderAddr)) || cands[0];
   const manualAddr = cineManualSubjectAddress();
   const manualCand = manualAddr ? cineSubjectForAddress(manualAddr) : null;
   const elapsed = nowMs - (st.sinceMs || 0);
@@ -363,10 +415,19 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   } else if (nowMs - (st.lastFullTaskMs || 0) >= CINE_TOUR_FULLTASK_EVERY_MS && cands.length > 2) {
     wantAddr = leader.addr; kind = 'fulltask';
   } else if (kind === 'visit') {
-    if (elapsed >= CINE_TOUR_VISIT_MS) { wantAddr = leader.addr; kind = 'leader'; }
-  } else if (elapsed >= CINE_TOUR_PRIMARY_MS) {
-    const visit = cineTourPickVisit(cands, leader.addr, nowMs);
-    if (visit) { wantAddr = visit.addr; kind = 'visit'; st.lastVisitAddr = visit.addr; }
+    // Cut the visit short when the visited pilot is down (not `target`: it is
+    // declared after this chain).
+    const cur = cineSubjectForAddress(st.addr);
+    if (elapsed >= CINE_TOUR_VISIT_MS || cineTourIsDown(cur, nowMs)) { wantAddr = leader.addr; kind = 'leader'; }
+  } else {
+    // Leader/other segment: hand over promptly when the current subject is
+    // down, otherwise rotate to a gaggle visit after the primary segment.
+    const curDown = cineTourIsDown(cineSubjectForAddress(st.addr), nowMs);
+    if (curDown) { wantAddr = leader.addr; kind = 'leader'; }
+    else if (elapsed >= CINE_TOUR_PRIMARY_MS) {
+      const visit = cineTourPickVisit(cands, leader.addr, nowMs);
+      if (visit) { wantAddr = visit.addr; kind = 'visit'; st.lastVisitAddr = visit.addr; }
+    }
   }
 
   let target = cineSubjectForAddress(wantAddr) || leader;
@@ -739,7 +800,9 @@ export function cineUpdate(inp) {
       // Reset loop state on shot change
       cineLoopOrbit = null;
       cineVertigoActive = false;
-      syncCineButton();
+      // No UI call here: the app refreshes the button from its own 1 s sync.
+      // (Calling app.js's syncCineButton from this module threw and killed
+      // the camera rAF loop on every shot change.)
     }
   }
   if (cineShotSinceMs === 0) cineShotSinceMs = nowMs;
@@ -1020,6 +1083,7 @@ export function cineResetDirector() {
   cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;
   cineTour.addr = null; cineTour.pan = null; cineTour.pos = null; cineTour.sinceMs = 0;
   cineTour.segKey = ''; cineTour.kind = 'leader';
+  cineNextScoreMs = 0;
 }
 // Chase camera exited while cinematic stays on: stop the loop/dolly state.
 export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false; }

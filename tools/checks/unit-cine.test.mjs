@@ -23,6 +23,8 @@ const autoSelectedTracks = new Set();
 const replayPoints = [];
 let replayActive = false;
 let replayTsMs = 0;
+let landedAddr = '';
+let terrainBoost = 0;
 
 const distMeters = (lat1, lon1, lat2, lon2) => {
   const R = 6371000;
@@ -32,7 +34,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 const {
-  initCinematic, cineTourSubject, cineKeyCommand, cineButtonState, cineTargetZoomFor, cineFormationActive
+  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive
 } = await import('file://' + resolve(repo, 'cine.js'));
 
 initCinematic({
@@ -52,7 +54,7 @@ initCinematic({
     const rad = bearing * Math.PI / 180;
     return [lat + (km * 1000 * Math.cos(rad)) / 111320, lon + (km * 1000 * Math.sin(rad)) / (111320 * Math.cos(lat * Math.PI / 180))];
   },
-  rawTerrainMaxM: () => 500,
+  rawTerrainMaxM: (lng, lat) => (Math.abs(lat - 30) < 1e-6 && Math.abs(lng - 77.6) < 1e-6 ? 500 : 500 + terrainBoost),
   s3dWrapLon: lon => ((lon + 540) % 360) - 180,
   bearingDeg: (lat1, lon1, lat2, lon2) => {
     const φ1 = lat1 * Math.PI / 180, φ2 = lat2 * Math.PI / 180, Δλ = (lon2 - lon1) * Math.PI / 180;
@@ -61,7 +63,9 @@ initCinematic({
     return ((Math.atan2(y, x) * 180 / Math.PI) % 360 + 360) % 360;
   },
   s3dViewportSize: () => ({ width: 1600, height: 900 }),
-  camEyeFromCenter: () => ({ lat: 0, lng: 0, alt: 1000 })
+  camEyeFromCenter: () => ({ lat: 0, lng: 0, alt: 1000 }),
+  getDisplayStatus: a => (a?.address === landedAddr ? 'Landed well' : 'Airborne'),
+  inferActivityFor: () => ''
 });
 
 // --- tour rotation ---------------------------------------------------------
@@ -112,6 +116,26 @@ assert.equal(cineButtonState().auto, false, 'manual pin turns auto off');
 assert.equal(cineKeyCommand('0'), true);
 assert.equal(cineButtonState().auto, true, '0 returns to auto');
 assert.equal(cineKeyCommand('x'), false, 'unrelated keys are not consumed');
+
+// --- a landed leader hands the camera to the next in the ranking -----------
+landedAddr = 'aaa001'; // device reports "Landed well"
+for (let i = 0; i < 5; i++) { t += 1000; cineTourSubject(t); }
+const seenAfterLanding = new Set();
+for (let i = 0; i < 120; i++) { t += 1000; const s = cineTourSubject(t); if (s) seenAfterLanding.add(s.addr); }
+assert.ok(!seenAfterLanding.has('aaa001'), 'landed leader is not filmed anymore');
+landedAddr = '';
+
+// --- a shot change must not throw (it once referenced app-side UI) ---------
+{
+  cineResetDirector();
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+  terrainBoost = 300;      // ridge ahead -> ridge shots become the best score
+  cineKeyCommand('5');     // pin godseye (weakest shot here) ...
+  cineKeyCommand('0');     // ... then back to auto with its timer at zero
+  assert.doesNotThrow(() => cineUpdate({ ...inp, course: 0 }), 'shot switch path is safe');
+  assert.notEqual(cineButtonState().shot, 'godseye', 'director switched off the weak shot');
+  terrainBoost = 0;
+}
 
 // --- zoom policy -----------------------------------------------------------
 assert.equal(cineTargetZoomFor(14, -2.2, null), 11.8, 'wide dolly is base-relative');

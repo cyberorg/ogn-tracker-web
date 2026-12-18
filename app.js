@@ -10833,7 +10833,9 @@ initCinematic({
   s3dWrapLon,
   bearingDeg,
   s3dViewportSize,
-  camEyeFromCenter
+  camEyeFromCenter,
+  inferActivityFor,
+  getDisplayStatus
 });
 let fetching = false;
 let wasDisconnected = false;
