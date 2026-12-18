@@ -32,7 +32,7 @@ const CINE_SHOTS = {
   trail_classic:      { label: 'Trail Classic',  pitch: 55, orbit: 0, forwardM: 0, zoom: 0, belowM: 0 },
   trail_tight:        { label: 'Trail Tight',    pitch: 60, orbit: 0, forwardM: -30, zoom: 1.5, belowM: 0 },
   side_profile:       { label: 'Side Profile',   pitch: 45, orbit: -85, forwardM: -80, zoom: 1.2, belowM: 0 },
-  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 1.8, belowM: 100, lowAngle: true },
+  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 1.0, belowM: 70, lowAngle: true },
   over_shoulder:      { label: 'Over Shoulder',  pitch: 50, orbit: -110, forwardM: -40, zoom: 1, belowM: 0, dutch: -3 },
   lead_approach:      { label: 'Lead Approach',  pitch: 40, orbit: 160, forwardM: 60, zoom: 0.5, belowM: 0 },
   lead_reverse:       { label: 'Lead Reverse',   pitch: 38, orbit: 170, forwardM: 80, zoom: 0.3, belowM: 0, pullback: true },
@@ -46,8 +46,8 @@ const CINE_SHOTS = {
   ridge_hug:          { label: 'Ridge Hug',      pitch: 30, orbit: -80, forwardM: -50, zoom: 1.5, belowM: 50, lowAngle: true, terrainFollow: true },
 
   // DRAMATIC / STYLIZED
-  below_glider:       { label: 'Below Glider',   pitch: 12, orbit: -25, forwardM: 0, zoom: 0.7, belowM: 140, lowAngle: true, inverted: true },
-  silhouette:         { label: 'Silhouette',     pitch: 8, orbit: 180, forwardM: 50, zoom: 1, belowM: 200, backlit: true, goldenHour: true },
+  below_glider:       { label: 'Below Glider',   pitch: 12, orbit: -25, forwardM: 0, zoom: 0.4, belowM: 90, lowAngle: true, inverted: true },
+  silhouette:         { label: 'Silhouette',     pitch: 8, orbit: 180, forwardM: 50, zoom: 0.4, belowM: 120, backlit: true, goldenHour: true },
   dutch_tension:      { label: 'Dutch Tension',  pitch: 50, orbit: 45, forwardM: -30, zoom: 1.2, belowM: 0, dutch: 12 },
   vertigo_dolly:      { label: 'Vertigo Dolly',  pitch: 52, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, dollyZoom: true },
   crash_zoom:         { label: 'Crash Zoom',     pitch: 58, orbit: 0, forwardM: -40, zoom: 3, belowM: 0, snapZoom: true },

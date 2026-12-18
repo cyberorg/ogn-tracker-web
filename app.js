@@ -2589,6 +2589,7 @@ const CHASE_LEAD_SCREEN_FRACTION = 0.10;
 // when cinematic stops, and the roll must be zeroed on the way out.
 let cineBaseZoom = null;
 let cineZoomApplied = false;
+let lastLeafletMirrorMs = 0; // mirror-sync throttle while the cinematic camera runs
 let cineRollApplied = false;
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
@@ -13507,8 +13508,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // Leaflet is hidden in 3D. Move its state only when the mirror is meaningfully
   // off (syncing a hidden map every tick just churns its move handlers) and tag
   // the moveend with the expected camera so the two maps do not ping-pong.
+  // During the cinematic the 3D camera moves every tick, so a full setView on
+  // the invisible 2D map (every marker repositioned) is pure per-frame
+  // overhead: throttle it, and let the next normal tick re-sync exactly.
   // FPV syncs its own mirror below.
-  const mirrorMoved = map.getCenter().distanceTo(dest) > FOLLOW_MIRROR_MIN_M;
+  const mirrorThrottled = !!cine && use3D && performance.now() - lastLeafletMirrorMs < 500;
+  if (!mirrorThrottled) lastLeafletMirrorMs = performance.now();
+  const mirrorMoved = !mirrorThrottled && map.getCenter().distanceTo(dest) > FOLLOW_MIRROR_MIN_M;
   if (use3D) {
     if (!fpvOnly && mirrorMoved) armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
     arm3DCameraStop(dest.lng, dest.lat, cineTargetZoom != null ? cineTargetZoom : map3d.getZoom());
