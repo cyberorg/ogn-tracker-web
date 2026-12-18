@@ -63,6 +63,7 @@ function s3dTemplateKey(type, colorHex, lod = 'low') {
   if (type === 9) return `jet|${color}${sfx}`;
   if (type === 2 || type === 5 || type === 8) return `powered|${color}${sfx}`;
   if (type === 13) return `drone|${color}${sfx}`;
+  if (type === 21) return `powered|${color}${sfx}`; // Vehicle → powered model
   return `dart|${color}${sfx}`;
 }
 

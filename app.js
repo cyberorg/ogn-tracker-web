@@ -1590,11 +1590,14 @@ function windFlowResizeCanvas() {
 function syncWindFlow() {
   const m = windFlowActiveMap();
   const container = m?.getContainer?.();
-  if (container && windFlowCanvas.parentNode !== container) {
-    container.appendChild(windFlowCanvas);
-    // Wind flow must stay beneath all marker layers; use low z-index
-    // so it never covers aircraft icons or 3D DOM/WebGL markers.
-    windFlowCanvas.style.zIndex = (map3dActive && map3d) ? '-1' : '0';
+  // In 3D, attach to the canvas container (same parent as the DOM markers):
+  // z-index 1 puts the trails above the WebGL terrain canvas but below marker
+  // layers (ogn-3d-dom-marker z-index 5, focused 20). Using the map container
+  // with z-index -1 previously hid the trails behind the terrain mesh.
+  const parent3d = (map3dActive && map3d) ? (map3d.getCanvasContainer?.() || container) : container;
+  if (parent3d && windFlowCanvas.parentNode !== parent3d) {
+    parent3d.appendChild(windFlowCanvas);
+    windFlowCanvas.style.zIndex = (map3dActive && map3d) ? '1' : '0';
   }
   const active = windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
     && windFlowZoom() >= WIND_FLOW_MIN_ZOOM;
@@ -13716,11 +13719,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       })
     : null;
   let cineTargetZoom = null;
-  let dest = baseCenter;
-  // Gaggle formation: shift the framed centre to the centroid when in a formation shot.
-  if (cine && CINE_SHOTS[cineShot]?.formation && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
-    dest = L.latLng(cine.gaggle.lat, s3dWrapLon(cine.gaggle.lon));
-  }
   if (cine) {
     chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
@@ -13751,6 +13749,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         ? s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch)
         : s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch)) || ground)
     : ground;
+  let dest = baseCenter;
+  // Gaggle formation: shift the framed centre to the centroid when in a formation shot.
+  if (cine && CINE_SHOTS[cineShot]?.formation && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
+    dest = L.latLng(cine.gaggle.lat, s3dWrapLon(cine.gaggle.lon));
+  }
   if (!force && !chaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
     // A ridge can appear while the replay map is intentionally fixed; update
     // only the pitch so the camera lifts over it without starting a pan.
@@ -13797,7 +13800,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // Smooth the heading once per update and use it for both the look-ahead
   // shift and the camera bearing; otherwise the raw course wiggles the lead
   // point and the camera reacts to every small course change.
-  // dest is already set above (baseCenter or gaggle centroid).
   // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
   // lead is for normal following only.
   if (!force && activeFollowAddress() && chaseActive) {

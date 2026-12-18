@@ -2533,13 +2533,8 @@ export function syncIgcReplayUi() {
     // Aircraft-type override: IGC headers rarely say what flew, and the wrong
     // guess draws the wrong 3D model with full-body tinting. Default is the
     // header guess; the pilot can pin the type (e.g. paraglider) explicitly.
-    // Icon-only selector: click cycles through types; the current type's icon
-    // is shown with a tooltip. No dropdown — just a compact visual control.
-    const typeBtn = document.createElement('button');
-    typeBtn.type = 'button';
-    typeBtn.className = 'igc-type-btn';
-    typeBtn.title = 'Aircraft type — click to cycle (drives 3D model + colour)';
-    typeBtn.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
+    // Icon trigger opens a dropdown styled like the app's other select menus
+    // (.custom-select-* classes used by enhanceSelect in app.js).
     const typeOrder = [['', 'Auto'], ['7', 'Paraglider'], ['1', 'Glider'], ['6', 'Hang glider'], ['2', 'Tow plane'], ['8', 'Powered'], ['9', 'Jet'], ['3', 'Helicopter'], ['11', 'Balloon'], ['13', 'Drone']];
     function typeIcon(val) {
       const icons = G.ICONS || {};
@@ -2570,26 +2565,77 @@ export function syncIgcReplayUi() {
       if (n === 16) return 'Airplane';
       return 'Auto';
     }
-    function renderTypeBtn() {
-      const val = typeSelVal();
-      typeBtn.innerHTML = `<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${typeIcon(val)}"/></svg>`;
-      typeBtn.title = `Aircraft type: ${typeLabel(val)} (click to cycle)`;
-    }
     function typeSelVal() {
       return (t.typeOverride || t.guessedType || '') ? String(t.typeOverride ?? t.guessedType) : '';
     }
-    let typeIdx = typeOrder.findIndex(([v]) => v === typeSelVal());
-    if (typeIdx < 0) typeIdx = 0;
-    typeBtn.addEventListener('click', () => {
-      typeIdx = (typeIdx + 1) % typeOrder.length;
-      const val = typeOrder[typeIdx][0];
-      t.typeOverride = val === '' ? null : Number(val);
-      t.aircraftType = t.typeOverride ?? t.guessedType;
-      if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
-      syncIgcReplayUi();
+    const typeWrap = document.createElement('div');
+    typeWrap.className = 'custom-select igc-type-select-wrap';
+    const typeTrigger = document.createElement('button');
+    typeTrigger.type = 'button';
+    typeTrigger.className = 'custom-select-trigger igc-type-btn';
+    typeTrigger.setAttribute('aria-haspopup', 'listbox');
+    typeTrigger.setAttribute('aria-expanded', 'false');
+    typeTrigger.title = 'Aircraft type — drives the 3D model and its colour';
+    typeTrigger.setAttribute('aria-label', `Aircraft type for ${t.label || 'IGC track'}`);
+    const typeMenu = document.createElement('div');
+    typeMenu.className = 'custom-select-menu';
+    typeMenu.setAttribute('role', 'listbox');
+    typeMenu.hidden = true;
+    typeTrigger.setAttribute('aria-controls', `igc-type-menu-${idx}`);
+    typeMenu.id = `igc-type-menu-${idx}`;
+    function renderTypeTrigger() {
+      const val = typeSelVal();
+      typeTrigger.innerHTML = `<span class="igc-type-icon"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="${typeIcon(val)}"/></svg></span>` +
+        `<svg class="custom-select-arrow" viewBox="0 0 10 10" aria-hidden="true"><path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>`;
+      typeTrigger.title = `Aircraft type: ${typeLabel(val)}`;
+    }
+    function renderTypeMenu() {
+      typeMenu.innerHTML = '';
+      const cur = typeSelVal();
+      typeOrder.forEach(([val, name]) => {
+        const opt = document.createElement('button');
+        opt.type = 'button';
+        opt.className = 'custom-select-option';
+        opt.setAttribute('role', 'option');
+        const sel = val === cur;
+        opt.classList.toggle('selected', sel);
+        opt.setAttribute('aria-selected', String(sel));
+        const check = document.createElement('span');
+        check.className = 'custom-select-check';
+        check.textContent = '✓';
+        const label = document.createElement('span');
+        label.textContent = name;
+        opt.append(check, label);
+        opt.addEventListener('click', (e) => {
+          e.preventDefault(); e.stopPropagation();
+          t.typeOverride = val === '' ? null : Number(val);
+          t.aircraftType = t.typeOverride ?? t.guessedType;
+          if (G.replaySource === 'igc') { updateReplayTrackLine(true); loadReplaySlice(); }
+          syncIgcReplayUi();
+        });
+        typeMenu.appendChild(opt);
+      });
+    }
+    function closeTypeMenu() {
+      typeMenu.hidden = true;
+      typeWrap.classList.remove('open');
+      typeTrigger.setAttribute('aria-expanded', 'false');
+    }
+    typeTrigger.addEventListener('click', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      try { G.closeAllCustomSelects?.(typeWrap); } catch (_) {}
+      const open = typeMenu.hidden;
+      if (open) { renderTypeMenu(); }
+      typeMenu.hidden = !open;
+      typeWrap.classList.toggle('open', open);
+      typeTrigger.setAttribute('aria-expanded', String(open));
     });
-    renderTypeBtn();
-    chip.appendChild(typeBtn);
+    document.addEventListener('click', (e) => {
+      if (!typeWrap.contains(e.target)) closeTypeMenu();
+    });
+    renderTypeTrigger();
+    typeWrap.append(typeTrigger, typeMenu);
+    chip.appendChild(typeWrap);
     chip.querySelector('[data-igc-act="remove"]').addEventListener('click', () => {
       G.igcTracks.delete(t.id);
       if (G.replayFollowAddress === t.id) {
