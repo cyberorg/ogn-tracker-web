@@ -110,7 +110,12 @@ const CINE_SHOTS = {
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
 const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'belowM', 'crane'];
-const CINE_MIN_SHOT_MS = 10000;      // paced-time minimum before a shot may switch (slow mount needs settle time)
+const CINE_MIN_SHOT_MS = 14000;      // paced-time minimum before a shot may switch (slow mount needs settle time)
+// Long-hold camera language (pgpilot promo reference, Dec 19 2026): the good
+// cinematic feel is ONE deliberate monotone move per idea, held ~30 s, then a
+// real settle. Shorter holds read as restless re-framing.
+const CINE_REST_AFTER_MS = 14000;    // hold this long in one shot before the sway starts settling
+const CINE_REST_FADE_MS = 8000;      // ...and reach full rest this much later
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
 const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock): slow, deliberate moves
 // Slow-mount rate caps (degrees or metres per WALL second): a shot switch can
@@ -149,6 +154,10 @@ const CINE_ACTION_ZOOM = 13;      // non-establishing shots never sit wider than
 const CINE_ZOOM_CAP = 14;          // director zoom never exceeds this (tile-streaming limit)
 const CINE_WIDE_TARGET_ZOOM = 14; // ...and a long wide establishing frame is pulled to this
 const CINE_WIDE_MAX_MS = 10000;
+// Establishing shots are allowed to dwell wide far longer: the reference camera
+// lives in the wide framing for most of its move (the budget exists to stop
+// detail shots from sitting kilometres out, not to hurry a landscape).
+const CINE_WIDE_MAX_ESTABLISHING_MS = 24000;
 // Top-down punctuation is rationed (user directive): the god's-eye shot at
 // most once per 5 minutes. Not reset by cineResetDirector: the ration spans
 // cinematic toggles within a play session.
@@ -161,8 +170,8 @@ const CINE_SUBJECT_SAFE_DEG = 16;
 // Auto-subject tour (competitions): leaders first, drop-ins on other gaggles,
 // a manual selection owning the main subject (with leader check-ins) and an
 // occasional whole-task establishing frame. Timers run on the paced clock.
-const CINE_TOUR_PRIMARY_MS = 45000;        // leader segment length
-const CINE_TOUR_VISIT_MS = 16000;          // other-gaggle drop-in length (short: back to the leaders often)
+const CINE_TOUR_PRIMARY_MS = 50000;        // leader segment length (long takes, see CINE_MIN_SHOT_MS)
+const CINE_TOUR_VISIT_MS = 20000;          // other-gaggle drop-in length (long takes, see CINE_MIN_SHOT_MS)
 const CINE_TOUR_MANUAL_CHECKIN_MS = 22000; // leader check-in while manual
 const CINE_TOUR_MANUAL_PERIOD_MS = 110000; // check in this often during manual
 const CINE_TOUR_PAN_MS = 7000;             // max glide between subjects (deliberate, helicopter-slow)
@@ -923,7 +932,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       st.pan.nextReadyCheckMs = nowMs + 250;
       const tNow = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
       const tAhead = Math.min(1, tNow + 0.3);
-      const eAhead = tAhead * tAhead * (3 - 2 * tAhead) + 0.05 * Math.sin(tAhead * Math.PI);
+      const eAhead = smootherstep(tAhead);
       const aheadLat = st.pan.from.lat + (cLat - st.pan.from.lat) * eAhead;
       const aheadLonRaw = st.pan.from.lon + ((((cLon - st.pan.from.lon) + 540) % 360) - 180) * eAhead;
       const wrappedAheadLon = ctx.s3dWrapLon?.(aheadLonRaw);
@@ -937,10 +946,10 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     }
     st.pan.lastTickMs = nowMs;
     const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
-    // Ease-in-out with a whisper of overshoot: the camera arrives with a
-    // deliberate settle instead of stopping dead (reduced from 0.08 so the
-    // glide never reads as a rush).
-    const e = t * t * (3 - 2 * t) + 0.05 * Math.sin(t * Math.PI);
+    // Monotone C2 ease (smootherstep). The old ease carried a 0.05 overshoot
+    // for a "deliberate settle", but any overshoot IS a direction reversal at
+    // the end of every glide; the reference camera never reverses.
+    const e = smootherstep(t);
     lat = st.pan.from.lat + (cLat - st.pan.from.lat) * e;
     const panLon = st.pan.from.lon + ((((cLon - st.pan.from.lon) + 540) % 360) - 180) * e;
     const wrappedLon = ctx.s3dWrapLon?.(panLon);
@@ -1011,6 +1020,11 @@ export function cineTerrainReady(lat, lon, headingDeg) {
 // Numeric helpers shared by scoring and camera math.
 const numOr = (v, d) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
 const norm180 = deg => ((((deg + 180) % 360) + 360) % 360) - 180;
+// C2-continuous ease: zero velocity AND zero acceleration at both ends. Used
+// for camera travel where a C1 ease (smoothstep) still shows a tiny
+// acceleration step at the edges, and where any overshoot would read as a
+// direction reversal (the reference camera language never reverses).
+const smootherstep = t => t * t * t * (t * (t * 6 - 15) + 10);
 
 // Sun position for lighting-aware composition (rough approximation, good
 // enough for cinematography). Returns { bearingDeg (0=N, 90=E), elevDeg } or
@@ -1712,7 +1726,10 @@ export function cineUpdate(inp) {
     const wide = cinePose.zoom <= -1.5 || (absZoom != null && absZoom < CINE_WIDE_ZOOM);
     if (wide && !cineWideSpent) {
       if (!cineWideSinceMs) cineWideSinceMs = nowMs;
-      if (nowMs - cineWideSinceMs > CINE_WIDE_MAX_MS) cineWideSpent = true;
+      const wideBudgetMs = CINE_SHOTS[cineShot]?.family === 'establishing'
+        ? CINE_WIDE_MAX_ESTABLISHING_MS
+        : CINE_WIDE_MAX_MS;
+      if (nowMs - cineWideSinceMs > wideBudgetMs) cineWideSpent = true;
     }
     if (cineWideSpent && Number.isFinite(inp.baseZoom)) {
       zoom = Math.max(zoom, CINE_WIDE_TARGET_ZOOM - inp.baseZoom);
@@ -1809,8 +1826,14 @@ export function cineUpdate(inp) {
   // Its own 0.3s tau + 0.01 deadband: easeTo's third arg is a SNAP threshold,
   // so the old `easeTo(..., 0.3)` faded at the shot's blend tau and then snapped
   // the last 0.3 (2 deg of visible pop on the orbit sway).
+  // Long holds settle to REST: the sway is there to avoid dead stops between
+  // scenes, but a 30 s establishing move that ends perfectly still is exactly
+  // the reference feel (it holds its final framing ~10 s). Rest is earned by
+  // holding - a shot change re-arms the sway.
   const kDrift = 1 - Math.exp(-(dt / 1000) / CINE_DRIFT_SCALE_TAU_S);
-  const driftTarget = def.static ? 0 : 1;
+  const shotAgeMs = Math.max(0, nowMs - cineShotSinceMs);
+  const restW = Math.max(0, Math.min(1, (shotAgeMs - CINE_REST_AFTER_MS) / CINE_REST_FADE_MS));
+  const driftTarget = def.static ? 0 : 1 - restW;
   const nextDrift = cineDriftScale + (driftTarget - cineDriftScale) * kDrift;
   cineDriftScale = Math.abs(driftTarget - nextDrift) < 0.01 ? driftTarget : nextDrift;
   for (const key of CINE_POSE_KEYS) {

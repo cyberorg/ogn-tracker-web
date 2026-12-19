@@ -67,7 +67,6 @@ const pinShot = (id) => {
   }
   return false;
 };
-const CINE_STATIC = new Set(['godseye', 'touchdown']);
 
 initCinematic({
   getMap3d: () => ({ getZoom: () => 14, getVerticalFieldOfView: () => 36.87 }),
@@ -287,22 +286,31 @@ recordLandedAddr = '';
   setCineFramePaced(false);
 }
 
-// --- the camera never comes to rest (continuous motion layer) --------------
+// --- long holds: sway early, then a real settle ----------------------------
+// The continuous motion layer keeps a held shot alive, but a LONG hold
+// deliberately settles to rest (the reference camera language: one deliberate
+// move, then a still final framing). Rest is earned by holding, so this is a
+// pinned non-loop, non-static shot with fixed targets.
 {
   cineResetDirector();
   setCineFramePaced(true);
+  assert.ok(pinShot('trail_classic'), 'trail_classic is pinnable');
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
-  let prev = null, acc = 0, ticks = 0, minPerSec = Infinity, staticTick = false;
-  for (let i = 0; i < 1200; i++) {
+  let prev = null, acc = 0, ticks = 0, minEarly = Infinity, maxLate = 0;
+  const REST_DONE_S = 26; // CINE_REST_AFTER_MS (14s) + CINE_REST_FADE_MS (8s) + margin
+  for (let i = 0; i < 24 * 32; i++) {
     const p = cineUpdate({ ...inp });
-    if (CINE_STATIC.has(cineButtonState().shot)) staticTick = true;
     if (prev) acc += Math.abs(p.orbit - prev.orbit) + Math.abs(p.zoom - prev.zoom);
     prev = { orbit: p.orbit, zoom: p.zoom };
-    // Static shots are deliberately still, so only moving shots are required
-    // to keep the camera alive in every ~1 s window.
-    if (++ticks % 24 === 0) { if (!staticTick) minPerSec = Math.min(minPerSec, acc); acc = 0; staticTick = false; }
+    if (++ticks % 24 === 0) {
+      const tSec = ticks / 24;
+      if (tSec <= 12) minEarly = Math.min(minEarly, acc);
+      if (tSec >= REST_DONE_S) maxLate = Math.max(maxLate, acc);
+      acc = 0;
+    }
   }
-  assert.ok(minPerSec > 0.01, `held shot keeps moving (min move per second ${minPerSec.toFixed(3)})`);
+  assert.ok(minEarly > 0.01, `held shot keeps moving early on (min move per second ${minEarly.toFixed(3)})`);
+  assert.ok(maxLate < 0.001, `long hold settles to rest (max move per second ${maxLate.toFixed(4)})`);
   setCineFramePaced(false);
 }
 
@@ -366,14 +374,18 @@ recordLandedAddr = '';
   for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
   const earlyAbs = 8 + cineUpdate({ ...inp }).zoom;
   assert.ok(earlyAbs > 12, `normal shots never sit wide (z${earlyAbs.toFixed(1)})`);
-  // An establishing shot may open wide, but only for 10 s: then it is pulled in.
+  // An establishing shot may open wide and DWELL there: the long-hold camera
+  // language lives wide (24 s establishing budget), but it is still bounded.
   assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable');
   for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
   const openAbs = 8 + cineUpdate({ ...inp }).zoom;
-  assert.ok(openAbs < 9, `establishing framing is allowed briefly (z${openAbs.toFixed(1)})`);
-  for (let i = 0; i < 24 * 12; i++) cineUpdate({ ...inp });
+  assert.ok(openAbs < 9, `establishing framing is allowed (z${openAbs.toFixed(1)})`);
+  for (let i = 0; i < 24 * 16; i++) cineUpdate({ ...inp });
+  const dwellAbs = 8 + cineUpdate({ ...inp }).zoom;
+  assert.ok(dwellAbs < 10, `establishing framing dwells wide past the old 10 s budget (z${dwellAbs.toFixed(1)})`);
+  for (let i = 0; i < 24 * 10; i++) cineUpdate({ ...inp });
   const pulledAbs = 8 + cineUpdate({ ...inp }).zoom;
-  assert.ok(pulledAbs > 13.5, `establishing framing is pulled in after 10 s (z${pulledAbs.toFixed(1)})`);
+  assert.ok(pulledAbs > 13.5, `establishing framing is pulled in after its budget (z${pulledAbs.toFixed(1)})`);
   setCineFramePaced(false);
 }
 

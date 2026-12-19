@@ -12190,6 +12190,12 @@ const CC_DEM_SMOOTH_TAU_S = 2.0;        // eased base-DEM term: short tau made t
 // a zero-lag output.
 const CC_DEM_SMOOTH_SCALE_MAX = 8;
 const CC_ELEV_OUTPUT_TAU_S = 0.1;
+// Deadband on the output stage: the corridor max (and therefore the target)
+// dithers by a few metres as the lead point sweeps terrain samples, and a
+// phone diag showed the applied elevation reversing direction ~20 times per
+// minute (rev20 over a 122 m span). Sub-3 m dither must never move the eye -
+// the lift's margin (25 m + speed) dwarfs it, so holding costs no clearance.
+const CC_ELEV_OUTPUT_HOLD_M = 2.5;
 // Cinematic damps the elevation channel harder: big pitch moves swing the
 // implied eye altitude by kilometres, and the output filter + lift decay are
 // what turn that into a visible hunt. Normal chase keeps the fast response.
@@ -13910,8 +13916,10 @@ function syncMap3dGroundClamp() {
  *  camera (inverse of MapLibre's model). The probe keeps its own copy so the
  *  measuring instrument stays frozen while production code evolves. */
 function camEyeFromCenter(centerLat, centerLng, elevation, zoom, pitchDeg, bearingDeg) {
-  const canvas = map3d?.getCanvas?.();
-  const h = canvas?.clientHeight || canvas?.height || 0;
+  // Cached per-frame viewport size: canvas.clientHeight is a forced layout read
+  // and this runs per chase-corridor resample (~20/s) plus the below-shot guard.
+  // The profile showed the prologue guard as the hottest line in the function.
+  const h = s3dViewportSize().height;
   if (!(h > 0) || !Number.isFinite(zoom) || !Number.isFinite(elevation) || !Number.isFinite(pitchDeg)) return null;
   let fovDeg = 36.87; // MapLibre default vertical FOV
   try {
@@ -14055,7 +14063,9 @@ function ccChaseElevation(dest, orientation) {
     const dtOut = Math.min(0.4, Math.max(0.008, (now - (ccElevAtMs || now)) / 1000));
     ccElevAtMs = now;
     if (!Number.isFinite(ccElevSmooth)) ccElevSmooth = targetElev;
-    else ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / (cinematicMode ? CC_ELEV_OUTPUT_TAU_CINE_S : CC_ELEV_OUTPUT_TAU_S)));
+    else if (Math.abs(targetElev - ccElevSmooth) > CC_ELEV_OUTPUT_HOLD_M) {
+      ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / (cinematicMode ? CC_ELEV_OUTPUT_TAU_CINE_S : CC_ELEV_OUTPUT_TAU_S)));
+    }
     if (Math.abs(ccElevSmooth - targetElev) < 0.05) ccElevSmooth = targetElev;
     return ccElevSmooth;
   } catch { return null; }
