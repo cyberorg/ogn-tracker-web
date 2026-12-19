@@ -1821,6 +1821,9 @@ export function startReplayPlayback() {
     mark('focus');
     G.updateVarioAudio?.(wallNow);
     G.syncRecenterButton();
+    // render() is a no-op during replay: the unselect-all control's
+    // visibility (tracks / replay focus / roster replay) is kept exact here.
+    G.syncUnselectAllButton?.();
     mark('misc');
     // Chase/FPV: near display rate; normal replay throttled. On >4GB /
     // high-refresh devices (G.windFlowHighSpec) both step faster.
