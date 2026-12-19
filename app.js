@@ -2528,16 +2528,16 @@ const S3D_PG_LINES_MIN_PX = 60;
 function s3dDesiredPixelRatio() {
   const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
   let cap = 2;
-  // Capped bucket (iOS / ≤4GB / ≤4-core): 1.25 (Dec 19 2026 — was 1.5; MSAA
-  // kept, resolution traded for frame rate on weak GPUs; verify via diag fps=).
+  // Capped bucket (iOS / <=4GB / <=4-core): 1.5 (reverted Dec 19 2026 from
+  // 1.25 - the resolution cut read as soft markers/terrain; MSAA kept).
   try {
     const mem = navigator.deviceMemory;
     const ua = navigator.userAgent || '';
     const isIOS = /iPhone|iPad|iPod/i.test(ua)
       || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
-    if (isIOS) cap = 1.25;
-    else if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.25;
-    else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.25;
+    if (isIOS) cap = 1.5;
+    else if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.5;
+    else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.5;
   } catch (_) {}
   return Math.max(1, Math.min(cap, dpr));
 }
