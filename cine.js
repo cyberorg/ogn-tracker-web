@@ -132,12 +132,37 @@ const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock, 
 const CINE_MAX_RATE_ORBIT_DEG_S = 30 / CINE_MOTION_SCALE;
 const CINE_MAX_RATE_PITCH_DEG_S = 12 / CINE_MOTION_SCALE;
 const CINE_MAX_RATE_FORWARD_MPS = 100 / CINE_MOTION_SCALE;
+// Every other eased channel gets the same treatment (user directive: no
+// sudden acceleration or deceleration in ANY scene). Zoom is the one that
+// showed visible move-then-stop bursts in the axis trace; the rest were only
+// deadband-quantised. Values are the 1x feel, divided through by the pace.
+const CINE_MAX_RATE_ZOOM_PER_S = 0.6 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_ROLL_DEG_S = 12 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_DUTCH_DEG_S = 12 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_ELEVATION_MPS = 40 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_BELOW_MPS = 40 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_CRANE_MPS = 40 / CINE_MOTION_SCALE;
 // Acceleration limits for the capped pose channels: velocity ramps into the
 // rate cap instead of stepping to it (see easeTo). Divided by the scale
 // squared so the ramp keeps its shape (0.5 s base, stretched with the pace).
 const CINE_MAX_ACCEL_ORBIT_DEG_S2 = 60 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
 const CINE_MAX_ACCEL_PITCH_DEG_S2 = 24 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
 const CINE_MAX_ACCEL_FORWARD_MPS2 = 200 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_ZOOM_PER_S2 = 1.2 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_ROLL_DEG_S2 = 24 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_DUTCH_DEG_S2 = 24 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_ELEVATION_MPS2 = 80 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_BELOW_MPS2 = 80 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_CRANE_MPS2 = 80 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+// The zoom target is low-passed before easing: a shot switch steps the
+// per-shot delta, and easing straight to that step still starts each move at
+// full speed. Smoothing the target turns every switch into one monotone ramp.
+const CINE_ZOOM_TARGET_TAU_S = 1.2;
+// Settle-on-subject: after a zoom move lands, hold the framing still before
+// the next zoom move or scene change - 5 s when the move was inward (tight on
+// the subject), 2 s when it was outward (wide). User directive Dec 19 2026.
+const CINE_ZOOM_SETTLE_IN_MS = 5000;
+const CINE_ZOOM_SETTLE_OUT_MS = 2000;
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and all sines start at zero so entering cinematic never pops.
@@ -197,8 +222,9 @@ const CINE_TOUR_FULLTASK_MS = 12000;        // ...for this long
 const CINE_TOUR_FULLTASK_PAD = 1.15;        // framing pad on the task bounds
 const CINE_TOUR_FLIP_MIN_M = 250;           // a flip moving the framed centre less than this is not a re-framing
 const CINE_TOUR_STILL_M = 60;              // a subject moving less than this...
-const CINE_TOUR_STILL_MS = 15000;          // ...for this long counts as parked
+const CINE_TOUR_STILL_MS = 5000;           // ...for this long counts as parked (user: move on within 5 s)
 const CINE_TOUR_STUCK_MS = 120000;         // parked subjects are skipped this long
+const CINE_DOWN_HOLD_MS = 5000;            // sustained slow speed before a subject counts as down
 const CINE_TERRAIN_GRACE_MS = 20000;       // change shots anyway after this DEM wait
 
 let cineShot = 'trail_classic';     // current shot id
@@ -213,7 +239,10 @@ let cineNextScoreMs = 0;            // throttle for director scoring
 // `gaggle` is read by app.js for formation framing.
 let cinePose = { orbit: 0, pitch: 55, forwardM: 0, roll: 0, zoom: 0, dutch: 0, elevation: 0, belowM: 0, gaggle: null, crane: 0 };
 // Last per-frame step of the acceleration-limited channels (easeTo).
-let cineLastStep = { orbit: 0, pitch: 0, forwardM: 0 };
+let cineLastStep = { orbit: 0, pitch: 0, forwardM: 0, zoom: 0, roll: 0, dutch: 0, elevation: 0, belowM: 0, crane: 0 };
+let cineZoomTargetSmooth = null;    // low-passed zoom target (see CINE_ZOOM_TARGET_TAU_S)
+let cineZoomMoveAcc = 0;            // signed zoom travelled since the last settle
+let cineZoomSettleUntilMs = 0;      // hold framing still until this paced time
 let cineLastTickMs = 0;             // paced clock of the last director tick
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
 let cineLastWallMs = 0;
@@ -651,7 +680,7 @@ function cineTourIsDown(c, nowMs) {
   if (Number.isFinite(spd) && spd < 5 && !climbingAway) {
     const since = cineDownSince.get(c.addr) ?? nowMs;
     cineDownSince.set(c.addr, since);
-    if (nowMs - since > 30000) {
+    if (nowMs - since > CINE_DOWN_HOLD_MS) {
       cineDownCache.set(c.addr, { atMs: nowMs, down: true });
       return true;
     }
@@ -814,12 +843,18 @@ export function cineTourSubject(nowMs = cinePacedMs) {
 
   let target = cineSubjectForAddress(wantAddr) || leader;
   if (kind === 'visit' && target.addr === leader.addr) kind = 'leader';
-  // Stagnant subject: if the framed pilot barely moves for 15 s (parked, with
+  // Stagnant subject: if the framed pilot barely moves for 5 s (parked, with
   // no reliable landed status from the feeder), suppress it for 2 min so the
   // next pick rotates on instead of holding one frozen view for a segment.
   // Live only: replay slice positions refresh once per minute, so an
   // unchanged replay position is not evidence of a parked pilot.
-  if (!replayOn() && st.addr && target.addr === st.addr && ctx.distMeters) {
+  // A climbing subject is never "parked" (a thermal circle into wind can dip
+  // below walking pace); that guard is what makes the short 5 s window safe.
+  // Speed is deliberately NOT a guard: a parked device can keep a fast last
+  // packet and a noisy feeder speed, which is exactly what this detector is for.
+  const stillClimb = Number(target.climbMps) || 0;
+  const notParked = stillClimb > 0.3;
+  if (!replayOn() && !notParked && st.addr && target.addr === st.addr && ctx.distMeters) {
     const moved = st.still ? ctx.distMeters(st.still.lat, st.still.lon, target.lat, target.lon) : Infinity;
     if (!st.still || moved > CINE_TOUR_STILL_M || nowMs - st.still.atMs > 60000) {
       st.still = { lat: target.lat, lon: target.lon, atMs: nowMs };
@@ -1475,6 +1510,7 @@ export function cineUpdate(inp) {
   const curMinMs = Number(curDef?.minMs) || CINE_MIN_SHOT_MS;
   const urgentLanding = landing && curDef?.family !== 'landing';
   if (cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&
+      (urgentLanding || nowMs >= cineZoomSettleUntilMs) &&
       (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= curMinMs || urgentLanding)) {
     cineNextScoreMs = nowMs + CINE_SCORE_INTERVAL_MS;
     const scoreObj = cineScoreShots(inp, nowMs, aglM, gaggle);
@@ -1822,6 +1858,21 @@ export function cineUpdate(inp) {
   // Angular/lead rates are capped (slow-mount): a shot switch demanding a
   // 180 deg orbit swing eases at a deliberate helicopter rate instead of
   // snapping. Landing keeps its urgency (the flare is a real-time event).
+  // Low-pass the zoom target BEFORE easing: a shot switch steps the per-shot
+  // zoom delta, and easing straight to that step still starts each move at full
+  // speed (the fast bursts in the axis trace). The smoothed target turns every
+  // switch into one monotone ramp.
+  if (def.static) {
+    cineZoomTargetSmooth = zoom; // nothing to smooth on a shot that holds still
+  } else {
+    if (cineZoomTargetSmooth == null || !Number.isFinite(cineZoomTargetSmooth)) cineZoomTargetSmooth = cinePose.zoom;
+    // Settle hold: the previous zoom move has landed, so keep the framing
+    // fixed while the camera holds the subject before the next move.
+    if (nowMs >= cineZoomSettleUntilMs) {
+      const kZoomT = 1 - Math.exp(-(dt / 1000) / (CINE_ZOOM_TARGET_TAU_S * CINE_MOTION_SCALE));
+      cineZoomTargetSmooth += (zoom - cineZoomTargetSmooth) * kZoomT;
+    }
+  }
   const tauS = (inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S)) * CINE_MOTION_SCALE;
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
   const capScale = def.family === 'landing' ? 0 : 1;
@@ -1845,15 +1896,33 @@ export function cineUpdate(inp) {
     const next = cur + step;
     return Math.abs(tgt - next) < eps ? tgt : next;
   };
-  cinePose.orbit = easeTo('orbit', cinePose.orbit, orbit, 0.01, capScale && CINE_MAX_RATE_ORBIT_DEG_S, capScale && CINE_MAX_ACCEL_ORBIT_DEG_S2);
-  cinePose.pitch = easeTo('pitch', cinePose.pitch, pitch, 0.01, capScale && CINE_MAX_RATE_PITCH_DEG_S, capScale && CINE_MAX_ACCEL_PITCH_DEG_S2);
-  cinePose.forwardM = easeTo('forwardM', cinePose.forwardM, forwardM, 0.05, capScale && CINE_MAX_RATE_FORWARD_MPS, capScale && CINE_MAX_ACCEL_FORWARD_MPS2);
-  cinePose.zoom = easeTo('zoom', cinePose.zoom, zoom, 0.01);
-  cinePose.roll = easeTo('roll', cinePose.roll, rollTarget, 0.01);
-  cinePose.dutch = easeTo('dutch', cinePose.dutch, dutchTarget, 0.01);
-  cinePose.elevation = easeTo('elevation', cinePose.elevation, elevationTarget, 0.05);
-  cinePose.belowM = easeTo('belowM', cinePose.belowM, belowWanted, 0.05);
-  cinePose.crane = easeTo('crane', cinePose.crane, craneTarget, 0.05);
+  // Deadbands: tight on moving shots so a continuously moving target is
+  // tracked without quantising into bursts; coarse on static shots, where the
+  // target never moves and one snap to exact rest is the intended end state.
+  const epsAng = def.static ? 0.01 : 0.002;
+  const epsM = def.static ? 0.05 : 0.005;
+  cinePose.orbit = easeTo('orbit', cinePose.orbit, orbit, epsAng, capScale && CINE_MAX_RATE_ORBIT_DEG_S, capScale && CINE_MAX_ACCEL_ORBIT_DEG_S2);
+  cinePose.pitch = easeTo('pitch', cinePose.pitch, pitch, epsAng, capScale && CINE_MAX_RATE_PITCH_DEG_S, capScale && CINE_MAX_ACCEL_PITCH_DEG_S2);
+  cinePose.forwardM = easeTo('forwardM', cinePose.forwardM, forwardM, epsM, capScale && CINE_MAX_RATE_FORWARD_MPS, capScale && CINE_MAX_ACCEL_FORWARD_MPS2);
+  // Zoom and the secondary channels: same accel-limited profile, so every
+  // channel starts and stops along a ramp instead of a burst.
+  cinePose.zoom = easeTo('zoom', cinePose.zoom, cineZoomTargetSmooth, epsAng, CINE_MAX_RATE_ZOOM_PER_S, CINE_MAX_ACCEL_ZOOM_PER_S2);
+  cinePose.roll = easeTo('roll', cinePose.roll, rollTarget, epsAng, CINE_MAX_RATE_ROLL_DEG_S, CINE_MAX_ACCEL_ROLL_DEG_S2);
+  cinePose.dutch = easeTo('dutch', cinePose.dutch, dutchTarget, epsAng, CINE_MAX_RATE_DUTCH_DEG_S, CINE_MAX_ACCEL_DUTCH_DEG_S2);
+  cinePose.elevation = easeTo('elevation', cinePose.elevation, elevationTarget, epsM, CINE_MAX_RATE_ELEVATION_MPS, CINE_MAX_ACCEL_ELEVATION_MPS2);
+  cinePose.belowM = easeTo('belowM', cinePose.belowM, belowWanted, epsM, CINE_MAX_RATE_BELOW_MPS, CINE_MAX_ACCEL_BELOW_MPS2);
+  cinePose.crane = easeTo('crane', cinePose.crane, craneTarget, epsM, CINE_MAX_RATE_CRANE_MPS, CINE_MAX_ACCEL_CRANE_MPS2);
+  // Zoom settle bookkeeping: accumulate the signed travel of the eased zoom.
+  // Once a move lands (step ~0), hold the framing for 5 s after an inward move
+  // or 2 s after an outward one before anything may move it again.
+  const zStep = cineLastStep.zoom || 0;
+  if (Math.abs(zStep) > 1e-5) {
+    if (cineZoomMoveAcc && Math.sign(zStep) !== Math.sign(cineZoomMoveAcc)) cineZoomMoveAcc = 0;
+    cineZoomMoveAcc += zStep;
+  } else if (Math.abs(cineZoomMoveAcc) > 0.03 && nowMs >= cineZoomSettleUntilMs) {
+    cineZoomSettleUntilMs = nowMs + (cineZoomMoveAcc > 0 ? CINE_ZOOM_SETTLE_IN_MS : CINE_ZOOM_SETTLE_OUT_MS);
+    cineZoomMoveAcc = 0;
+  }
   // Sway amplitude fades instead of snapping: hard-zeroing it on a static shot
   // popped the drift offset (up to 7 deg) on the first static frame.
   // Its own 0.3s tau + 0.01 deadband: easeTo's third arg is a SNAP threshold,
@@ -1949,7 +2018,10 @@ export function cineResetDirector() {
   cineNextScoreMs = 0;
   cineLastReason = '';
   cineLoopOrbit = null;
-  cineLastStep = { orbit: 0, pitch: 0, forwardM: 0 };
+  cineLastStep = { orbit: 0, pitch: 0, forwardM: 0, zoom: 0, roll: 0, dutch: 0, elevation: 0, belowM: 0, crane: 0 };
+  cineZoomTargetSmooth = null;
+  cineZoomMoveAcc = 0;
+  cineZoomSettleUntilMs = 0;
   cineVertigoActive = false; cineVertigoBaseForward = 0;
   cineWhipActive = false; cineWhipBaseOrbit = 0; cineWhipDelta = 0; cineWhipDir = 1;
   cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;

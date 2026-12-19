@@ -13829,8 +13829,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // Dutch angle: combine with roll for tilted horizon effect
         orientation.roll = (orientation.roll || 0) + cine.dutch;
       }
-      // Cinematic dolly zoom
-      if (cineTargetZoom != null && Math.abs(cineTargetZoom - (Number(map3d.getZoom?.()) || 0)) > 0.01) {
+      // Cinematic dolly zoom. 1e-3, not 0.01: a coarse gate here quantises the
+      // eased zoom into move-then-stop bursts (the axis trace showed ~0.012
+      // steps every 0.1-0.4 s). The ease already bounds the step size.
+      if (cineTargetZoom != null && Math.abs(cineTargetZoom - (Number(map3d.getZoom?.()) || 0)) > 0.001) {
         orientation.zoom = cineTargetZoom;
       }
       // Cinematic elevation (crane, low shots, landing descent, etc.)

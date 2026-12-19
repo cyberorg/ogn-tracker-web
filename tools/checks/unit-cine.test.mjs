@@ -223,6 +223,13 @@ recordLandedAddr = '';
 // --- a stagnant subject is handed over even without a landed status --------
 {
   cineResetDirector();
+  // Consume the periodic whole-task establishing frame first: it deliberately
+  // holds 12 s regardless of subject, and would otherwise mask the 5 s
+  // stationary handover this test is about.
+  const warm = { address: 'eee001', lat: 30.5, lon: 77.8, altitude: 1400, course: 90, speed: 30, climb: 0 };
+  aircraft.unshift(warm);
+  for (let i = 0; i < 30; i++) { t += 1000; cineTourSubject(t); }
+  aircraft.shift();
   const parked = { address: 'ddd001', lat: 31.0, lon: 78.0, altitude: 1300, course: 0, speed: 60, climb: 0 };
   aircraft.unshift(parked); // ranked first and looks fast, but never moves
   let firstMs = null, lastMs = null;
@@ -232,7 +239,7 @@ recordLandedAddr = '';
     if (s && s.addr === 'ddd001') { if (firstMs == null) firstMs = t; lastMs = t; }
   }
   assert.ok(firstMs != null, 'stagnant subject is framed first');
-  assert.ok(lastMs - firstMs <= 20000, `stagnant subject is dropped (held ${(lastMs - firstMs) / 1000}s)`);
+  assert.ok(lastMs - firstMs <= 7000, `stagnant subject is dropped within 5 s (held ${(lastMs - firstMs) / 1000}s)`);
   aircraft.shift();
 }
 
@@ -371,19 +378,23 @@ recordLandedAddr = '';
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 8 };
   // A normal shot from a z8 framing is lifted to the action floor at once.
   assert.ok(pinShot('gaggle_wide'), 'gaggle_wide is pinnable');
-  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
+  for (let i = 0; i < 24 * 15; i++) cineUpdate({ ...inp });
   const earlyAbs = 8 + cineUpdate({ ...inp }).zoom;
   assert.ok(earlyAbs > 12, `normal shots never sit wide (z${earlyAbs.toFixed(1)})`);
   // An establishing shot may open wide and DWELL there: the long-hold camera
   // language lives wide (24 s establishing budget), but it is still bounded.
+  // Fresh director: the slow approach to the action floor above has already
+  // spent part of the director-wide wide budget, and this phase tests the
+  // establishing budget itself.
+  cineResetDirector();
   assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable');
-  for (let i = 0; i < 24 * 4; i++) cineUpdate({ ...inp });
+  for (let i = 0; i < 24 * 20; i++) cineUpdate({ ...inp });
   const openAbs = 8 + cineUpdate({ ...inp }).zoom;
   assert.ok(openAbs < 9, `establishing framing is allowed (z${openAbs.toFixed(1)})`);
   for (let i = 0; i < 24 * 16; i++) cineUpdate({ ...inp });
   const dwellAbs = 8 + cineUpdate({ ...inp }).zoom;
   assert.ok(dwellAbs < 10, `establishing framing dwells wide past the old 10 s budget (z${dwellAbs.toFixed(1)})`);
-  for (let i = 0; i < 24 * 10; i++) cineUpdate({ ...inp });
+  for (let i = 0; i < 24 * 30; i++) cineUpdate({ ...inp });
   const pulledAbs = 8 + cineUpdate({ ...inp }).zoom;
   assert.ok(pulledAbs > 13.5, `establishing framing is pulled in after its budget (z${pulledAbs.toFixed(1)})`);
   setCineFramePaced(false);
