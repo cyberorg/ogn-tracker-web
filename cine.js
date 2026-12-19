@@ -898,6 +898,29 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   let traveling = false;
   let travelWeight = 0;
   if (st.pan) {
+    // Tile-streaming hold (Dec 19 2026, mid-pan diag gap=126ms): while the
+    // corridor ahead of the glide is unloaded, freeze pan progress (shift
+    // startMs forward) instead of sweeping across black terrain wedges.
+    // Readiness is probed throttled at the eased position ~30% ahead; total
+    // hold bounded to half the pan duration so a dead DEM feed cannot stall
+    // the tour forever (the subject keeps flying during a hold).
+    if (!st.pan.nextReadyCheckMs || nowMs >= st.pan.nextReadyCheckMs) {
+      st.pan.nextReadyCheckMs = nowMs + 250;
+      const tNow = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
+      const tAhead = Math.min(1, tNow + 0.3);
+      const eAhead = tAhead * tAhead * (3 - 2 * tAhead) + 0.05 * Math.sin(tAhead * Math.PI);
+      const aheadLat = st.pan.from.lat + (cLat - st.pan.from.lat) * eAhead;
+      const aheadLonRaw = st.pan.from.lon + ((((cLon - st.pan.from.lon) + 540) % 360) - 180) * eAhead;
+      const wrappedAheadLon = ctx.s3dWrapLon?.(aheadLonRaw);
+      const aheadLon = Number.isFinite(wrappedAheadLon) ? wrappedAheadLon : ((aheadLonRaw + 540) % 360) - 180;
+      st.pan.terrainReady = cineTerrainReady(aheadLat, aheadLon, cCourse);
+    }
+    if (st.pan.terrainReady === false && (st.pan.holdMs || 0) < st.pan.durMs * 0.5) {
+      const shiftMs = st.pan.lastTickMs ? Math.max(0, nowMs - st.pan.lastTickMs) : 0;
+      st.pan.startMs += shiftMs;
+      st.pan.holdMs = (st.pan.holdMs || 0) + shiftMs;
+    }
+    st.pan.lastTickMs = nowMs;
     const t = Math.max(0, Math.min(1, (nowMs - st.pan.startMs) / st.pan.durMs));
     // Ease-in-out with a whisper of overshoot: the camera arrives with a
     // deliberate settle instead of stopping dead (reduced from 0.08 so the
