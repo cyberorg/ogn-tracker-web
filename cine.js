@@ -126,6 +126,12 @@ const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock):
 const CINE_MAX_RATE_ORBIT_DEG_S = 30;
 const CINE_MAX_RATE_PITCH_DEG_S = 12;
 const CINE_MAX_RATE_FORWARD_MPS = 100;
+// Acceleration limits for the capped pose channels: velocity ramps into the
+// rate cap instead of stepping to it (see easeTo). Tuned so reaching the cap
+// takes ~0.5 s (orbit: 30 deg/s at 60 deg/s^2).
+const CINE_MAX_ACCEL_ORBIT_DEG_S2 = 60;
+const CINE_MAX_ACCEL_PITCH_DEG_S2 = 24;
+const CINE_MAX_ACCEL_FORWARD_MPS2 = 200;
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and all sines start at zero so entering cinematic never pops.
@@ -136,7 +142,7 @@ const CINE_DRIFT_ZOOM_SEC = 29;      // ...period (prime)
 const CINE_DRIFT_PITCH_DEG = 1.2;    // vertical breathing amplitude (deg)
 const CINE_DRIFT_PITCH_SEC = 43;     // ...period (prime)
 const CINE_DRIFT_SCALE_TAU_S = 0.3;  // sway fade time constant on shot changes
-const CINE_LOOP_SEC = 38;            // one full orbit loop
+const CINE_LOOP_SEC = 46;            // one full orbit loop (slowed from 38: the iPhone render rate makes each step big)
 const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
 const CINE_BANK_MAX_DEG = 14;
 // Framing guards: the dolly is a delta from the zoom the user framed with.
@@ -174,7 +180,7 @@ const CINE_TOUR_PRIMARY_MS = 50000;        // leader segment length (long takes,
 const CINE_TOUR_VISIT_MS = 20000;          // other-gaggle drop-in length (long takes, see CINE_MIN_SHOT_MS)
 const CINE_TOUR_MANUAL_CHECKIN_MS = 22000; // leader check-in while manual
 const CINE_TOUR_MANUAL_PERIOD_MS = 110000; // check in this often during manual
-const CINE_TOUR_PAN_MS = 7000;             // max glide between subjects (deliberate, helicopter-slow)
+const CINE_TOUR_PAN_MS = 9000;             // max glide between subjects (deliberate, helicopter-slow; slowed from 7 s for smaller per-step motion)
 const CINE_TOUR_GROUP_RADIUS_M = 1800;     // gaggle clustering
 const CINE_TOUR_GROUP_ALT_M = 450;
 const CINE_TOUR_GROUP_TTL_MS = 5000;
@@ -198,6 +204,8 @@ let cineNextScoreMs = 0;            // throttle for director scoring
 // offsets (elevation is a best-effort hint that chase elevation may override);
 // `gaggle` is read by app.js for formation framing.
 let cinePose = { orbit: 0, pitch: 55, forwardM: 0, roll: 0, zoom: 0, dutch: 0, elevation: 0, belowM: 0, gaggle: null, crane: 0 };
+// Last per-frame step of the acceleration-limited channels (easeTo).
+let cineLastStep = { orbit: 0, pitch: 0, forwardM: 0 };
 let cineLastTickMs = 0;             // paced clock of the last director tick
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
 let cineLastWallMs = 0;
@@ -842,7 +850,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       if (Number.isFinite(from.course) && Number.isFinite(target.course)) {
         sweepDeg = Math.max(sweepDeg, Math.abs(((target.course - from.course + 540) % 360) - 180));
       }
-      let durMs = Math.max(2000 + d / 2.5, sweepDeg * (18 + 32 * zoomFactor));
+      let durMs = Math.max(2000 + d / 2.5, sweepDeg * (22 + 40 * zoomFactor));
       if (cineTerrainReady(target.lat, target.lon, target.course) === false) durMs *= 1.5;
       if (cinePanTestMode) durMs *= 2;
       durMs = Math.max(2500, Math.min(cinePanTestMode ? 14000 : CINE_TOUR_PAN_MS, durMs));
@@ -1528,15 +1536,17 @@ export function cineUpdate(inp) {
     zoom += Math.cos((orbit * Math.PI) / 180) * (def.gaggleAware ? 1.5 : def.fast ? 0.5 : 1.2);
     if (def.gaggleAware) pitch += Math.min(10, gaggle.n * 2.5);
   } else if (def.pushIn) {
-    // Thermal entry: push in smoothly over 2-3s paced time
+    // Thermal entry: push in smoothly over 2-3s paced time. C2 smootherstep
+    // ramp (same math as the dolly demo): the old linear ramp ends with a
+    // velocity step as it hits the hold.
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = Math.min(1, elapsed / 2500);
+    const prog = smootherstep(Math.min(1, elapsed / 2500));
     forwardM = def.forwardM * prog;
     zoom = (def.zoom || 0) * prog;
   } else if (def.pullback) {
     // Thermal exit / lead reverse: pull back and widen
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = Math.min(1, elapsed / 3000);
+    const prog = smootherstep(Math.min(1, elapsed / 3000));
     forwardM = def.forwardM * (1 - prog * 0.5);
     zoom = (def.zoom || 0) + (def.widen ? -0.5 * prog : 0);
   } else if (def.reveal) {
@@ -1563,7 +1573,7 @@ export function cineUpdate(inp) {
       cineVertigoBaseForward = cinePose.forwardM;
     }
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = Math.min(1, elapsed / 4000);
+    const prog = smootherstep(Math.min(1, elapsed / 4000));
     zoom = prog * 2;
     forwardM = cineVertigoBaseForward + prog * 120;
   } else if (def.snapZoom) {
@@ -1804,23 +1814,35 @@ export function cineUpdate(inp) {
   const tauS = inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S);
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
   const capScale = def.family === 'landing' ? 0 : 1;
-  const easeTo = (cur, tgt, eps, cap = 0) => {
-    let next = cur + (tgt - cur) * k;
+  // Acceleration-limited easing: the cap alone steps velocity to its limit in
+  // one frame at every shot boundary (measured 723 deg/s^2 on the orbit - the
+  // stutter at the START/END of scenes while the middle is smooth). Limiting
+  // the change of step per frame ramps into and out of the cap instead.
+  // Max change in STEP per frame = accel * dt^2.
+  const easeTo = (key, cur, tgt, eps, cap = 0, accel = 0) => {
+    let step = (tgt - cur) * k;
     if (cap > 0) {
       const maxStep = cap * (dt / 1000);
-      if (Math.abs(next - cur) > maxStep) next = cur + Math.sign(next - cur) * maxStep;
+      step = Math.max(-maxStep, Math.min(maxStep, step));
+      if (accel > 0) {
+        const maxDv = accel * (dt / 1000) * (dt / 1000);
+        const prev = cineLastStep[key] || 0;
+        step = prev + Math.max(-maxDv, Math.min(maxDv, step - prev));
+      }
     }
+    cineLastStep[key] = step;
+    const next = cur + step;
     return Math.abs(tgt - next) < eps ? tgt : next;
   };
-  cinePose.orbit = easeTo(cinePose.orbit, orbit, 0.01, capScale && CINE_MAX_RATE_ORBIT_DEG_S);
-  cinePose.pitch = easeTo(cinePose.pitch, pitch, 0.01, capScale && CINE_MAX_RATE_PITCH_DEG_S);
-  cinePose.forwardM = easeTo(cinePose.forwardM, forwardM, 0.05, capScale && CINE_MAX_RATE_FORWARD_MPS);
-  cinePose.zoom = easeTo(cinePose.zoom, zoom, 0.01);
-  cinePose.roll = easeTo(cinePose.roll, rollTarget, 0.01);
-  cinePose.dutch = easeTo(cinePose.dutch, dutchTarget, 0.01);
-  cinePose.elevation = easeTo(cinePose.elevation, elevationTarget, 0.05);
-  cinePose.belowM = easeTo(cinePose.belowM, belowWanted, 0.05);
-  cinePose.crane = easeTo(cinePose.crane, craneTarget, 0.05);
+  cinePose.orbit = easeTo('orbit', cinePose.orbit, orbit, 0.01, capScale && CINE_MAX_RATE_ORBIT_DEG_S, capScale && CINE_MAX_ACCEL_ORBIT_DEG_S2);
+  cinePose.pitch = easeTo('pitch', cinePose.pitch, pitch, 0.01, capScale && CINE_MAX_RATE_PITCH_DEG_S, capScale && CINE_MAX_ACCEL_PITCH_DEG_S2);
+  cinePose.forwardM = easeTo('forwardM', cinePose.forwardM, forwardM, 0.05, capScale && CINE_MAX_RATE_FORWARD_MPS, capScale && CINE_MAX_ACCEL_FORWARD_MPS2);
+  cinePose.zoom = easeTo('zoom', cinePose.zoom, zoom, 0.01);
+  cinePose.roll = easeTo('roll', cinePose.roll, rollTarget, 0.01);
+  cinePose.dutch = easeTo('dutch', cinePose.dutch, dutchTarget, 0.01);
+  cinePose.elevation = easeTo('elevation', cinePose.elevation, elevationTarget, 0.05);
+  cinePose.belowM = easeTo('belowM', cinePose.belowM, belowWanted, 0.05);
+  cinePose.crane = easeTo('crane', cinePose.crane, craneTarget, 0.05);
   // Sway amplitude fades instead of snapping: hard-zeroing it on a static shot
   // popped the drift offset (up to 7 deg) on the first static frame.
   // Its own 0.3s tau + 0.01 deadband: easeTo's third arg is a SNAP threshold,
@@ -1916,6 +1938,7 @@ export function cineResetDirector() {
   cineNextScoreMs = 0;
   cineLastReason = '';
   cineLoopOrbit = null;
+  cineLastStep = { orbit: 0, pitch: 0, forwardM: 0 };
   cineVertigoActive = false; cineVertigoBaseForward = 0;
   cineWhipActive = false; cineWhipBaseOrbit = 0; cineWhipDelta = 0; cineWhipDir = 1;
   cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;

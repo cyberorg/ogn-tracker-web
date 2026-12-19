@@ -2650,6 +2650,14 @@ const CINE_GIMBAL_CENTER_TAU_S = 0.9;   // frame isolation at 1x (scaled by 1/re
 const CINE_GIMBAL_CENTER_TAU_MIN_S = 0.12; // wall floor: at 50x the scaled tau is 18 ms and a slice step snaps in one apply; 120 ms spreads it over several applies (lag at 50x ≈ 120 ms of wall travel, subject stays framed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
 let cineGimbalHeadingAtMs = 0;
+// Extra low-pass on the gimbal TARGET: the course can step 20-50 deg at a fix
+// boundary, which drove the gimbal straight into its slew cap - velocity
+// jumping 0 -> 18 deg/s in one frame (measured 600+ deg/s^2 acceleration
+// spikes: the "not smooth decelerate" jerk). Filtering the target makes the
+// error grow gradually, so the cap never binds abruptly.
+const CINE_GIMBAL_TARGET_TAU_S = 1.0;
+let cineGimbalTargetSm = null;          // continuous (unwrapped) filtered target
+let cineGimbalTargetAtMs = 0;
 let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
@@ -13423,7 +13431,7 @@ function stopLiveFollowSmoothRaf() {
 // one step per fix (very visible in a circling chase as 1 Hz camera jerks).
 // Sample the interpolated path on both sides of the playhead to get a heading
 // that varies continuously while turning.
-function replayCourseSmoothed(windowSec = 0.45) {
+function replayCourseSmoothed(windowSec = 1.2) {
   if (!replayActive || !Number.isFinite(replayTsMs)) return null;
   const wMs = Math.max(150, windowSec * 1000);
   const a = interpolateReplayFocusPosition(replayTsMs - wMs);
@@ -13544,6 +13552,17 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         ? (Number.isFinite(tourSubj.course) ? tourSubj.course : (Number(map3d.getBearing?.()) || 0))
         : chaseCourseForMode())
     : null;
+  // A transient missing course (track gap / segment without course) makes the
+  // follower return null. Skipping the bearing channel for those frames is a
+  // trap: the cinematic orbit keeps easing underneath, and when the course
+  // returns the whole accumulated pose lands in ONE frame (measured: 8-18 deg
+  // bearing snaps at ~1000 deg/s - the visible vibration, far above the
+  // gimbal's 18 deg/s cap). Hold the current heading as the base instead; the
+  // gimbal then has zero error and the orbit still applies smoothly.
+  if (chaseActive && !fpvOnly && chaseHeading == null) {
+    chaseHeading = Number.isFinite(cineGimbalHeading) ? cineGimbalHeading : Number(map3d.getBearing?.());
+    if (!Number.isFinite(chaseHeading)) chaseHeading = null;
+  }
   // Cinematic layer: shape the chase pose only (orbit, pitch, forward lead,
   // bank, Dutch angle, elevation, zoom). It never selects a track or changes
   // the follow target, and it is skipped in FPV where the eye path owns the camera.
@@ -13590,7 +13609,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // per content second — sun-side/formation framing read the true
       // flight); its own orbit/whip offsets ride on top uncapped.
       const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      const gimbalTarget = ((chaseHeading % 360) + 360) % 360;
+      const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
+      const dtTarget = Math.max(0, Math.min(0.25, (nowW - (cineGimbalTargetAtMs || nowW)) / 1000));
+      cineGimbalTargetAtMs = nowW;
+      if (!Number.isFinite(cineGimbalTargetSm)) cineGimbalTargetSm = gimbalTargetRaw;
+      else cineGimbalTargetSm += (((gimbalTargetRaw - cineGimbalTargetSm + 540) % 360) - 180) * (1 - Math.exp(-dtTarget / CINE_GIMBAL_TARGET_TAU_S));
+      const gimbalTarget = ((cineGimbalTargetSm % 360) + 360) % 360;
       if (!Number.isFinite(cineGimbalHeading)) {
         cineGimbalHeading = gimbalTarget; // seed on engagement: no snap
       } else {
@@ -13629,6 +13653,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // resumes its own (tighter) tracking without inheriting eased position.
     cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
     cineGimbalCenter = null;
+    cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
   }
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -13678,6 +13703,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // apply seeds from the recomposed target instead of easing across it.
     cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
     cineGimbalCenter = null;
+    cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
     suppressFollowZoomSaveUntil = Date.now() + 800;
