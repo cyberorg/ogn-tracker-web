@@ -13567,7 +13567,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         baseZoom: cineBaseZoom,
         tourSubject: !!tourSubj,
         tourVisit: tourSubj?.kind === 'visit',
-        tourTravel: Number(tourSubj?.travelWeight) || 0
+        tourTravel: Number(tourSubj?.travelWeight) || 0,
+        travelBox: tourSubj?.travelBox || null
       })
     : null;
   const fullTaskFrame = !!cine && tourSubj?.kind === 'fulltask';

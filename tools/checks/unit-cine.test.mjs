@@ -108,7 +108,7 @@ initCinematic({
 let t = 0;
 const kinds = [];
 let prev = null, prevKind = null, maxStepM = 0;
-let maxTravel = 0, tailTravel = 1;
+let maxTravel = 0, tailTravel = 1, maxTravelBoxSpan = 0;
 for (let i = 0; i < 5 * 60 * 16; i++) { // 16 minutes at 5 Hz
   t += 200;
   advanceFleet(200);
@@ -118,6 +118,9 @@ for (let i = 0; i < 5 * 60 * 16; i++) { // 16 minutes at 5 Hz
   if (prev) maxStepM = Math.max(maxStepM, distMeters(prev.lat, prev.lon, s.lat, s.lon));
   const tw = Number(s.travelWeight) || 0;
   maxTravel = Math.max(maxTravel, tw);
+  if (tw > 0.5 && s.travelBox) {
+    maxTravelBoxSpan = Math.max(maxTravelBoxSpan, (s.travelBox.north - s.travelBox.south) + (s.travelBox.east - s.travelBox.west));
+  }
   if (s.traveling) tailTravel = Math.min(tailTravel, tw);
   if (s.kind !== prevKind) { kinds.push(`${s.kind}@${Math.round(t / 1000)}s`); prevKind = s.kind; }
   prev = s;
@@ -131,6 +134,7 @@ assert.ok(kinds.filter(k => k.startsWith('visit@')).length >= 2, 'alternates bac
 assert.ok(maxStepM < 1500, `subject transitions glide (max step ${Math.round(maxStepM)} m)`);
 assert.ok(maxTravel > 0.9, 'travel pose fully engages mid-glide');
 assert.ok(tailTravel < 0.35, `travel pose fades before the glide ends (tail ${tailTravel.toFixed(2)})`);
+assert.ok(maxTravelBoxSpan > 0, 'travel corridor box is exposed for the travel-wide fit');
 
 // --- retrieve cars / ground trackers are never filmed -----------------------
 {
@@ -263,6 +267,24 @@ recordLandedAddr = '';
   assert.doesNotThrow(() => cineUpdate({ ...inp, course: 0 }), 'shot switch path is safe');
   assert.notEqual(cineButtonState().shot, 'godseye', 'director switched off the weak shot');
   terrainBoost = 0;
+}
+
+// --- the tour travel pose must not throw ------------------------------------
+// Regression (Dec 19 2026): cineUpdate referenced pan state (st/cLat/cLon)
+// that only exists in cineTourSubject -> ReferenceError on every travel tick
+// killed the replay playback loop ("replay doesn't play any more").
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+  assert.doesNotThrow(() => cineUpdate({ ...inp, tourTravel: 1 }), 'travel without a corridor box is safe');
+  let p = null;
+  for (let i = 0; i < 300; i++) {
+    p = cineUpdate({ ...inp, tourTravel: 1, travelBox: { south: 30, north: 30.4, west: 77.5, east: 77.9 } });
+  }
+  assert.ok(p && Number.isFinite(p.zoom), 'travel pose is finite');
+  assert.ok(p.zoom < -0.6, `travel-wide fit pulls the zoom out (zoom ${p.zoom.toFixed(2)})`);
+  setCineFramePaced(false);
 }
 
 // --- the camera never comes to rest (continuous motion layer) --------------

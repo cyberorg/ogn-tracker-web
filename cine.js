@@ -903,6 +903,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   let lat = cLat, lon = cLon, alt = cAlt, course = cCourse;
   let traveling = false;
   let travelWeight = 0;
+  let travelBox = null;
   if (st.pan) {
     // Tile-streaming hold (Dec 19 2026, mid-pan diag gap=126ms): while the
     // corridor ahead of the glide is unloaded, freeze pan progress (shift
@@ -955,6 +956,17 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     const fade = Math.max(0, Math.min(1, (t - 0.65) / 0.35));
     const smooth = x => x * x * (3 - 2 * x);
     travelWeight = smooth(fadeIn) * (1 - smooth(fade));
+    // Transit corridor (from -> target) for the travel-wide framing fit in
+    // cineUpdate: it has no access to the pan state, so the box travels with
+    // the subject result. Longitudes are ordered around the wrapped delta so
+    // an antimeridian crossing cannot inflate the box to the whole globe.
+    const dLon = ((cLon - st.pan.from.lon + 540) % 360) - 180;
+    travelBox = {
+      south: Math.min(st.pan.from.lat, cLat),
+      north: Math.max(st.pan.from.lat, cLat),
+      west: st.pan.from.lon + Math.min(0, dLon),
+      east: st.pan.from.lon + Math.max(0, dLon),
+    };
     if (!traveling) st.pan = null;
   }
   if (!Number.isFinite(course)) course = Number.isFinite(st.pos?.course) ? st.pos.course : null;
@@ -964,7 +976,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
   return {
     addr: target.addr, lat, lon, alt, course,
     speedKmh: target.speedKmh, climbMps: target.climbMps,
-    subject: target.subject, kind, traveling, travelWeight, fitZoom
+    subject: target.subject, kind, traveling, travelWeight, travelBox, fitZoom
   };
 }
 
@@ -1624,38 +1636,31 @@ export function cineUpdate(inp) {
   // framed centre glides to the next subject (smooth panning, no cut). The
   // weight fades out over the tail of the glide so the pose targets return to
   // the shot's values gracefully instead of stepping as the camera stops.
-  // Travel-wide framing (Dec 19 2026): during transit, compute a zoom that
-  // fits both the pan 'from' and current target positions so the subject
-  // never exits the frame edges, and blend it with the shot's zoom. This
-  // replaces the fixed pull-back (zoom += -0.7) with a distance-aware fit.
+  // Travel-wide framing (Dec 19 2026): during transit, fit the corridor
+  // between the pan endpoints (travelBox, computed in cineTourSubject) so the
+  // subject never exits the frame edges. NOTE: the pan state lives in
+  // cineTourSubject, never here -- referencing st/cLat from this function
+  // threw a ReferenceError that killed the replay playback loop (regression
+  // caught by the "travel path is safe" unit test).
   if (Number(inp.tourTravel) > 0) {
     const w = Math.min(1, Number(inp.tourTravel) || 0);
     const travelPitch = Math.min(Math.max(pitch, 38), 50);
     pitch += (travelPitch - pitch) * w;
     forwardM *= (1 - w);
     orbit = cinePose.orbit + (orbit - cinePose.orbit) * (1 - w);
-    // Fit zoom for the transit corridor (from -> current target)
-    if (st.pan && Number.isFinite(inp.baseZoom)) {
-      const travelBox = {
-        south: Math.min(st.pan.from.lat, cLat),
-        north: Math.max(st.pan.from.lat, cLat),
-        west: Math.min(st.pan.from.lon, cLon),
-        east: Math.max(st.pan.from.lon, cLon),
-      };
-      // Add padding so endpoints aren't on the edge
-      const padLat = (travelBox.north - travelBox.south) * 0.35 + 0.001;
-      const padLon = (travelBox.east - travelBox.west) * 0.35 + 0.001;
-      travelBox.south -= padLat; travelBox.north += padLat;
-      travelBox.west -= padLon; travelBox.east += padLon;
-      const fitZ = cineFitZoomForBounds(travelBox, travelPitch, 1.2);
-      if (Number.isFinite(fitZ)) {
-        const travelZoomDelta = fitZ - inp.baseZoom;
-        // Blend the travel fit zoom in with weight w, clamped to action floor
-        const blended = Math.max(CINE_ACTION_ZOOM - inp.baseZoom, travelZoomDelta);
-        zoom = zoom * (1 - w) + blended * w;
-      } else {
-        zoom += (Math.min(zoom, -0.7) - zoom) * w;
-      }
+    const tBox = inp.travelBox;
+    let travelDelta = null;
+    if (tBox && Number.isFinite(inp.baseZoom)) {
+      const padLat = (tBox.north - tBox.south) * 0.35 + 0.001;
+      const padLon = (tBox.east - tBox.west) * 0.35 + 0.001;
+      const fitZ = cineFitZoomForBounds(
+        { south: tBox.south - padLat, north: tBox.north + padLat, west: tBox.west - padLon, east: tBox.east + padLon },
+        travelPitch, 1.2);
+      if (Number.isFinite(fitZ)) travelDelta = fitZ - inp.baseZoom;
+    }
+    if (travelDelta != null) {
+      const blended = Math.max(CINE_ACTION_ZOOM - inp.baseZoom, travelDelta);
+      zoom = zoom * (1 - w) + blended * w;
     } else {
       zoom += (Math.min(zoom, -0.7) - zoom) * w;
     }
