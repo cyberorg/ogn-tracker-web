@@ -142,6 +142,7 @@ const CINE_ZOOM_ABS_MAX = 17.5;
 // director eases back in (whole-task frames are exempt).
 const CINE_WIDE_ZOOM = 13;
 const CINE_ACTION_ZOOM = 13;      // non-establishing shots never sit wider than this
+const CINE_ZOOM_CAP = 14;          // director zoom never exceeds this (tile-streaming limit)
 const CINE_WIDE_TARGET_ZOOM = 14; // ...and a long wide establishing frame is pulled to this
 const CINE_WIDE_MAX_MS = 10000;
 // Top-down punctuation is rationed (user directive): the god's-eye shot at
@@ -659,9 +660,8 @@ function cineTourPickVisit(cands, leaderAddr, nowMs) {
   return best;
 }
 
-// Zoom that frames the whole active task in the current viewport (pitch 30).
-function cineTaskFitZoom() {
-  const b = ctx.activeTaskBounds?.();
+// Zoom that frames a lat/lon box in the current viewport at a given pitch.
+function cineFitZoomForBounds(b, pitchDeg, pad) {
   if (!b || ![b.south, b.west, b.north, b.east].every(Number.isFinite)) return null;
   const vp = ctx.s3dViewportSize?.();
   const width = vp?.width, height = vp?.height;
@@ -675,16 +675,22 @@ function cineTaskFitZoom() {
     if (Number.isFinite(f) && f > 0) fovDeg = f;
   } catch (_) {}
   const halfFov = (fovDeg / 2) * Math.PI / 180;
-  const axis = (90 - 30) * Math.PI / 180; // the full-task shot uses pitch 30
+  const pitchRad = pitchDeg * Math.PI / 180;
+  const axis = (90 - pitchDeg) * Math.PI / 180;
   const corridorK = 1 / Math.tan(axis - halfFov) - 1 / Math.tan(axis + halfFov);
   const distPx = (0.5 / Math.tan(halfFov)) * height;
   const mppNeeded = Math.max(
     spanE / width,
-    spanN / Math.max(1, distPx * Math.cos(30 * Math.PI / 180) * corridorK)
+    spanN / Math.max(1, distPx * Math.cos(pitchRad) * corridorK)
   );
-  const mpp = mppNeeded * CINE_TOUR_FULLTASK_PAD;
+  const mpp = mppNeeded * pad;
   const z = Math.log2(40075016.686 * Math.max(0.05, Math.cos(midLat * Math.PI / 180)) / (512 * mpp));
   return Math.max(6, Math.min(15, z));
+}
+
+// Zoom that frames the whole active task in the current viewport (pitch 30).
+function cineTaskFitZoom() {
+  return cineFitZoomForBounds(ctx.activeTaskBounds?.(), 30, CINE_TOUR_FULLTASK_PAD);
 }
 
 // Resolve the tour subject for this tick; null outside competitions.
@@ -1618,13 +1624,41 @@ export function cineUpdate(inp) {
   // framed centre glides to the next subject (smooth panning, no cut). The
   // weight fades out over the tail of the glide so the pose targets return to
   // the shot's values gracefully instead of stepping as the camera stops.
+  // Travel-wide framing (Dec 19 2026): during transit, compute a zoom that
+  // fits both the pan 'from' and current target positions so the subject
+  // never exits the frame edges, and blend it with the shot's zoom. This
+  // replaces the fixed pull-back (zoom += -0.7) with a distance-aware fit.
   if (Number(inp.tourTravel) > 0) {
     const w = Math.min(1, Number(inp.tourTravel) || 0);
     const travelPitch = Math.min(Math.max(pitch, 38), 50);
     pitch += (travelPitch - pitch) * w;
     forwardM *= (1 - w);
     orbit = cinePose.orbit + (orbit - cinePose.orbit) * (1 - w);
-    zoom += (Math.min(zoom, -0.7) - zoom) * w;
+    // Fit zoom for the transit corridor (from -> current target)
+    if (st.pan && Number.isFinite(inp.baseZoom)) {
+      const travelBox = {
+        south: Math.min(st.pan.from.lat, cLat),
+        north: Math.max(st.pan.from.lat, cLat),
+        west: Math.min(st.pan.from.lon, cLon),
+        east: Math.max(st.pan.from.lon, cLon),
+      };
+      // Add padding so endpoints aren't on the edge
+      const padLat = (travelBox.north - travelBox.south) * 0.35 + 0.001;
+      const padLon = (travelBox.east - travelBox.west) * 0.35 + 0.001;
+      travelBox.south -= padLat; travelBox.north += padLat;
+      travelBox.west -= padLon; travelBox.east += padLon;
+      const fitZ = cineFitZoomForBounds(travelBox, travelPitch, 1.2);
+      if (Number.isFinite(fitZ)) {
+        const travelZoomDelta = fitZ - inp.baseZoom;
+        // Blend the travel fit zoom in with weight w, clamped to action floor
+        const blended = Math.max(CINE_ACTION_ZOOM - inp.baseZoom, travelZoomDelta);
+        zoom = zoom * (1 - w) + blended * w;
+      } else {
+        zoom += (Math.min(zoom, -0.7) - zoom) * w;
+      }
+    } else {
+      zoom += (Math.min(zoom, -0.7) - zoom) * w;
+    }
   }
   // Whole-task establishing frame: level wide view, no orbit or lead (the
   // zoom is the eased fit delta computed in the framing guards).
@@ -1719,6 +1753,14 @@ export function cineUpdate(inp) {
   // Formation shots frame the gaggle centroid (app.js reads cine.gaggle); the
   // centroid computed this tick must survive into the next one.
   cinePose.gaggle = gaggle;
+
+  // Director zoom cap (Dec 19 2026): never let the camera zoom in past ~14,
+  // where DEM/satellite tiles can't keep up during pans. The cap is on the
+  // absolute zoom (base + delta), so the delta is clamped accordingly.
+  if (Number.isFinite(inp.baseZoom)) {
+    const maxDelta = CINE_ZOOM_CAP - inp.baseZoom;
+    zoom = Math.min(zoom, maxDelta);
+  }
 
   // Ease all pose parameters on the paced clock. A per-parameter deadband
   // snaps the final sub-pixel approach to the target: the exponential ease
