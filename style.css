@@ -1305,3 +1305,15 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
     width:min(720px, calc(100vw - 32px)) !important; max-width:calc(100vw - 32px) !important;
   }
 }
+/* Phone: pack the replay bar as tight as it can go - no empty wrapped row.
+   Same selector specificity as the 800px dock rule, later in the cascade. */
+@media (max-width:480px){
+  .replay-bar.show:not(.collapsed){
+    padding:4px 6px calc(4px + env(safe-area-inset-bottom,0px));
+    column-gap:2px; row-gap:2px; align-content:flex-start;
+  }
+  .replay-bar.show:not(.collapsed) button{min-height:28px;padding:2px 5px;min-width:26px}
+  .replay-bar.show:not(.collapsed) .replay-speed-arrow,
+  .replay-bar.show:not(.collapsed) .replay-speed-readout{height:30px;min-height:30px}
+  .replay-bar.show:not(.collapsed) .replay-timeline{flex:1 1 90px;min-width:0;gap:2px}
+}
