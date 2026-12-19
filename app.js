@@ -6221,15 +6221,27 @@ function s3dUpdateDomMarkerPosition(item) {
   }
   let px, py;
   const pos = s3dEffectiveMarkerPos(item);
-  if (item.s3dProjFrame === s3dProjectionFrame &&
+  // Ground pictograms (car/walker) stick to the terrain surface: never
+  // float at the reported altitude or the terrain-clearance lift. The
+  // WebGL-layer cached projection is altitude-based, so bypass it here.
+  const groundStick = !!(item._isCarMarker || item._isWalkingMarker);
+  if (!groundStick && item.s3dProjFrame === s3dProjectionFrame &&
       Number.isFinite(item.s3dProjX) && Number.isFinite(item.s3dProjY)) {
     // Same render frame: the WebGL layer already projected it.
     px = item.s3dProjX;
     py = item.s3dProjY;
   } else {
+    const qGround = groundStick ? s3dQueryTerrainElevation(pos.lon, pos.lat) : null;
+    const tGround = groundStick ? s3dTerrainMaxM(pos.lon, pos.lat) : null;
+    // 0 means "tile not loaded yet" here, not sea level: fall back to the
+    // reported altitude (normal clearance path) until DEM data arrives.
+    const groundAlt = groundStick
+      ? ((qGround != null && qGround !== 0) ? qGround : (tGround != null && tGround !== 0 ? tGround : null))
+      : null;
     const pt = autoGlobeActive
       ? map3d.project?.([pos.lon, pos.lat])
-      : s3dProject3DPoint(pos.lon, pos.lat, pos.alt, s3dMarkerClearanceForItem(item), s3dFpvLiftSkip(item));
+      : s3dProject3DPoint(pos.lon, pos.lat, groundAlt != null ? groundAlt : pos.alt,
+          groundAlt != null ? 0 : s3dMarkerClearanceForItem(item), s3dFpvLiftSkip(item));
     if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
       item.onScreen = false;
       if (item.s3dLastDisplay !== 'none') {
@@ -6271,6 +6283,22 @@ function s3dUpdateDomMarkerPosition(item) {
   if (item.s3dLastTransform !== css) {
     item.el.style.transform = css;
     item.s3dLastTransform = css;
+  }
+  // Ground pictograms (car/walker DOM markers) point along their travel
+  // direction on screen: bearing-compensate every frame (this runs per
+  // render, incl. rotation gestures). Label/HUD are siblings of the svg
+  // inside the wrap and stay screen-aligned untouched.
+  if (item._isCarMarker || item._isWalkingMarker) {
+    const ga = groundPictogramAngleDeg(item.popupData || {}, map3d.getBearing?.() || 0);
+    if (ga != null) {
+      const svgEl = (item._s3dIconSvgEl && item._s3dIconSvgEl.isConnected)
+        ? item._s3dIconSvgEl
+        : (item._s3dIconSvgEl = item.el.querySelector('.glider-wrap svg'));
+      if (svgEl) {
+        const rot = `rotate(${ga.toFixed(1)}deg)`;
+        if (item._s3dSvgRot !== rot) { item._s3dSvgRot = rot; svgEl.style.transform = rot; }
+      }
+    }
   }
   s3dUpdateMarkerFx(item, px, py, pos);
 }
@@ -10639,7 +10667,15 @@ function ensureMarkerSmoothRaf() {
               m._displayCourse = dc;
               if (m._data) m._data.displayCourse = dc;
               const svg = iconSvgFor(m);
-              if (svg) svg.style.transform = `rotate(${dc}deg)`;
+              if (svg) {
+                const pathD = svg.querySelector('path')?.getAttribute('d') || '';
+                if (pathD === ICONS.vehicle || pathD === ICONS.walking) {
+                  const ga = groundPictogramAngleDeg(m._data, 0);
+                  if (ga != null) svg.style.transform = `rotate(${ga}deg)`;
+                } else {
+                  svg.style.transform = `rotate(${dc}deg)`;
+                }
+              }
             }
             any = true;
           }
@@ -10681,7 +10717,15 @@ function ensureMarkerSmoothRaf() {
         // on every poll while only the position used this eased course.
         if (m._data) m._data.displayCourse = m._displayCourse;
         const svg = iconSvgFor(m);
-        if (svg) svg.style.transform = `rotate(${m._displayCourse}deg)`;
+        if (svg) {
+          const pathD = svg.querySelector('path')?.getAttribute('d') || '';
+          if (pathD === ICONS.vehicle || pathD === ICONS.walking) {
+            const ga = groundPictogramAngleDeg(m._data, 0);
+            if (ga != null) svg.style.transform = `rotate(${ga}deg)`;
+          } else {
+            svg.style.transform = `rotate(${m._displayCourse}deg)`;
+          }
+        }
       }
       // Cross-track error only nudges that eased bearing (bounded intercept).
       const course = m._displayCourse;
@@ -18350,6 +18394,19 @@ function liveMarkerIconSig(a, focused = false) {
   return `${base}_focus_${hudText}`;
 }
 
+// Ground pictograms (driving/vehicle van, walking figure) are side profiles
+// facing east at 0deg, so their screen rotation is course-bearing-90 (2D
+// bearing is always 0). Retrieve vans keep their baked icon rotation.
+function groundPictogramAngleDeg(a, bearingDeg = 0) {
+  if (!a) return null;
+  if (a.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address)) return null;
+  if (!(getDisplayStatus(a) === 'Vehicle' || getResolvedType(a) === 21 || getInferredStatus(a) === 'Driving' || walkingMarkerEligible(a))) return null;
+  const course = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
+  if (!Number.isFinite(course)) return null;
+  const b = Number.isFinite(bearingDeg) ? bearingDeg : 0;
+  return ((course - b - 90) % 360 + 360) % 360;
+}
+
 function markerIcon(a, opts = {}) {
   const type = getResolvedType(a);
   const isRetrieve = !!(a?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address));
@@ -22404,6 +22461,35 @@ const listForTopBtn = $('aircraftList');
 const listScrollerEl = document.querySelector('.sidebar-sections');
 const LIST_TOP_SHOW_PX = 140;
 let listMode = false;
+// Desktop sidebar collapse (edge tab on the map): hides the 350px sidebar
+// column and stretches the map full width. Persisted; CSS gates it to
+// >800px so the mobile layout/list-mode is untouched.
+const SIDEBAR_HIDDEN_KEY = 'ogn_sidebar_hidden';
+let sidebarHidden = false;
+try { sidebarHidden = localStorage.getItem(SIDEBAR_HIDDEN_KEY) === '1'; } catch (_) {}
+function applySidebarHidden(hidden, resize = true) {
+  sidebarHidden = !!hidden;
+  document.documentElement.classList.toggle('sidebar-hidden', sidebarHidden);
+  const btn = $('sidebarToggleBtn');
+  if (btn) {
+    btn.textContent = sidebarHidden ? '‹' : '›';
+    btn.setAttribute('aria-expanded', String(!sidebarHidden));
+    btn.title = sidebarHidden ? 'Show aircraft list' : 'Hide aircraft list';
+    btn.setAttribute('aria-label', btn.title);
+  }
+  if (resize) {
+    requestAnimationFrame(() => { try { map.invalidateSize({ pan: false }); } catch (_) {} });
+    try { resize3D(); } catch (_) {}
+  }
+}
+$('sidebarToggleBtn')?.addEventListener('click', () => {
+  const next = !sidebarHidden;
+  try { localStorage.setItem(SIDEBAR_HIDDEN_KEY, next ? '1' : '0'); } catch (_) {}
+  applySidebarHidden(next);
+});
+applySidebarHidden(sidebarHidden, false);
+requestAnimationFrame(() => { try { map.invalidateSize({ pan: false }); } catch (_) {} try { resize3D(); } catch (_) {} });
+try { compactMenuQuery.addEventListener?.('change', () => { applySidebarHidden(sidebarHidden); }); } catch (_) {}
 
 function aircraftListDocTop() {
   if (!listForTopBtn) return 0;

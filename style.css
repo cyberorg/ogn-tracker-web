@@ -282,6 +282,17 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
 #replayExit{width:36px;height:36px;min-width:36px;min-height:36px;padding:0}
 .replay-bar.drop-active,.map-wrap.drop-active{outline:2px dashed var(--accent);outline-offset:-2px}
 .sidebar{position:relative;background:var(--panel);border-left:1px solid var(--line);display:flex;flex-direction:column;min-height:0;transition:transform 240ms cubic-bezier(.22,.61,.36,1)}
+/* Desktop sidebar collapse: edge tab on the map hides the 350px sidebar
+   column (persisted ogn_sidebar_hidden). Desktop only — the <=800px mobile
+   layout/list-mode is unaffected. */
+.sidebar-collapse-btn{display:none}
+@media(min-width:801px){
+  .sidebar-collapse-btn{display:flex;position:absolute;right:8px;top:50%;transform:translateY(-50%);z-index:1200;width:26px;height:56px;padding:0;align-items:center;justify-content:center;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--accent);font-size:22px;line-height:1;box-shadow:0 1px 5px #0009;cursor:pointer}
+  .sidebar-collapse-btn:hover{background:var(--hover)}
+  html.sidebar-hidden main{grid-template-columns:minmax(0,1fr)}
+  html.sidebar-hidden .sidebar{display:none}
+}
+.map-wrap:is(:fullscreen,.map-fullscreen) .sidebar-collapse-btn{display:none!important}
 /* All four sidebar sections (Emergency, Starred, Competition and the main
    Aircraft list) share one scroll area. The auxiliary sections collapse
    independently; the aircraft list is the default visible section, so a long
