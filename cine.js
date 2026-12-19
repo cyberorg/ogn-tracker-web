@@ -754,6 +754,25 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     }
   }
 
+  // Pan-test mode: periodically force a switch to the farthest ranked pilot
+  // from the current framed position (the longest available pan, for
+  // diagnostics captures). Clears once the glide completes.
+  if (cinePanTestMode && st.pos && cands.length > 1) {
+    if (!st.panTestNextMs) st.panTestNextMs = nowMs + 3000;
+    if (nowMs >= st.panTestNextMs && !st.pan) {
+      let bestAddr = null, bestD = -1;
+      for (const c of cands) {
+        if (c.addr === st.addr) continue;
+        const dd = ctx.distMeters?.(st.pos.lat, st.pos.lon, c.lat, c.lon) || 0;
+        if (dd > bestD) { bestD = dd; bestAddr = c.addr; }
+      }
+      if (bestAddr) st.panTestAddr = bestAddr;
+      st.panTestNextMs = nowMs + 20000;
+    }
+    if (st.panTestAddr && st.panTestAddr !== st.addr) { wantAddr = st.panTestAddr; kind = 'visit'; }
+    else if (st.panTestAddr && !st.pan) st.panTestAddr = null;
+  }
+
   let target = cineSubjectForAddress(wantAddr) || leader;
   if (kind === 'visit' && target.addr === leader.addr) kind = 'leader';
   // Stagnant subject: if the framed pilot barely moves for 15 s (parked, with
@@ -783,7 +802,28 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     const from = st.pos || { lat: target.lat, lon: target.lon, alt: target.alt, course: target.course };
     const d = ctx.distMeters?.(from.lat, from.lon, target.lat, target.lon) || 0;
     if (target.addr !== st.addr || d > CINE_TOUR_FLIP_MIN_M) {
-      st.pan = { from, startMs: nowMs, durMs: Math.max(2500, Math.min(CINE_TOUR_PAN_MS, 2000 + d / 2.5)) };
+      // Zoom/angle-aware pacing (Dec 19 2026): at close zoom a fast sweep
+      // outruns DEM/satellite tile streaming — the view crosses unloaded
+      // tiles (black terrain wedges popping mid-frame) and the subject
+      // transits out of frame. Budget the glide by view-direction sweep as
+      // well as distance, slowing the sweep rate as zoom rises (visible
+      // tile count grows ~4x per level), and stretch it when the target
+      // corridor DEM has not arrived yet. Hard cap stays CINE_TOUR_PAN_MS.
+      const zoomNow = Number(mapInstance()?.getZoom?.());
+      const zoomFactor = Number.isFinite(zoomNow) ? Math.max(0, Math.min(1, (zoomNow - 11) / 3)) : 0;
+      const transitBearing = ctx.bearingDeg?.(from.lat, from.lon, target.lat, target.lon);
+      let sweepDeg = 0;
+      if (Number.isFinite(from.course) && Number.isFinite(transitBearing)) {
+        sweepDeg = Math.max(sweepDeg, Math.abs(((transitBearing - from.course + 540) % 360) - 180));
+      }
+      if (Number.isFinite(from.course) && Number.isFinite(target.course)) {
+        sweepDeg = Math.max(sweepDeg, Math.abs(((target.course - from.course + 540) % 360) - 180));
+      }
+      let durMs = Math.max(2000 + d / 2.5, sweepDeg * (18 + 32 * zoomFactor));
+      if (cineTerrainReady(target.lat, target.lon, target.course) === false) durMs *= 1.5;
+      if (cinePanTestMode) durMs *= 2;
+      durMs = Math.max(2500, Math.min(cinePanTestMode ? 14000 : CINE_TOUR_PAN_MS, durMs));
+      st.pan = { from, startMs: nowMs, durMs };
     }
     if (target.addr !== st.addr) {
       // A new subject invalidates the turn-rate history: a heading jump between
@@ -1799,6 +1839,12 @@ export function cineResetDirector() {
 }
 // Chase camera exited while cinematic stays on: stop the loop/dolly state.
 export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false; }
+// Pan-test mode (?cinePanTest=1, set by app.js at boot): periodically force
+// a tour switch to the farthest ranked pilot with doubled pan durations, so
+// a long pan is available on demand for diagnostics captures. Off by default
+// and inert in normal use.
+let cinePanTestMode = false;
+export function setCinePanTestMode(v) { cinePanTestMode = !!v; }
 // Video export advances the director per output frame.
 export function setCineFramePaced(v) {
   cineFramePaced = !!v;
