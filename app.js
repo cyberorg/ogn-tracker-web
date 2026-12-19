@@ -4314,6 +4314,24 @@ let s3dFpsAtMs = 0;
 let s3dFpsLastMs = 0;
 let s3dFpsDecayTimer = null;
 let s3dLastFps = null; // last measured 3D render rate, for diagnostics
+// Render-frame cost split for diagnostics (Dec 19 2026: ~10Hz frame ceiling
+// on both iPhone and Android despite cheap replay-tick JS): Three-layer
+// render() JS duration, the DOM-marker-sync portion inside it, the gap
+// between layer renders (MapLibre-side work + GPU execution), and the last
+// frame's draw calls/triangles. Frame period ≈ layerJs + gap + replay tick;
+// a large gap with small layerJs points at MapLibre internals/GPU, a large
+// layerJs (or dom share) points at our per-frame JS.
+let s3dRenderJsEmaMs = 0, s3dRenderDomEmaMs = 0, s3dRenderGapEmaMs = 0, s3dRenderLastEndMs = 0;
+let s3dRenderCalls = 0, s3dRenderTris = 0;
+function s3dNoteRenderTiming(totalMs, domMs, renderer) {
+  s3dRenderJsEmaMs = s3dRenderJsEmaMs ? s3dRenderJsEmaMs * 0.9 + totalMs * 0.1 : totalMs;
+  s3dRenderDomEmaMs = s3dRenderDomEmaMs ? s3dRenderDomEmaMs * 0.9 + domMs * 0.1 : domMs;
+  s3dRenderLastEndMs = performance.now();
+  try {
+    const info = renderer?.info?.render;
+    if (info) { s3dRenderCalls = info.calls || 0; s3dRenderTris = info.triangles || 0; }
+  } catch (_) {}
+}
 function s3dSetFpsDisplay(txt) {
   const el = document.getElementById('hudFps');
   if (el && el.textContent !== txt) el.textContent = txt;
@@ -4443,6 +4461,13 @@ function s3dCreateArrowLayer() {
 
       const matrix = args?.defaultProjectionData?.mainMatrix;
       if (!matrix || !this.renderer || !this.scene || !map3dDomMarkers) return;
+      const _rtNow = performance.now();
+      if (s3dRenderLastEndMs) {
+        const _gap = _rtNow - s3dRenderLastEndMs;
+        s3dRenderGapEmaMs = s3dRenderGapEmaMs ? s3dRenderGapEmaMs * 0.9 + _gap * 0.1 : _gap;
+      }
+      const _rt0 = _rtNow;
+      let _rtDomMs = 0;
       s3dCountFrame();
       // Solar-real lighting rig: the fixed "summer afternoon" sun (see
       // s3dUpdateSceneSun). Trig per frame is trivial; the env repaint inside
@@ -4506,7 +4531,7 @@ function s3dCreateArrowLayer() {
         // the WebGL projection matrix is unavailable on this frame. The DOM
         // pass reads s3dEffectiveMarkerPos() itself, so the model and its
         // halo/label/HUD always come from one position source.
-        s3dUpdateDomMarkerPosition(item);
+        { const _domT0 = performance.now(); s3dUpdateDomMarkerPosition(item); _rtDomMs += performance.now() - _domT0; }
         // Refreshed once per marker upsert, not once per render frame.
         const type = item.s3dType || getResolvedType(item.popupData || {});
         let color = item.s3dColor || s3dResolveColor(s3dMarkerColor(item), THEME.accent);
@@ -4890,6 +4915,7 @@ function s3dCreateArrowLayer() {
       this.camera.projectionMatrixInverse.identity();
       this.renderer.resetState();
       this.renderer.render(this.scene, this.camera);
+      s3dNoteRenderTiming(performance.now() - _rt0, _rtDomMs, this.renderer);
     },
     onRemove() {
       // setStyle({ diff: false }) tears this layer down and recreates it. The
@@ -23042,7 +23068,7 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
-    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount} satVec=${s3dSatVectorStatus}` : 'not created'}`,
+    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount} satVec=${s3dSatVectorStatus} layerJs=${s3dRenderJsEmaMs ? s3dRenderJsEmaMs.toFixed(1) : '?'}ms dom=${s3dRenderDomEmaMs ? s3dRenderDomEmaMs.toFixed(1) : '?'}ms gap=${s3dRenderGapEmaMs ? s3dRenderGapEmaMs.toFixed(0) : '?'}ms calls=${s3dRenderCalls} tris=${Math.round(s3dRenderTris / 1000)}k` : 'not created'}`,
     ...(cineLine ? [cineLine] : []),
     ...(replayActive ? [`replay step: ${Object.entries(replayStepTiming()).map(([k, v]) => `${k}=${v}ms`).join(' ') || 'n/a'}`] : []),
     `url: ${location.href}`,
