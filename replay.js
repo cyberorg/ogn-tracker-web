@@ -1430,8 +1430,13 @@ export function updateReplayFocusMarker(opts = {}) {
       G.replayFocusMarker = null;
     }
     G.sync3DReplayFocus(null);
+    // The auto-subject tour has nothing followed, so this early path is the
+    // one that runs on the device - time its two heavy parts too.
+    let t0 = performance.now();
     G.evaluateCompetitionReplay?.(opts);
+    t0 = markStat('fcomp', t0);
     maybeUpdateReplayFieldMarkers(opts);
+    markStat('ffield', t0);
     return;
   }
   const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
