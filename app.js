@@ -2310,6 +2310,11 @@ const VIEW3D_TO_BASE = { liberty: 'osm', topo: 'terrain', satellite: 'satellite'
 let s3dSatLabelLayerIds = ['esri-labels'];
 let s3dSatVectorStyleBuilt = false;
 let s3dSatVectorStylePromise = null;
+const S3D_SAT_VECTOR_FETCH_TIMEOUT_MS = 8000; // abort a hung OFM style fetch; the inline raster-label style then serves session-leg
+const S3D_SAT_VECTOR_BUDGET_MS = 2500;        // max wait in ensure3DMap/set3DBaseStyle before proceeding with the raster style (vector upgrade lands on the next satellite selection; avoids a late mid-session setStyle swap + tile churn on slow links)
+const S3D_SAT_VECTOR_FAIL_COOLDOWN_MS = 5 * 60000; // after a failed/timed-out fetch, fail fast instead of re-stalling every sat3d entry
+let s3dSatVectorStatus = 'idle'; // idle|pending|built|failed (diagnostics)
+let s3dSatVectorFailedAtMs = 0;
 const MAP3D_BASE_STYLES = {
   liberty: 'https://tiles.openfreemap.org/styles/liberty',
   satellite: {
@@ -2350,42 +2355,52 @@ const MAP3D_BASE_STYLES = {
   }
 };
 function buildSatelliteVectorStyle() {
+  if (s3dSatVectorStyleBuilt) return Promise.resolve(MAP3D_BASE_STYLES.satellite);
   if (!s3dSatVectorStylePromise) {
+    if (s3dSatVectorFailedAtMs && Date.now() - s3dSatVectorFailedAtMs < S3D_SAT_VECTOR_FAIL_COOLDOWN_MS) {
+      return Promise.reject(new Error('OFM dark style recently failed'));
+    }
+    s3dSatVectorStatus = 'pending';
     s3dSatVectorStylePromise = (async () => {
-      const res = await fetch('https://tiles.openfreemap.org/styles/dark');
-      if (!res.ok) throw new Error('OFM dark style ' + res.status);
-      const dark = await res.json();
-      const omt = dark.sources?.openmaptiles;
-      if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
-      const labelLayers = [];
-      for (const src of dark.layers) {
-        if (src.type !== 'symbol' && !/boundary/.test(src.id || '')) continue;
-        const l = JSON.parse(JSON.stringify(src));
-        l.id = 'satlabel-' + l.id;
-        l.layout = { ...(l.layout || {}), visibility: 'none' };
-        // White text on a dark halo reads over imagery (Forsyth-style hybrid).
-        if (l.type === 'symbol' && l.layout['text-field']) {
-          l.paint = { 'text-color': '#f4f6f8', 'text-halo-color': 'rgba(0,0,0,0.8)', 'text-halo-width': 1.4, 'text-halo-blur': 0.3 };
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), S3D_SAT_VECTOR_FETCH_TIMEOUT_MS);
+      try {
+        const res = await fetch('https://tiles.openfreemap.org/styles/dark', { signal: ctrl.signal });
+        if (!res.ok) throw new Error('OFM dark style ' + res.status);
+        const dark = await res.json();
+        const omt = dark.sources?.openmaptiles;
+        if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
+        const labelLayers = [];
+        for (const src of dark.layers) {
+          if (src.type !== 'symbol' && !/boundary/.test(src.id || '')) continue;
+          const l = JSON.parse(JSON.stringify(src));
+          l.id = 'satlabel-' + l.id;
+          l.layout = { ...(l.layout || {}), visibility: 'none' };
+          // White text on a dark halo reads over imagery (Forsyth-style hybrid).
+          if (l.type === 'symbol' && l.layout['text-field']) {
+            l.paint = { 'text-color': '#f4f6f8', 'text-halo-color': 'rgba(0,0,0,0.8)', 'text-halo-width': 1.4, 'text-halo-blur': 0.3 };
+          }
+          labelLayers.push(l);
         }
-        labelLayers.push(l);
-      }
-      if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
-      s3dSatLabelLayerIds = labelLayers.map(l => l.id);
-      s3dSatVectorStyleBuilt = true;
-      return {
-        version: 8,
-        glyphs: dark.glyphs,
-        ...(dark.sprite ? { sprite: dark.sprite } : {}),
-        sources: {
-          esri: MAP3D_BASE_STYLES.satellite.sources.esri,
-          openmaptiles: omt
-        },
-        layers: [
-          { id: 'esri-sat', type: 'raster', source: 'esri' },
-          ...labelLayers
-        ]
-      };
-    })().catch(err => { s3dSatVectorStylePromise = null; throw err; });
+        if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
+        s3dSatLabelLayerIds = labelLayers.map(l => l.id);
+        s3dSatVectorStyleBuilt = true;
+        s3dSatVectorStatus = 'built';
+        return {
+          version: 8,
+          glyphs: dark.glyphs,
+          ...(dark.sprite ? { sprite: dark.sprite } : {}),
+          sources: {
+            esri: MAP3D_BASE_STYLES.satellite.sources.esri,
+            openmaptiles: omt
+          },
+          layers: [
+            { id: 'esri-sat', type: 'raster', source: 'esri' },
+            ...labelLayers
+          ]
+        };
+      } finally { clearTimeout(timer); }
+    })().catch(err => { s3dSatVectorStylePromise = null; s3dSatVectorStatus = 'failed'; s3dSatVectorFailedAtMs = Date.now(); throw err; });
   }
   return s3dSatVectorStylePromise;
 }
@@ -2508,14 +2523,16 @@ const S3D_PG_LINES_MIN_PX = 60;
 function s3dDesiredPixelRatio() {
   const dpr = (typeof window !== 'undefined' && window.devicePixelRatio) || 1;
   let cap = 2;
+  // Capped bucket (iOS / ≤4GB / ≤4-core): 1.25 (Dec 19 2026 — was 1.5; MSAA
+  // kept, resolution traded for frame rate on weak GPUs; verify via diag fps=).
   try {
     const mem = navigator.deviceMemory;
     const ua = navigator.userAgent || '';
     const isIOS = /iPhone|iPad|iPod/i.test(ua)
       || (navigator.platform === 'MacIntel' && (navigator.maxTouchPoints || 0) > 1);
-    if (isIOS) cap = 1.5;
-    else if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.5;
-    else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.5;
+    if (isIOS) cap = 1.25;
+    else if (Number.isFinite(mem) && mem > 0 && mem <= 4) cap = 1.25;
+    else if (!Number.isFinite(mem) && (navigator.hardwareConcurrency || 8) <= 4) cap = 1.25;
   } catch (_) {}
   return Math.max(1, Math.min(cap, dpr));
 }
@@ -7290,7 +7307,15 @@ async function ensure3DMap() {
     ? Math.max(2, Math.min(18, pending3DFocusZoom))
     : Math.max(2, Math.min(18, map.getZoom() + 1));
   if (map3dBaseKey === 'satellite' && !s3dSatVectorStyleBuilt) {
-    try { MAP3D_BASE_STYLES.satellite = await buildSatelliteVectorStyle(); } catch (_) {}
+    try {
+      // Bounded wait: a stalled OFM fetch must not block 3D creation (the
+      // inline raster-label style is fully usable; the vector upgrade then
+      // lands on the next satellite selection instead of a late style swap).
+      MAP3D_BASE_STYLES.satellite = await Promise.race([
+        buildSatelliteVectorStyle(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), S3D_SAT_VECTOR_BUDGET_MS)),
+      ]);
+    } catch (_) {}
   }
   try {
     s3dFollowInputBound = false;
@@ -9286,7 +9311,10 @@ function set3DBaseStyle(key) {
   if (key === 'satellite' && !s3dSatVectorStyleBuilt) {
     // Upgrade sat3d labels to vector before applying; a fetch failure
     // keeps the inline Esri raster-label fallback style.
-    buildSatelliteVectorStyle()
+    Promise.race([
+      buildSatelliteVectorStyle(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), S3D_SAT_VECTOR_BUDGET_MS)),
+    ])
       .then(constructed => { MAP3D_BASE_STYLES.satellite = constructed; })
       .catch(() => {})
       .finally(applyStyle);
@@ -23014,7 +23042,7 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
-    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount}` : 'not created'}`,
+    `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount} satVec=${s3dSatVectorStatus}` : 'not created'}`,
     ...(cineLine ? [cineLine] : []),
     ...(replayActive ? [`replay step: ${Object.entries(replayStepTiming()).map(([k, v]) => `${k}=${v}ms`).join(' ') || 'n/a'}`] : []),
     `url: ${location.href}`,
