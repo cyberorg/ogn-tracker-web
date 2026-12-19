@@ -2158,15 +2158,14 @@ function syncClearTracksButton() {
   if (unselectAllButton) unselectAllButton.hidden = selectedTracks.size === 0;
   const mapUnselectAllButton = $('mapUnselectAllBtn');
   if (mapUnselectAllButton) {
-    const show = selectedTracks.size > 0;
+    // In replay the usual 'selection' is the replay focus (clicking a replay
+    // marker focuses it instead of selecting a track), so include it or the
+    // button never appears there.
+    const show = selectedTracks.size > 0 || (replayActive && !!replayFollowAddress);
     mapUnselectAllButton.hidden = !show;
     const container = mapUnselectAllButton.parentElement;
     if (container) container.hidden = !show;
   }
-  // Replay bar copy: the map control above is a Leaflet control, invisible
-  // while 3D is active (which is the replay view), so replay gets its own.
-  const replayUnselectAllButton = $('replayUnselectAll');
-  if (replayUnselectAllButton) replayUnselectAllButton.hidden = selectedTracks.size === 0;
   syncFollowModeButton();
 }
 
@@ -16801,18 +16800,22 @@ map.on('dragend', () => { endReplayManualPan(); });
 map.on('move zoom resize', () => { syncRecenterButton(); });
 $('recenterBtn').addEventListener('click', () => { centerOnFollowed(true, true, 0.2, true, true); });
 $('unselectAllBtn')?.addEventListener('click', () => { suppressAutoTopSync?.(); clearAllTracks(); render(); });
-$('replayUnselectAll')?.addEventListener('click', () => {
-  // Same semantics as the map control in replay (it is unreachable in 3D):
-  // drop the replay camera mode with the selections, then clear every track.
-  // suppressAutoTopSync keeps the auto top-3 from re-adding them next tick.
-  if (replayActive) disableReplayCameraMode({ noCamera: false });
-  suppressAutoTopSync?.();
-  clearAllTracks();
-  render();
-});
 $('mapUnselectAllBtn')?.addEventListener('click', () => {
   if (replayActive) {
     disableReplayCameraMode({ noCamera: false });
+    // Drop the replay focus too: it is the replay's 'selection' (a marker
+    // click focuses, it does not select a track), and leaving it set made the
+    // button look like it did nothing.
+    if (replayFollowAddress) {
+      replayFollowAddress = null;
+      clear3DReplayFollowMarkers();
+      replayLeadCenter = null;
+      clearReplayFollowOffset();
+      syncReplayChaseButton(); syncFollowChaseButton();
+      syncReplayFollowLabel();
+      updateReplayFocusMarker();
+      syncWatchHud();
+    }
   } else {
     disableFollowCameraMode({ noCamera: true });
     if (followedAddress) toggleFollow(followedAddress, { noFocus: true });

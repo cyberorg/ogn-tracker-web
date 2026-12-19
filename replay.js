@@ -2818,6 +2818,8 @@ export function focusReplayAircraft(address, opts = {}) {
   // through here.
   const prevTsMs = G.replayActive && Number.isFinite(G.replayTsMs) ? G.replayTsMs : null;
   G.replayFollowAddress = addr;
+  // The map unselect-all control shows on a replay focus: re-evaluate now.
+  G.syncClearTracksButton?.();
   // The instrument HUD (and its vario sound button) gates on the followed
   // address — a plain replay focus used to leave it hidden until some later
   // camera-mode event happened to call syncWatchHud.
