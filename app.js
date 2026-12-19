@@ -23977,7 +23977,13 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     if (manualRec || manualStarting) { manualStartCancel = true; await stopManual(true); return; }
     if (!replayActive) { showToast('Start a replay first, then export its video.', 2600); return; }
     const camMode = replayCameraModeName();
-    const stepped = camMode === 'cc' || camMode === 'fpv';
+    // The cinematic tour drives the camera continuously with nothing followed
+    // (the chase/FPV flags stay false), and manual capture records the canvas
+    // with wall-clock MediaRecorder timestamps — a variable frame rate that
+    // plays back as steppy/pulsing motion. Export it through the stepped
+    // WebCodecs path instead (constant frame timestamps, frame-paced director).
+    const tourCam = !!cinematicMode && !activeFollowAddress();
+    const stepped = camMode === 'cc' || camMode === 'fpv' || tourCam;
     if (!map3dActive || !map3dReady) {
       showToast('Video export needs the 3D view (Sat3D/Liberty/Topo) — switch views first, then click Export again.', 3400);
       return;
