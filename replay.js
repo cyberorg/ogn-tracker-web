@@ -1676,15 +1676,15 @@ function ensureReplayFieldTracks() {
   const signal = replayFieldAbort.signal;
   const seq = replayFieldSeq;
   const retryNow = performance.now();
-  const focusId = G.canonicalAddress
-    ? G.canonicalAddress(G.replayFollowAddress)
-    : String(G.replayFollowAddress || '').toLowerCase();
+  const focusId = G.replayFollowAddress
+    ? (G.canonicalAddress ? G.canonicalAddress(G.replayFollowAddress) : String(G.replayFollowAddress || '').toLowerCase())
+    : null;
   const ids = [];
   const seen = new Set();
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     const id = String(p.id).toLowerCase();
-    if (!id || (G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId || seen.has(id)) continue;
+    if (!id || (focusId != null && (G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId) || seen.has(id)) continue;
     seen.add(id);
     if (!replayFieldChunks.get(id)?.includes(chunk) && !replayFieldRetryBlocked(id, chunk, retryNow)) ids.push(id);
     if (ids.length >= REPLAY_FIELD_MAX_TRACKS) break;
@@ -1743,13 +1743,17 @@ function ensureReplayFieldTracks() {
 /** Move every non-focused replay marker to its interpolated position. */
 export function updateReplayFieldMarkers(tsMs) {
   if (!G.replayActive || !Number.isFinite(tsMs)) return;
+  let tMark = performance.now();
   if (G.replaySource !== 'igc') ensureReplayFieldTracks();
+  tMark = markStat('fensure', tMark);
   const wall = performance.now();
   const refreshTooltip = wall - replayFieldTooltipAtMs >= 250;
   if (refreshTooltip) replayFieldTooltipAtMs = wall;
-  const focusId = G.canonicalAddress
-    ? G.canonicalAddress(G.replayFollowAddress)
-    : String(G.replayFollowAddress || '').toLowerCase();
+  // Null focus (the auto-subject tour follows nobody): comparing against it is
+  // pointless, and canonicalAddress() per point per run is not free.
+  const focusId = G.replayFollowAddress
+    ? (G.canonicalAddress ? G.canonicalAddress(G.replayFollowAddress) : String(G.replayFollowAddress || '').toLowerCase())
+    : null;
   // In 3D the Leaflet markers sit hidden under the canvas: skip building the
   // layer map and all setLatLng/tooltip writes (3D positions still sync below).
   const markers = new Map();
@@ -1763,7 +1767,7 @@ export function updateReplayFieldMarkers(tsMs) {
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     const id = String(p.id).toLowerCase();
-    if ((G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId) continue;
+    if (focusId != null && (G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId) continue;
     let pos = null;
     if (G.replaySource === 'igc') {
       const track = G.igcTracks.get(p.id);
@@ -1794,6 +1798,7 @@ export function updateReplayFieldMarkers(tsMs) {
     }
   }
   if (updates.length) G.sync3DReplayFieldPositions?.(updates);
+  tMark = markStat('fmark', tMark);
   // Keep the terrain profile in step with the replayed field (throttled: it
   // redraws an SVG, so once per second is plenty).
   const profileNow = performance.now();
@@ -1801,6 +1806,7 @@ export function updateReplayFieldMarkers(tsMs) {
     updateReplayFieldMarkers._profileAt = profileNow;
     G.renderProfile?.();
   }
+  markStat('fprof', tMark);
 }
 
 export function stopReplayPlayback() {
@@ -1836,6 +1842,38 @@ export function maybeLoadReplaySlice(wallNow) {
   const minute = Math.floor(G.replayTsMs / 60000);
   if (minute === G.lastReplaySliceMinute) return;
   loadReplaySlice();
+}
+
+// Playback buffer frontier: the clock never runs past the last slice that
+// actually landed. Without it, at high speed the playhead outran the network
+// and the markers froze while the clock kept going. The hold is bounded so a
+// dead server cannot freeze the replay forever, and an explicit seek
+// re-anchors the frontier at the new position.
+let replayBufferedUntilMs = -Infinity;
+let replayBufferHoldSinceMs = 0;
+const REPLAY_BUFFER_MAX_HOLD_MS = 5000;
+let replayBufferPillEl = null;
+function showReplayBufferPill(on) {
+  if (!on) { if (replayBufferPillEl) replayBufferPillEl.hidden = true; return; }
+  if (!replayBufferPillEl) {
+    // Thin vertical charge bar hugging the replay bar's left edge (styled in
+    // style.css): visible at a glance, takes no horizontal room on a phone.
+    const el = document.createElement('div');
+    el.id = 'replayBufferPill';
+    el.title = 'Buffering replay…';
+    el.setAttribute('role', 'status');
+    el.setAttribute('aria-label', 'Buffering replay');
+    (G.$('replayBar') || document.body || document.documentElement).appendChild(el);
+    replayBufferPillEl = el;
+  }
+  replayBufferPillEl.hidden = false;
+}
+// Re-anchor the buffer (explicit seek, focus load, replay exit).
+export function noteReplaySeek(tsMs) {
+  const ts = Number(tsMs);
+  replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
+  replayBufferHoldSinceMs = 0;
+  showReplayBufferPill(false);
 }
 
 // Per-section cost of the replay tick (EMA, ms). The cinematic camera is
@@ -1874,10 +1912,30 @@ export function startReplayPlayback() {
     // Clamp so a backgrounded tab does not jump forward by its whole hidden time.
     const elapsedMs = Math.min(250, Math.max(0, wallNow - G.replayLastTickMs));
     G.replayLastTickMs = wallNow;
-    G.replayTsMs += elapsedMs * G.replaySpeed() * G.replayDirection;
+    const prevTs = G.replayTsMs;
+    let nextTs = prevTs + elapsedMs * G.replaySpeed() * G.replayDirection;
     const { start, end } = replayWindow();
-    if (G.replayTsMs > end) G.replayTsMs = start;
-    else if (G.replayTsMs < start) G.replayTsMs = end;
+    let wrapped = false;
+    if (nextTs > end) { nextTs = start; wrapped = true; }
+    else if (nextTs < start) { nextTs = end; wrapped = true; }
+    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; }
+    // Buffer frontier: hold at the current position instead of advancing into
+    // a minute whose slice has not landed (never rewind - the clamp happens
+    // BEFORE the move). Bounded hold, then play anyway.
+    if (G.replaySource !== 'igc' && nextTs >= replayBufferedUntilMs) {
+      if (!replayBufferHoldSinceMs) replayBufferHoldSinceMs = wallNow;
+      if (wallNow - replayBufferHoldSinceMs < REPLAY_BUFFER_MAX_HOLD_MS) {
+        showReplayBufferPill(true);
+        maybeLoadReplaySlice(wallNow);
+      } else {
+        showReplayBufferPill(false);
+        G.replayTsMs = nextTs;
+      }
+    } else {
+      replayBufferHoldSinceMs = 0;
+      showReplayBufferPill(false);
+      G.replayTsMs = nextTs;
+    }
     updateReplaySliderFromTs();
     updateReplayTimeReadout(G.replayTsMs);
     mark('bar');
@@ -2469,6 +2527,8 @@ export async function loadReplaySlice(forceProgress = true) {
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
     clearReplayFetchIssue();
     resetReplaySliceRetry();
+    // This minute's data landed: extend the playback frontier.
+    replayBufferedUntilMs = Math.max(replayBufferedUntilMs, (Math.floor(ts / 60) + 1) * 60000);
   } catch (e) {
     // A newer scrub/focus request (or replay exit) superseded this one; its
     // abort can surface as a timeout plain Error, which is not a failure.
@@ -2931,6 +2991,7 @@ export function focusReplayAircraft(address, opts = {}) {
   G.replayTsMs = replayTsFromSlider();
   G.lastReplaySliceMinute = null;
   resetReplaySliceRetry();
+  noteReplaySeek(G.replayTsMs);
   syncReplayTrackUi();
   G.replayTrackPromise = loadReplayTrack();
   // Capture the request token: in an A→B→A focus sequence the address check
@@ -2958,6 +3019,7 @@ export function focusReplayAircraft(address, opts = {}) {
     }
     G.lastReplaySliceMinute = null;
     resetReplaySliceRetry();
+    noteReplaySeek(G.replayTsMs);
     loadReplaySlice();
     // Frame the newly focused aircraft with the same adaptive zoom as a live
     // list selection (at the preserved replay moment).
@@ -3080,6 +3142,7 @@ export function setReplayMode(on, opts = {}) {
     resetReplayFieldTracks();
     G.lastReplaySliceFetchAtMs = 0;
     resetReplaySliceRetry();
+    noteReplaySeek(-Infinity);
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
     G.replayCompWindow = null;
