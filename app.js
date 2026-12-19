@@ -2684,6 +2684,18 @@ function cineTraceSummary() {
   const spanMs = last.t - cineTrace[0].t;
   const spanS = (spanMs / 1000).toFixed(1);
   const applyRate = spanMs > 0 ? ((cineTrace.length - 1) * 1000 / spanMs).toFixed(0) : '?';
+  // Recent apply rate over the last 5 s of trace: the span average dilutes
+  // with pauses/mode toggles, this shows the in-play cadence (compare fps=).
+  let applyRecent = '?';
+  {
+    const cutoff = last.t - 5000;
+    let n = 0;
+    for (let i = cineTrace.length - 1; i >= 0 && cineTrace[i].t >= cutoff; i--) n++;
+    if (n >= 2) {
+      const wMs = last.t - cineTrace[cineTrace.length - n].t;
+      applyRecent = wMs > 0 ? String(Math.round((n - 1) * 1000 / wMs)) : '?';
+    }
+  }
   const fps = Number.isFinite(s3dLastFps) ? s3dLastFps.toFixed(0) : '?';
   const cd = typeof cineDiag === 'function' ? cineDiag() : null;
   const tourTxt = cd
@@ -2693,7 +2705,7 @@ function cineTraceSummary() {
       `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
       ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups}`
     : '';
-  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s${tourTxt} ` +
+  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s r5=${applyRecent}/s${tourTxt} ` +
     `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
     `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
 }
