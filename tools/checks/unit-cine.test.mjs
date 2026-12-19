@@ -321,9 +321,9 @@ recordLandedAddr = '';
   assert.ok(pinShot('whip_pan'), 'whip_pan is pinnable');
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
   let min = Infinity, max = -Infinity;
-  for (let i = 0; i < 240; i++) { // 10 s at 24 fps
+  for (let i = 0; i < 480; i++) { // 20 s at 24 fps (the global motion pace stretches the settle)
     const p = cineUpdate({ ...inp });
-    if (i >= 120) { min = Math.min(min, p.orbit); max = Math.max(max, p.orbit); }
+    if (i >= 360) { min = Math.min(min, p.orbit); max = Math.max(max, p.orbit); }
   }
   assert.ok(max - min < 12, `whip pan settles after its 70 deg swing (range ${(max - min).toFixed(1)} deg)`);
   setCineFramePaced(false);

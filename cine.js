@@ -117,32 +117,40 @@ const CINE_MIN_SHOT_MS = 14000;      // paced-time minimum before a shot may swi
 const CINE_REST_AFTER_MS = 14000;    // hold this long in one shot before the sway starts settling
 const CINE_REST_FADE_MS = 8000;      // ...and reach full rest this much later
 const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
-const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock): slow, deliberate moves
+// Global motion pace (user directive Dec 19 2026: slow every scene down).
+// One knob for the whole director: durations multiply, rates divide and
+// accelerations divide by the square, so every move keeps its shape and only
+// takes longer. Set to 1 for the pre-slowdown feel.
+const CINE_MOTION_SCALE = 1.5;
+const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock, base: stretched by CINE_MOTION_SCALE at use)
 // Slow-mount rate caps (degrees or metres per WALL second): a shot switch can
 // demand a 180 deg orbit swing, which at the blend tau peaks well over
 // 100 deg/s and reads as a snap turn. The cinematic look is a slow helicopter
 // with a gimbal camera, so angular rates are capped (landing keeps urgency:
-// the flare is a real-time event). Loops (max ~14 deg/s) and drift ride under.
-const CINE_MAX_RATE_ORBIT_DEG_S = 30;
-const CINE_MAX_RATE_PITCH_DEG_S = 12;
-const CINE_MAX_RATE_FORWARD_MPS = 100;
+// the flare is a real-time event). Loops (~4-8 deg/s at the global pace) and
+// drift ride under. All caps are divided through by CINE_MOTION_SCALE.
+const CINE_MAX_RATE_ORBIT_DEG_S = 30 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_PITCH_DEG_S = 12 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_FORWARD_MPS = 100 / CINE_MOTION_SCALE;
 // Acceleration limits for the capped pose channels: velocity ramps into the
-// rate cap instead of stepping to it (see easeTo). Tuned so reaching the cap
-// takes ~0.5 s (orbit: 30 deg/s at 60 deg/s^2).
-const CINE_MAX_ACCEL_ORBIT_DEG_S2 = 60;
-const CINE_MAX_ACCEL_PITCH_DEG_S2 = 24;
-const CINE_MAX_ACCEL_FORWARD_MPS2 = 200;
+// rate cap instead of stepping to it (see easeTo). Divided by the scale
+// squared so the ramp keeps its shape (0.5 s base, stretched with the pace).
+const CINE_MAX_ACCEL_ORBIT_DEG_S2 = 60 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_PITCH_DEG_S2 = 24 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
+const CINE_MAX_ACCEL_FORWARD_MPS2 = 200 / (CINE_MOTION_SCALE * CINE_MOTION_SCALE);
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and all sines start at zero so entering cinematic never pops.
+// Periods are stretched with CINE_MOTION_SCALE so the ambient sway slows with
+// everything else.
 const CINE_DRIFT_ORBIT_DEG = 7;      // orbit sway amplitude (deg)
-const CINE_DRIFT_ORBIT_SEC = 37;     // ...period (prime)
+const CINE_DRIFT_ORBIT_SEC = 37 * CINE_MOTION_SCALE;     // ...period
 const CINE_DRIFT_ZOOM = 0.35;        // dolly breathing amplitude (zoom units)
-const CINE_DRIFT_ZOOM_SEC = 29;      // ...period (prime)
+const CINE_DRIFT_ZOOM_SEC = 29 * CINE_MOTION_SCALE;      // ...period
 const CINE_DRIFT_PITCH_DEG = 1.2;    // vertical breathing amplitude (deg)
-const CINE_DRIFT_PITCH_SEC = 43;     // ...period (prime)
+const CINE_DRIFT_PITCH_SEC = 43 * CINE_MOTION_SCALE;     // ...period
 const CINE_DRIFT_SCALE_TAU_S = 0.3;  // sway fade time constant on shot changes
-const CINE_LOOP_SEC = 46;            // one full orbit loop (slowed from 38: the iPhone render rate makes each step big)
+const CINE_LOOP_SEC = 46 * CINE_MOTION_SCALE; // one full orbit loop (46 s base, stretched by the global pace)
 const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
 const CINE_BANK_MAX_DEG = 14;
 // Framing guards: the dolly is a delta from the zoom the user framed with.
@@ -180,7 +188,7 @@ const CINE_TOUR_PRIMARY_MS = 50000;        // leader segment length (long takes,
 const CINE_TOUR_VISIT_MS = 20000;          // other-gaggle drop-in length (long takes, see CINE_MIN_SHOT_MS)
 const CINE_TOUR_MANUAL_CHECKIN_MS = 22000; // leader check-in while manual
 const CINE_TOUR_MANUAL_PERIOD_MS = 110000; // check in this often during manual
-const CINE_TOUR_PAN_MS = 9000;             // max glide between subjects (deliberate, helicopter-slow; slowed from 7 s for smaller per-step motion)
+const CINE_TOUR_PAN_MS = 9000 * CINE_MOTION_SCALE; // max glide between subjects (deliberate, helicopter-slow; stretched by the global pace)
 const CINE_TOUR_GROUP_RADIUS_M = 1800;     // gaggle clustering
 const CINE_TOUR_GROUP_ALT_M = 450;
 const CINE_TOUR_GROUP_TTL_MS = 5000;
@@ -850,10 +858,10 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       if (Number.isFinite(from.course) && Number.isFinite(target.course)) {
         sweepDeg = Math.max(sweepDeg, Math.abs(((target.course - from.course + 540) % 360) - 180));
       }
-      let durMs = Math.max(2000 + d / 2.5, sweepDeg * (22 + 40 * zoomFactor));
+      let durMs = Math.max(2000 + d / 2.5, sweepDeg * (22 + 40 * zoomFactor)) * CINE_MOTION_SCALE;
       if (cineTerrainReady(target.lat, target.lon, target.course) === false) durMs *= 1.5;
       if (cinePanTestMode) durMs *= 2;
-      durMs = Math.max(2500, Math.min(cinePanTestMode ? 14000 : CINE_TOUR_PAN_MS, durMs));
+      durMs = Math.max(2500 * CINE_MOTION_SCALE, Math.min(cinePanTestMode ? 14000 * CINE_MOTION_SCALE : CINE_TOUR_PAN_MS, durMs));
       st.pan = { from, startMs: nowMs, durMs };
     }
     if (target.addr !== st.addr) {
@@ -1540,13 +1548,13 @@ export function cineUpdate(inp) {
     // ramp (same math as the dolly demo): the old linear ramp ends with a
     // velocity step as it hits the hold.
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = smootherstep(Math.min(1, elapsed / 2500));
+    const prog = smootherstep(Math.min(1, elapsed / (2500 * CINE_MOTION_SCALE)));
     forwardM = def.forwardM * prog;
     zoom = (def.zoom || 0) * prog;
   } else if (def.pullback) {
     // Thermal exit / lead reverse: pull back and widen
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = smootherstep(Math.min(1, elapsed / 3000));
+    const prog = smootherstep(Math.min(1, elapsed / (3000 * CINE_MOTION_SCALE)));
     forwardM = def.forwardM * (1 - prog * 0.5);
     zoom = (def.zoom || 0) + (def.widen ? -0.5 * prog : 0);
   } else if (def.reveal) {
@@ -1573,13 +1581,14 @@ export function cineUpdate(inp) {
       cineVertigoBaseForward = cinePose.forwardM;
     }
     const elapsed = nowMs - cineShotSinceMs;
-    const prog = smootherstep(Math.min(1, elapsed / 4000));
+    const prog = smootherstep(Math.min(1, elapsed / (4000 * CINE_MOTION_SCALE)));
     zoom = prog * 2;
     forwardM = cineVertigoBaseForward + prog * 120;
   } else if (def.snapZoom) {
     // Crash zoom: instant punch-in
     const elapsed = nowMs - cineShotSinceMs;
-    if (elapsed < 300) zoom = (def.zoom || 0) * (elapsed / 300);
+    const snapMs = 300 * CINE_MOTION_SCALE;
+    if (elapsed < snapMs) zoom = (def.zoom || 0) * (elapsed / snapMs);
     else zoom = def.zoom || 0;
   } else if (def.fastPan) {
     // Whip pan: rapid orbit swing from a FIXED base captured on entry. Using
@@ -1592,7 +1601,7 @@ export function cineUpdate(inp) {
       cineWhipDelta = Math.min(90, Math.abs(targetOrbit - cineWhipBaseOrbit)) || 70;
       cineWhipDir = Math.sign(targetOrbit - cineWhipBaseOrbit) || 1;
     }
-    const prog = Math.min(1, (nowMs - cineShotSinceMs) / 800);
+    const prog = Math.min(1, (nowMs - cineShotSinceMs) / (800 * CINE_MOTION_SCALE));
     const eased = prog * prog * (3 - 2 * prog);
     orbit = cineWhipBaseOrbit + cineWhipDelta * eased * cineWhipDir;
   } else {
@@ -1629,7 +1638,7 @@ export function cineUpdate(inp) {
   else if (turn > 25) dutchTarget = Math.sign(cineTurnRateDegS) * 8;
   // Thermalling tension used a 2 s wobble, which reads as camera jitter on a
   // gimbal; a slow horizon drift keeps the mood without the wobble.
-  else if (thermalling && climb > 3) dutchTarget = 3 * Math.sin(nowMs / 5000);
+  else if (thermalling && climb > 3) dutchTarget = 3 * Math.sin(nowMs / (5000 * CINE_MOTION_SCALE));
 
   // Camera roll from turn rate (coordinated turn feel)
   rollTarget = Math.max(-CINE_BANK_MAX_DEG, Math.min(CINE_BANK_MAX_DEG,
@@ -1660,8 +1669,8 @@ export function cineUpdate(inp) {
   }
 
   // Crane shot: vertical lift at start
-  if (def.crane && nowMs - cineShotSinceMs < 3000) {
-    const prog = Math.min(1, (nowMs - cineShotSinceMs) / 3000);
+  if (def.crane && nowMs - cineShotSinceMs < 3000 * CINE_MOTION_SCALE) {
+    const prog = Math.min(1, (nowMs - cineShotSinceMs) / (3000 * CINE_MOTION_SCALE));
     craneTarget = (def.crane * 200) * (1 - prog);
   }
 
@@ -1720,11 +1729,13 @@ export function cineUpdate(inp) {
   //     CINE_WIDE_MAX_MS the camera is pulled to the ACTION zoom in absolute
   //     terms: the old delta floor (-0.8) kept a user who framed at z8 at z7-8
   //     for the whole session. Whole-task frames are exempt (deliberate).
-  if (!inp.fullTask) {
+  if (!inp.fullTask && !(Number(inp.tourTravel) > 0)) {
     // Absolute action floor for non-establishing shots: the user's framing
     // zoom is a starting point, not a licence for the director to sit
     // kilometres out. Only establishing shots may open wide - and only for the
-    // budget below.
+    // budget below. A tour travel frame is exempt like the whole-task frame:
+    // its corridor fit is deliberate, bounded by the pan itself, and pulling
+    // in mid-pan would defeat it (pans now reach CINE_TOUR_PAN_MS).
     if (CINE_SHOTS[cineShot]?.family !== 'establishing' && Number.isFinite(inp.baseZoom)) {
       zoom = Math.max(zoom, CINE_ACTION_ZOOM - inp.baseZoom);
     }
@@ -1811,7 +1822,7 @@ export function cineUpdate(inp) {
   // Angular/lead rates are capped (slow-mount): a shot switch demanding a
   // 180 deg orbit swing eases at a deliberate helicopter rate instead of
   // snapping. Landing keeps its urgency (the flare is a real-time event).
-  const tauS = inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S);
+  const tauS = (inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S)) * CINE_MOTION_SCALE;
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
   const capScale = def.family === 'landing' ? 0 : 1;
   // Acceleration-limited easing: the cap alone steps velocity to its limit in
