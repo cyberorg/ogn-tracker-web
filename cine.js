@@ -23,7 +23,8 @@
  * @property {() => Set} [getAutoSelectedTracks]               auto top-3 selections
  * @property {() => Array} [getFilteredAircraft]              aircraft passing map filters
  * @property {(n: number) => string[]} [competitionTopAddresses]
- * @property {() => string[]} [competitionTourAddresses]
+ * @property {(n: number) => string[]} [competitionRankedAddresses]
+ * @property {(n?: number) => string[]} [competitionTourAddresses]
  * @property {(addr: string) => boolean} [competitionPilotLanded]
  * @property {(addr: string) => boolean} [competitionPilotRetrieve]  marked as retrieve/ground crew
  * @property {(lat1: number, lon1: number, lat2: number, lon2: number) => number} [distMeters]
@@ -122,11 +123,14 @@ const CINE_MAX_RATE_PITCH_DEG_S = 12;
 const CINE_MAX_RATE_FORWARD_MPS = 100;
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
-// standstill rare, and both sines start at zero so entering cinematic never pops.
+// standstill rare, and all sines start at zero so entering cinematic never pops.
 const CINE_DRIFT_ORBIT_DEG = 7;      // orbit sway amplitude (deg)
-const CINE_DRIFT_ORBIT_SEC = 37;     // ...period
+const CINE_DRIFT_ORBIT_SEC = 37;     // ...period (prime)
 const CINE_DRIFT_ZOOM = 0.35;        // dolly breathing amplitude (zoom units)
-const CINE_DRIFT_ZOOM_SEC = 29;      // ...period
+const CINE_DRIFT_ZOOM_SEC = 29;      // ...period (prime)
+const CINE_DRIFT_PITCH_DEG = 1.2;    // vertical breathing amplitude (deg)
+const CINE_DRIFT_PITCH_SEC = 43;     // ...period (prime)
+const CINE_DRIFT_SCALE_TAU_S = 0.3;  // sway fade time constant on shot changes
 const CINE_LOOP_SEC = 38;            // one full orbit loop
 const CINE_BANK_GAIN = 1.1;          // deg of camera roll per deg/s of turn rate
 const CINE_BANK_MAX_DEG = 14;
@@ -217,7 +221,7 @@ let cineWideShot = null;            // wide-dwell budget is per shot
 let cineWideSinceMs = 0;
 let cineWideSpent = false;
 let cineLastGodseyeMs = -Infinity;  // ration: god's eye at most once per 5 min (deliberately not reset)
-let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, result: null };
+let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, speed: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
 let cineDriftScale = 1;             // eased 0..1 sway multiplier (static shots fade it)
 // Post-dramatic cooldown: after a 'dramatic' family shot, bias toward
@@ -499,6 +503,10 @@ function cineTourGroups(cands, nowMs) {
       g.climb += Number(o.climbMps) || 0;
       g.members.push(o);
     }
+    // Re-normalize the averaged centroid: the running mean unwrapped around the
+    // first member can drift just outside [-180, 180] on an antimeridian gaggle.
+    const wrappedGroupLon = ctx.s3dWrapLon?.(g.lon);
+    g.lon = Number.isFinite(wrappedGroupLon) ? wrappedGroupLon : ((g.lon + 540) % 360) - 180;
     g.rep = g.members[0];
     g.score = g.members.length * 2 + Math.max(0, g.climb);
     // Formation geometry via axial statistics (see cineAxialFormationAxis):
@@ -1073,14 +1081,19 @@ function cineRidgeAhead(lat, lon, headingDeg, speedKmh, nowMs) {
 // shot scoring and camera behaviour (they used to disagree, e.g. landing at
 // climb < -1 in scoring vs < -0.5 in the camera path).
 function cineFlightState(inp, aglM) {
-  const alt = numOr(inp.alt, 0);
+  const alt = numOr(inp.altM ?? inp.alt, 0);
   const climb = numOr(inp.climbMps, 0);
   const speed = Math.max(0, numOr(inp.speedKmh, 30));
   const turn = Math.abs(cineTurnRateDegS || 0);
   const thermalling = (climb > 1.2 && turn > 3) || turn > 8;
   const descending = climb < -0.5;
   const landing = aglM < 200 && speed < 25 && descending;
-  return { alt, aglM, climb, speed, turn, thermalling, descending, landing };
+  // Final glide: high speed, straight, steady sink, low but airborne. A
+  // distinct high-tension transition between the last thermal and the landing.
+  // Computed HERE (not in each consumer) so narrative gating and shot scoring
+  // can never disagree on what counts as final glide.
+  const finalGlide = !thermalling && climb < -0.5 && climb > -4 && speed > 45 && aglM > 80 && aglM < 800;
+  return { alt, aglM, climb, speed, turn, thermalling, descending, landing, finalGlide };
 }
 
 // Narrative phase progression based on flight milestones (not wall-clock alone).
@@ -1088,7 +1101,7 @@ function cineFlightState(inp, aglM) {
 // Transitions triggered by: first thermal, first ridge, final glide detect,
 // straight glide energy spent, landing. A long-time fallback keeps phases moving.
 function cineUpdateNarrativePhase(inp, dtMs, aglM, nowMs) {
-  const { aglM: agl, climb, speed, thermalling } = cineFlightState(inp, aglM);
+  const { aglM: agl, climb, speed, thermalling, finalGlide } = cineFlightState(inp, aglM);
   const dt = Math.max(1, Math.min(400, Number(dtMs) || 16));
   cinePhaseTimer += dt;
 
@@ -1096,7 +1109,6 @@ function cineUpdateNarrativePhase(inp, dtMs, aglM, nowMs) {
   const ridge = cineRidgeAhead(inp.lat, inp.lon, inp.course, speed, nowMs);
   if (!cineFirstThermal && thermalling && climb > 1.5) cineFirstThermal = true;
   if (!cineFirstRidge && ridge) cineFirstRidge = true;
-  const finalGlide = !thermalling && climb < -0.5 && climb > -4 && speed > 45 && agl > 80 && agl < 800;
   if (!cineFinalGlideDetected && finalGlide) cineFinalGlideDetected = true;
   // Any climb kills the final-glide assumption (you don't climb on final):
   // a mid-flight dolphin glide (fast sink between thermals is
@@ -1145,7 +1157,7 @@ function cineSunSideOffset(sunBearingDeg, courseDeg, currentOrbit) {
 
 // Shot scoring with narrative awareness, terrain anticipation, and variety.
 function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
-  const { aglM: agl, climb, speed, thermalling, descending, landing } = cineFlightState(inp, aglM);
+  const { aglM: agl, climb, speed, thermalling, descending, landing, finalGlide } = cineFlightState(inp, aglM);
   const turn = Math.abs(cineTurnRateDegS || 0);
   const ridge = cineRidgeAhead(inp.lat, inp.lon, inp.course, speed, nowMs);
   const gaggle = gaggleArg || { n: 0 };
@@ -1153,9 +1165,6 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   const nearCloudBase = agl > 2000 && climb > 0.5;
   const light = cineLightBucket(cineSunCached?.elevDeg);
   const goldenHour = light === 'golden' || light === 'blue';
-  // Final glide: high speed, straight, steady sink, low but airborne. A distinct
-  // high-tension transition between the last thermal and the landing.
-  const finalGlide = !thermalling && climb < -0.5 && climb > -4 && speed > 45 && agl > 80 && agl < 800;
 
   const scores = {};
 
@@ -1745,7 +1754,7 @@ export function cineUpdate(inp) {
     const zAbs = framingZoom;
     const vp = ctx.s3dViewportSize?.();
     const vh = vp?.height;
-    if (Number.isFinite(zAbs) && vh > 0) {
+    if (Number.isFinite(zAbs) && vh > 0 && Number.isFinite(inp.lat)) {
       const groundMpp = 40075016.686 * Math.max(0.05, Math.cos(inp.lat * Math.PI / 180)) /
         (512 * Math.pow(2, zAbs));
       const pitchClamped = Math.max(8, Math.min(78, pitch));
@@ -1797,8 +1806,13 @@ export function cineUpdate(inp) {
   cinePose.crane = easeTo(cinePose.crane, craneTarget, 0.05);
   // Sway amplitude fades instead of snapping: hard-zeroing it on a static shot
   // popped the drift offset (up to 7 deg) on the first static frame.
-  // Tau 0.3s (was 0.01s) so motion dissolves organically on shot changes.
-  cineDriftScale = easeTo(cineDriftScale, def.static ? 0 : 1, 0.3);
+  // Its own 0.3s tau + 0.01 deadband: easeTo's third arg is a SNAP threshold,
+  // so the old `easeTo(..., 0.3)` faded at the shot's blend tau and then snapped
+  // the last 0.3 (2 deg of visible pop on the orbit sway).
+  const kDrift = 1 - Math.exp(-(dt / 1000) / CINE_DRIFT_SCALE_TAU_S);
+  const driftTarget = def.static ? 0 : 1;
+  const nextDrift = cineDriftScale + (driftTarget - cineDriftScale) * kDrift;
+  cineDriftScale = Math.abs(driftTarget - nextDrift) < 0.01 ? driftTarget : nextDrift;
   for (const key of CINE_POSE_KEYS) {
     if (!Number.isFinite(cinePose[key])) cinePose[key] = key === 'pitch' ? 55 : 0;
   }
@@ -1811,16 +1825,18 @@ export function cineUpdate(inp) {
   // This is used when transitioning between looping shots.
   cinePoseBaseOrbit = cinePose.orbit;
   // Continuous camera layer: the eased pose settles to a rest pose, which
-  // reads as the camera stopping at the end of a move. A slow orbit sway and
-  // dolly breathing ride on top, added on the way out so the eased pose stays
-  // a clean anchor for shot changes, and keep the motion alive through holds
-  // and scene changes (no dead stops between scenes). Static shots opt out.
+  // reads as the camera stopping at the end of a move. A slow orbit sway,
+  // dolly breathing and pitch breathing ride on top, added on the way out so
+  // the eased pose stays a clean anchor for shot changes, and keep the motion
+  // alive through holds and scene changes (no dead stops between scenes).
+  // Static shots opt out.
   const driftScale = cineDriftScale;
   const driftT = nowMs / 1000;
   return {
     ...cinePose,
     orbit: cinePose.orbit + driftScale * CINE_DRIFT_ORBIT_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ORBIT_SEC),
-    zoom: cinePose.zoom + driftScale * CINE_DRIFT_ZOOM * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ZOOM_SEC)
+    zoom: cinePose.zoom + driftScale * CINE_DRIFT_ZOOM * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ZOOM_SEC),
+    pitch: Math.max(8, Math.min(85, cinePose.pitch + driftScale * CINE_DRIFT_PITCH_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_PITCH_SEC)))
   };
 }
 
