@@ -121,7 +121,7 @@ const CINE_SCORE_INTERVAL_MS = 1000; // director re-scores at most this often
 // One knob for the whole director: durations multiply, rates divide and
 // accelerations divide by the square, so every move keeps its shape and only
 // takes longer. Set to 1 for the pre-slowdown feel.
-const CINE_MOTION_SCALE = 1.5;
+const CINE_MOTION_SCALE = 2;
 const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock, base: stretched by CINE_MOTION_SCALE at use)
 // Slow-mount rate caps (degrees or metres per WALL second): a shot switch can
 // demand a 180 deg orbit swing, which at the blend tau peaks well over

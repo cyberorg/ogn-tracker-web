@@ -1803,6 +1803,7 @@ export function maybeLoadReplaySlice(wallNow) {
     return;
   }
   if (wallNow - G.lastReplaySliceFetchAtMs < G.REPLAY_SLICE_MIN_INTERVAL_MS) return;
+  if (wallNow < replaySliceRetryAtMs) return;
   const minute = Math.floor(G.replayTsMs / 60000);
   if (minute === G.lastReplaySliceMinute) return;
   loadReplaySlice();
@@ -2210,6 +2211,12 @@ export function maybeUpdateReplayTrackLine(wallNow) {
 // "the request failed" look exactly like "no aircraft in the sky". Log them,
 // and tell the user (throttled — scrubbing can retry every few seconds).
 let replayFetchWarnAt = 0;
+// Slice-fetch retry state: a failed minute used to stay marked loaded, so the
+// replay showed frozen markers until the playhead left it (up to a minute at
+// 1x). Retry the same minute behind an exponential backoff instead.
+let replaySliceRetryAtMs = 0;
+let replaySliceBackoffMs = 0;
+function resetReplaySliceRetry() { replaySliceBackoffMs = 0; replaySliceRetryAtMs = 0; }
 let replayFetchIssueEl = null;
 let replayFetchIssueTimer = 0;
 function showReplayFetchIssue(busy) {
@@ -2424,11 +2431,18 @@ export async function loadReplaySlice(forceProgress = true) {
     }
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
     clearReplayFetchIssue();
+    resetReplaySliceRetry();
   } catch (e) {
     // A newer scrub/focus request (or replay exit) superseded this one; its
     // abort can surface as a timeout plain Error, which is not a failure.
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
     warnReplayFetch('slice load', e);
+    // Retry this minute after a backoff (3 s doubling to 30 s) instead of
+    // waiting for the playhead to leave it: a busy server used to freeze the
+    // replay for up to a minute. Explicit seeks bypass this gate.
+    G.lastReplaySliceMinute = null;
+    replaySliceBackoffMs = Math.min(30000, replaySliceBackoffMs ? replaySliceBackoffMs * 2 : 3000);
+    replaySliceRetryAtMs = performance.now() + replaySliceBackoffMs;
     return;
   }
   // Reconcile instead of clearing: a slice reload (focus change, scrub)
@@ -2879,6 +2893,7 @@ export function focusReplayAircraft(address, opts = {}) {
   stopReplayPlayback();
   G.replayTsMs = replayTsFromSlider();
   G.lastReplaySliceMinute = null;
+  resetReplaySliceRetry();
   syncReplayTrackUi();
   G.replayTrackPromise = loadReplayTrack();
   // Capture the request token: in an A→B→A focus sequence the address check
@@ -2905,6 +2920,7 @@ export function focusReplayAircraft(address, opts = {}) {
       updateReplaySliderFromTs();
     }
     G.lastReplaySliceMinute = null;
+    resetReplaySliceRetry();
     loadReplaySlice();
     // Frame the newly focused aircraft with the same adaptive zoom as a live
     // list selection (at the preserved replay moment).
@@ -3026,6 +3042,7 @@ export function setReplayMode(on, opts = {}) {
     G.replayTrackSeq++;
     resetReplayFieldTracks();
     G.lastReplaySliceFetchAtMs = 0;
+    resetReplaySliceRetry();
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
     G.replayCompWindow = null;

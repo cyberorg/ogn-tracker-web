@@ -362,9 +362,11 @@ recordLandedAddr = '';
   assert.ok(pinShot('godseye'), 'godseye is pinnable');
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
   let last = null, moved = 0;
-  for (let i = 0; i < 1200; i++) {
+  // 75 s: the global motion pace stretches the settle (wide-dwell pull-in
+  // included); the point of the test is the END state, not the time it takes.
+  for (let i = 0; i < 1800; i++) {
     const p = cineUpdate({ ...inp });
-    if (i > 1080 && last) moved += Math.abs(p.orbit - last.orbit) + Math.abs(p.zoom - last.zoom);
+    if (i > 1680 && last) moved += Math.abs(p.orbit - last.orbit) + Math.abs(p.zoom - last.zoom);
     last = { orbit: p.orbit, zoom: p.zoom };
   }
   assert.equal(moved, 0, 'static shot holds a perfectly still frame (no drift sway)');
