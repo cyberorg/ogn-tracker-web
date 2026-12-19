@@ -7380,6 +7380,10 @@ async function ensure3DMap() {
       if (Number.isFinite(z)) followPreferredZoom3D = z;
     }
   });
+  // The cinematic toggle's competition branch is viewport-gated (task area):
+  // re-evaluate after every camera move in both maps.
+  map.on('moveend zoomend', syncCineButton);
+  map3d.on('moveend zoomend', syncCineButton);
   // Always flush label/collision work at the end of a camera move, including
   // expected sync moves that the handler above deliberately ignores.
   map3d.on('moveend', () => {
@@ -24640,14 +24644,26 @@ $('followChaseBtn')?.addEventListener('click', () => cycleFollowCameraMode());
 // with the menu prefs. Shown whenever there is a follow target (it mirrors the
 // follow-mode button's visibility).
 let cineBtnSig = '';
+// Competition tours only make sense over the task: with a task active but the
+// view panned away from its bounds, the toggle is hidden (user directive).
+// Unreadable viewport or missing bounds keep it visible - never hide on doubt.
+function compTaskInView() {
+  try {
+    const b = activeTaskBounds?.();
+    if (!b || ![b.south, b.west, b.north, b.east].every(Number.isFinite)) return true;
+    const vb = currentBounds();
+    if (!vb || typeof vb.intersects !== 'function') return true;
+    return vb.intersects(L.latLngBounds([b.south, b.west], [b.north, b.east]));
+  } catch (_) { return true; }
+}
 function syncCineButton() {
   const btn = $('cineBtn');
   if (!btn) return;
   const followBtn = $('followChaseBtn');
   // Competitions can tour the field with nothing followed, so the button is
-  // available there even without a follow target.
+  // available there even without a follow target - but only over the task.
   let compActive = false;
-  try { compActive = !!activeTask?.(); } catch (_) {}
+  try { compActive = !!activeTask?.() && compTaskInView(); } catch (_) {}
   const mapOk = map3dReady && map3dActive && !map3dPaused;
   const show = !!(((followBtn && !followBtn.hidden) || compActive) && mapOk);
   const st = cineButtonState();
