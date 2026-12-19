@@ -1964,8 +1964,26 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
       }
     }
     if (essIdxL < goalIdxL && airborneEvidence && !(cur._lateEssMs && cur._lateGoalMs)) {
-      if (!cur._lateEssMs && taskTpLateReached(task, essIdxL, a, prevSample)) cur._lateEssMs = seenMs;
-      if (cur._lateEssMs && !cur._lateGoalMs && seenMs >= cur._lateEssMs && taskTpLateReached(task, goalIdxL, a, prevSample)) cur._lateGoalMs = seenMs;
+      // Keep the LATEST ESS tag, not the first: on tasks where the ESS centre
+      // sits at the launch/landing field, everyone clips ESS early while en
+      // route (Porterville Task 6: ESS tagged 81 min before the real final
+      // glide, avg 188-225 km/h). The real ESS is the one right before the
+      // goal entry, so snapshot the last ESS tag when the goal entry lands.
+      if (taskTpLateReached(task, essIdxL, a, prevSample)) cur._lateEssSeenMs = seenMs;
+      if (cur._lateEssSeenMs && !cur._lateGoalMs && seenMs >= cur._lateEssSeenMs && taskTpLateReached(task, goalIdxL, a, prevSample)) {
+        // Airborne evidence at the goal entry (same rule as the false-freeze
+        // rescue): altitude gained over the running minimum + a moving step.
+        // Ground wander into a small goal cylinder never promotes.
+        const stepM = prevSample ? ctx.haversineKm(prevSample.lat, prevSample.lon, a.lat, a.lon) * 1000 : NaN;
+        const stepDt = prevSample ? (seenMs - Number(prevSample.receivedAtMs)) / 1000 : NaN;
+        const stepSpd = Number.isFinite(stepM) && Number.isFinite(stepDt) && stepDt > 0 && stepDt <= 120 ? stepM / stepDt : 0;
+        const minAltL = Number(cur._minAlt);
+        const altGain = Number.isFinite(minAltL) && Number.isFinite(Number(a.altitude)) ? Number(a.altitude) - minAltL : Infinity;
+        if (altGain > 50 && stepSpd > 1.5) {
+          cur._lateGoalMs = seenMs;
+          cur._lateEssMs = cur._lateEssSeenMs;
+        }
+      }
     }
   };
   const store = compStoreFor(compStoreScope);
@@ -2083,7 +2101,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         startSpeedMs: Number.isFinite(a.speed) ? a.speed : null, rule: 'fixed-gate', source: 'auto',
         outsideSinceMs: 0, pendingStartMs: 0,
         tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
-        _lateEssMs: null, _lateGoalMs: null, _tpGrazeMin: {},
+        _lateEssMs: null, _lateGoalMs: null, _lateEssSeenMs: null, _tpGrazeMin: {},
       });
       changed = true;
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
@@ -2149,7 +2167,7 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         startAltM: pending.pendingStartAltM, startSpeedMs: pending.pendingStartSpeedMs,
         rule: dir, source: 'auto', outsideSinceMs: 0, pendingStartMs: 0, pendingFixCount: 0, pendingLastSeenMs: 0,
         tpIndexReached: sss.index, tpReachedAtMs: {}, essAtMs: null, finishedAtMs: null,
-        _lateEssMs: null, _lateGoalMs: null, _tpGrazeMin: {},
+        _lateEssMs: null, _lateGoalMs: null, _lateEssSeenMs: null, _tpGrazeMin: {},
       });
       changed = true;
       if (!replayMode) ctx.showToast(`Start: ${name}`, 3200);
@@ -2204,7 +2222,14 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
       }
       if (!frozenPilot) {
         cur.lastSampleMs = seenMs; cur.lastDistM = distM; cur.lastLat = a.lat; cur.lastLon = a.lon;
-        if (Number.isFinite(Number(a.altitude))) cur.lastAltM = Number(a.altitude);
+        if (Number.isFinite(Number(a.altitude))) {
+          cur.lastAltM = Number(a.altitude);
+          // Running altitude minimum (mirrors the builder's $minAlt): the
+          // goal-area promotion's airborne gate needs the altitude gained
+          // over the lowest point seen so far.
+          const prevMin = Number(cur._minAlt);
+          cur._minAlt = Number.isFinite(prevMin) ? Math.min(prevMin, cur.lastAltM) : cur.lastAltM;
+        }
       }
       // A grounded pilot stays frozen: no further progress, no clock, no
       // unfreeze on a later moving packet (user decision). Landing before

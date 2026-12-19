@@ -88,8 +88,18 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
       if (Number.isFinite(o) && (st.tpGrazeMin[gi] === undefined || o < st.tpGrazeMin[gi])) st.tpGrazeMin[gi] = o;
     }
     if (essIdxD < goalIdxD && evidence) {
-      if (!st.lateEssMs && taskTpLateReached(task, essIdxD, a, prevSample)) st.lateEssMs = nowMs;
-      if (st.lateEssMs && !st.lateGoalMs && nowMs >= st.lateEssMs && taskTpLateReached(task, goalIdxD, a, prevSample)) st.lateGoalMs = nowMs;
+      // Latest ESS tag wins (see comp.js): the real ESS is the one right
+      // before the goal entry, not an early en-route clip.
+      if (taskTpLateReached(task, essIdxD, a, prevSample)) st.lateEssSeenMs = nowMs;
+      if (st.lateEssSeenMs && !st.lateGoalMs && nowMs >= st.lateEssSeenMs && taskTpLateReached(task, goalIdxD, a, prevSample)) {
+        // Airborne gate at the goal entry: alt gain over the running minimum
+        // + a moving step (mirrors comp.js / builder).
+        const stepM = prevSample ? sampleDistM(prevSample, a) : NaN;
+        const stepDt = prevSample ? (nowMs - Number(prevSample.receivedAtMs)) / 1000 : NaN;
+        const stepSpd = Number.isFinite(stepM) && Number.isFinite(stepDt) && stepDt > 0 && stepDt <= 120 ? stepM / stepDt : 0;
+        const altGain = Number.isFinite(Number(st.minAlt)) && Number.isFinite(Number(a.altitude)) ? Number(a.altitude) - Number(st.minAlt) : Infinity;
+        if (altGain > 50 && stepSpd > 1.5) { st.lateGoalMs = nowMs; st.lateEssMs = st.lateEssSeenMs; }
+      }
     }
   };
   const applyPromotionD = (totalKmP) => {

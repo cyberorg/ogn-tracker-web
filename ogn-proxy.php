@@ -4047,7 +4047,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $insidePrev = null; $startedAt=null; $lastInside=null; $reached=$sssIndex; $bestReached=$sssIndex; $bestMade=0.0; $lastSeqMade=0.0; $tpHits=[]; $lastPt=null;
                 $landedTs=null; $landedReached=null; $stillSince=null; $stillSamples=0; $minAlt=null;
                 $stillAnchor=null; $stillAltMin=null;
-                $lateEssTs=null; $lateGoalTs=null; $grazeMin=[];
+                $lateEssTs=null; $lateGoalTs=null; $lateEssSeenTs=null; $grazeMin=[];
                 $outsideSince=null; $pendingStart=null; $pendingFixCount=0; $pendingSinceTs=null;
                 $snapMadeArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0.0) : [];
                 $snapTpArr = $snapBuckets > 0 ? array_fill(0, $snapBuckets, 0) : [];
@@ -4230,8 +4230,23 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             if (!isset($grazeMin[$gi]) || $outside < $grazeMin[$gi]) $grazeMin[$gi] = $outside;
                         }
                         if ($essIndex < $goalIndex) {
-                            if ($lateEssTs === null && $tpSegTagged($lastPt, $p, $tps[$essIndex], $tps[$essIndex-1], $tps[$essIndex+1] ?? null)) $lateEssTs = $ts;
-                            if ($lateEssTs !== null && $lateGoalTs === null && $ts >= $lateEssTs && $tpSegTagged($lastPt, $p, $tps[$goalIndex], $tps[$goalIndex-1], $tps[$goalIndex+1] ?? null)) $lateGoalTs = $ts;
+                            // Keep the LATEST ESS tag, not the first: when the
+                            // ESS centre sits at the launch/landing field,
+                            // everyone clips ESS early en route (Porterville
+                            // Task 6: ESS 81 min before the real final glide,
+                            // avg 188-225 km/h). Snapshot the last ESS tag at
+                            // the goal entry.
+                            if ($tpSegTagged($lastPt, $p, $tps[$essIndex], $tps[$essIndex-1], $tps[$essIndex+1] ?? null)) $lateEssSeenTs = $ts;
+                            if ($lateEssSeenTs !== null && $lateGoalTs === null && $ts >= $lateEssSeenTs
+                                && $tpSegTagged($lastPt, $p, $tps[$goalIndex], $tps[$goalIndex-1], $tps[$goalIndex+1] ?? null)
+                                // Airborne evidence at the goal entry (same
+                                // rule as the false-freeze rescue): altitude
+                                // gained over the running minimum + moving
+                                // step. Ground wander never promotes.
+                                && $minAlt !== null && ($altVal - $minAlt) > 50.0
+                                && $lastPt !== null && $stepSec > 0 && $stepSec <= 120 && ($stepM / $stepSec) > 1.5) {
+                                $lateGoalTs = $ts; $lateEssTs = $lateEssSeenTs;
+                            }
                         }
                         if ($lateGoalTs !== null && $reached < $goalIndex) {
                             $grazeOk = true;
