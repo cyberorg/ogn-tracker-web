@@ -1392,6 +1392,34 @@ export function replayFocusFallbackPosition() {
   };
 }
 
+// Throttled-tick field pass: interpolating + syncing the whole replay field
+// every playback tick cost ~84 ms/tick on iPhone (2026-12-19 diag:
+// focus=83.7ms), starving the same rAF loop that applies the cinematic
+// camera (apply=6/s — every pan steppified). Adapt to the measured cost:
+// cheap devices run the pass every tick; slow ones skip ticks so the camera
+// subject stays display-rate while field markers refresh at a bounded
+// cadence. Safe because the cine tour subject eases its target read from
+// these same replayPoints (tau 1200 ms wall) and the focused pilot always
+// interpolates every tick above. Non-throttled calls (slice load, scrub,
+// fresh chunk landing) always run immediately and still feed the EMA.
+let replayFieldTickEmaMs = 0;
+let replayFieldTickLastWallMs = 0;
+const REPLAY_FIELD_TICK_FAST_MS = 4;
+const REPLAY_FIELD_TICK_MIN_MS = 50;
+const REPLAY_FIELD_TICK_MAX_MS = 200;
+function maybeUpdateReplayFieldMarkers(opts) {
+  if (opts?.throttled && replayFieldTickEmaMs > REPLAY_FIELD_TICK_FAST_MS) {
+    const interval = Math.max(REPLAY_FIELD_TICK_MIN_MS,
+      Math.min(REPLAY_FIELD_TICK_MAX_MS, replayFieldTickEmaMs * 6));
+    if (performance.now() - replayFieldTickLastWallMs < interval) return;
+  }
+  const t0 = performance.now();
+  updateReplayFieldMarkers(G.replayTsMs);
+  const dur = performance.now() - t0;
+  replayFieldTickEmaMs = replayFieldTickEmaMs ? replayFieldTickEmaMs * 0.8 + dur * 0.2 : dur;
+  replayFieldTickLastWallMs = performance.now();
+}
+
 // The focused G.aircraft gets its own marker so it can move smoothly even when
 // the 1-minute slice has no fix for it yet. G.replayPoints still carries one
 // synthetic entry so G.centerOnFollowed() can track it.
@@ -1403,7 +1431,7 @@ export function updateReplayFocusMarker(opts = {}) {
     }
     G.sync3DReplayFocus(null);
     G.evaluateCompetitionReplay?.(opts);
-    updateReplayFieldMarkers(G.replayTsMs);
+    maybeUpdateReplayFieldMarkers(opts);
     return;
   }
   const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
@@ -1413,7 +1441,7 @@ export function updateReplayFocusMarker(opts = {}) {
       G.replayFocusMarker = null;
     }
     G.sync3DReplayFocus(null);
-    updateReplayFieldMarkers(G.replayTsMs);
+    maybeUpdateReplayFieldMarkers(opts);
     return;
   }
   G.sync3DReplayFocus(pos);
@@ -1502,7 +1530,7 @@ export function updateReplayFocusMarker(opts = {}) {
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
   G.evaluateCompetitionReplay?.(opts);
-  updateReplayFieldMarkers(G.replayTsMs);
+  maybeUpdateReplayFieldMarkers(opts);
 }
 
 function resetReplayFieldTracks() {

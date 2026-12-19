@@ -2625,6 +2625,7 @@ const CINE_GIMBAL_TAU_S = 3.5;          // pointing ease (wall): very deliberate
 const CINE_GIMBAL_DEADBAND_DEG = 3.5;   // course-noise gate: smaller wobble never moves the camera
 const CINE_COURSE_MAX_RATE_DEG_S = 18;  // gimbal slew cap: helicopter-slow at every replay speed
 const CINE_GIMBAL_CENTER_TAU_S = 0.9;   // frame isolation at 1x (scaled by 1/replaySpeed)
+const CINE_GIMBAL_CENTER_TAU_MIN_S = 0.12; // wall floor: at 50x the scaled tau is 18 ms and a slice step snaps in one apply; 120 ms spreads it over several applies (lag at 50x ≈ 120 ms of wall travel, subject stays framed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
 let cineGimbalHeadingAtMs = 0;
 let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)
@@ -13656,7 +13657,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC };
     } else {
       const dtS = Math.max(0, Math.min(0.25, (nowC - (cineGimbalCenter.atMs || nowC)) / 1000));
-      const k = dtS > 0 ? 1 - Math.exp(-dtS * spd / CINE_GIMBAL_CENTER_TAU_S) : 0;
+      const tauEff = Math.max(CINE_GIMBAL_CENTER_TAU_S / spd, CINE_GIMBAL_CENTER_TAU_MIN_S);
+      const k = dtS > 0 ? 1 - Math.exp(-dtS / tauEff) : 0;
       cineGimbalCenter.lat += (dest.lat - cineGimbalCenter.lat) * k;
       cineGimbalCenter.lng = s3dWrapLon(cineGimbalCenter.lng + (s3dWrapLon(dest.lng - cineGimbalCenter.lng)) * k);
       cineGimbalCenter.atMs = nowC;

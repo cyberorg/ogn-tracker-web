@@ -225,7 +225,7 @@ let cineDramaticCooldown = 0;       // remaining shots in cooldown
 let cinePoseBaseOrbit = 0;          // clean orbit (no drift) for loop phase preservation
 let cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
 // Tour state: current subject segment, glide between subjects, gaggle cache.
-let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
+let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, tgt: null, nextCheckinMs: 0,
   lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
   leaderAddr: '', leaderAtMs: 0, still: null };
 let cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
@@ -818,8 +818,43 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     st.fitZoom = null;
   }
 
+  // Replay slice steps: ease the pan TARGET (position + course) on wall time
+  // before any glide interpolation, so slice-minute steps are absorbed during
+  // tour pans too. Previously the ease (tau 1200, position only) ran only
+  // outside pans and course was never eased, so a step arriving mid-glide (or
+  // a course step at any time) landed raw in one tick. Tau is WALL time on
+  // the paced clock, independent of replay speed: at 50x steps arrive ~every
+  // 1.2 s and the ease tracks them continuously (scaling tau by speed was
+  // tried and reverted — it trailed the subject by up to a minute of content).
+  // A subject change snaps the eased target to the new pilot (the pan from
+  // st.pos carries the glide); live mode never eases (fixes stream).
+  let cLat = tLat, cLon = tLon, cAlt = tAlt, cCourse = target.course;
+  if (replayOn()) {
+    const prevTgt = (st.tgt && st.tgt.addr === target.addr) ? st.tgt : null;
+    if (prevTgt) {
+      const dtMs = Math.max(1, Math.min(200, nowMs - (prevTgt.atMs || nowMs)));
+      const kPos = 1 - Math.exp(-dtMs / 1200);
+      cLat = prevTgt.lat + (tLat - prevTgt.lat) * kPos;
+      const dLonT = (((tLon - prevTgt.lon) + 540) % 360) - 180;
+      cLon = prevTgt.lon + dLonT * kPos;
+      const wrappedTgtLon = ctx.s3dWrapLon?.(cLon);
+      if (Number.isFinite(wrappedTgtLon)) cLon = wrappedTgtLon;
+      cAlt = (Number.isFinite(prevTgt.alt) && Number.isFinite(tAlt)) ? prevTgt.alt + (tAlt - prevTgt.alt) * kPos : tAlt;
+      if (Number.isFinite(prevTgt.course) && Number.isFinite(target.course)) {
+        const kCourse = 1 - Math.exp(-dtMs / 1000);
+        const dCourse = ((target.course - prevTgt.course + 540) % 360) - 180;
+        cCourse = prevTgt.course + dCourse * kCourse;
+      }
+      st.tgt = { addr: target.addr, lat: cLat, lon: cLon, alt: cAlt, course: cCourse, atMs: nowMs };
+    } else {
+      st.tgt = { addr: target.addr, lat: tLat, lon: tLon, alt: tAlt, course: target.course, atMs: nowMs };
+    }
+  } else {
+    st.tgt = null;
+  }
+
   // Glide between subjects: interpolate the framed position (and course).
-  let lat = tLat, lon = tLon, alt = tAlt, course = target.course;
+  let lat = cLat, lon = cLon, alt = cAlt, course = cCourse;
   let traveling = false;
   let travelWeight = 0;
   if (st.pan) {
@@ -828,18 +863,18 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     // deliberate settle instead of stopping dead (reduced from 0.08 so the
     // glide never reads as a rush).
     const e = t * t * (3 - 2 * t) + 0.05 * Math.sin(t * Math.PI);
-    lat = st.pan.from.lat + (tLat - st.pan.from.lat) * e;
-    const panLon = st.pan.from.lon + ((((tLon - st.pan.from.lon) + 540) % 360) - 180) * e;
+    lat = st.pan.from.lat + (cLat - st.pan.from.lat) * e;
+    const panLon = st.pan.from.lon + ((((cLon - st.pan.from.lon) + 540) % 360) - 180) * e;
     const wrappedLon = ctx.s3dWrapLon?.(panLon);
     lon = Number.isFinite(wrappedLon) ? wrappedLon : ((panLon + 540) % 360) - 180;
-    // Default from.alt to tAlt if missing — avoids vertical pop when previous
+    // Default from.alt to cAlt if missing — avoids vertical pop when previous
     // subject had no altitude (common at tour start).
-    const fromAlt = Number.isFinite(st.pan.from.alt) ? st.pan.from.alt : tAlt;
-    alt = Number.isFinite(tAlt)
-      ? fromAlt + (tAlt - fromAlt) * e
+    const fromAlt = Number.isFinite(st.pan.from.alt) ? st.pan.from.alt : cAlt;
+    alt = Number.isFinite(cAlt)
+      ? fromAlt + (cAlt - fromAlt) * e
       : fromAlt;
-    if (Number.isFinite(st.pan.from.course) && Number.isFinite(target.course)) {
-      const d = ((target.course - st.pan.from.course + 540) % 360) - 180;
+    if (Number.isFinite(st.pan.from.course) && Number.isFinite(cCourse)) {
+      const d = ((cCourse - st.pan.from.course + 540) % 360) - 180;
       course = st.pan.from.course + d * e;
     }
     traveling = t < 1;
@@ -853,23 +888,8 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     travelWeight = smooth(fadeIn) * (1 - smooth(fade));
     if (!traveling) st.pan = null;
   }
-  // Replay field positions refresh once per slice minute: ease the emitted
-  // position toward the new one so the camera glides instead of stepping.
-  // The tau is WALL time on the paced clock, so it is already independent of
-  // replay speed: at 50x the refresh steps arrive ~every 1.2 s of wall time
-  // and a 1.2 s tau tracks them continuously; at 1x each step glides over
-  // 1.2 s. (Scaling the tau by replay speed was tried and reverted: it made
-  // the eased position trail the subject by up to a minute of content at 50x.)
-  if (replayOn() && !st.pan) {
-    const dtMs = Math.max(1, Math.min(200, nowMs - (st.posAtMs || nowMs)));
-    const k2 = 1 - Math.exp(-dtMs / 1200);
-    lat = st.pos ? st.pos.lat + (lat - st.pos.lat) * k2 : lat;
-    lon = st.pos ? st.pos.lon + (lon - st.pos.lon) * k2 : lon;
-    if (Number.isFinite(st.pos?.alt) && Number.isFinite(alt)) alt = st.pos.alt + (alt - st.pos.alt) * k2;
-  }
-  st.posAtMs = nowMs;
   if (!Number.isFinite(course)) course = Number.isFinite(st.pos?.course) ? st.pos.course : null;
-  if (!Number.isFinite(course) && st.pan) course = ctx.bearingDeg?.(st.pan.from.lat, st.pan.from.lon, tLat, tLon);
+  if (!Number.isFinite(course) && st.pan) course = ctx.bearingDeg?.(st.pan.from.lat, st.pan.from.lon, cLat, cLon);
 
   st.pos = { lat, lon, alt, course };
   return {
@@ -1772,7 +1792,7 @@ export function cineResetDirector() {
   // Paced-clock state: keeping it made re-entry pop (drift phase resumed
   // mid-cycle and a stale wall anchor gave the first ease a 400 ms step).
   cinePacedMs = 0; cineLastWallMs = 0; cineLastTickMs = 0;
-  cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, nextCheckinMs: 0,
+  cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, tgt: null, nextCheckinMs: 0,
     lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
     leaderAddr: '', leaderAtMs: 0, still: null };
   cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
