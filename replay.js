@@ -1444,7 +1444,9 @@ export function updateReplayFocusMarker(opts = {}) {
     maybeUpdateReplayFieldMarkers(opts);
     return;
   }
+  let tMark = performance.now();
   G.sync3DReplayFocus(pos);
+  tMark = markStat('f3d', tMark);
   const alt = pos.alt != null ? Math.round(pos.alt) : null;
   const ts = Math.floor(pos.ts);
   // Alias-aware lookup: the slice may carry the device under a relay id
@@ -1477,12 +1479,13 @@ export function updateReplayFocusMarker(opts = {}) {
   const tooltip = `${G.esc(label)}${metricsText ? ' · ' + metricsText : ''}${statsText}`;
   const hudSig = metricsText;
   const replayColor = (G.replaySource === 'igc' && G.igcTracks.has(G.replayFollowAddress)) ? G.igcTracks.get(G.replayFollowAddress).color : (G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress));
+  const replayColorStyle = G.markerColorStyle(replayColor);
   const isNew = !G.replayFocusMarker;
   if (isNew) {
     G.replayFocusMarker = L.marker([pos.lat, pos.lon], {
       icon: L.divIcon({
         className: `glider-icon replay-icon focused${pos.noFix ? ' no-replay-fix' : ''}`,
-        html: `<div class="replay-dot focused" style="${G.markerColorStyle(replayColor)}"></div><div class="glider-label" style="${G.markerColorStyle(replayColor)}" title="${G.esc(label)}">` +
+        html: `<div class="replay-dot focused" style="${replayColorStyle}"></div><div class="glider-label" style="${replayColorStyle}" title="${G.esc(label)}">` +
           `<span class="label-name">${G.esc(label)}</span></div>${focusHudHtml(metricsText)}`,
         iconSize: [16, 16], iconAnchor: [8, 8]
       }),
@@ -1493,15 +1496,32 @@ export function updateReplayFocusMarker(opts = {}) {
     G.replayFocusMarker._labelSig = label;
     G.replayFocusMarker._hudSig = '';
     G.replayFocusGroup.addLayer(G.replayFocusMarker);
-    G.replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
+    const elNew = G.replayFocusMarker.getElement?.();
+    G.replayFocusMarker._dotEl = elNew?.querySelector('.replay-dot.focused') || null;
+    G.replayFocusMarker._dotColorSig = replayColorStyle;
+    G.replayFocusMarker._noFixSig = !!pos.noFix;
+    G.replayFocusMarker._interpSig = !!pos.interpolated;
+    elNew?.classList.toggle('replay-interpolated', !!pos.interpolated);
     applyReplayHud(G.replayFocusMarker, metricsText);
     G.replayFocusMarker._hudSig = hudSig;
   } else {
     G.replayFocusMarker.setLatLng([pos.lat, pos.lon]);
-    const dot = G.replayFocusMarker.getElement?.()?.querySelector('.replay-dot.focused');
-    if (dot) dot.setAttribute('style', G.markerColorStyle(replayColor));
-    G.replayFocusMarker.getElement?.()?.classList.toggle('no-replay-fix', !!pos.noFix);
-    G.replayFocusMarker.getElement?.()?.classList.toggle('replay-interpolated', !!pos.interpolated);
+    const el = G.replayFocusMarker.getElement?.();
+    const dot = G.replayFocusMarker._dotEl || (G.replayFocusMarker._dotEl = el?.querySelector('.replay-dot.focused') || null);
+    if (dot && G.replayFocusMarker._dotColorSig !== replayColorStyle) {
+      dot.setAttribute('style', replayColorStyle);
+      G.replayFocusMarker._dotColorSig = replayColorStyle;
+    }
+    if (el) {
+      if (G.replayFocusMarker._noFixSig !== !!pos.noFix) {
+        el.classList.toggle('no-replay-fix', !!pos.noFix);
+        G.replayFocusMarker._noFixSig = !!pos.noFix;
+      }
+      if (G.replayFocusMarker._interpSig !== !!pos.interpolated) {
+        el.classList.toggle('replay-interpolated', !!pos.interpolated);
+        G.replayFocusMarker._interpSig = !!pos.interpolated;
+      }
+    }
     if (G.replayFocusMarker._tooltipSig !== tooltip) {
       G.replayFocusMarker.setTooltipContent(tooltip);
       G.replayFocusMarker._tooltipSig = tooltip;
@@ -1522,6 +1542,7 @@ export function updateReplayFocusMarker(opts = {}) {
       G.replayFocusMarker._hudSig = hudSig;
     }
   }
+  tMark = markStat('fdom', tMark);
   if (isNew) G.scheduleMarkerLabelUpdate(true);
   G.syncRecenterButton();
   // The watch HUD gates on the followed address, but nothing on the plain
@@ -1529,8 +1550,11 @@ export function updateReplayFocusMarker(opts = {}) {
   // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
+  tMark = markStat('fhud', tMark);
   G.evaluateCompetitionReplay?.(opts);
+  tMark = markStat('fcomp', tMark);
   maybeUpdateReplayFieldMarkers(opts);
+  markStat('ffield', tMark);
 }
 
 function resetReplayFieldTracks() {
@@ -1813,6 +1837,14 @@ export function maybeLoadReplaySlice(wallNow) {
 // applied from inside this callback, so its cadence IS the step rate: when the
 // step is slow the camera stutters no matter how fast WebGL renders.
 const replayStepStats = {};
+// Shared sub-timer: the focus step is one big bucket in the diag, and on an
+// iPhone it dominated the tick (45 ms). Fine-grained marks say which part.
+function markStat(name, t0) {
+  const t = performance.now();
+  const s = replayStepStats[name] || (replayStepStats[name] = { ema: t - t0 });
+  s.ema += (t - t0 - s.ema) * 0.1;
+  return t;
+}
 export function replayStepTiming() {
   const out = {};
   for (const [k, v] of Object.entries(replayStepStats)) out[k] = Math.round(v.ema * 10) / 10;
