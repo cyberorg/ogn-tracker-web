@@ -212,18 +212,10 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
         }
       }
     }
-    // Goal-area promotion (post-freeze path, builder evidence): record
-    // independent ESS/goal entries on frozen samples and promote when
-    // every untagged TP was only a graze.
-    if (st.status === 'landed' && prevLandingSample) {
-      const dtLp = (now - prevLandingSample.receivedAtMs) / 1000;
-      const stepSpdLp = dtLp > 0 ? sampleDistM(prevLandingSample, a) / dtLp : 999;
-      const evidenceLp = a.altitude > (st.minAlt ?? a.altitude) + 50 && stepSpdLp > 1.5;
-      updateLateGrazeD(a, prevLandingSample, evidenceLp, now);
-      if (st.lateEssMs && st.lateGoalMs && taskGrazePromotionOk(task, st.tpIndexReached, st.tpGrazeMin)) {
-        applyPromotionD(Number(task.scoringKm) > 0 ? Number(task.scoringKm) : taskTotalDistanceKm(task));
-      }
-    }
+    // No post-freeze goal-area promotion (mirrors comp.js + builder):
+    // ESS/goal entries first seen after the landed freeze are retrieval
+    // movement (driving/walking to goal), never promotion credit. The
+    // ESS-gated false-freeze guard above remains the sole post-freeze path.
     if (st.status === 'started' || st.status === 'goal') {
       // Freeze before the TP progress pass: stationary fixes on the landing
       // field must not tag ESS/goal and inflate the distance high-water.
@@ -369,6 +361,7 @@ const INVARIANTS = {
     falsegoal:    { status: 'goal', tp: 4 },
     grazegoal:    { status: 'goal', tp: 4 },
     grazemiss:    { status: 'landed', tp: 1 },
+    retrievedrive:{ status: 'landed', tp: 1 },
   },
   elapsed: {
     clean:        { status: 'goal', tp: 4 },

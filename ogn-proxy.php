@@ -4205,16 +4205,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     // evaluateTask + parity driver): per-TP graze minima
                     // (segment metres beyond the credited boundary) for
                     // sequentially-untagged TPs, plus independent ESS/goal
-                    // entries. Pre-freeze entries count on engine state
-                    // alone; post-freeze entries need strong airborne
-                    // evidence (altitude gain + moving step, as the
-                    // false-freeze rescue below). Promotion fires when
+                    // entries. Promotion entries count only while still
+                    // racing (pre-freeze, below): pilots who land short and
+                    // are driven/walked into ESS/goal afterwards must not
+                    // be promoted (Porterville Task 5 retrieval drives).
+                    // Promotion fires when
                     // ESS+goal were entered airborne and every untagged TP
                     // was only a graze — sequential tagging stalls on rim
                     // grazes a few metres beyond allowance (Porterville
                     // Task 4: XN5007 missed by 2-26 m, 13 goal pilots at 0 km).
-                    if ($startedAt !== null && $lastPt !== null) {
-                        $airEvidence = ($landedTs === null) || (($altVal - $minAlt) > 50.0 && $stepSpeed > 1.5);
+                    if ($startedAt !== null && $lastPt !== null && $landedTs === null) {
+                        // Pre-freeze only: ESS/goal entries first seen after
+                        // the landed freeze are retrieval movement (driving/
+                        // walking to goal), never promotion credit.
                         for ($gi = max($sssIndex + 1, $reached + 1); $gi <= $goalIndex; $gi++) {
                             $gtp = $tps[$gi]; $gr = max(1.0, (float)($gtp['radiusM'] ?? 400));
                             $gPrevTp = $gi > 0 ? $tps[$gi-1] : null;
@@ -4226,7 +4229,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                             else $outside = $segDistKm($lastPt, $p, $gtp)*1000.0 - ($gr + $gallow);
                             if (!isset($grazeMin[$gi]) || $outside < $grazeMin[$gi]) $grazeMin[$gi] = $outside;
                         }
-                        if ($essIndex < $goalIndex && $airEvidence) {
+                        if ($essIndex < $goalIndex) {
                             if ($lateEssTs === null && $tpSegTagged($lastPt, $p, $tps[$essIndex], $tps[$essIndex-1], $tps[$essIndex+1] ?? null)) $lateEssTs = $ts;
                             if ($lateEssTs !== null && $lateGoalTs === null && $ts >= $lateEssTs && $tpSegTagged($lastPt, $p, $tps[$goalIndex], $tps[$goalIndex-1], $tps[$goalIndex+1] ?? null)) $lateGoalTs = $ts;
                         }

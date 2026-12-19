@@ -2233,17 +2233,12 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
             if (!replayMode) ctx.showToast(`Goal: ${name}`, 3200);
           }
         }
-        // Goal-area promotion (post-freeze path): record independent
-        // airborne ESS/goal entries on frozen packets (AGL evidence, like
-        // the rescue above) and promote when every untagged TP was only a
-        // graze. Pre-freeze entries were recorded in the unfrozen branch.
-        if (cur.status === 'landed') {
-          updateLateGraze(cur, a, prevSample, seenMs, Number.isFinite(a.agl) && a.agl >= 40);
-          if (cur._lateEssMs && cur._lateGoalMs
-              && taskGrazePromotionOk(task, Number(cur.tpIndexReached) || 0, cur._tpGrazeMin)) {
-            applyGoalPromotion(cur, name);
-          }
-        }
+        // No post-freeze goal-area promotion: ESS/goal entries first seen
+        // after the landed freeze are retrieval movement (driving/walking
+        // to goal), never promotion credit. Promotion entries count only
+        // from the unfrozen branch (recorded while still racing). The
+        // ESS-gated false-freeze rescue above remains the sole post-freeze
+        // goal path.
         cur.madeKm = cur.frozenMadeKm;
         cur.bestMadeKm = Math.max(Number(cur.bestMadeKm) || 0, cur.madeKm);
         cur.avgKmh = compPlausibleKmh(cur.frozenAvgKmh);
