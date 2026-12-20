@@ -133,6 +133,70 @@ const $ = id => document.getElementById(id);
 // Emergency alerts are deliberately excluded and keep --emergency-z so they always win.
 const OVERLAY_Z_BASE = 1050; // matches CSS --overlay-z; above Leaflet controls (1000)
 let overlayZSeq = OVERLAY_Z_BASE;
+
+// First-time visitor overlay for map buttons
+const FIRST_VISIT_OVERLAY_KEY = 'ogn_first_visit_overlay';
+const overlayEl = $('firstVisitOverlay');
+function openMapTipsOverlay() {
+  if (!overlayEl) return;
+  overlayEl.classList.add('show');
+  // Lock body scroll while overlay is open (prevents mobile list swipe + scroll)
+  try {
+    document.documentElement.style.overflow = 'hidden';
+    document.documentElement.style.overscrollBehavior = 'none';
+    document.body.style.overflow = 'hidden';
+  } catch (_) {}
+}
+function showFirstVisitOverlay() {
+  if (!overlayEl) return;
+  // Only show if not already dismissed
+  try { if (localStorage.getItem(FIRST_VISIT_OVERLAY_KEY) === 'dismissed') return; } catch (_) {}
+  openMapTipsOverlay();
+}
+function dismissFirstVisitOverlay() {
+  try { localStorage.setItem(FIRST_VISIT_OVERLAY_KEY, 'dismissed'); } catch (_) {}
+  if (overlayEl) overlayEl.classList.remove('show');
+  // Restore body scroll
+  try {
+    document.documentElement.style.overflow = '';
+    document.documentElement.style.overscrollBehavior = '';
+    document.body.style.overflow = '';
+  } catch (_) {}
+}
+if (overlayEl) {
+  // Wire up the "Got it" button
+  const gotItBtn = overlayEl.querySelector('#overlayGotIt');
+  if (gotItBtn) {
+    gotItBtn.addEventListener('click', dismissFirstVisitOverlay);
+  }
+  // Wire up the close (×) button
+  const closeBtn = overlayEl.querySelector('#overlayClose');
+  if (closeBtn) {
+    closeBtn.addEventListener('click', dismissFirstVisitOverlay);
+  }
+  // Wire up the backdrop — clicking anywhere on the dimmed area dismisses
+  // and stops the event from reaching the map/status-row underneath
+  const backdrop = overlayEl.querySelector('#overlayBackdrop');
+  if (backdrop) {
+    backdrop.addEventListener('click', e => {
+      e.stopPropagation();
+      dismissFirstVisitOverlay();
+    });
+  }
+  // Block touch scrolling on the backdrop/non-card area so it never
+  // propagates to the underlying map or status-row (which opens the
+  // aircraft list on mobile). Allow scrolling inside the card.
+  overlayEl.addEventListener('touchmove', e => {
+    const t = e.target instanceof Element ? e.target : null;
+    if (t && t.closest('.overlay-card')) return;
+    e.preventDefault();
+    e.stopPropagation();
+  }, { passive: false });
+}
+$('btnMapTips')?.addEventListener('click', () => {
+  try { closeToolbarMenu(false); } catch (_) {}
+  openMapTipsOverlay();
+});
 // Replay bar: both the expanded bar and the collapsed pill are movable, and
 // each state remembers its own position. Defaults are the CSS placements
 // (pill bottom-centre, expanded bar docked at the bottom).
@@ -1105,6 +1169,8 @@ if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
 }
 
 const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 18, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
+
+showFirstVisitOverlay();
 
 // Mobile open-at-my-location: on compact viewports with no hash coords, centre
 // on the browser position once (permission prompt on first use; works in
@@ -22882,6 +22948,7 @@ function triggerOutsideSwipe() {
 
 document.addEventListener('touchstart', (e) => {
   outsideSwipe = null;
+  if (overlayEl?.classList.contains('show')) return;
   if (!compactMenuQuery.matches || e.touches.length !== 1) return;
   const t = e.touches[0];
   const el = t.target instanceof Element ? t.target : null;
@@ -22914,6 +22981,7 @@ document.addEventListener('touchstart', (e) => {
 }, { passive: true, capture: true });
 
 document.addEventListener('touchmove', (e) => {
+  if (overlayEl?.classList.contains('show')) { outsideSwipe = null; return; }
   if (!outsideSwipe || outsideSwipe.fired || e.touches.length !== 1) return;
   const t = e.touches[0];
   outsideSwipe.lastX = t.clientX;
@@ -22983,6 +23051,7 @@ let chromeBackSwipe = null;
 
 document.addEventListener('touchstart', (e) => {
   chromeBackSwipe = null;
+  if (overlayEl?.classList.contains('show')) return;
   if (!listMode || e.touches.length !== 1) return;
   const t = e.touches[0];
   const el = t.target instanceof Element ? t.target : null;
@@ -22991,6 +23060,7 @@ document.addEventListener('touchstart', (e) => {
 }, { passive: true, capture: true });
 
 document.addEventListener('touchmove', (e) => {
+  if (overlayEl?.classList.contains('show')) { chromeBackSwipe = null; return; }
   if (!chromeBackSwipe || chromeBackSwipe.fired || e.touches.length !== 1) return;
   const t = e.touches[0];
   chromeBackSwipe.lastY = t.clientY;
@@ -23020,6 +23090,7 @@ let listBackSwipe = null;
 const sidebarSectionsEl = document.querySelector('.sidebar-sections');
 sidebarSectionsEl?.addEventListener('touchstart', e => {
   listBackSwipe = null;
+  if (overlayEl?.classList.contains('show')) return;
   if (!listMode || e.touches.length !== 1) return;
   if (sidebarSectionsEl.scrollTop > 1) return;
   const t = e.touches[0];
@@ -23027,6 +23098,7 @@ sidebarSectionsEl?.addEventListener('touchstart', e => {
 }, { passive: true, capture: true });
 
 document.addEventListener('touchmove', e => {
+  if (overlayEl?.classList.contains('show')) { listBackSwipe = null; return; }
   if (!listBackSwipe || listBackSwipe.fired || e.touches.length !== 1) return;
   const t = e.touches[0];
   listBackSwipe.lastY = t.clientY;

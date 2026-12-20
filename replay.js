@@ -1851,7 +1851,18 @@ export function maybeLoadReplaySlice(wallNow) {
 // re-anchors the frontier at the new position.
 let replayBufferedUntilMs = -Infinity;
 let replayBufferHoldSinceMs = 0;
+let replayBufferGaveUp = false;
 const REPLAY_BUFFER_MAX_HOLD_MS = 5000;
+// A response body can stall after the fetch itself resolved; proxyFetch's
+// timeout only covers the fetch. Race the body read so a hung slice rejects
+// into the retry path instead of wedging the playback frontier forever.
+function replayBodyWithTimeout(promise, ms) {
+  const timeoutMs = Number(ms) > 0 ? Number(ms) : 15000;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => setTimeout(() => reject(new Error(`Replay body timed out after ${Math.round(timeoutMs / 1000)}s`)), timeoutMs)),
+  ]);
+}
 let replayBufferPillEl = null;
 function showReplayBufferPill(on) {
   if (!on) { if (replayBufferPillEl) replayBufferPillEl.hidden = true; return; }
@@ -1873,6 +1884,7 @@ export function noteReplaySeek(tsMs) {
   const ts = Number(tsMs);
   replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   replayBufferHoldSinceMs = 0;
+  replayBufferGaveUp = false;
   replayPrefetchDone.clear();
   showReplayBufferPill(false);
 }
@@ -1917,7 +1929,18 @@ function prefetchReplaySlices(wallNow) {
     const params = replaySliceParams(minute * 60 + 30);
     params.set('replay_bin', '1');
     G.proxyFetch(`ogn-proxy.php?${params}`, { timeoutMs: G.PROXY_TIMEOUT_MS.default })
-      .then(r => r?.arrayBuffer?.())
+      .then(r => (r && r.ok) ? replayBodyWithTimeout(r.arrayBuffer(), G.PROXY_TIMEOUT_MS.default) : null)
+      .then(buf => {
+        if (!buf || !G.replayActive) return;
+        // The warm-ahead minute is in hand: let the playback frontier cross into
+        // it instead of holding at the boundary. Bounded to the minutes just
+        // ahead of the playhead; Math.max never regresses the frontier.
+        const nowMinute = Math.floor(G.replayTsMs / 60000);
+        if (minute >= nowMinute && minute <= nowMinute + REPLAY_PREFETCH_MAX_MINUTES) {
+          replayBufferedUntilMs = Math.max(replayBufferedUntilMs, (minute + 1) * 60000);
+          replayBufferGaveUp = false;
+        }
+      })
       .catch(() => {});
   }
 }
@@ -1964,20 +1987,31 @@ export function startReplayPlayback() {
     let wrapped = false;
     if (nextTs > end) { nextTs = start; wrapped = true; }
     else if (nextTs < start) { nextTs = end; wrapped = true; }
-    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; }
+    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; replayBufferGaveUp = false; }
     // Buffer frontier: hold at the current position instead of advancing into
     // a minute whose slice has not landed (never rewind - the clamp happens
-    // BEFORE the move). Bounded hold, then play anyway.
+    // BEFORE the move). Bounded hold, then play anyway; once the cap was spent
+    // for a stalled frontier, keep playing (and keep warming ahead) instead of
+    // re-holding in 5 s chunks - a hung request used to freeze the replay that
+    // way. The hold is re-armed when a slice lands, on seek, and on wrap.
     if (G.replaySource !== 'igc' && nextTs >= replayBufferedUntilMs) {
-      if (!replayBufferHoldSinceMs) replayBufferHoldSinceMs = wallNow;
-      if (wallNow - replayBufferHoldSinceMs < REPLAY_BUFFER_MAX_HOLD_MS) {
-        showReplayBufferPill(true);
-        maybeLoadReplaySlice(wallNow);
-      } else {
+      if (replayBufferGaveUp) {
         showReplayBufferPill(false);
         G.replayTsMs = nextTs;
+        prefetchReplaySlices(wallNow);
+      } else {
+        if (!replayBufferHoldSinceMs) replayBufferHoldSinceMs = wallNow;
+        if (wallNow - replayBufferHoldSinceMs < REPLAY_BUFFER_MAX_HOLD_MS) {
+          showReplayBufferPill(true);
+          maybeLoadReplaySlice(wallNow);
+        } else {
+          replayBufferGaveUp = true;
+          showReplayBufferPill(false);
+          G.replayTsMs = nextTs;
+        }
       }
     } else {
+      replayBufferGaveUp = false;
       replayBufferHoldSinceMs = 0;
       showReplayBufferPill(false);
       G.replayTsMs = nextTs;
@@ -2552,19 +2586,25 @@ export async function loadReplaySlice(forceProgress = true) {
       throw err;
     }
     if (res.ok) {
-      try { data = decodeReplayTransport(await res.arrayBuffer()); } catch (_) { data = null; }
+      // The body read is raced with the timeout: a stalled body used to leave
+      // this await pending forever (no retry, frontier never advanced).
+      const buf = await replayBodyWithTimeout(res.arrayBuffer(), G.PROXY_TIMEOUT_MS.default);
+      try { data = decodeReplayTransport(buf); } catch (_) { data = null; }
     }
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
     if (!data) {
       const jsonRes = await G.proxyFetch(`ogn-proxy.php?${params}`, { signal, timeoutMs: G.PROXY_TIMEOUT_MS.default });
       if (!jsonRes.ok || seq !== G.replaySliceSeq || !G.replayActive) return;
-      data = await jsonRes.json();
+      data = await replayBodyWithTimeout(jsonRes.json(), G.PROXY_TIMEOUT_MS.default);
     }
     if (seq !== G.replaySliceSeq || !G.replayActive) return;
     clearReplayFetchIssue();
     resetReplaySliceRetry();
-    // This minute's data landed: extend the playback frontier.
+    // This minute's data landed: extend the playback frontier and re-arm a
+    // hold that had given up waiting for it.
     replayBufferedUntilMs = Math.max(replayBufferedUntilMs, (Math.floor(ts / 60) + 1) * 60000);
+    replayBufferGaveUp = false;
+    replayBufferHoldSinceMs = 0;
   } catch (e) {
     // A newer scrub/focus request (or replay exit) superseded this one; its
     // abort can surface as a timeout plain Error, which is not a failure.

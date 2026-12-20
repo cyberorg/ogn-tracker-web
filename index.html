@@ -189,6 +189,7 @@
         <button id="btnCompetitions" type="button" title="Competition tasks" aria-expanded="false" aria-controls="competitionsModal">🏆 Competitions</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <a class="tool-link" href="guide.html" title="Read the guide — flying, tracking and replay">📖 Guide</a>
+        <button id="btnMapTips" type="button" title="Show map button guide">🗺️ Map tips</button>
         <button id="btnHardRefresh" type="button" title="Reload the app (checks for updates)">↻ Refresh</button>
         <button id="btnDiagnostics" type="button" title="Copy a diagnostics report (build, data age, last fetch error) for bug reports">🩺 Diagnostics</button>
         <button id="btnExitPwa" type="button" title="Exit app" hidden>✕ Exit</button>
@@ -594,6 +595,56 @@
     <div class="footer">Data is collected from <a href="https://www.glidernet.org/" target="_blank" rel="noopener noreferrer" class="footer-link">OGN APRS-IS</a> and <a href="https://tracker.bircom.in" target="_blank" rel="noopener noreferrer" class="footer-link">Bircom Meshtastic</a>. Updates every 5 seconds. Not for collision avoidance or in-flight separation. · <a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" class="footer-link">paratracker.in</a> · <a href="https://github.com/cyberorg/ogn-tracker" target="_blank" rel="noopener noreferrer" class="footer-link">GitHub</a> · <span id="buildStamp" class="build-stamp" aria-hidden="true"></span><span id="clientsConnected" class="build-stamp" hidden></span></div>
   </aside>
 </main>
+</div>
+
+<div id="firstVisitOverlay" class="first-visit-overlay" role="dialog" aria-label="First visit tips" aria-modal="true">
+  <div class="overlay-backdrop" id="overlayBackdrop"></div>
+  <div class="overlay-card">
+    <button type="button" class="overlay-close" id="overlayClose" aria-label="Close map button guide" title="Close">×</button>
+    <div class="overlay-title">Map button guide</div>
+    <p>Quick guide to the main map buttons and controls. Tap <span class="btn-vis small">Got it</span> or the backdrop to dismiss.</p>
+    <ul class="overlay-list">
+      <li class="overlay-group">Top-left map controls</li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" focusable="false" fill="currentColor"><path d="M9.405 1.05c-.413-1.4-2.397-1.4-2.81 0l-.1.34a1.464 1.464 0 0 1-2.105.872l-.31-.17c-1.283-.698-2.686.705-1.987 1.987l.169.311c.446.82.023 1.841-.872 2.105l-.34.1c-1.4.413-1.4 2.397 0 2.81l.34.1a1.464 1.464 0 0 1 .872 2.105l-.17.31c-.698 1.283.705 2.686 1.987 1.987l.311-.169a1.464 1.464 0 0 1 2.105.872l.1.34c.413 1.4 2.397 1.4 2.81 0l.1-.34a1.464 1.464 0 0 1 2.105-.872l.31.17c1.283.698 2.686-.705 1.987-1.987l-.169-.311a1.464 1.464 0 0 1 .872-2.105l.34-.1c1.4-.413 1.4-2.397 0-2.81l-.34-.1a1.464 1.464 0 0 1-.872-2.105l.17-.31c.698-1.283-.705-2.686-1.987-1.987l-.311.169a1.464 1.464 0 0 1-2.105-.872l-.1-.34zM8 10.93a2.93 2.93 0 1 1 0-5.86 2.93 2.93 0 0 1 0 5.86z"/></svg></span><span class="overlay-item-text"><b>Preferences</b> — units, tracks, 3D marker size, labels, filters, locations, airspace, notifications.</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" focusable="false"><path fill="currentColor" d="M12 1a7 7 0 0 0-7 7c0 5.4 7 15 7 15s7-9.6 7-15a7 7 0 0 0-7-7Z"/></svg></span><span class="overlay-item-text"><b>Saved locations</b> — cycle through saved map views.</span></li>
+      <li><span class="btn-vis" aria-hidden="true">☰</span><span class="overlay-item-text"><b>Toolbar menu</b> — Replay, Measure, Share view, Competitions, Insights, Guide, Refresh, Diagnostics, Install/Exit, Shortcuts.</span></li>
+
+      <li class="overlay-group">Map view controls</li>
+      <li><span class="btn-vis-row" aria-hidden="true"><span class="btn-vis small">+</span><span class="btn-vis small">−</span></span><span class="overlay-item-text"><b>Zoom</b> — zoom in/out (also mouse wheel / pinch).</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M12 2 3 7l9 5 9-5-9-5Z"/><path d="m3 12 9 5 9-5"/><path d="m3 17 9 5 9-5"/></svg></span><span class="overlay-item-text"><b>Layers</b> — base map and overlays (airspace, thermals, wind, clouds, radar, profile, task, labels).</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M8 3H3v5M16 3h5v5M8 21H3v-5M16 21h5v-5"/></svg></span><span class="overlay-item-text"><b>Fullscreen</b> — clean fullscreen map view (controls toggle available in fullscreen).</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" focusable="false" fill="none" stroke="currentColor" stroke-width="1.8"><circle cx="12" cy="12" r="7"/><circle cx="12" cy="12" r="2" fill="currentColor" stroke="none"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3"/></svg></span><span class="overlay-item-text"><b>Locate</b> — center map on your current location.</span></li>
+      <li><span class="btn-vis wide" aria-hidden="true">2D/3D</span><span class="overlay-item-text"><b>View mode</b> — switch between 2D and 3D (globe indicator appears automatically at low zoom).</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" focusable="false"><path d="m12 3 4 9-4-2-4 2 4-9Z" fill="#f07878"/><path d="m12 21-4-9 4 2 4-2-4 9Z" fill="#d8e4eb"/></svg></span><span class="overlay-item-text"><b>Compass</b> (3D) — reset bearing/pitch / re-orient view.</span></li>
+      <li><span class="btn-vis" aria-hidden="true">⦿</span><span class="overlay-item-text"><b>Reset camera</b> (3D) — reset 3D camera view.</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><path d="M2.5 17.5c3-8 6.5 3 9.5-4 2-4.5 4-2 6-6.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span><span class="overlay-item-text"><b>Hide/Show tracks</b> — toggle selected track visibility.</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true" focusable="false"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 4.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></span><span class="overlay-item-text"><b>Unselect all</b> — clear selected aircraft/tracks.</span></li>
+
+      <li class="overlay-group">Follow &amp; camera</li>
+      <li><span class="btn-vis wide" aria-hidden="true">◎</span><span class="overlay-item-text"><b>Recenter</b> — recenter on the followed aircraft.</span></li>
+      <li><span class="btn-vis" aria-hidden="true"><svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true" focusable="false"><circle cx="12" cy="12" r="7.5" fill="none" stroke="currentColor" stroke-width="2"/><circle cx="12" cy="12" r="2.2" fill="currentColor"/><path d="M12 2v3M12 19v3M2 12h3M19 12h3" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg></span><span class="overlay-item-text"><b>Follow mode</b> — cycles Follow → Chase (CC) → FPV when a target is followed.</span></li>
+      <li><span class="btn-vis" aria-hidden="true">🎬</span><span class="overlay-item-text"><b>Cinematic</b> — auto-directed camera tour (tap to toggle, hold to cycle shots).</span></li>
+
+      <li class="overlay-group">Replay &amp; tools</li>
+      <li><span class="btn-vis wide" aria-hidden="true">▶</span><span class="overlay-item-text"><b>Replay</b> — 24-hour replay / time-lapse playback.</span></li>
+      <li><span class="btn-vis wide" aria-hidden="true">📏</span><span class="overlay-item-text"><b>Measure</b> — measure distance and bearing between points.</span></li>
+      <li><span class="btn-vis wide" aria-hidden="true"><svg viewBox="0 0 16 16" width="14" height="14" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.7 10.8 10.3 5.2M6 4h6v6"/></svg></span><span class="overlay-item-text"><b>Share view</b> — copy a link to the current map view.</span></li>
+      <li><span class="btn-vis wide" aria-hidden="true">🏆</span><span class="overlay-item-text"><b>Competitions</b> — tasks, standings, and competition controls.</span></li>
+
+      <li class="overlay-group">List / navigation</li>
+      <li><span class="btn-vis" aria-hidden="true">↓</span><span class="overlay-item-text"><b>Scroll to list</b> (mobile) — jump to the aircraft list.</span></li>
+      <li><span class="btn-vis" aria-hidden="true">›</span><span class="overlay-item-text"><b>Sidebar toggle</b> (desktop) — collapse/expand the aircraft sidebar.</span></li>
+      <li><span class="btn-vis wide" aria-hidden="true">Status</span><span class="overlay-item-text"><b>Status row</b> (mobile) — tap to open aircraft list; swipe up on map edge also opens list.</span></li>
+
+      <li class="overlay-group">Keyboard shortcuts</li>
+      <li><span class="btn-vis-row" aria-hidden="true"><span class="btn-vis small">/</span><span class="btn-vis small">R</span><span class="btn-vis small">M</span><span class="btn-vis small">F</span></span><span class="overlay-item-text"><kbd>/</kbd> Search · <kbd>R</kbd> Replay · <kbd>M</kbd> Measure · <kbd>F</kbd> Follow</span></li>
+      <li><span class="btn-vis-row" aria-hidden="true"><span class="btn-vis small">Space</span><span class="btn-vis small">←</span><span class="btn-vis small">→</span></span><span class="overlay-item-text"><kbd>Space</kbd> Play/Pause · <kbd>←/→</kbd> Scrub ±60s</span></li>
+      <li><span class="btn-vis-row" aria-hidden="true"><span class="btn-vis small">C</span><span class="btn-vis small">?</span><span class="btn-vis small">Esc</span></span><span class="overlay-item-text"><kbd>C</kbd> Copy coords · <kbd>Shift+C</kbd> SAR info · <kbd>?</kbd> Shortcuts · <kbd>Esc</kbd> Close/clear</span></li>
+    </ul>
+    <div class="overlay-btns">
+      <button class="overlay-btn secondary" id="overlayGotIt">Got it</button>
+    </div>
+  </div>
 </div>
 
 <!-- Classic scripts first (order preserved; these are not ES modules) -->
