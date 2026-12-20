@@ -12,6 +12,7 @@ import { initWindFlow, syncWindFlow } from './wind-flow.js';
 import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, registerEsriSatProtocol } from './basemaps.js';
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 import { initMapControls, mapFullscreenControl, mapIsFullscreen, exitMapFullscreen, toggleMapFullscreen, syncFullscreenControlsButton, toggleFullscreenControls, syncMapFullscreenUi, LocateControl, ResetCameraControl, FullscreenControl, FULLSCREEN_ICON, RESTORE_FULLSCREEN_ICON, FS_CONTROLS_ICON } from './map-controls.js';
+import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSavedLocation, updateSavedLocationCycleButton, bookmarks, savedLocationCycleIndex, BOOKMARKS_STORAGE_KEY } from './bookmarks.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -53,7 +54,6 @@ const DDB_CACHE_STORAGE_KEY = 'ogn_ddb_cache';
 const AIRSPACE_STORAGE_KEY = 'ogn_custom_airspace_geojson';
 const SAVED_AIRSPACES_STORAGE_KEY = 'ogn_saved_airspaces';
 const AIRSPACE_PREFS_STORAGE_KEY = 'ogn_airspace_prefs';
-const BOOKMARKS_STORAGE_KEY = 'ogn_map_bookmarks';
 const WIND_CHIP_POS_STORAGE_KEY = 'ogn_wind_aloft_chip_pos';
 const NAME_CACHE_MAX = 1000;
 const DDB_CACHE_MAX = 1000;
@@ -363,9 +363,7 @@ let lastStatusKind = 'connecting';
 let lastStatusText = 'Connecting to live feed…';
 let hashLookupMessageUntilMs = 0;
 let hashMessagePopup = null;
-let bookmarks = [];
 let savedAirspaces = [];
-let savedLocationCycleIndex = -1;
 let listHintExpanded = false;
 let measureMode = false;
 // Live topographic profile: viewport west→east transect at the centre latitude.
@@ -514,19 +512,6 @@ try {
   }
 } catch (e) {}
 
-try {
-  const raw = JSON.parse(localStorage.getItem(BOOKMARKS_STORAGE_KEY) || '[]');
-  if (Array.isArray(raw)) {
-    bookmarks = raw.filter(b => b && typeof b === 'object' && Number.isFinite(Number(b.lat)) &&
-      Number.isFinite(Number(b.lon)) && Number.isFinite(Number(b.zoom)))
-      .slice(0, 4)
-      .map((b, i) => ({
-        id: typeof b.id === 'string' && b.id ? b.id : `bm${i}`,
-        name: String(b.name || `Site ${i + 1}`).slice(0, 24),
-        lat: Number(b.lat), lon: Number(b.lon), zoom: Number(b.zoom)
-      }));
-  }
-} catch (e) {}
 
 try {
   const rawAirspaces = JSON.parse(localStorage.getItem(SAVED_AIRSPACES_STORAGE_KEY) || 'null');
@@ -22876,120 +22861,6 @@ $('shortcutsClose').addEventListener('click', event => {
 });
 shortcutsModal.addEventListener('click', event => event.stopPropagation());
 
-function saveBookmarks() {
-  try {
-    localStorage.setItem(BOOKMARKS_STORAGE_KEY, JSON.stringify(bookmarks));
-  } catch (e) {}
-}
-
-function bookmarkItems() {
-  return [
-    { id: 'bir', name: 'Bir Billing (Default)', lat: BIR[0], lon: BIR[1], zoom: 11, builtin: true },
-    ...bookmarks.map(b => ({ ...b, builtin: false }))
-  ];
-}
-
-function updateSavedLocationCycleButton() {
-  const btn = $('btnCycleSavedLocation');
-  if (!btn) return;
-  const items = bookmarkItems();
-  const count = items.length;
-  if (savedLocationCycleIndex >= count) savedLocationCycleIndex = count - 1;
-  const current = savedLocationCycleIndex >= 0 && savedLocationCycleIndex < count
-    ? savedLocationCycleIndex + 1
-    : 0;
-  for (const countId of ['savedLocationCount', 'savedLocationInlineCount']) {
-    const countEl = $(countId);
-    if (countEl) countEl.textContent = String(current);
-  }
-  const setInlineTitle = text => {
-    const icon = $('savedLocationInlineIcon');
-    if (icon) icon.title = text;
-  };
-  btn.hidden = count === 0;
-  if (!count) {
-    btn.title = 'No saved locations';
-    btn.setAttribute('aria-label', btn.title);
-    setInlineTitle(btn.title);
-    return;
-  }
-  const next = items[(savedLocationCycleIndex + 1) % count];
-  const active = current ? items[savedLocationCycleIndex] : null;
-  const label = active
-    ? `Saved location ${current} of ${count}: ${active.name}. Tap for next: ${next.name}`
-    : `Cycle saved locations (${count}) — next: ${next.name}`;
-  btn.title = label;
-  btn.setAttribute('aria-label', label);
-  setInlineTitle(label);
-}
-
-function renderBookmarks() {
-  const list = $('bookmarkList');
-  if (!list) return;
-  list.innerHTML = bookmarkItems().map(b =>
-    `<span class="bookmark-item">` +
-    `<button type="button" class="bookmark-pill" data-bookmark="${esc(b.id)}" title="Go to ${esc(b.name)}">${esc(b.name)}</button>` +
-    (b.builtin ? '' :
-      `<button type="button" class="bookmark-delete icon-close" data-bookmark-delete="${esc(b.id)}" title="Delete ${esc(b.name)}" aria-label="Delete ${esc(b.name)}">×</button>`) +
-    `</span>`
-  ).join('');
-  updateSavedLocationCycleButton();
-}
-
-$('bookmarkList').addEventListener('click', e => {
-  const del = e.target.closest('[data-bookmark-delete]');
-  if (del) {
-    e.stopPropagation();
-    bookmarks = bookmarks.filter(b => b.id !== del.dataset.bookmarkDelete);
-    saveBookmarks();
-    renderBookmarks();
-    return;
-  }
-  const pill = e.target.closest('[data-bookmark]');
-  if (!pill) return;
-  const b = bookmarkItems().find(x => x.id === pill.dataset.bookmark);
-  if (!b) return;
-  e.stopPropagation();
-  map.setView([b.lat, b.lon], b.zoom);
-  closeFilterPanel(false);
-  fetchLive(true);
-});
-
-$('btnSaveBookmark').addEventListener('click', () => {
-  const row = $('bookmarkSaveRow');
-  row.hidden = !row.hidden;
-  if (!row.hidden) {
-    $('bookmarkName').value = '';
-    $('bookmarkName').focus();
-  }
-});
-$('bookmarkSaveCancel').addEventListener('click', () => { $('bookmarkSaveRow').hidden = true; });
-$('bookmarkName').addEventListener('keydown', e => {
-  if (e.key === 'Enter') { e.preventDefault(); $('bookmarkSaveConfirm').click(); }
-  else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); $('bookmarkSaveRow').hidden = true; }
-});
-$('bookmarkSaveConfirm').addEventListener('click', () => {
-  if (bookmarks.length >= 4) {
-    showToast('Maximum of 4 saved locations reached.', 2800);
-    $('bookmarkSaveRow').hidden = true;
-    return;
-  }
-  const input = $('bookmarkName');
-  const name = cleanName(input.value).slice(0, 24) || `Site ${bookmarks.length + 1}`;
-  const center = map.getCenter();
-  bookmarks.push({
-    id: (globalThis.crypto && typeof crypto.randomUUID === 'function') ? crypto.randomUUID() : `bm${Date.now()}`,
-    name,
-    lat: center.lat,
-    lon: center.lng,
-    zoom: map.getZoom()
-  });
-  saveBookmarks();
-  renderBookmarks();
-  input.value = '';
-  $('bookmarkSaveRow').hidden = true;
-  showToast(`Saved "${name}"`);
-});
 
 function normalizeAirspaceGeoJson(gj) {
   if (!gj || typeof gj !== 'object') return null;
@@ -23217,30 +23088,6 @@ function initAirspaceSettingsUI() {
 }
 initAirspaceSettingsUI();
 
-function goToSavedLocation(b) {
-  if (!b) return;
-  const zoom3d = Math.max(2, Math.min(18, b.zoom + 1));
-  // No fly/zoom arc: cycling saved sites should be an immediate, predictable
-  // recenter. Tag both ending cameras so the 2D/3D moveend guards do not
-  // ping-pong while the hidden Leaflet mirror catches up.
-  armLeafletCameraStop(b.lat, b.lon, b.zoom);
-  if (map3dReady && map3dActive) {
-    arm3DCameraStop(b.lon, b.lat, zoom3d);
-    map.setView([b.lat, b.lon], b.zoom, { animate: false });
-    map3d.jumpTo({ center: [b.lon, b.lat], zoom: zoom3d });
-    return;
-  }
-  map.setView([b.lat, b.lon], b.zoom, { animate: false });
-}
-
-$('btnCycleSavedLocation').addEventListener('click', event => {
-  event.stopPropagation();
-  const items = bookmarkItems();
-  if (!items.length) return;
-  savedLocationCycleIndex = (savedLocationCycleIndex + 1) % items.length;
-  goToSavedLocation(items[savedLocationCycleIndex]);
-  updateSavedLocationCycleButton();
-});
 
 document.addEventListener('click', e => {
   if (!mapFilterControl.contains(e.target)) closeFilterPanel(false);
@@ -24414,7 +24261,18 @@ syncUnitButtons();
   if (panel) panel.hidden = !profileOn;
 }
 updateSearchUi();
-renderBookmarks();
+initBookmarks({
+  bir: () => BIR,
+  map: () => map,
+  map3d: () => map3d,
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  armLeafletCameraStop: (...a) => armLeafletCameraStop(...a),
+  arm3DCameraStop: (...a) => arm3DCameraStop(...a),
+  fetchLive: () => fetchLive(true),
+  closeFilterPanel: () => closeFilterPanel(false),
+  showToast: (...a) => showToast(...a),
+});
 renderFeedStatusBanner();
 $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
 {

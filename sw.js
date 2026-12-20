@@ -17,6 +17,7 @@ const SHELL = [
   './js/basemaps.js',
   './js/overlays.js',
   './js/map-controls.js',
+  './js/bookmarks.js',
   './js/replay.js',
   './js/track-transport.js',
   './js/live-transport.js',
