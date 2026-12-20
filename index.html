@@ -541,10 +541,6 @@
           <input type="color" id="compStripePicker" class="comp-stripe-picker" value="#57d3b0" aria-label="Competition colour" title="Competition colour">
           <span class="section-meta"><span class="muted" id="compListCount">0</span><span class="section-caret" aria-hidden="true">▸</span></span>
         </button>
-        <button type="button" id="compSearchToggle" class="search-toggle" aria-label="Search competition participants" aria-controls="compSearchPanel" aria-expanded="false" title="Search participants"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 9.8 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
-      </div>
-      <div id="compSearchPanel" class="comp-search-panel" hidden>
-        <input id="compSearchInput" class="comp-search-input" type="search" placeholder="Search participants…" aria-label="Search competition participants">
       </div>
       <div id="compLiveSummary" class="alerts-panel" aria-label="Competition list" hidden></div>
       <div class="section-head">
@@ -553,7 +549,7 @@
           <button type="button" id="listFilterPill" class="list-filter-pill" aria-controls="listHint listFilterPanel" aria-expanded="false" title="Show filters">Filtered</button>
         </div>
         <div class="list-head-actions">
-          <button type="button" id="btnSearchToggle" class="search-toggle" aria-label="Search aircraft" aria-controls="searchPanel" aria-expanded="false" title="Search aircraft"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 9.8 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
+          <span class="muted" id="listCount">0</span>
           <button type="button" id="unselectAllBtn" class="unselect-all-btn" aria-label="Unselect all aircraft" title="Unselect all aircraft" hidden><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><rect x="1.5" y="1.5" width="13" height="13" rx="2" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M4.5 4.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
           <div class="sort-control">
             <svg class="sort-icon" viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M5 13V3m0 0L2.5 5.5M5 3l2.5 2.5M11 3v10m0 0l-2.5-2.5M11 13l2.5-2.5" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"/></svg>
@@ -567,9 +563,9 @@
               <option value="latest">Latest seen</option>
             </select>
           </div>
-          <span class="muted" id="listCount">0</span>
+          <button type="button" id="btnSearchToggle" class="search-toggle" aria-label="Search aircraft and competition participants" aria-controls="searchPanel" aria-expanded="false" title="Search aircraft and competition participants"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><circle cx="6.5" cy="6.5" r="4.25" fill="none" stroke="currentColor" stroke-width="1.5"/><path d="M9.8 9.8 14 14" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/></svg></button>
           <div id="searchPanel" class="search-panel" role="group" aria-label="Search aircraft" hidden>
-            <input id="search" class="search" type="search" placeholder="Find callsign / registration…" aria-label="Search aircraft">
+            <input id="search" class="search" type="search" placeholder="Find aircraft / participant…" aria-label="Search aircraft and competition participants">
           </div>
         </div>
       </div>

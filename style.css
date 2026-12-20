@@ -417,10 +417,11 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
 .section-caret{color:var(--muted);font-size:11px;transition:transform .15s ease;line-height:1}
 .section-head.collapsed .section-caret{transform:rotate(-90deg)}
 #compListToggle{flex:1;width:auto}
-#compSearchToggle{align-self:center;margin-right:8px;flex:none}
-.comp-search-panel{padding:2px 10px 8px}
-.comp-search-panel[hidden]{display:none}
-.comp-search-input{width:100%;min-width:0;padding:7px 9px;font-size:16px;border:1px solid var(--line);border-radius:7px;background:var(--control-bg);color:var(--text)}
+/* The shared search control moves into this head while a competition shows
+   (app.js): keep the old comp-toggle spacing and anchor the panel here. */
+#compSectionHead{position:relative}
+#compSectionHead > .search-toggle{align-self:center;margin-right:8px;flex:none}
+#compSectionHead > .search-panel{right:8px}
 #alertsSectionHead .section-toggle-btn{color:var(--red)}
 .list-hint{padding:0 14px 8px;color:var(--muted-soft);font-size:11px;min-height:0}
 .list-hint[hidden],.list-hint:empty{display:none}

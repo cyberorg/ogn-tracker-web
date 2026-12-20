@@ -20,7 +20,7 @@ const {
   sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml, taskTpPopupHtmlForIndex,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor,
-  compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync, compNameForAddress, compParticipantPopupInfo
+  compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync, compNameForAddress, compParticipantPopupInfo, setCompSearchQuery
 } = __compModule;
 
 // Wire G for cross-module access
@@ -399,7 +399,7 @@ const PROFILE_DATUM_IDLE_HIDE_MS = 5000; // hide the measuring lines + readout a
 let profileDatumHideTimer = null;
 let profileDatumSeen = false; // datum rendered at least once since the panel opened
 let carGroupExpandedRep = null; // representative address whose car group is fanned out (spiderfy), or null
-let lastCarGroups = null; // last drivingMarkerGroups() result from syncLiveMarkers
+let lastCarGroups = null; // last allMarkerGroups() result (car + pilot groups) from syncLiveMarkers
 let carSpiderLayer = null;
 let carSpiderLegs = null;
 let carSpiderSig = '';
@@ -602,6 +602,9 @@ function updateFilterBadge() {
 function updateSearchUi() {
   const has = $('search').value.trim().length > 0;
   $('btnSearchToggle')?.classList.toggle('has-query', has);
+  // One shared search: the same query filters the competition participant
+  // cards (comp.js owns that filter; a stale comp.js just has no hook).
+  if (typeof setCompSearchQuery === 'function') setCompSearchQuery($('search').value);
   updateFilterBadge();
 }
 
@@ -2853,6 +2856,9 @@ const MAP_ATTRIBUTION_HTML = `
   <a href="https://openfreemap.org/#attribution" target="_blank" rel="noopener">OpenFreeMap</a> (<a href="https://github.com/hyperknot/openfreemap/blob/main/LICENSE.md" target="_blank" rel="noopener">MIT license</a>) © <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">OpenMapTiles</a> (<a href="https://github.com/openmaptiles/openmaptiles/blob/master/LICENSE.md" target="_blank" rel="noopener">BSD + CC-BY license</a>) Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a> |
   Map data: © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a>, <a href="https://www.viewfinderpanoramas.org/" target="_blank" rel="noopener">SRTM</a> | Map style: © <a href="https://opentopomap.org/credits" target="_blank" rel="noopener">OpenTopoMap</a> (<a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noopener">CC-BY-SA</a>) |
   Tiles © <a href="https://www.esri.com/en-us/legal/copyright-trademarks" target="_blank" rel="noopener">Esri</a> — <a href="https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer" target="_blank" rel="noopener">Source: Esri, Vantor, Earthstar Geographics, and the GIS User Community</a> (<a href="https://www.esri.com/en-us/legal/terms/full-master-agreement" target="_blank" rel="noopener">terms</a>)
+</div>
+<div class="ogn-attrib-line"><strong>Aircraft names:</strong>
+  <a href="https://ddb.glidernet.org/" target="_blank" rel="noopener">OGN Devices Database</a> (callsigns, registrations, models) and <a href="https://puretrack.io/" target="_blank" rel="noopener">PureTrack</a> (pilot-assigned device labels).
 </div>
 <div class="ogn-attrib-line"><strong>Weather:</strong>
   Point weather &amp; forecast © <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>); clouds © <a href="https://openweathermap.org/" target="_blank" rel="noopener">OpenWeatherMap</a>.
@@ -8189,9 +8195,10 @@ function sync3DLive(aircraftList) {
   s3dBulkLastList = srcList;
   const bulkMode = s3dBulkZoomActive();
   s3dBulkModeActive = bulkMode;
-  // Car attribute groups (full-marker mode only; bulk dots are unchanged):
-  // grouped members share the representative's DOM marker + count badge.
-  const carGroups = bulkMode ? { reps: new Map(), members: new Set() } : drivingMarkerGroups(srcList);
+  // Attribute groups (car + pilot; full-marker mode only, bulk dots are
+  // unchanged): grouped members share the representative's DOM marker +
+  // count badge.
+  const carGroups = bulkMode ? { reps: new Map(), members: new Set() } : allMarkerGroups(srcList);
   if (carGroupExpandedRep && !carGroups.reps.has(carGroupExpandedRep)) carGroupExpandedRep = null;
   if (carGroupExpandedRep && carSpiderZoom != null && map3d?.getZoom?.() != null && Math.abs(map3d.getZoom() - carSpiderZoom) > 0.01) carGroupExpandedRep = null;
   let spiderOffsets = null;
@@ -18652,6 +18659,78 @@ function drivingMarkerGroups(list) {
   return { reps, members, byRep };
 }
 
+// Pilot-marker groups: one pilot can carry several devices (main, reserve,
+// backup) that transmit under different 24-bit ids but resolve to the same
+// name - PureTrack groups exactly these under one account. We only have the
+// resolved name, so equal non-address-like names within the car-group radius
+// (and speed tolerance) collapse onto one representative marker with the same
+// count badge and tap-to-fan-out as car groups. Distance-gated on purpose:
+// devices far apart (a tracker riding in the car at the LZ, the glider in the
+// air) stay separate markers. The representative is the freshest member with
+// hysteresis, so the single marker follows the latest packet without hopping
+// between devices.
+const pilotGroupRepByName = new Map();
+function pilotMarkerGroups(list, taken) {
+  const reps = new Map();
+  const members = new Set();
+  const byRep = new Map();
+  const nameOf = a => {
+    const n = String(displayName(a) || '').trim();
+    if (!n) return '';
+    // Address-like labels (93C7C6, PUR136555, unknown) identify a device,
+    // not a pilot - never group on them.
+    const flat = n.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (flat === canonicalAddress(a.address) || /^(?:[a-z]{2,5})?[0-9a-f]{6}$/.test(flat)) return '';
+    return n.toLowerCase();
+  };
+  const candidates = (Array.isArray(list) ? list : [])
+    .filter(a => a?.address && !taken.has(a.address) && getResolvedType(a) !== 15 &&
+      Number.isFinite(a.lat) && Number.isFinite(a.lon) && !s3dIsBulkPriority(a))
+    .map(a => ({ a, name: nameOf(a) }))
+    .filter(x => x.name)
+    .sort((x, y) => x.name.localeCompare(y.name) || String(x.a.address).localeCompare(String(y.a.address)));
+  const grouped = new Set();
+  for (const cand of candidates) {
+    if (grouped.has(cand.a.address)) continue;
+    grouped.add(cand.a.address);
+    const cluster = [cand.a];
+    for (const other of candidates) {
+      if (other.a === cand.a || grouped.has(other.a.address) || other.name !== cand.name) continue;
+      if (distMeters(cand.a.lat, cand.a.lon, other.a.lat, other.a.lon) > DRIVE_GROUP_RADIUS_M) continue;
+      const s1 = Number(cand.a.speed), s2 = Number(other.a.speed);
+      if (Number.isFinite(s1) && Number.isFinite(s2) && Math.abs(s1 - s2) > DRIVE_GROUP_SPEED_TOLERANCE_KMH) continue;
+      grouped.add(other.a.address);
+      cluster.push(other.a);
+    }
+    if (cluster.length < 2) continue;
+    const freshest = cluster.reduce((x, y) => (Number(y.receivedAtMs) || 0) > (Number(x.receivedAtMs) || 0) ? y : x);
+    let rep = pilotGroupRepByName.get(cand.name);
+    const repA = rep ? cluster.find(x => x.address === rep) : null;
+    // Switch only when the current lead went quiet for a minute: steady state
+    // keeps one marker identity.
+    if (!repA || (Number(freshest.receivedAtMs) || 0) - (Number(repA.receivedAtMs) || 0) > 60000) rep = freshest.address;
+    pilotGroupRepByName.set(cand.name, rep);
+    reps.set(rep, cluster.length);
+    byRep.set(rep, cluster.map(x => x.address));
+    for (const a of cluster) if (a.address !== rep) members.add(a.address);
+  }
+  for (const name of [...pilotGroupRepByName.keys()]) {
+    if (!candidates.some(c => c.name === name)) pilotGroupRepByName.delete(name);
+  }
+  return { reps, members, byRep };
+}
+
+// Every attribute group the marker syncs collapse: car groups first (their
+// addresses are then off-limits to pilot grouping).
+function allMarkerGroups(list) {
+  const groups = drivingMarkerGroups(list);
+  const pilot = pilotMarkerGroups(list, new Set([...groups.reps.keys(), ...groups.members]));
+  for (const [addr, count] of pilot.reps) groups.reps.set(addr, count);
+  for (const addr of pilot.members) groups.members.add(addr);
+  for (const [addr, memberList] of pilot.byRep) groups.byRep.set(addr, memberList);
+  return groups;
+}
+
 function liveMarkerIconSig(a, focused = false) {
   const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || '';
   const selected = selectedTracks.has(a.address) ? 1 : 0;
@@ -18725,7 +18804,7 @@ function markerIcon(a, opts = {}) {
     case 15: svgPath = ICONS.tower; break;
     case BIRCOM_TYPE: svgPath = ICONS.bircom; break;
   }
-  // Grouped car marker: badge shows how many device IDs share this marker.
+  // Grouped marker (car or pilot): badge shows how many device IDs share it.
   const groupCount = Number(opts?.count) || 1;
   const countBadgeHtml = groupCount > 1 ? `<span class="car-count-badge">${groupCount}</span>` : '';
   return L.divIcon({
@@ -19610,7 +19689,7 @@ function renderEmergencyBanner(visible) {
   }
 }
 
-// Car-group spiderfy (2D): temporary fan-out markers + legs around the
+// Marker-group spiderfy (2D): temporary fan-out markers + legs around the
 // representative while carGroupExpandedRep is set. 3D uses per-item screen
 // offsets instead (see sync3DLive). Rebuilt here when the rep/member set or
 // the rep's rounded position changes; collapsed by rep re-click, map click
@@ -19681,10 +19760,10 @@ function syncLiveMarkers(visible, keep, now) {
   const emergencyAdd = [];
   const clusterMoveIn = [];
   const emergencyMoveIn = [];
-  // Car attribute groups: grouped members share their representative's
-  // marker (with count badge) this tick. Skipped while spiderfied so leg
+  // Attribute groups (car + pilot): grouped members share their
+  // representative's marker (with count badge) this tick. Skipped while spiderfied so leg
   // markers are never rebuilt mid-spiderfy.
-  const carGroups = isSpiderfied ? { reps: new Map(), members: new Set() } : drivingMarkerGroups(visible);
+  const carGroups = isSpiderfied ? { reps: new Map(), members: new Set() } : allMarkerGroups(visible);
   lastCarGroups = carGroups;
   if (!isSpiderfied && carGroupExpandedRep && !carGroups.reps.has(carGroupExpandedRep)) carGroupExpandedRep = null;
 
@@ -22281,6 +22360,25 @@ window.addEventListener('online', () => {
 
 const searchPanel = $('searchPanel');
 const searchToggle = $('btnSearchToggle');
+// One search, always: the shared search control lives in the Competition head
+// while a competition is shown, otherwise in the aircraft list head. The comp
+// head's visibility is owned by comp.js, so observe it rather than polling.
+const listSearchHost = document.querySelector('.list-head-actions');
+const compSearchHost = $('compSectionHead');
+function syncSharedSearchPlacement() {
+  if (!searchToggle || !searchPanel || !listSearchHost) return;
+  const host = compSearchHost && !compSearchHost.hidden ? compSearchHost : listSearchHost;
+  if (searchToggle.parentElement === host) return;
+  host.appendChild(searchToggle);
+  host.appendChild(searchPanel);
+}
+syncSharedSearchPlacement();
+if (compSearchHost) {
+  try {
+    new MutationObserver(syncSharedSearchPlacement)
+      .observe(compSearchHost, { attributes: true, attributeFilter: ['hidden'] });
+  } catch (_) {}
+}
 
 function openSearchPanel() {
   if (!searchPanel || !searchToggle) return;

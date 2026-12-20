@@ -5950,49 +5950,19 @@ $('compListToggle')?.addEventListener('click', () => {
   renderCompLiveSummary();
 });
 
-// Participant search (sidebar cards): magnifier in the Competition head
-// toggles an input row; typing filters cards by best-known name/address.
-// Ranks keep their unfiltered positions (row.idx); session-only query.
-{
-  const compSearchPanel = $('compSearchPanel');
-  const compSearchToggle = $('compSearchToggle');
-  const compSearchInput = $('compSearchInput');
-  const syncCompSearchToggle = () => {
-    compSearchToggle?.classList.toggle('has-query', compSearchQuery.length > 0);
-    compSearchToggle?.setAttribute('aria-expanded', String(!!compSearchPanel && !compSearchPanel.hidden));
-  };
-  const setCompSearchOpen = (open) => {
-    if (!compSearchPanel || !compSearchToggle) return;
-    compSearchPanel.hidden = !open;
-    syncCompSearchToggle();
-    if (open) {
-      if (compListCollapsed) {
-        compListCollapsed = false;
-        try { localStorage.setItem('ogn_competition_list_collapsed', '0'); } catch (_) {}
-        renderCompLiveSummary();
-      }
-      compSearchInput?.focus();
-      compSearchInput?.select?.();
-    }
-  };
-  compSearchToggle?.addEventListener('click', (e) => {
-    e.stopPropagation();
-    setCompSearchOpen(compSearchPanel.hidden);
-  });
-  compSearchInput?.addEventListener('input', () => {
-    compSearchQuery = compSearchInput.value.trim().toLowerCase();
-    syncCompSearchToggle();
-    renderCompLiveSummary();
-  });
-  compSearchInput?.addEventListener('keydown', (e) => {
-    if (e.key !== 'Escape') return;
-    e.preventDefault();
-    compSearchInput.value = '';
-    compSearchQuery = '';
-    setCompSearchOpen(false);
-    renderCompLiveSummary();
-    compSearchToggle?.focus();
-  });
+// Shared search (sidebar cards): the aircraft-list search input also filters
+// participant cards by best-known name/address. Ranks keep their unfiltered
+// positions (row.idx); the query is session-only. The magnifier/input live in
+// the Competition head while a competition is shown (app.js moves them).
+export function setCompSearchQuery(q) {
+  const next = String(q || '').trim().toLowerCase();
+  if (next === compSearchQuery) return;
+  compSearchQuery = next;
+  if (next && compListCollapsed) {
+    compListCollapsed = false;
+    try { localStorage.setItem('ogn_competition_list_collapsed', '0'); } catch (_) {}
+  }
+  renderCompLiveSummary();
 }
 
 $('btnTaskBuildResults')?.addEventListener('click', async () => {
