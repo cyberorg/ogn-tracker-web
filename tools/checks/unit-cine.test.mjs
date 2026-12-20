@@ -50,7 +50,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 
 const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced,
-  setCineSelectionSubjects, cineSelectionPoolActive,
+  setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis
 } = await import('file://' + resolve(repo, 'cine.js'));
 
@@ -103,6 +103,10 @@ initCinematic({
   getDisplayStatus: a => (a?.address === landedAddr ? 'Landed well' : 'Airborne'),
   inferActivityFor: a => (a?.address && a.address === drivingAddr ? 'Driving' : '')
 });
+
+// Long-running shot measurements keep their fixed shot: disable the one-shot
+// override expiry (the expiry itself is tested separately, below).
+setCineManualHoldMs(Infinity);
 
 // --- tour rotation ---------------------------------------------------------
 let t = 0;
@@ -208,10 +212,29 @@ selectedTracks.clear();
 const before = cineButtonState().shot;
 assert.equal(cineKeyCommand(']'), true);
 assert.notEqual(cineButtonState().shot, before, '] cycles the shot');
-assert.equal(cineButtonState().auto, false, 'manual pin turns auto off');
+assert.equal(cineButtonState().auto, false, 'manual switch turns auto off');
 assert.equal(cineKeyCommand('0'), true);
 assert.equal(cineButtonState().auto, true, '0 returns to auto');
 assert.equal(cineKeyCommand('x'), false, 'unrelated keys are not consumed');
+
+// --- a manual shot is a one-shot override, not a pin -----------------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(null); // real behaviour: the shot's own hold
+  try {
+    assert.equal(cineKeyCommand(']'), true);
+    assert.equal(cineButtonState().auto, false, 'manual switch turns auto off');
+    const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+    // Longest shot hold is 16 s (orbit_thermal); run well past it.
+    for (let i = 0; i < 24 * 25; i++) cineUpdate({ ...inp });
+    assert.equal(cineButtonState().auto, true, 'auto resumes once the manual shot hold ends');
+  } finally {
+    setCineManualHoldMs(Infinity);
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
 
 // --- a landed leader hands the camera to the next in the ranking -----------
 landedAddr = 'aaa001'; // device reports "Landed well"

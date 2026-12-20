@@ -257,6 +257,15 @@ let cineTerrainOk = true;           // DEM loaded under the subject/corridor
 let cineTerrainCheckAtMs = 0;
 let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot change
 let cineShotHistory = [];           // recent shot sequence for narrative variety
+// Manual shot selection (] [ 1-5 / the mobile hold) is a one-shot override, not
+// a pin: it plays that shot's hold and then hands the camera back to the auto
+// director. cineManualHoldOverrideMs is a test/diagnostic hook to keep a shot
+// fixed for long-running measurements (null = use the shot's own hold).
+let cineManualUntilMs = 0;
+let cineManualHoldOverrideMs = null;
+export function setCineManualHoldMs(ms) {
+  cineManualHoldOverrideMs = ms == null ? null : Number(ms);
+}
 let cineNarrativePhase = 'opening'; // opening, development, climax, resolution
 let cinePhaseTimer = 0;
 // Flight milestones for narrative phase gating (replaces wall-clock timers)
@@ -1510,6 +1519,13 @@ export function cineUpdate(inp) {
     cineSunCached = cineSunPosition(inp.lat, inp.lon, contentNow);
   }
 
+  // A manual shot is a one-shot override, not a pin: once it has played its
+  // hold the auto director takes the camera back (cineAuto drives switching).
+  if (!cineAuto && cineManualUntilMs && nowMs >= cineManualUntilMs) {
+    cineAuto = true;
+    cineManualUntilMs = 0;
+    cineNextScoreMs = 0;
+  }
   // Auto director: score, pick, and switch when terrain ready and min time elapsed.
   // `cineShotSinceMs` anchors the CURRENT shot (push-in/pullback timelines read
   // it): re-scoring must never reset it, or those moves restarted every window.
@@ -1996,16 +2012,18 @@ export function cineButtonState() {
     progress: cineShotSinceMs ? Math.max(0, Math.min(1, (cinePacedMs - cineShotSinceMs) / minMs)) : 0
   };
 }
-// [ / ] cycle shots, 0 returns to auto, 1-5 pin a shot. Returns true when the
-// key was consumed.
+// [ / ] cycle shots, 0 returns to auto, 1-5 pick a shot. Returns true when the
+// key was consumed. A pick is a one-shot override: it plays that shot's hold and
+// then auto resumes (see cineManualUntilMs).
 export function cineKeyCommand(key) {
-  if (key === '0') { cineAuto = true; cineNextScoreMs = 0; return true; }
+  if (key === '0') { cineAuto = true; cineManualUntilMs = 0; cineNextScoreMs = 0; return true; }
   if (key === '[' || key === ']') {
     cineAuto = false;
     const idx = Math.max(0, CINE_SHOT_IDS.indexOf(cineShot));
     cineShot = CINE_SHOT_IDS[(idx + (key === ']' ? 1 : CINE_SHOT_IDS.length - 1)) % CINE_SHOT_IDS.length];
     cineShotSinceMs = 0;
     cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false;
+    armManualShotHold();
     return true;
   }
   if (/^[1-5]$/.test(key)) {
@@ -2013,15 +2031,23 @@ export function cineKeyCommand(key) {
     cineShot = CINE_SHOT_IDS[Number(key) - 1] || cineShot;
     cineShotSinceMs = 0;
     cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false;
+    armManualShotHold();
     return true;
   }
   return false;
+}
+function armManualShotHold() {
+  const hold = cineManualHoldOverrideMs != null && !Number.isNaN(cineManualHoldOverrideMs)
+    ? cineManualHoldOverrideMs
+    : (Number(CINE_SHOTS[cineShot]?.minMs) || CINE_MIN_SHOT_MS);
+  cineManualUntilMs = cinePacedMs + hold;
 }
 // Leaving cinematic: back to auto and drop per-session motion/tour state.
 // Every field the director accumulates is reset here: half-resets used to leak
 // a stale paced clock, narrative phase and gaggle into the next session.
 export function cineResetDirector() {
   cineAuto = true;
+  cineManualUntilMs = 0;
   cineShotSinceMs = 0;
   cineNextScoreMs = 0;
   cineLastReason = '';
