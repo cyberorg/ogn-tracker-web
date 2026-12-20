@@ -24237,6 +24237,10 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
   // encoder size would upscale blur (the old code forced pixel ratio 1, so a
   // phone exported at its CSS width, ~390 px).
   const EXPORT_MAX_MP = 2.5;
+  // Realtime (manual) capture: if the device cannot render the raised export
+  // ratio at this rate, the ratio costs more (choppy playback) than it buys
+  // (sharpness), so capture falls back to the device's own pixel ratio.
+  const MANUAL_CAPTURE_MIN_FPS = 25;
   const exportPixelRatio = (canvas) => {
     const cssW = Math.max(1, canvas.clientWidth || canvas.width || 1280);
     const cssH = Math.max(1, canvas.clientHeight || canvas.height || 720);
@@ -24308,22 +24312,64 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       showToast('Video export failed in this browser.', 3200);
     }
   };
+  // Median rAF interval over `ms` of normal rendering, used to decide whether
+  // the raised export ratio is affordable. Ticks are timeout-bounded so a
+  // hidden tab (no rAF) measures as "no data" (0) instead of hanging.
+  const manualFrameMedianMs = async (ms) => {
+    const t0 = performance.now();
+    const deltas = [];
+    let last = t0;
+    while (!manualStartCancel && performance.now() - t0 < ms) {
+      await new Promise(res => {
+        const id = requestAnimationFrame(res);
+        setTimeout(() => { cancelAnimationFrame(id); res(); }, 300);
+      });
+      const t = performance.now();
+      // Skip the first stretch: the ratio change resizes the canvas and its
+      // render churn is not the steady-state per-frame cost.
+      if (t - t0 > 400) deltas.push(t - last);
+      last = t;
+    }
+    if (!deltas.length) return 0;
+    deltas.sort((a, b) => a - b);
+    return deltas[Math.floor(deltas.length / 2)];
+  };
   const startManual = async (canvas, mime) => {
     manualStarting = true; manualStartCancel = false;
     manualChunks = []; manualMime = mime; manualStartTs = replayTsMs; manualStartedAt = Date.now();
     try { manualPrevRatio = map3d.getPixelRatio?.(); } catch (_) { manualPrevRatio = null; }
+    const restoreRatio = () => {
+      if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
+      manualPrevRatio = null;
+    };
     // Realtime capture only draws what the device can render, so this is the
     // export target capped at 2x (a phone needs ~2.8x CSS width for 1080):
     // sharper than the old forced 1x without promising stepped-path quality.
     manualRatioUsed = Math.max(1, Math.min(2, exportPixelRatio(canvas).ratio));
     if (manualRatioUsed !== manualPrevRatio) { try { map3d.setPixelRatio(manualRatioUsed); } catch (_) {} }
+    let ratioReduced = false;
+    // The raised ratio is only worth it if the device still renders it in
+    // time: at 2x a weak GPU halves its frame rate and playback turns choppy
+    // (measured 20 -> 10 fps on an Intel HD 530; the encoder itself costs
+    // ~8%). Sample briefly at the target and fall back to the device's own
+    // ratio when it cannot hold MANUAL_CAPTURE_MIN_FPS. Only meaningful while
+    // the replay actually moves - an idle map renders nothing, so its frame
+    // intervals say nothing about GPU headroom.
+    if (manualPrevRatio != null && manualRatioUsed > manualPrevRatio && G.replayRafId !== null) {
+      const medMs = await manualFrameMedianMs(1200);
+      if (manualStartCancel) { manualStarting = false; restoreRatio(); return; }
+      if (medMs > 0 && medMs > 1000 / MANUAL_CAPTURE_MIN_FPS) {
+        ratioReduced = true;
+        manualRatioUsed = manualPrevRatio;
+        try { map3d.setPixelRatio(manualRatioUsed); } catch (_) {}
+      }
+    }
     manualWakeLock = await requestWakeLock();
     if (manualStartCancel) {
       manualStarting = false;
       try { manualWakeLock?.release?.(); } catch (_) {}
       manualWakeLock = null;
-      if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
-      manualPrevRatio = null;
+      restoreRatio();
       return;
     }
     const stream = canvas.captureStream(30);
@@ -24334,7 +24380,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     manualRec.start(1000);
     manualStarting = false;
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true'); btn.textContent = '⏹ 0:00';
-    showToast('Manual video capture started — drive playback/camera freely, click ⏹ to stop.', 3000);
+    showToast(`Manual video capture started${ratioReduced ? ' (reduced resolution to keep playback smooth)' : ''} — drive playback/camera freely, click ⏹ to stop.`, 3000);
     manualTimer = setInterval(() => {
       if (!replayActive || !map3dActive || !map3dReady) { stopManual(true); return; }
       const secs = Math.floor((Date.now() - manualStartedAt) / 1000);
