@@ -2495,6 +2495,20 @@ export async function loadReplayTrack() {
   }
 }
 
+// Display identity for one replayed aircraft. OGN addresses can carry a
+// callsign prefix in front of the 24-bit device hex (pgp66e4f5 vs 66e4f5);
+// canonicalAddress only knows the flr|fnt|ogn|ica relay prefixes, so the same
+// device arrived twice in one slice (focused marker + field marker), visibly
+// splitting while the aircraft turns. Group by the trailing hex instead: a
+// match needs the 6 hex chars to start the string or follow a non-hex char,
+// so a longer hex id is never truncated.
+export function replayDeviceKey(id) {
+  const raw = String(id || '').trim().toLowerCase();
+  const m = raw.match(/(?:^|[^0-9a-f])([0-9a-f]{6})$/);
+  if (m) return 'hex:' + m[1];
+  return 'id:' + (G.canonicalAddress?.(raw) || raw);
+}
+
 export async function loadReplaySlice(forceProgress = true) {
   if (!G.replayActive) return;
   const ts = G.replayTsMs
@@ -2528,7 +2542,7 @@ export async function loadReplaySlice(forceProgress = true) {
       };
       G.replayPoints.push(pt);
       seen.add(pt.id);
-      if (hasFocus && (G.canonicalAddress?.(pt.id) || String(pt.id).toLowerCase()) === (G.canonicalAddress?.(G.replayFollowAddress) || String(G.replayFollowAddress).toLowerCase())) continue;
+      if (hasFocus && replayDeviceKey(pt.id) === replayDeviceKey(G.replayFollowAddress)) continue;
       const name = G.esc(pt.label);
       const color = t.color || G.THEME.accent;
       const tooltip = `${G.esc(pt.label)}${pt.alt != null ? ' · ' + G.fmtAlt(pt.alt) : ''}${Number.isFinite(pt.speed) ? ' · ' + G.fmtWindSpeed(pt.speed * 3.6) : ''}${Number.isFinite(pt.climb) ? ' · ' + G.fmtClimb(pt.climb) : ''}`;
@@ -2644,9 +2658,7 @@ export async function loadReplaySlice(forceProgress = true) {
       return G.canonicalAddress?.(id) === id ? 1 : 0;
     };
     for (const pt of points) {
-      const devKey = G.deviceGroupKey
-        ? G.deviceGroupKey({ address: pt?.id })
-        : (G.canonicalAddress?.(pt?.id) || String(pt?.id || '').toLowerCase());
+      const devKey = replayDeviceKey(pt?.id);
       const prev = byDev.get(devKey);
       if (!prev || pref(pt) > pref(prev)
         || (pref(pt) === pref(prev) && (Number(pt.ts) || 0) >= (Number(prev.ts) || 0))) {
@@ -2660,7 +2672,7 @@ export async function loadReplaySlice(forceProgress = true) {
   points.forEach(p => {
     // The slice can contain a future fix (query window is ts ±60 s). The
     // focused G.aircraft is drawn only by the interpolated focus marker.
-    if (hasFocus && (G.canonicalAddress?.(p.id) || String(p.id).toLowerCase()) === (G.canonicalAddress?.(G.replayFollowAddress) || String(G.replayFollowAddress).toLowerCase())) return;
+    if (hasFocus && replayDeviceKey(p.id) === replayDeviceKey(G.replayFollowAddress)) return;
     seenIds.add(p.id);
     const name = G.esc(p.label);
     const dotColor = G.selectedTracks.get(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id)?.color || G.replayColorFor(p.id);

@@ -33,7 +33,8 @@ G.distMeters = (lat1, lon1, lat2, lon2) => {
 
 const m = await import('file://' + resolve(repo, 'replay.js'));
 const { igcParseLatLon, igcParseDate, igcGuessAircraftType, igcTrackStats,
-  parseIgcText, computeReplayTrackSegments, replayWindow, replayWindowStartForAnchor } = m;
+  parseIgcText, computeReplayTrackSegments, replayWindow, replayWindowStartForAnchor,
+  replayDeviceKey } = m;
 
 let n = 0, ok = 0;
 const t = (name, fn) => { n++; try { fn(); ok++; } catch (e) { console.error(`FAIL ${name}: ${e.message.split('\n')[0]}`); } };
@@ -164,6 +165,18 @@ t('renormalizeTaskDistances: overlapping SSS is not subtracted as a scoring leg'
   assert.ok(task.scoringKm > 0 && task.scoringKm < task.totalTaskKm,
     `scoring ${task.scoringKm} should be inside full route ${task.totalTaskKm}`);
 });
+
+// --- replay display identity -------------------------------------------------
+t('replayDeviceKey: callsign prefix groups with the device hex', () =>
+  assert.equal(replayDeviceKey('pgp66e4f5'), replayDeviceKey('66e4f5')));
+t('replayDeviceKey: relay prefixes group too', () => {
+  assert.equal(replayDeviceKey('FNT66E4F5'), replayDeviceKey('66e4f5'));
+  assert.equal(replayDeviceKey('ogn66e4f5'), replayDeviceKey('66e4f5'));
+});
+t('replayDeviceKey: a longer hex id is never truncated', () =>
+  assert.notEqual(replayDeviceKey('aabbccdd'), replayDeviceKey('bbccdd')));
+t('replayDeviceKey: feeder ids keep their own key', () =>
+  assert.equal(replayDeviceKey('air6999_9749x'), 'id:air6999_9749x'));
 
 console.log(`unit-replay: ${ok}/${n} passed`);
 process.exit(ok === n ? 0 : 1);
