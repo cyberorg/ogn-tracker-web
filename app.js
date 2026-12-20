@@ -5,7 +5,7 @@ import { decodeTrackTransport } from './track-transport.js';
 import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
-import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
+import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace } from './cine.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -2719,6 +2719,7 @@ const CINE_GIMBAL_TAU_S = 3.5;          // pointing ease (wall): very deliberate
 const CINE_GIMBAL_DEADBAND_DEG = 3.5;   // course-noise gate: smaller wobble never moves the camera
 const CINE_COURSE_MAX_RATE_DEG_S = 18;  // gimbal slew cap: helicopter-slow at every replay speed
 const CINE_GIMBAL_CENTER_TAU_S = 0.9;   // frame isolation at 1x (scaled by 1/replaySpeed)
+const CINE_GIMBAL_CENTER_TAU_GUARD_S = 0.35; // ...tightened while the subject is out (still an ease, never a snap)
 const CINE_GIMBAL_CENTER_TAU_MIN_S = 0.12; // wall floor: at 50x the scaled tau is 18 ms and a slice step snaps in one apply; 120 ms spreads it over several applies (lag at 50x ≈ 120 ms of wall travel, subject stays framed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
 let cineGimbalHeadingAtMs = 0;
@@ -2742,6 +2743,19 @@ const CINE_SUBJECT_ERR_ZOOM_MAX = 2.5;   // max extra zoom-out levels
 let cineSubjectErrZoom = 0;             // eased extra zoom-out keeping the subject framed
 let cineSubjectErrLatched = false;
 let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)
+let cineSubjectGuardOn = false;         // measured subject left the frame: drop lead + ease
+// Framing trim: a gentle pitch correction while the subject sits above the
+// frame (a high pitch aims at the ground past it). Slow and one-sided - the
+// recovery is a steer, never a snap (user directive: no sudden camera moves).
+const CINE_FRAME_TRIM_MAX_DEG = 14;
+const CINE_FRAME_TRIM_RATE_DEG_S = 1.2;
+let cineFrameTrimDeg = 0;
+let cineFrameTrimAtMs = 0;
+// Off-frame widen: when the subject leaves the viewport the guaranteed re-frame
+// is a slow pull-back (screen offset shrinks proportionally with zoom-out),
+// held a few seconds so re-tightening cannot pump.
+const CINE_FRAME_WIDEN_ZOOM = 1.2;
+let cineFrameWidenUntilMs = 0;
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
 // a device-only stutter can be captured with one diagnostics tap.
@@ -2800,7 +2814,7 @@ function cineTraceSummary() {
       `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
       `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
       ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups} lost=${cd.lost || 0}`
-      + ` lastLoss=${cd.lastLoss ? `${cd.lastLoss.shot}/p${cd.lastLoss.pitch ?? '-'}/z${cd.lastLoss.zoom ?? '-'}/${cd.lastLoss.phase || '-'}/${(cd.lastLoss.outMs / 1000).toFixed(1)}s` : '-'}`
+      + ` lastLoss=${cd.lastLoss ? `${cd.lastLoss.shot}/p${cd.lastLoss.pitch ?? '-'}/z${cd.lastLoss.zoom ?? '-'}/${cd.lastLoss.phase || '-'}/${(cd.lastLoss.outMs / 1000).toFixed(1)}s${cd.lastLoss.marginPx != null ? `/out${cd.lastLoss.marginPx}px@${cd.lastLoss.pos}` : ''}` : '-'}`
       + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineBaseZoom) ? cineBaseZoom.toFixed(1) : '-'}`
       + ` errZ=${cineSubjectErrZoom.toFixed(1)} pSet=${chaseUserPitchSet ? 1 : 0} zSet=${chaseUserAdjusted ? 1 : 0}`
     : '';
@@ -13574,22 +13588,21 @@ function chaseLeadCameraCenter(dest, course) {
   return L.latLng(ahead[0], s3dWrapLon(ahead[1]));
 }
 
-// Strict viewport test for the subject-loss counter (no marker cull margin).
-// Returns null when the projection is unavailable: a frame that has not
-// rendered yet must never be booked as a loss.
-function cineSubjectOnScreen(lat, lon, alt) {
+// Subject screen position for the cine loss counter and recovery guard.
+// Returns { x, y, w, h } in px (x far left + behind=true when the subject is
+// behind the camera), or null when the projection is unavailable - a frame
+// that has not rendered yet must never be booked as a loss.
+function cineSubjectScreenPos(lat, lon, alt) {
   if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
-  const projectable = !!s3dGetMainProjectionMatrix();
-  const pt = s3dProject3DPoint(lon, lat, Number.isFinite(alt) ? alt : null);
-  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
-    // A live projection that yields no screen point means the subject is
-    // behind the camera - that IS a loss. No matrix yet (first frames) is
-    // unknown, never a loss.
-    return projectable ? false : null;
-  }
   const { width, height } = s3dViewportSize();
   if (!width || !height) return null;
-  return pt.x >= 0 && pt.x <= width && pt.y >= 0 && pt.y <= height;
+  const pt = s3dProject3DPoint(lon, lat, Number.isFinite(alt) ? alt : null);
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+    return s3dGetMainProjectionMatrix()
+      ? { x: -width, y: height / 2, w: width, h: height, behind: true }
+      : null;
+  }
+  return { x: pt.x, y: pt.y, w: width, h: height, behind: false };
 }
 
 function centerOnFollowed(force = false, animate = true, panDuration = 0.2, align3D = true, frameZoom = false) {
@@ -13716,6 +13729,15 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // per content second — sun-side/formation framing read the true
       // flight); its own orbit/whip offsets ride on top uncapped.
       const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      // Relaxed shots pan slower (user directive Dec 20 2026: no snappy camera
+      // movements): the cinematic pace scales the course-follow caps, so the
+      // movie camera never matches a course swing 1:1 on a slow scene. Action
+      // shots keep the helicopter-slow baseline.
+      const cinePace = Math.max(1, Number(cineCurrentPace()) || 1);
+      const gimbalTauS = CINE_GIMBAL_TAU_S * Math.min(1.4, cinePace);
+      const gimbalDeadband = CINE_GIMBAL_DEADBAND_DEG + (cinePace > 1 ? 1 : 0);
+      const gimbalCorrMaxRate = CINE_COURSE_MAX_RATE_DEG_S / cinePace;
+      const gimbalTrackMaxRate = CINE_COURSE_TRACK_MAX_DEG_S / cinePace;
       const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
       const dtTarget = Math.max(0, Math.min(0.25, (nowW - (cineGimbalTargetAtMs || nowW)) / 1000));
       cineGimbalTargetAtMs = nowW;
@@ -13740,12 +13762,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           // correction. The total is capped at a watchable rate, so no replay
           // speed can spin the camera; the correction alone keeps its slow
           // helicopter cap so a shot change still pans calmly.
-          const ff = Math.max(-CINE_COURSE_TRACK_MAX_DEG_S, Math.min(CINE_COURSE_TRACK_MAX_DEG_S, targetRate)) * dtS;
-          const corrMax = CINE_COURSE_MAX_RATE_DEG_S * dtS;
-          const corr = Math.abs(d) >= CINE_GIMBAL_DEADBAND_DEG
-            ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / CINE_GIMBAL_TAU_S))))
+          const ff = Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS;
+          const corrMax = gimbalCorrMaxRate * dtS;
+          const corr = Math.abs(d) >= gimbalDeadband
+            ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))))
             : 0;
-          const maxStep = CINE_COURSE_TRACK_MAX_DEG_S * dtS;
+          const maxStep = gimbalTrackMaxRate * dtS;
           cineGimbalHeading = ((cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, ff + corr))) + 360) % 360;
         }
       }
@@ -13757,16 +13779,21 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       const errAbs = Math.abs(gimbalErr);
       if (errAbs > CINE_SUBJECT_ERR_ZOOM_IN_DEG) cineSubjectErrLatched = true;
       else if (errAbs < CINE_SUBJECT_ERR_ZOOM_OUT_DEG) cineSubjectErrLatched = false;
-      const wantErrZoom = cineSubjectErrLatched && !fullTaskFrame
-        ? Math.min(CINE_SUBJECT_ERR_ZOOM_MAX, Math.max(0.25, (errAbs - CINE_SUBJECT_ERR_ZOOM_OUT_DEG) / 12))
-        : 0;
-      const errTau = wantErrZoom > cineSubjectErrZoom ? 0.8 : 2.5;
+      // Widen either for a big heading error or while the subject is off-frame
+      // (the guard keeps that latched a few seconds so it cannot pump).
+      const wantErrZoom = Math.max(
+        cineSubjectErrLatched && !fullTaskFrame
+          ? Math.min(CINE_SUBJECT_ERR_ZOOM_MAX, Math.max(0.25, (errAbs - CINE_SUBJECT_ERR_ZOOM_OUT_DEG) / 12))
+          : 0,
+        nowW < cineFrameWidenUntilMs && !fullTaskFrame ? CINE_FRAME_WIDEN_ZOOM : 0);
+      // No snappy zooms: widen and re-tighten at the same unhurried rate.
+      const errTau = 1.6;
       cineSubjectErrZoom += (wantErrZoom - cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
       if (Math.abs(cineSubjectErrZoom) < 0.01) cineSubjectErrZoom = 0;
       chaseHeading = cineGimbalHeading;
       chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     }
-    if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch));
+    if (!chaseUserPitchSet) chasePitch = Math.max(8, Math.min(78, cine.pitch + cineFrameTrimDeg));
     // Cinematic dolly: zoom in/out around the zoom the user had when
     // cinematic started. A manual zoom gesture wins and disables it. The
     // whole-task frame allows the wider fit range instead of the z10 floor.
@@ -13788,6 +13815,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineGimbalCenter = null;
     cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
     cineSubjectErrZoom = 0; cineSubjectErrLatched = false;
+    cineSubjectGuardOn = false;
+    cineFrameTrimDeg = 0; cineFrameTrimAtMs = 0; cineFrameWidenUntilMs = 0;
   }
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -13839,6 +13868,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineGimbalCenter = null;
     cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
     cineSubjectErrZoom = 0; cineSubjectErrLatched = false;
+    cineSubjectGuardOn = false;
+    cineFrameTrimDeg = 0; cineFrameTrimAtMs = 0; cineFrameWidenUntilMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
     suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -13862,10 +13893,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (!force && addr && chaseActive && !fullTaskFrame) {
     // The tour frames a specific subject: the chase look-ahead only pushes it
     // off-centre (an empty frame at high zoom). Follow keeps it.
-    if (!tourSubj) dest = chaseLeadCameraCenter(dest, chaseHeading);
+    if (!tourSubj && !cineSubjectGuardOn) dest = chaseLeadCameraCenter(dest, chaseHeading);
     // Cinematic forward lead: shifts the framed centre along the (cinematic)
     // heading without moving the follow target.
-    if (cine && Math.abs(cine.forwardM) > 1) {
+    if (cine && Math.abs(cine.forwardM) > 1 && !cineSubjectGuardOn) {
       const ahead = stationRangePointKm(dest.lat, dest.lng, chaseHeading, cine.forwardM / 1000);
       if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
         dest = L.latLng(ahead[0], s3dWrapLon(ahead[1]));
@@ -13896,7 +13927,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC };
     } else {
       const dtS = Math.max(0, Math.min(0.25, (nowC - (cineGimbalCenter.atMs || nowC)) / 1000));
-      const tauEff = Math.max(CINE_GIMBAL_CENTER_TAU_S / spd, CINE_GIMBAL_CENTER_TAU_MIN_S);
+      // The recovery guard tightens the tau but keeps it an ease: bringing a
+      // lost subject back must never teleport the camera (no sudden moves).
+      const tauBase = cineSubjectGuardOn ? CINE_GIMBAL_CENTER_TAU_GUARD_S : CINE_GIMBAL_CENTER_TAU_S;
+      const tauEff = Math.max(tauBase / spd, CINE_GIMBAL_CENTER_TAU_MIN_S);
       const k = dtS > 0 ? 1 - Math.exp(-dtS / tauEff) : 0;
       cineGimbalCenter.lat += (dest.lat - cineGimbalCenter.lat) * k;
       cineGimbalCenter.lng = s3dWrapLon(cineGimbalCenter.lng + (s3dWrapLon(dest.lng - cineGimbalCenter.lng)) * k);
@@ -14042,13 +14076,41 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       });
     }
     if (align3D && !(chaseActive && !force)) start3DFollowAlign(addr, ease3D ? Math.round(panDuration * 1000) + 60 : 60);
-    // Subject-loss counter (diagnostics): measured after the camera pose is
-    // applied. Whole-task frames deliberately centre the task, not the pilot,
-    // so they never count. Episodes (1 s out) are debounced in cine.js.
+    // Subject-loss counter + recovery guard (diagnostics): measured after the
+    // camera pose is applied. Whole-task frames deliberately centre the task,
+    // not the pilot, so they never count. The guard uses hysteresis (engage
+    // 60 px outside, release 20 px inside); while engaged the next tick drops
+    // the chase/cine lead and snaps the gimbal centre, so a lost subject is
+    // brought back instead of staying lost for the whole lag.
     if (cine && !fullTaskFrame) {
-      cineNoteSubjectLoss(cineSubjectOnScreen(lat, lon, alt),
-        (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
-        { pitch: Number(map3d.getPitch?.()), zoom: Number(map3d.getZoom?.()) });
+      const pos = cineSubjectScreenPos(lat, lon, alt);
+      const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const inView = pos
+        ? (!pos.behind && pos.x >= 0 && pos.x <= pos.w && pos.y >= 0 && pos.y <= pos.h)
+        : null;
+      cineNoteSubjectLoss(inView, nowW, {
+        pitch: Number(map3d.getPitch?.()), zoom: Number(map3d.getZoom?.()),
+        x: pos?.x, y: pos?.y, w: pos?.w, h: pos?.h, behind: !!pos?.behind,
+      });
+      if (pos) {
+        const margin = Math.max(-pos.x, pos.x - pos.w, -pos.y, pos.y - pos.h);
+        cineSubjectGuardOn = margin > (cineSubjectGuardOn ? -20 : 60);
+        // Off-frame: widen for a few seconds - a pull-back shrinks the screen
+        // offset proportionally, so it always re-frames, unlike a pitch guess.
+        if (margin > 0) cineFrameWidenUntilMs = nowW + 4000;
+        // Gentle pitch trim while the subject is above the frame: a high pitch
+        // aims at the ground past it, so the top edge cuts it off. Steer the
+        // pitch down at a watched rate (no sudden moves) and relax back inside.
+        const abovePx = Math.max(0, -pos.y);
+        const trimWant = abovePx > 0
+          ? -Math.min(CINE_FRAME_TRIM_MAX_DEG, 4 + (abovePx / Math.max(1, pos.h)) * 12)
+          : 0;
+        const dtT = Math.max(0, Math.min(0.5, (nowW - (cineFrameTrimAtMs || nowW)) / 1000));
+        cineFrameTrimAtMs = nowW;
+        const step = CINE_FRAME_TRIM_RATE_DEG_S * dtT;
+        cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - cineFrameTrimDeg));
+        if (Math.abs(cineFrameTrimDeg) < 0.05) cineFrameTrimDeg = 0;
+      }
     }
   }
   return true;
