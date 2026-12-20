@@ -5,7 +5,7 @@ import { decodeTrackTransport } from './track-transport.js';
 import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
-import { initCinematic, cineUpdate, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
+import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -2799,7 +2799,7 @@ function cineTraceSummary() {
       ` phase=${cd.phase || '-'}${cd.reason ? `/${cd.reason}` : ''}` +
       `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
       `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
-      ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups}`
+      ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups} lost=${cd.lost || 0}`
       + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineBaseZoom) ? cineBaseZoom.toFixed(1) : '-'}`
       + ` errZ=${cineSubjectErrZoom.toFixed(1)} pSet=${chaseUserPitchSet ? 1 : 0} zSet=${chaseUserAdjusted ? 1 : 0}`
     : '';
@@ -13573,6 +13573,24 @@ function chaseLeadCameraCenter(dest, course) {
   return L.latLng(ahead[0], s3dWrapLon(ahead[1]));
 }
 
+// Strict viewport test for the subject-loss counter (no marker cull margin).
+// Returns null when the projection is unavailable: a frame that has not
+// rendered yet must never be booked as a loss.
+function cineSubjectOnScreen(lat, lon, alt) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return null;
+  const projectable = !!s3dGetMainProjectionMatrix();
+  const pt = s3dProject3DPoint(lon, lat, Number.isFinite(alt) ? alt : null);
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+    // A live projection that yields no screen point means the subject is
+    // behind the camera - that IS a loss. No matrix yet (first frames) is
+    // unknown, never a loss.
+    return projectable ? false : null;
+  }
+  const { width, height } = s3dViewportSize();
+  if (!width || !height) return null;
+  return pt.x >= 0 && pt.x <= width && pt.y >= 0 && pt.y <= height;
+}
+
 function centerOnFollowed(force = false, animate = true, panDuration = 0.2, align3D = true, frameZoom = false) {
   // A paused 3D map is hidden (2D mode or mobile list view); do not queue new
   // eases into it. Leaflet following still works when 3D is simply inactive.
@@ -14023,6 +14041,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       });
     }
     if (align3D && !(chaseActive && !force)) start3DFollowAlign(addr, ease3D ? Math.round(panDuration * 1000) + 60 : 60);
+    // Subject-loss counter (diagnostics): measured after the camera pose is
+    // applied. Whole-task frames deliberately centre the task, not the pilot,
+    // so they never count. Episodes (1 s out) are debounced in cine.js.
+    if (cine && !fullTaskFrame) {
+      cineNoteSubjectLoss(cineSubjectOnScreen(lat, lon, alt),
+        (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+    }
   }
   return true;
 }
@@ -24890,9 +24915,12 @@ function cineSelectionSubjects() {
   out.sort((a, b) => a.d - b.d);
   return out.map(o => o.addr);
 }
-function syncCineButton() {
-  const btn = $('cineBtn');
-  if (!btn) return;
+// Whether the cinematic camera is actually applying right now: the mode flag
+// alone is not enough. The director only runs inside a chase (or the auto
+// tour), so a persisted/leftover flag with a plain follow used to light the
+// button while nothing happened - the first tap then turned it OFF and only
+// the second one entered chase. The button and the tap both use this state.
+function cineButtonUiState() {
   const mapOk = map3dReady && map3dActive && !map3dPaused;
   // A subject captured in one transport mode is meaningless in the other.
   if (cineSelectionPoolActive() && cinePoolReplayMode !== replayActive) setCineSelectionSubjects(null);
@@ -24933,14 +24961,27 @@ function syncCineButton() {
     } catch (_) { tourReady = true; } // never hide on doubt
   }
   const show = !!((subjectOk || selectionReady || tourReady) && mapOk);
+  // FPV is excluded: the eye path owns the camera there, the director is skipped.
+  const chaseRunning = replayActive
+    ? (!!replayFollowAddress && !!replayChaseActive && !replayFpvActive)
+    : (!!followedAddress && !!followChaseActive && !followFpvActive);
+  const tourRunning = cinematicMode && !following && (selectionReady || tourReady);
+  const running = !!cinematicMode && (chaseRunning || tourRunning);
+  return { show, running };
+}
+
+function syncCineButton() {
+  const btn = $('cineBtn');
+  if (!btn) return;
+  const { show, running } = cineButtonUiState();
   const st = cineButtonState();
-  const sig = `${show}|${cinematicMode}|${st.auto}|${st.shot}`;
+  const sig = `${show}|${running}|${st.auto}|${st.shot}`;
   if (sig === cineBtnSig) return;
   cineBtnSig = sig;
   btn.hidden = !show;
-  btn.classList.toggle('active', cinematicMode);
-  btn.setAttribute('aria-pressed', String(cinematicMode));
-  const title = cinematicMode
+  btn.classList.toggle('active', running);
+  btn.setAttribute('aria-pressed', String(running));
+  const title = running
     ? `Cinematic camera on · ${st.label}${st.auto ? ' (auto)' : ' (manual)'} · hold for next shot`
     : 'Cinematic camera off';
   btn.title = title;
@@ -24968,7 +25009,7 @@ $('cineBtn')?.addEventListener('pointerdown', (e) => {
   try { e.target.setPointerCapture?.(e.pointerId); } catch (_) {}
   cineBtnHoldTimer = setTimeout(() => {
     cineBtnHoldTimer = null;
-    if (!cinematicMode) return;
+    if (!cineButtonUiState().running) return;
     cineBtnHoldConsumed = true;
     if (cineKeyCommand(']')) {
       syncCineButton();
@@ -24987,7 +25028,9 @@ $('cineBtn')?.addEventListener('pointercancel', cineBtnRelease);
 $('cineBtn')?.addEventListener('contextmenu', (e) => e.preventDefault());
 $('cineBtn')?.addEventListener('click', () => {
   if (cineBtnHoldConsumed) { cineBtnHoldConsumed = false; return; }
-  cinematicMode = !cinematicMode;
+  // Toggle what the button SHOWS: if cinematic is flagged on but inert (no
+  // chase/tour), the first tap activates it instead of turning the flag off.
+  cinematicMode = !cineButtonUiState().running;
   if (!cinematicMode) {
     cineResetDirector();
     cinePoolReplayMode = null;

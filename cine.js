@@ -255,6 +255,9 @@ let cinePrevCourseMs = 0;
 let cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
 let cineTerrainOk = true;           // DEM loaded under the subject/corridor
 let cineLastLanding = false;        // shared flight state of the last update (diag)
+let cineSubjectLostCount = 0;       // subject-out-of-viewport episodes (diag)
+let cineSubjectOutSinceMs = 0;      // wall start of the current out-of-view streak
+let cineSubjectLossCounted = false;
 let cineTerrainCheckAtMs = 0;
 let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot change
 let cineShotHistory = [];           // recent shot sequence for narrative variety
@@ -2127,6 +2130,21 @@ export function setCineFramePaced(v, fps) {
 // which segment, how long the shot has been held, whether the DEM gate is
 // what is holding it, plus the tuning surfaces added in the Dec 2026 review
 // passes (post-dramatic cooldown, milestone latches, best gaggle linearity).
+// Diagnostics: count subject-out-of-viewport episodes. app.js computes
+// `inView` from the 3D projection after the camera is applied; null/unknown
+// never books a loss. One episode counts once, after 1 s continuously out, so
+// a transition frame or a deliberately framed whole-task shot is not a loss.
+export function cineNoteSubjectLoss(inView, nowMs) {
+  const t = Number(nowMs);
+  if (inView !== false) { cineSubjectOutSinceMs = 0; cineSubjectLossCounted = false; return; }
+  if (!Number.isFinite(t)) return;
+  if (!cineSubjectOutSinceMs) { cineSubjectOutSinceMs = t; return; }
+  if (!cineSubjectLossCounted && t - cineSubjectOutSinceMs >= 1000) {
+    cineSubjectLostCount++;
+    cineSubjectLossCounted = true;
+  }
+}
+
 export function cineDiag() {
   let formation = null;
   for (const g of cineTour.groups || []) {
@@ -2140,6 +2158,7 @@ export function cineDiag() {
     shotAgeS: cineShotSinceMs ? Math.max(0, (cinePacedMs - cineShotSinceMs) / 1000) : 0,
     terrainOk: !!cineTerrainOk,
     landing: !!cineLastLanding,
+    lost: cineSubjectLostCount,
     family: CINE_SHOTS[cineShot]?.family || '',
     reason: cineLastReason || '',
     phase: cineNarrativePhase,

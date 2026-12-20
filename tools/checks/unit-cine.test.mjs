@@ -49,7 +49,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 };
 
 const {
-  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced,
+  initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced, cineNoteSubjectLoss,
   setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis
 } = await import('file://' + resolve(repo, 'cine.js'));
@@ -488,6 +488,27 @@ recordLandedAddr = '';
   assert.ok(p.pitch >= 14.5 && p.pitch <= 22, `touchdown keeps a low but usable pitch (${p.pitch.toFixed(1)})`);
   assert.equal(cineDiag().landing, true, 'diag exposes the landing state');
   setCineFramePaced(false);
+}
+
+// --- subject-loss counter: 1 s debounce, one count per episode -------------
+{
+  cineResetDirector();
+  const before = cineDiag().lost;
+  const t0 = 100000;
+  cineNoteSubjectLoss(false, t0);
+  cineNoteSubjectLoss(false, t0 + 500);
+  assert.equal(cineDiag().lost, before, 'no count before 1 s out');
+  cineNoteSubjectLoss(false, t0 + 1100);
+  assert.equal(cineDiag().lost, before + 1, 'counts once after 1 s out');
+  cineNoteSubjectLoss(false, t0 + 5000);
+  assert.equal(cineDiag().lost, before + 1, 'the same episode counts once');
+  cineNoteSubjectLoss(true, t0 + 5000);
+  cineNoteSubjectLoss(false, t0 + 6000);
+  cineNoteSubjectLoss(false, t0 + 7100);
+  assert.equal(cineDiag().lost, before + 2, 'a new episode counts again');
+  cineNoteSubjectLoss(null, t0 + 7100);
+  cineNoteSubjectLoss(false, t0 + 8200);
+  assert.equal(cineDiag().lost, before + 2, 'unknown (null) resets instead of booking a loss');
 }
 
 // --- R4 regression: re-entering cinematic does not pop the camera ---------
