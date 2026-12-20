@@ -247,6 +247,7 @@ let cineLastTickMs = 0;             // paced clock of the last director tick
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
 let cineLastWallMs = 0;
 let cineFramePaced = false;         // video capture: advance per output frame, not wall time
+let cineFrameStepMs = 1000 / 24;    // one export frame of director time (set from the export fps)
 let cineLoopOrbit = null;           // unwrapped orbit angle while the orbit shot loops
 let cineTurnRateDegS = null;        // smoothed turn rate from the chase heading
 let cinePrevCourseDeg = null;
@@ -1411,7 +1412,7 @@ function cinePickReason(shot, s) {
 // even when the replay is sped up (or exported faster than realtime).
 function cinePacedNowMs() {
   if (cineFramePaced) {
-    cinePacedMs += 1000 / 24;
+    cinePacedMs += cineFrameStepMs;
     return cinePacedMs;
   }
   const w = performance.now();
@@ -2060,9 +2061,13 @@ export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false
 // and inert in normal use.
 let cinePanTestMode = false;
 export function setCinePanTestMode(v) { cinePanTestMode = !!v; }
-// Video export advances the director per output frame.
-export function setCineFramePaced(v) {
+// Video export advances the director per output frame. The frame step is the
+// export's own frame duration: a fixed 24 fps step made every cine move run
+// 25% fast in a 30 fps export (the director advances 41.7 ms per 33.3 ms frame).
+export function setCineFramePaced(v, fps) {
   cineFramePaced = !!v;
+  const f = Number(fps);
+  if (Number.isFinite(f) && f > 0) cineFrameStepMs = 1000 / f;
   // The two modes use different clocks: drop the wall anchor so the first
   // tick after a switch starts from a sane delta, not a stale 400 ms clamp.
   cineLastWallMs = 0;

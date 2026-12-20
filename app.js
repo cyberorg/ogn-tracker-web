@@ -2658,6 +2658,17 @@ let cineGimbalHeadingAtMs = 0;
 const CINE_GIMBAL_TARGET_TAU_S = 1.0;
 let cineGimbalTargetSm = null;          // continuous (unwrapped) filtered target
 let cineGimbalTargetAtMs = 0;
+// Turn feed-forward + subject-keeping: a thermal turns 15-30 deg/s at 1x, so a
+// pure error-chasing gimbal carried a permanent lag (the subject drifted out of
+// the frame). The subject's own turn rate is fed forward, capped at a still
+// watchable rate; when even that cannot keep up (high replay speed multiplies
+// the turn), the framing widens until the subject is back in view.
+const CINE_COURSE_TRACK_MAX_DEG_S = 40;  // total gimbal rate cap (feed-forward + correction)
+const CINE_SUBJECT_ERR_ZOOM_IN_DEG = 25; // heading error that starts widening the shot
+const CINE_SUBJECT_ERR_ZOOM_OUT_DEG = 12; // ... and releases below this (hysteresis)
+const CINE_SUBJECT_ERR_ZOOM_MAX = 2.5;   // max extra zoom-out levels
+let cineSubjectErrZoom = 0;             // eased extra zoom-out keeping the subject framed
+let cineSubjectErrLatched = false;
 let cineGimbalCenter = null;            // {lat, lng, atMs} eased camera centre (cine only)
 // Rolling trace of the applied cinematic pose for diagnostics: the last ~15 s
 // of camera applies, summarised as per-channel range + direction reversals so
@@ -13612,24 +13623,50 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
       const dtTarget = Math.max(0, Math.min(0.25, (nowW - (cineGimbalTargetAtMs || nowW)) / 1000));
       cineGimbalTargetAtMs = nowW;
+      const prevTargetSm = cineGimbalTargetSm;
       if (!Number.isFinite(cineGimbalTargetSm)) cineGimbalTargetSm = gimbalTargetRaw;
       else cineGimbalTargetSm += (((gimbalTargetRaw - cineGimbalTargetSm + 540) % 360) - 180) * (1 - Math.exp(-dtTarget / CINE_GIMBAL_TARGET_TAU_S));
       const gimbalTarget = ((cineGimbalTargetSm % 360) + 360) % 360;
+      // Wall-clock turn rate of the smoothed subject course (the target is
+      // unwrapped, so this is a plain derivative). Fed forward below.
+      const targetRate = Number.isFinite(prevTargetSm) && dtTarget > 0
+        ? (cineGimbalTargetSm - prevTargetSm) / dtTarget
+        : 0;
+      let gimbalErr = 0;
       if (!Number.isFinite(cineGimbalHeading)) {
         cineGimbalHeading = gimbalTarget; // seed on engagement: no snap
       } else {
+        const dtS = Math.max(0, Math.min(0.25, (nowW - cineGimbalHeadingAtMs) / 1000));
         const d = ((gimbalTarget - cineGimbalHeading + 540) % 360) - 180;
-        if (Math.abs(d) >= CINE_GIMBAL_DEADBAND_DEG) {
-          const dtS = Math.max(0, Math.min(0.25, (nowW - cineGimbalHeadingAtMs) / 1000));
-          if (dtS > 0) {
-            // Eased pan toward the target, never faster than the slew cap.
-            const step = d * (1 - Math.exp(-dtS / CINE_GIMBAL_TAU_S));
-            const maxStep = CINE_COURSE_MAX_RATE_DEG_S * dtS;
-            cineGimbalHeading = ((cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, step)) + 360) % 360) % 360;
-          }
+        gimbalErr = d;
+        if (dtS > 0) {
+          // Feed-forward the subject's turn plus the deadbanded error
+          // correction. The total is capped at a watchable rate, so no replay
+          // speed can spin the camera; the correction alone keeps its slow
+          // helicopter cap so a shot change still pans calmly.
+          const ff = Math.max(-CINE_COURSE_TRACK_MAX_DEG_S, Math.min(CINE_COURSE_TRACK_MAX_DEG_S, targetRate)) * dtS;
+          const corrMax = CINE_COURSE_MAX_RATE_DEG_S * dtS;
+          const corr = Math.abs(d) >= CINE_GIMBAL_DEADBAND_DEG
+            ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / CINE_GIMBAL_TAU_S))))
+            : 0;
+          const maxStep = CINE_COURSE_TRACK_MAX_DEG_S * dtS;
+          cineGimbalHeading = ((cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, ff + corr))) + 360) % 360;
         }
       }
       cineGimbalHeadingAtMs = nowW;
+      // Subject-keeping safety net: at high replay speed even a full-rate track
+      // cannot keep up (the subject turns Nx faster than the camera may spin),
+      // so widen the framing while the heading error stays large. Hysteresis
+      // and an eased value keep it from pumping; it releases once re-centred.
+      const errAbs = Math.abs(gimbalErr);
+      if (errAbs > CINE_SUBJECT_ERR_ZOOM_IN_DEG) cineSubjectErrLatched = true;
+      else if (errAbs < CINE_SUBJECT_ERR_ZOOM_OUT_DEG) cineSubjectErrLatched = false;
+      const wantErrZoom = cineSubjectErrLatched && !fullTaskFrame
+        ? Math.min(CINE_SUBJECT_ERR_ZOOM_MAX, Math.max(0.25, (errAbs - CINE_SUBJECT_ERR_ZOOM_OUT_DEG) / 12))
+        : 0;
+      const errTau = wantErrZoom > cineSubjectErrZoom ? 0.8 : 2.5;
+      cineSubjectErrZoom += (wantErrZoom - cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
+      if (Math.abs(cineSubjectErrZoom) < 0.01) cineSubjectErrZoom = 0;
       chaseHeading = cineGimbalHeading;
       chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     }
@@ -13638,7 +13675,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // cinematic started. A manual zoom gesture wins and disables it. The
     // whole-task frame allows the wider fit range instead of the z10 floor.
     if (!chaseUserAdjusted && Number.isFinite(cineBaseZoom)) {
-      cineTargetZoom = cineTargetZoomFor(cineBaseZoom, cine.zoom, tourSubj?.fitZoom);
+      cineTargetZoom = cineTargetZoomFor(cineBaseZoom, cine.zoom - cineSubjectErrZoom, tourSubj?.fitZoom);
       cineZoomApplied = true;
     }
   } else if (cineZoomApplied) {
@@ -13654,6 +13691,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
     cineGimbalCenter = null;
     cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
+    cineSubjectErrZoom = 0; cineSubjectErrLatched = false;
   }
   const camAltKey = `${replayActive ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -13704,6 +13742,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineGimbalHeading = null; cineGimbalHeadingAtMs = 0;
     cineGimbalCenter = null;
     cineGimbalTargetSm = null; cineGimbalTargetAtMs = 0;
+    cineSubjectErrZoom = 0; cineSubjectErrLatched = false;
   }
   if (force && frameZoom && !chaseActive) {
     suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -24113,6 +24152,24 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     const mdat = mp4Box('mdat', ...tracks.map(t => t.data));
     return new Blob([ftyp, moov, mdat], { type: 'video/mp4' });
   };
+  // Export resolution policy: phones target a 1080-class short side (720 on
+  // low-memory Androids), desktop 1920 wide, always under a ~2.5 MP budget.
+  // The capture canvas must actually have those pixels - raising only the
+  // encoder size would upscale blur (the old code forced pixel ratio 1, so a
+  // phone exported at its CSS width, ~390 px).
+  const EXPORT_MAX_MP = 2.5;
+  const exportPixelRatio = (canvas) => {
+    const cssW = Math.max(1, canvas.clientWidth || canvas.width || 1280);
+    const cssH = Math.max(1, canvas.clientHeight || canvas.height || 720);
+    const isMobile = (window.innerWidth || 0) <= 800;
+    const mem = Number(navigator.deviceMemory);
+    const targetW = isMobile ? (mem > 0 && mem <= 4 ? 720 : 1080) : 1920;
+    const budgetRatio = Math.sqrt((EXPORT_MAX_MP * 1e6) / (cssW * cssH));
+    return {
+      targetW,
+      ratio: Math.max(1, Math.min(targetW / cssW, 3, budgetRatio)),
+    };
+  };
   // MP4/H.264 first: streamed MediaRecorder WebM carries no duration (players
   // show an endless slider), and plain 'video/mp4' is VP9-in-MP4 in Chrome, so
   // the avc1 variants come first and plain mp4 (e.g. Safari) after them.
@@ -24149,6 +24206,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
   // again stops and saves; replay exit or leaving 3D view auto-stops+saves.
   let manualRec = null, manualTimer = null, manualWakeLock = null, manualChunks = null,
     manualStopped = null, manualMime = null, manualStartedAt = 0, manualStartTs = 0, manualPrevRatio = null,
+    manualRatioUsed = 1,
     manualStarting = false, manualStartCancel = false;
   const stopManual = async (save) => {
     manualStarting = false; manualStartCancel = false;
@@ -24161,7 +24219,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
     try { manualWakeLock?.release?.(); } catch (_) {}
     manualWakeLock = null;
-    if (manualPrevRatio > 1) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
+    if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
     manualPrevRatio = null;
     if (save && chunks.length) {
       downloadChunks(chunks, mimeUsed, startTs);
@@ -24175,18 +24233,23 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     manualStarting = true; manualStartCancel = false;
     manualChunks = []; manualMime = mime; manualStartTs = replayTsMs; manualStartedAt = Date.now();
     try { manualPrevRatio = map3d.getPixelRatio?.(); } catch (_) { manualPrevRatio = null; }
-    if (manualPrevRatio > 1) { try { map3d.setPixelRatio(1); } catch (_) {} }
+    // Realtime capture only draws what the device can render, so this is the
+    // export target capped at 2x (a phone needs ~2.8x CSS width for 1080):
+    // sharper than the old forced 1x without promising stepped-path quality.
+    manualRatioUsed = Math.max(1, Math.min(2, exportPixelRatio(canvas).ratio));
+    if (manualRatioUsed !== manualPrevRatio) { try { map3d.setPixelRatio(manualRatioUsed); } catch (_) {} }
     manualWakeLock = await requestWakeLock();
     if (manualStartCancel) {
       manualStarting = false;
       try { manualWakeLock?.release?.(); } catch (_) {}
       manualWakeLock = null;
-      if (manualPrevRatio > 1) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
+      if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { map3d.setPixelRatio(manualPrevRatio); } catch (_) {} }
       manualPrevRatio = null;
       return;
     }
     const stream = canvas.captureStream(30);
-    manualRec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5000000 });
+    const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round((canvas.width || 0) * (canvas.height || 0) * 30 * 0.18)));
+    manualRec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
     manualRec.ondataavailable = e => { if (e?.data?.size) manualChunks.push(e.data); };
     manualStopped = new Promise(res => { manualRec.onstop = res; });
     manualRec.start(1000);
@@ -24227,31 +24290,36 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     const startTs = replayTsMs;
     if (!(endTs > startTs + 5000)) { showToast('Nothing to export: playhead is already at the end of the replay window.', 3200); return; }
     exporting = true; exportStop = false;
-    // Capture-paced camera: the director advances per output frame so moves
-    // stay slow in the video regardless of how much replay time a frame spans.
-    setCineFramePaced(true);
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true');
     const wasPlaying = G.replayRafId !== null;
     let prevRatio = null;
     try { prevRatio = map3d.getPixelRatio?.(); } catch (_) {}
+    let appliedRatio = null;
     let wakeLock = null;
     wakeLock = await requestWakeLock();
     const chunks = [];
     let rec = null;
     try {
       stopReplayPlayback();
-      if (prevRatio > 1) { try { map3d.setPixelRatio(1); } catch (_) {} }
+      const exportPx = exportPixelRatio(canvas);
+      appliedRatio = exportPx.ratio;
+      if (prevRatio !== appliedRatio) { try { map3d.setPixelRatio(appliedRatio); } catch (_) {} }
       const durMs0 = endTs - startTs;
-      const FPS = 24;
-      const MAX_FRAMES = 10800; // ~7.5 min of realtime output; longer flights step up (sped up)
+      const FPS = 30;
+      // Capture-paced camera: the director advances per output frame so moves
+      // stay slow in the video regardless of how much replay time a frame
+      // spans. Pass the fps so the paced clock matches the output timeline.
+      setCineFramePaced(true, FPS);
+      const MAX_FRAMES = 10800; // 6 min of output at 30 fps; longer flights step up (sped up)
       let stepMs = 1000 / FPS;
       if (durMs0 / stepMs > MAX_FRAMES) stepMs = durMs0 / MAX_FRAMES;
       const totalFrames = Math.ceil(durMs0 / stepMs);
       const speedupWc = Math.max(1, Math.round(stepMs / 1000 * FPS));
       const fmtDur = secs => secs >= 60 ? `${Math.floor(secs / 60)}m${String(Math.round(secs % 60)).padStart(2, '0')}s` : `${Math.round(secs)}s`;
-      const outScale = Math.min(1, 1280 / (canvas.width || 1280));
+      const outScale = Math.min(1, exportPx.targetW / (canvas.width || exportPx.targetW));
       const outW = Math.max(2, Math.round((canvas.width || 1280) * outScale / 2) * 2);
       const outH = Math.max(2, Math.round((canvas.height || 720) * outScale / 2) * 2);
+      const bitrate = Math.min(20e6, Math.max(4e6, Math.round(outW * outH * FPS * 0.15)));
       // Prefer AVC -> MP4 (plays everywhere, exact duration); VP8/WebM stays
       // the fallback where no AVC encoder config is supported.
       let encCfg = null, encIsAvc = false;
@@ -24264,12 +24332,12 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
         ];
         for (const c of avcCandidates) {
           try {
-            if ((await VideoEncoder.isConfigSupported({ ...c, width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported) { encCfg = c; encIsAvc = true; break; }
+            if ((await VideoEncoder.isConfigSupported({ ...c, width: outW, height: outH, bitrate, framerate: FPS })).supported) { encCfg = c; encIsAvc = true; break; }
           } catch (_) {}
         }
         if (!encCfg) {
           try {
-            if ((await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate: 3000000, framerate: FPS })).supported) encCfg = { codec: 'vp8' };
+            if ((await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate, framerate: FPS })).supported) encCfg = { codec: 'vp8' };
           } catch (_) {}
         }
       }
@@ -24295,7 +24363,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
           },
           error: e => { encErr = e; }
         });
-        encoder.configure({ ...encCfg, width: outW, height: outH, bitrate: 3000000, framerate: FPS });
+        encoder.configure({ ...encCfg, width: outW, height: outH, bitrate, framerate: FPS });
         // Burn the focused aircraft's vertical name tag into the capture
         // (DOM labels are not part of the WebGL canvas): dark tag above the
         // projected marker, accent tick + pointer, name reading bottom-to-top,
@@ -24552,7 +24620,7 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       setCineFramePaced(false);
       btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
       try { wakeLock?.release?.(); } catch (_) {}
-      if (prevRatio > 1) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
+      if (prevRatio != null && prevRatio !== appliedRatio) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
       replayTsMs = startTs;
       updateReplaySliderFromTs();
       updateReplayFocusMarker();
@@ -24885,10 +24953,19 @@ function syncCineButton() {
 // it on long-press and it would eat the hold.
 let cineBtnHoldTimer = null;
 let cineBtnHoldConsumed = false;
+let cineBtnPointerId = null;
+const cineBtnHoldStop = () => { clearTimeout(cineBtnHoldTimer); cineBtnHoldTimer = null; };
 $('cineBtn')?.addEventListener('pointerdown', (e) => {
   if (e.button != null && e.button !== 0) return;
-  clearTimeout(cineBtnHoldTimer);
+  cineBtnHoldStop();
   cineBtnHoldConsumed = false;
+  cineBtnPointerId = e.pointerId;
+  // Capture the pointer: on a phone the finger drifts a few px on a 34px
+  // button, and without capture the browser re-targets the events away
+  // (pointerleave) so the hold dies before 500 ms - the trailing click then
+  // toggles cinematic OFF instead of cycling the shot. touch-action:none on
+  // .cine-btn also keeps the browser from claiming the gesture as a pan.
+  try { e.target.setPointerCapture?.(e.pointerId); } catch (_) {}
   cineBtnHoldTimer = setTimeout(() => {
     cineBtnHoldTimer = null;
     if (!cinematicMode) return;
@@ -24900,10 +24977,13 @@ $('cineBtn')?.addEventListener('pointerdown', (e) => {
     }
   }, 500);
 });
-const cineBtnHoldStop = () => { clearTimeout(cineBtnHoldTimer); cineBtnHoldTimer = null; };
-$('cineBtn')?.addEventListener('pointerup', cineBtnHoldStop);
-$('cineBtn')?.addEventListener('pointercancel', cineBtnHoldStop);
-$('cineBtn')?.addEventListener('pointerleave', cineBtnHoldStop);
+const cineBtnRelease = (e) => {
+  if (e && cineBtnPointerId != null && e.pointerId !== cineBtnPointerId) return;
+  cineBtnPointerId = null;
+  cineBtnHoldStop();
+};
+$('cineBtn')?.addEventListener('pointerup', cineBtnRelease);
+$('cineBtn')?.addEventListener('pointercancel', cineBtnRelease);
 $('cineBtn')?.addEventListener('contextmenu', (e) => e.preventDefault());
 $('cineBtn')?.addEventListener('click', () => {
   if (cineBtnHoldConsumed) { cineBtnHoldConsumed = false; return; }
