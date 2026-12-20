@@ -15,8 +15,8 @@ const repo = resolve(process.argv[2] || fileURLToPath(new URL('../../..', import
 // alias window to globalThis so the module evaluates under node.
 if (typeof globalThis.window === 'undefined') globalThis.window = globalThis;
 
-const G = (await import('file://' + resolve(repo, 'globals.js'))).G;
-const { renormalizeTaskDistances } = await import('file://' + resolve(repo, 'comp-scoring.js'));
+const G = (await import('file://' + resolve(repo, 'js', 'globals.js'))).G;
+const { renormalizeTaskDistances } = await import('file://' + resolve(repo, 'js', 'comp-scoring.js'));
 
 // --- G stubs the tested functions rely on ---
 G.REPLAY_TRACK_GAP_S = 20 * 60;                       // 20 min gap → new segment
@@ -31,7 +31,7 @@ G.distMeters = (lat1, lon1, lat2, lon2) => {
   return 2 * R * Math.asin(Math.sqrt(a));
 };
 
-const m = await import('file://' + resolve(repo, 'replay.js'));
+const m = await import('file://' + resolve(repo, 'js', 'replay.js'));
 const { igcParseLatLon, igcParseDate, igcGuessAircraftType, igcTrackStats,
   parseIgcText, computeReplayTrackSegments, replayWindow, replayWindowStartForAnchor,
   replayDeviceKey } = m;

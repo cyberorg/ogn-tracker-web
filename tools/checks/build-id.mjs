@@ -6,7 +6,7 @@ import path from 'node:path';
 
 const mode = process.argv[2] || 'check';
 const repo = process.argv[3] || process.cwd();
-const file = path.join(repo, 'build-id.js');
+const file = path.join(repo, 'js', 'build-id.js');
 const RE = /export const BUILD_ID = '(\d{6}[a-z]+)';/;
 
 function todayStamp() {

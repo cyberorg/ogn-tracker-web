@@ -1,6 +1,6 @@
 // Unit tests for the pure text helpers in utils.js.
 import assert from 'node:assert/strict';
-import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from '../../utils.js';
+import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from '../../js/utils.js';
 
 console.log('== unit tests (text utils) ==');
 

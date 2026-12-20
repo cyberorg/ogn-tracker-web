@@ -1,6 +1,6 @@
 // Unit tests for the pure Wind Flow grid helpers in wind-flow.js.
 import assert from 'node:assert/strict';
-import { windFlowSampleGrid, windFlowGridCoversBounds } from '../../wind-flow.js';
+import { windFlowSampleGrid, windFlowGridCoversBounds } from '../../js/wind-flow.js';
 
 console.log('== unit tests (wind flow grid) ==');
 

@@ -9,6 +9,8 @@ import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFo
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
 import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from './utils.js';
 import { initWindFlow, syncWindFlow } from './wind-flow.js';
+import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, registerEsriSatProtocol } from './basemaps.js';
+import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -907,220 +909,6 @@ if (!hashHadCoords) {
   } catch (_) {}
 }
 
-const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x}/{y}.png', {
-  maxNativeZoom: 16, maxZoom: 18,
-  attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a>'
-});
-// Esri World Imagery answers missing tiles with an opaque "Map data not yet
-// available" placeholder (HTTP 200, flat #cccccc) instead of a 404 - often at
-// high zoom while a lower zoom is covered. Both the 2D Leaflet layer and the
-// 3D MapLibre source fetch through these helpers: the placeholder is detected
-// and the nearest covered lower-zoom tile is substituted; the renderer then
-// stretches it, which looks exactly like normal overzoom.
-const ESRI_SAT_TILE_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
-const esriSatTileCache = new Map();       // 'z/x/y' -> Promise<{buf, crop}>
-const esriSatCroppedCache = new Map();    // 'z/x/y' -> encoded cropped JPEG (ArrayBuffer)
-const esriSatFailUntil = new Map();       // 'z/x/y' -> epoch ms before a retry is allowed
-const esriPlaceholderByZoom = new Map();  // z -> { len, hash } of the placeholder image
-const ESRI_SAT_CACHE_MAX = 600;
-const ESRI_SAT_FAIL_TTL_MS = 30000;       // negative cache so a dead tile is not hammered
-const ESRI_SAT_TIMEOUT_MS = 8000;         // a hung Esri response must not pend forever
-const ESRI_SAT_RETRIES = 1;
-
-function esriSatHash(buf) {
-  const bytes = new Uint8Array(buf);
-  let h = 0x811c9dc5;
-  for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 0x01000193); }
-  return h >>> 0;
-}
-
-async function esriSatLooksPlaceholder(buf) {
-  if (typeof createImageBitmap !== 'function') return false;
-  try {
-    const bmp = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
-    const n = 32;
-    const canvas = typeof OffscreenCanvas !== 'undefined'
-      ? new OffscreenCanvas(n, n)
-      : Object.assign(document.createElement('canvas'), { width: n, height: n });
-    const ctx = canvas.getContext('2d', { willReadFrequently: true });
-    ctx.drawImage(bmp, 0, 0, n, n);
-    bmp.close?.();
-    const { data } = ctx.getImageData(0, 0, n, n);
-    let flat = 0;
-    for (let i = 0; i < data.length; i += 4) {
-      if (Math.abs(data[i] - 204) <= 10 && Math.abs(data[i + 1] - 204) <= 10 && Math.abs(data[i + 2] - 204) <= 10) flat++;
-    }
-    return flat / (n * n) >= 0.8;
-  } catch (_) { return false; }
-}
-
-async function esriSatIsPlaceholder(z, buf) {
-  const known = esriPlaceholderByZoom.get(z);
-  if (known) return buf.byteLength === known.len && esriSatHash(buf) === known.hash;
-  if (buf.byteLength > 40000) return false; // the placeholder is a small flat image
-  if (!(await esriSatLooksPlaceholder(buf))) return false;
-  esriPlaceholderByZoom.set(z, { len: buf.byteLength, hash: esriSatHash(buf) });
-  return true;
-}
-
-// Best available imagery for one tile: itself ({ buf, crop: null }) or the
-// nearest covered lower-zoom parent plus the crop rectangle of this tile
-// inside that parent. The crop matters: handing every child the whole parent
-// makes adjacent tiles show the same image and their edges disagree.
-// Rejects like a missing tile when nothing is available.
-// One bounded tile request: the caller's abort stays final, a timeout or
-// network error retries once. (A hung Esri response used to keep the tile
-// pending forever, so it never loaded and was never retried either.)
-function esriSatFetchBuffer(url, signal) {
-  const attempt = tryNo => new Promise((resolve, reject) => {
-    if (signal?.aborted) { reject(signal.reason || new DOMException('Aborted', 'AbortError')); return; }
-    const ac = new AbortController();
-    const onAbort = () => ac.abort(signal.reason);
-    signal?.addEventListener('abort', onAbort, { once: true });
-    const timer = setTimeout(() => ac.abort(new Error('Esri imagery timeout')), ESRI_SAT_TIMEOUT_MS);
-    const done = () => { clearTimeout(timer); signal?.removeEventListener('abort', onAbort); };
-    fetch(url, { signal: ac.signal })
-      .then(res => { if (!res.ok) throw new Error(`Esri imagery ${res.status}`); return res.arrayBuffer(); })
-      .then(buf => { done(); resolve(buf); })
-      .catch(err => {
-        done();
-        if (signal?.aborted) { reject(signal.reason || new DOMException('Aborted', 'AbortError')); return; }
-        if (tryNo < ESRI_SAT_RETRIES) { setTimeout(() => attempt(tryNo + 1).then(resolve, reject), 250); return; }
-        reject(err);
-      });
-  });
-  return attempt(0);
-}
-
-function fetchEsriSatTile(z, x, y, signal) {
-  const key = `${z}/${x}/${y}`;
-  const hit = esriSatTileCache.get(key);
-  if (hit) return hit;
-  const failAt = esriSatFailUntil.get(key);
-  if (failAt) {
-    if (failAt > Date.now()) return Promise.reject(new Error('Esri imagery temporarily unavailable'));
-    esriSatFailUntil.delete(key);
-  }
-  const job = (async () => {
-    // Once a zoom is known to be placeholder-covered, start the parent
-    // request in parallel: the chain otherwise costs one full round trip per
-    // missing zoom level, per tile.
-    const parentPromise = (z > 2 && esriPlaceholderByZoom.has(z))
-      ? fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal).catch(() => null)
-      : null;
-    const buf = await esriSatFetchBuffer(ESRI_SAT_TILE_URL(z, x, y), signal);
-    if (z > 2 && await esriSatIsPlaceholder(z, buf)) {
-      const parent = (parentPromise ? await parentPromise : null)
-        || await fetchEsriSatTile(z - 1, x >> 1, y >> 1, signal);
-      const c = parent.crop || { sx: 0, sy: 0, size: 256 };
-      return {
-        buf: parent.buf,
-        crop: { sx: c.sx + (x & 1) * c.size / 2, sy: c.sy + (y & 1) * c.size / 2, size: c.size / 2 }
-      };
-    }
-    return { buf, crop: null };
-  })();
-  esriSatTileCache.set(key, job);
-  job.catch(err => {
-    esriSatTileCache.delete(key);
-    // Caller aborts are not failures; real ones are remembered briefly so a
-    // dead tile is not re-fetched on every frame or pan.
-    if (err?.name !== 'AbortError') {
-      esriSatFailUntil.set(key, Date.now() + ESRI_SAT_FAIL_TTL_MS);
-      if (esriSatFailUntil.size > ESRI_SAT_CACHE_MAX) esriSatFailUntil.delete(esriSatFailUntil.keys().next().value);
-    }
-  });
-  if (esriSatTileCache.size > ESRI_SAT_CACHE_MAX) esriSatTileCache.delete(esriSatTileCache.keys().next().value);
-  return job;
-}
-
-// 3D: MapLibre custom protocol for the Esri imagery source.
-let esriSatProtocolReady = false;
-function registerEsriSatProtocol() {
-  if (esriSatProtocolReady || !window.maplibregl?.addProtocol) return esriSatProtocolReady;
-  try {
-    maplibregl.addProtocol('esrisat', (params, abortController) => {
-      const m = /^esrisat:\/\/tile\/(\d+)\/(\d+)\/(\d+)/.exec(params.url || '');
-      if (!m) return Promise.reject(new Error(`bad esrisat url: ${params.url}`));
-      const tz = Number(m[1]), tx = Number(m[2]), ty = Number(m[3]);
-      return fetchEsriSatTile(tz, tx, ty, abortController?.signal)
-        .then(async ({ buf, crop }) => {
-          if (!crop) return { data: buf };
-          // Cut this tile out of the lower-zoom parent and scale it up, which
-          // is what overzoom would render (the placeholder detection already
-          // proved createImageBitmap exists). Siblings share a parent, so the
-          // encoded result is cached per child instead of re-encoded on
-          // every re-request.
-          const cropKey = `${tz}/${tx}/${ty}`;
-          const cachedCrop = esriSatCroppedCache.get(cropKey);
-          if (cachedCrop) return { data: cachedCrop };
-          const img = await createImageBitmap(new Blob([buf], { type: 'image/jpeg' }));
-          const size = 256;
-          const canvas = typeof OffscreenCanvas !== 'undefined'
-            ? new OffscreenCanvas(size, size)
-            : Object.assign(document.createElement('canvas'), { width: size, height: size });
-          canvas.getContext('2d').drawImage(img, crop.sx, crop.sy, crop.size, crop.size, 0, 0, size, size);
-          img.close?.();
-          const blob = canvas.convertToBlob
-            ? await canvas.convertToBlob({ type: 'image/jpeg', quality: 0.9 })
-            : await new Promise(resolve => canvas.toBlob(resolve, 'image/jpeg', 0.9));
-          const out = await blob.arrayBuffer();
-          esriSatCroppedCache.set(cropKey, out);
-          if (esriSatCroppedCache.size > ESRI_SAT_CACHE_MAX) esriSatCroppedCache.delete(esriSatCroppedCache.keys().next().value);
-          return { data: out };
-        });
-    });
-    esriSatProtocolReady = true;
-    const src = MAP3D_BASE_STYLES?.satellite?.sources?.esri;
-    if (src) src.tiles = ['esrisat://tile/{z}/{x}/{y}'];
-  } catch (err) {
-    console.warn('Esri satellite protocol not registered:', err);
-  }
-  return esriSatProtocolReady;
-}
-
-// 2D: Leaflet canvas tiles with the same placeholder fallback.
-const satelliteLayer = (() => {
-  const EsriFallbackTiles = L.GridLayer.extend({
-    createTile(coords, done) {
-      const size = this.getTileSize();
-      if (typeof createImageBitmap !== 'function') {
-        const img = document.createElement('img');
-        img.onload = () => done(null, img);
-        img.onerror = err => done(err, img);
-        img.src = ESRI_SAT_TILE_URL(coords.z, coords.x, coords.y);
-        return img;
-      }
-      const tile = document.createElement('canvas');
-      tile.width = size.x;
-      tile.height = size.y;
-      const ac = new AbortController();
-      tile._ognAbort = ac;
-      fetchEsriSatTile(coords.z, coords.x, coords.y, ac.signal)
-        .then(({ buf, crop }) => createImageBitmap(new Blob([buf], { type: 'image/jpeg' })).then(img => ({ img, crop })))
-        .then(({ img, crop }) => {
-          const ctx = tile.getContext('2d');
-          if (crop) ctx.drawImage(img, crop.sx, crop.sy, crop.size, crop.size, 0, 0, size.x, size.y);
-          else ctx.drawImage(img, 0, 0, size.x, size.y);
-          img.close?.();
-          done(null, tile);
-        })
-        .catch(err => { if (err?.name !== 'AbortError') done(err, tile); });
-      return tile;
-    },
-    _removeTile(key) {
-      this._tiles?.[key]?.el?._ognAbort?.abort();
-      return L.GridLayer.prototype._removeTile.call(this, key);
-    }
-  });
-  return new EsriFallbackTiles({ maxZoom: 18, attribution: 'Tiles &copy; Esri' });
-})();
-const satelliteLabelsLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 18, attribution: 'Labels &copy; Esri'
-});
-const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-  maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
-});
 
 // N8: a failed Leaflet/markercluster CDN script used to kill module evaluation
 // with a blank app shell and no explanation. Show a readable reload card
@@ -1164,67 +952,13 @@ function maybeAutoCenterByGeolocation() {
 }
 setTimeout(maybeAutoCenterByGeolocation, 100);
 
-// Cloud overlay: OpenWeatherMap clouds_new transparent tiles (only cloudy
-// pixels painted, clear sky see-through) — replaces the earlier GIBS WMTS +
-// EUMETView WMS satellite hybrid (user decision). Tiles are fetched through
-// ogn-proxy.php?cloudtile= (key server-side in conf.php, shared 10-min disk
-// cache) so the key's small request quota is spent on unique tiles only, not
-// per user. Native zoom capped at 9 (upscaled beyond).
-const CLOUD_MAX_NATIVE_ZOOM = 9;
-const S3D_CLOUDS = 'ogn-clouds';
-let cloudBust = Math.floor(Date.now() / 600000);
-let cloudFrameTimeMs = null;
-let cloudProbeHash = null;
-let cloudProbeSeq = 0;
-let cloud3dBust = -1;
-let cloud3dVisible = null;
-function cloudTileUrl() {
-  return 'ogn-proxy.php?cloudtile={z}/{x}/{y}';
-}
-const cloudLayer = L.tileLayer(cloudTileUrl(), {
-  opacity: 0.85, maxNativeZoom: CLOUD_MAX_NATIVE_ZOOM, maxZoom: 18,
-  attribution: 'Clouds: <a href="https://openweathermap.org/">OpenWeatherMap</a>'
+// Clouds and rain radar live in overlays.js; wire their live map state.
+initOverlays({
+  map: () => map,
+  map3d: () => map3d,
+  map3dActive: () => map3dActive,
+  refreshWindAloftChipImagery,
 });
-function syncClouds3D() {
-  if (!map3d || !map3dActive) return;
-  try {
-    const url = cloudTileUrl();
-    const visible = map.hasLayer(cloudLayer);
-    if (!map3d.getSource(S3D_CLOUDS)) {
-      map3d.addSource(S3D_CLOUDS, { type: 'raster', tiles: [url], tileSize: 256, maxzoom: CLOUD_MAX_NATIVE_ZOOM, attribution: 'Clouds: OpenWeatherMap' });
-      cloud3dBust = cloudBust;
-      cloud3dVisible = null;
-    } else if (cloud3dBust !== cloudBust) {
-      map3d.getSource(S3D_CLOUDS).setTiles([url]);
-      cloud3dBust = cloudBust;
-    }
-    if (!map3d.getLayer('ogn-clouds-raster')) {
-      const styleLayers = map3d.getStyle?.()?.layers || [];
-      const firstSymbol = styleLayers.find(l => l.type === 'symbol');
-      map3d.addLayer({
-        id: 'ogn-clouds-raster', type: 'raster', source: S3D_CLOUDS,
-        paint: { 'raster-opacity': 0.85 }
-      }, firstSymbol?.id);
-      cloud3dVisible = null;
-    }
-    const vis = visible ? 'visible' : 'none';
-    if (cloud3dVisible !== vis) {
-      map3d.setLayoutProperty('ogn-clouds-raster', 'visibility', vis);
-      cloud3dVisible = vis;
-    }
-  } catch (_) {}
-}
-function refreshClouds() {
-  const bust = Math.floor(Date.now() / 600000);
-  if (bust === cloudBust) return;
-  cloudBust = bust;
-  cloudLayer.setUrl(cloudTileUrl());
-  syncClouds3D();
-  syncRadar3D();
-  probeCloudTileChange();
-}
-setInterval(refreshClouds, 60000);
-probeCloudTileChange();
 
 // Chip timestamps — weather table times and the Radar/Clouds imagery line —
 // use the viewer's browser-local timezone (user decision Dec 12 2026; the
@@ -1245,8 +979,9 @@ function fmtBrowserLocalTime(ms) {
 // readings state — hidden while that section is collapsed).
 function windAloftImageryHtml() {
   const bits = [];
-  if (radarFrameTimeMs) bits.push('Radar: ' + fmtBrowserLocalTime(radarFrameTimeMs));
-  if (cloudFrameTimeMs) bits.push('Clouds: ' + fmtBrowserLocalTime(cloudFrameTimeMs));
+  const radarMs = getRadarFrameTimeMs(), cloudMs = getCloudFrameTimeMs();
+  if (radarMs) bits.push('Radar: ' + fmtBrowserLocalTime(radarMs));
+  if (cloudMs) bits.push('Clouds: ' + fmtBrowserLocalTime(cloudMs));
   return bits.length ? `<div class="wind-aloft-chip-meta">${esc(bits.join(' · '))}</div>` : '';
 }
 function refreshWindAloftChipImagery() {
@@ -1411,96 +1146,7 @@ function windAloftOwmHtml() {
   if (!inner) return '';
   return `<div class="wind-aloft-wx-section"><button type="button" class="wind-aloft-wx-toggle section-head${windAloftWxOpen ? '' : ' collapsed'}" data-chip-action="wind-wx" aria-expanded="${windAloftWxOpen}" title="Weather from Open-Meteo"><span>Weather</span><span class="section-caret" aria-hidden="true">▾</span></button><div class="wind-aloft-wx-body"${windAloftWxOpen ? '' : ' hidden'}>${inner}</div></div>`;
 }
-// OWM tiles carry no frame timestamp, so the clouds time shown in the chip is
-// the last detected change of a probe tile (via the proxy cache): poll one
-// fixed tile's hash each refresh cycle; a change stamps cloudFrameTimeMs=now
-// (approximation of the upstream republication time, within ~10-20 min).
-async function probeCloudTileChange() {
-  const seq = ++cloudProbeSeq;
-  try {
-    const res = await fetch('ogn-proxy.php?cloudtile=3/4/2');
-    if (!res.ok) return;
-    const bytes = new Uint8Array(await res.arrayBuffer());
-    if (!bytes.length) return;
-    let h = 2166136261;
-    for (let i = 0; i < bytes.length; i++) { h ^= bytes[i]; h = Math.imul(h, 16777619) >>> 0; }
-    if (seq !== cloudProbeSeq) return;
-    if (cloudProbeHash === h) return;
-    cloudProbeHash = h;
-    cloudFrameTimeMs = Date.now();
-    refreshWindAloftChipImagery();
-  } catch (_) {}
-}
 
-// Rain radar overlay (RainViewer, no API key): global radar mosaic tiles,
-// refreshed from the public manifest every 10 minutes (new frame path hash
-// per sweep). RainViewer tiles are standard XYZ ({z}/{x}/{y}); GIBS WMTS
-// above is {z}/{y}/{x} (TileRow before TileCol) — do not unify the orders.
-const S3D_RADAR = 'ogn-radar';
-let radarHost = 'https://tilecache.rainviewer.com';
-let radarFramePath = null;
-let radarFrameTimeMs = null;
-let radar3dPath = null;
-let radar3dVisible = null;
-function radarTileTemplate() {
-  return radarFramePath ? `${radarHost}${radarFramePath}/512/{z}/{x}/{y}/2/1_1.png` : null;
-}
-// RainViewer radar pyramids top out at z7 at BOTH 256px and 512px (512 only
-// renders the same levels sharper); beyond that the server returns a
-// "Zoom level not supported" placeholder tile. Cap both renderers at the
-// native max so they upscale instead of requesting unsupported levels.
-const radarLayer = L.tileLayer('https://tilecache.rainviewer.com/v2/radar/pending/512/{z}/{x}/{y}/2/1_1.png', {
-  opacity: 0.7, maxZoom: 18, tileSize: 512, maxNativeZoom: 7,
-  attribution: 'Radar: <a href="https://www.rainviewer.com">RainViewer</a>'
-});
-function syncRadar3D() {
-  if (!map3d || !map3dActive || !radarFramePath) return;
-  try {
-    const url = radarTileTemplate();
-    const visible = map.hasLayer(radarLayer);
-    if (!map3d.getSource(S3D_RADAR)) {
-      map3d.addSource(S3D_RADAR, { type: 'raster', tiles: [url], tileSize: 512, maxzoom: 7, attribution: 'Radar: RainViewer' });
-      radar3dPath = radarFramePath;
-      radar3dVisible = null;
-    } else if (radar3dPath !== radarFramePath) {
-      map3d.getSource(S3D_RADAR).setTiles([url]);
-      radar3dPath = radarFramePath;
-    }
-    if (!map3d.getLayer('ogn-radar-raster')) {
-      const styleLayers = map3d.getStyle?.()?.layers || [];
-      const firstSymbol = styleLayers.find(l => l.type === 'symbol');
-      map3d.addLayer({
-        id: 'ogn-radar-raster', type: 'raster', source: S3D_RADAR,
-        paint: { 'raster-opacity': 0.7 }
-      }, firstSymbol?.id);
-      radar3dVisible = null;
-    }
-    const vis = visible ? 'visible' : 'none';
-    if (radar3dVisible !== vis) {
-      map3d.setLayoutProperty('ogn-radar-raster', 'visibility', vis);
-      radar3dVisible = vis;
-    }
-  } catch (_) {}
-}
-async function fetchRainViewerManifest() {
-  try {
-    const res = await fetch('https://api.rainviewer.com/public/weather-maps.json');
-    if (!res.ok) return;
-    const data = await res.json();
-    if (typeof data?.host === 'string' && data.host) radarHost = data.host;
-    const past = data?.radar?.past;
-    const latest = Array.isArray(past) && past.length ? past[past.length - 1] : null;
-    if (!latest?.path || latest.path === radarFramePath) return;
-    radarFramePath = latest.path;
-    radarFrameTimeMs = Number(latest.time) * 1000 || null;
-    const url = radarTileTemplate();
-    if (url) radarLayer.setUrl(url);
-    syncRadar3D();
-    refreshWindAloftChipImagery();
-  } catch (_) {}
-}
-fetchRainViewerManifest();
-setInterval(fetchRainViewerManifest, 600000);
 
 // Dense marker fields are part of the map, so two fingers there must zoom the
 // map rather than the page. CSS touch-action handles modern browsers; the
@@ -1944,45 +1590,6 @@ const S3D_SAT_VECTOR_BUDGET_MS = 2500;        // max wait in ensure3DMap/set3DBa
 const S3D_SAT_VECTOR_FAIL_COOLDOWN_MS = 5 * 60000; // after a failed/timed-out fetch, fail fast instead of re-stalling every sat3d entry
 let s3dSatVectorStatus = 'idle'; // idle|pending|built|failed (diagnostics)
 let s3dSatVectorFailedAtMs = 0;
-const MAP3D_BASE_STYLES = {
-  liberty: 'https://tiles.openfreemap.org/styles/liberty',
-  satellite: {
-    version: 8,
-    sources: {
-      esri: {
-        type: 'raster',
-        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
-        tileSize: 256,
-        maxzoom: 18,
-        attribution: 'Tiles &copy; Esri'
-      },
-      esriLabels: {
-        type: 'raster',
-        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
-        tileSize: 256,
-        maxzoom: 18,
-        attribution: 'Labels &copy; Esri'
-      }
-    },
-    layers: [
-      { id: 'esri-sat', type: 'raster', source: 'esri' },
-      { id: 'esri-labels', type: 'raster', source: 'esriLabels', layout: { visibility: 'none' } }
-    ]
-  },
-  topo: {
-    version: 8,
-    sources: {
-      opentopo: {
-        type: 'raster',
-        tiles: ['https://a.tile.opentopomap.org/{z}/{x}/{y}.png', 'https://b.tile.opentopomap.org/{z}/{x}/{y}.png', 'https://c.tile.opentopomap.org/{z}/{x}/{y}.png'],
-        tileSize: 256,
-        maxzoom: 17,
-        attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a>'
-      }
-    },
-    layers: [{ id: 'opentopo-base', type: 'raster', source: 'opentopo' }]
-  }
-};
 function buildSatelliteVectorStyle() {
   if (s3dSatVectorStyleBuilt) return Promise.resolve(MAP3D_BASE_STYLES.satellite);
   if (!s3dSatVectorStylePromise) {

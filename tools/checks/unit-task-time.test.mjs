@@ -1,6 +1,6 @@
 // Unit tests: task-local wall clock -> epoch with IANA zones.
 import assert from 'node:assert/strict';
-import { taskLocalToEpochMs } from '../../comp-scoring.js';
+import { taskLocalToEpochMs } from '../../js/comp-scoring.js';
 
 const eq = (a, b, msg) => assert.equal(a, b, msg);
 

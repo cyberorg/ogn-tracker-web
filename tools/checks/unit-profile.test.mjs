@@ -1,6 +1,6 @@
 // Unit tests for the pure topographic-profile helpers.
 import assert from 'node:assert/strict';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from '../../profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from '../../js/profile.js';
 
 console.log('== unit tests (topographic profile) ==');
 

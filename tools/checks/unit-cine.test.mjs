@@ -52,7 +52,7 @@ const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced, cineNoteSubjectLoss,
   setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis, cineLatchZoomTarget, cineCurrentPace
-} = await import('file://' + resolve(repo, 'cine.js'));
+} = await import('file://' + resolve(repo, 'js', 'cine.js'));
 
 // Pin a shot by cycling with ']' (auto director off).
 const pinShot = (id) => {

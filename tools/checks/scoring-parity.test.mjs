@@ -25,7 +25,7 @@ import {
   compEpochMs, compElapsedHours, compPlausibleKmh, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
   taskPointDistanceM, taskTpReached, taskTpRemainingM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk,
   taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs,
-} from '../../comp-scoring.js';
+} from '../../js/comp-scoring.js';
 
 const require = createRequire(import.meta.url);
 const DIR = path.dirname(fileURLToPath(import.meta.url));

@@ -666,8 +666,8 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
 <!-- Classic scripts first (order preserved; these are not ES modules) -->
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-<script src="leaflet-heat.js"></script>
-<script src="tz-lookup.js?v=<?php echo filemtime(__DIR__ . '/tz-lookup.js'); ?>"></script>
+<script src="js/leaflet-heat.js"></script>
+<script src="js/tz-lookup.js?v=<?php echo filemtime(__DIR__ . '/js/tz-lookup.js'); ?>"></script>
 <script>
 window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -701,7 +701,7 @@ window.addEventListener('appinstalled', () => {
     }
   } catch {}
 </script>
-<script type="module" src="app.js?v=<?php echo filemtime(__DIR__ . '/app.js'); ?>"></script>
+<script type="module" src="js/app.js?v=<?php echo filemtime(__DIR__ . '/js/app.js'); ?>"></script>
 <script>
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {

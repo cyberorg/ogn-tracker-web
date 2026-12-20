@@ -12,8 +12,8 @@ import { fileURLToPath } from 'node:url';
 import process from 'node:process';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../../..', import.meta.url)));
-const app = readFileSync(resolve(repo, 'app.js'), 'utf8');
-const replay = readFileSync(resolve(repo, 'replay.js'), 'utf8');
+const app = readFileSync(resolve(repo, 'js', 'app.js'), 'utf8');
+const replay = readFileSync(resolve(repo, 'js', 'replay.js'), 'utf8');
 
 // 1) defs list (app.js, eval bridge)
 const defsBlock = app.match(/const defs = \[([\s\S]*?)\];/);

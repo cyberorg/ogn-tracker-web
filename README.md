@@ -57,7 +57,7 @@ The wind chip's **Weather** section (plain-language current conditions, an "Expe
 
 Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TCP to `aprs.glidernet.org:14580`, HTTPS to the metadata sources, a writable temp directory for caches, and a writable directory **outside the web root** for the SQLite database (the app creates it one level above its own directory, so it is never reachable by URL). A modern browser with ES module support is required for the 3D stack; for strict CSP or offline/self-hosted setups, host the MapLibre/Three.js assets locally and adjust imports/CSP.
 
-1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `app.js`, `comp.js`, `comp-scoring.js`, `sw.js`, `tz-lookup.js` and `.htaccess` to a web directory such as `public_html/ogn/`. Add `guide.html` and `guide/` if you want the in-app pilot's guide available offline.
+1. Upload `ogn-collector.php`, `ogn-proxy.php`, `ogn-sounding.php`, `ogn-sounding-worker.php`, `insights.php`, `index.html`, `style.css`, `js/` (all the browser JavaScript modules, entry `js/app.js`), `sw.js` and `.htaccess` to a web directory such as `public_html/ogn/`. Add `guide.html` and `guide/` if you want the in-app pilot's guide available offline.
 2. Start the collector every minute:
 
    ```cron
@@ -185,12 +185,12 @@ All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory a
 | `ogn-sounding-worker.php` | CLI cache builder for wind-aloft availability and on-demand sounding detail |
 | `insights.php` | Cached rolling 24-hour statistics dashboard and CLI generator |
 | `index.html` | Responsive app shell; loads Leaflet, MapLibre and three.js from CDNs |
-| `app.js` | Parsing, filters, units, map/3D rendering, replay, popups, follow/focus and export |
-| `comp.js` | Competitions UI, XCTrack task import, participant/progress engine, shared-store client |
-| `comp-scoring.js` | DOM-free scoring core shared by the browser and the parity harness — edit here, not in copies |
+| `js/app.js` | Parsing, filters, units, map/3D rendering, replay, popups, follow/focus and export |
+| `js/comp.js` | Competitions UI, XCTrack task import, participant/progress engine, shared-store client |
+| `js/comp-scoring.js` | DOM-free scoring core shared by the browser and the parity harness — edit here, not in copies |
 | `style.css` | Dark responsive styling for the map, controls, list, popups and insights page |
-| `sw.js` | Service worker: offline shell, network-first code assets and the update banner |
-| `tz-lookup.js` | Browser timezone lookup for local timestamps (also used for task-location finish times) |
+| `sw.js` | Service worker at the app root (its scope must cover the whole app): offline shell, network-first code assets and the update banner |
+| `js/tz-lookup.js` | Browser timezone lookup for local timestamps (also used for task-location finish times) |
 | `tools/checks/` | Pre-push/CI gates: `G` bridge check, JS/PHP syntax lint, replay unit tests, scoring parity |
 | `tools/flymaster-daemon.php` | Optional feeder daemon for Flymaster targets (writes its own SQLite database) |
 | `tools/airtribune-daemon.php` | Optional feeder daemon for Airtribune race targets (writes its own SQLite database) |
@@ -203,7 +203,7 @@ All OGN data is stored locally in `ogn-live.sqlite`, which lives one directory a
 
 Run `bash tools/checks/run-all.sh` before pushing. The same script runs in GitHub Actions on every push/PR and as the local pre-push hook. It checks `G` bridge completeness, `node --check` on all JS and `php -l` on all PHP, 23 replay parser unit tests, and client/server competition scoring parity (the PHP harness builds a scratch SQLite database; no live data is touched).
 
-Scoring rules intentionally exist in both `comp-scoring.js` (client) and `$buildCompetitionResults()` in `ogn-proxy.php` (server). Change them together, or the parity gate fails. Deployments do not auto-reload open tabs: an update banner activates the new service worker after a user refresh.
+Scoring rules intentionally exist in both `js/comp-scoring.js` (client) and `$buildCompetitionResults()` in `ogn-proxy.php` (server). Change them together, or the parity gate fails. Deployments do not auto-reload open tabs: an update banner activates the new service worker after a user refresh.
 
 ---
 

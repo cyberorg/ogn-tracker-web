@@ -1,6 +1,6 @@
 // Unit tests for the pure geographic helpers in geo.js.
 import assert from 'node:assert/strict';
-import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from '../../geo.js';
+import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from '../../js/geo.js';
 
 console.log('== unit tests (geo helpers) ==');
 

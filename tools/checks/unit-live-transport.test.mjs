@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Unit test for the compact live decoder. Encoder mirrors encode_live_transport()
 // in ogn-proxy.php; a one-sided change fails this check.
-import { decodeLiveTransport } from '../../live-transport.js';
+import { decodeLiveTransport } from '../../js/live-transport.js';
 
 let failures = 0;
 const ok = (name, cond, extra = '') => {

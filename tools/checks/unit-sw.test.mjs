@@ -47,18 +47,18 @@ const origin = 'https://live.paratracker.in';
 // Dynamic-import shape: destination '' (Safari), versioned comp.js URL.
 puts.length = 0;
 let res = await dispatch({
-  url: `${origin}/ogn/comp.js?v=1797131151`, method: 'GET', mode: 'cors', destination: ''
+  url: `${origin}/ogn/js/comp.js?v=1797131151`, method: 'GET', mode: 'cors', destination: ''
 });
 assert.equal(await res.text(), 'FRESH', 'comp.js dynamic import must be network-first, not stale cache');
 assert.equal(fetchCalls.at(-1)?.cacheMode, 'no-store',
   'code fetches must bypass the HTTP heuristic cache (unstamped imports go stale there for hours)');
 await new Promise(r => setImmediate(r));
-assert.ok(puts.includes(`${origin}/ogn/comp.js`),
+assert.ok(puts.includes(`${origin}/ogn/js/comp.js`),
   `fresh code must also refresh the bare precache key, puts=${JSON.stringify(puts)}`);
 
 // Classic script shape still network-first.
 res = await dispatch({
-  url: `${origin}/ogn/app.js?v=1797131151`, method: 'GET', mode: 'cors', destination: 'script'
+  url: `${origin}/ogn/js/app.js?v=1797131151`, method: 'GET', mode: 'cors', destination: 'script'
 });
 assert.equal(await res.text(), 'FRESH', 'app.js script must be network-first');
 

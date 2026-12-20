@@ -4,7 +4,7 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { decodeTrackTransport, decodeReplayTransport } from '../../track-transport.js';
+import { decodeTrackTransport, decodeReplayTransport } from '../../js/track-transport.js';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
 let failures = 0;
