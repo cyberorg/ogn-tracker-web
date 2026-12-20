@@ -6,6 +6,9 @@ import { profileTransect, profileProject, profileScreenEndpoints, profileExtents
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
 import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace } from './cine.js';
+import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
+import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from './utils.js';
+import { initWindFlow, syncWindFlow } from './wind-flow.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -280,30 +283,6 @@ function s3dRefreshThemeColors() {
   for (const item of map3dDomMarkers.values()) s3dRefreshMarkerStyle(item);
   s3dRefreshBulkLayerColors();
 }
-
-const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
-// One collator for the hot name/type sorts: localeCompare with an options
-// object builds locale machinery on every comparison.
-const NAME_COLLATOR = new Intl.Collator(undefined, { sensitivity: 'base', numeric: true });
-// Cached formatter for the APRS receipt clock: toLocaleTimeString with options
-// constructs an Intl.DateTimeFormat per call and this runs per changed packet.
-const HMS_FORMAT = new Intl.DateTimeFormat([], { hour: '2-digit', minute: '2-digit', second: '2-digit' });
-const cleanName = s => {
-  // Flymaster names sometimes carry literal tabs ("Ivan\tAnissimov"); fold
-  // them into spaces before rejecting control characters.
-  const raw = String(s ?? '').replace(/[\t\n\r]+/g, ' ');
-  if (!raw || /[\u0000-\u001F\u007F-\u009F\uFFFD]/.test(raw) || /[\u2400-\u243F]/.test(raw)) return '';
-  return raw.replace(/\s+/g, ' ').trim();
-};
-const extractStreamName = raw => {
-  const m = String(raw ?? '').match(/Name="([^"]*)"/);
-  return m ? cleanName(m[1]) : '';
-};
-const cleanAlertStatus = s => {
-  const raw = String(s ?? '').trim();
-  const colon = raw.indexOf(':');
-  return (colon === -1 ? raw : raw.slice(0, colon)).trim();
-};
 
 // N2: every ogn-proxy.php fetch goes through proxyFetch so a hung request
 // fails promptly instead of wedging live polling or replay until the browser
@@ -831,25 +810,6 @@ function fmtClimb(mps) {
   return `${Number(mps).toFixed(1)} m/s`;
 }
 
-function haversineKm(lat1, lon1, lat2, lon2) {
-  const R = 6371, toRad = d => d * Math.PI / 180;
-  const dLat = toRad(lat2 - lat1), dLon = toRad(lon2 - lon1);
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLon / 2) ** 2;
-  return R * 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
-}
-
-function bearingDeg(lat1, lon1, lat2, lon2) {
-  const toRad = d => d * Math.PI / 180;
-  const p1 = toRad(lat1), p2 = toRad(lat2), dl = toRad(lon2 - lon1);
-  const y = Math.sin(dl) * Math.cos(p2);
-  const x = Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
-  return (Math.atan2(y, x) * 180 / Math.PI + 360) % 360;
-}
-
-function distMeters(lat1, lon1, lat2, lon2) {
-  return haversineKm(lat1, lon1, lat2, lon2) * 1000;
-}
-
 let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null, hashHadCoords = false, initialFromSavedViewport = false;
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
@@ -1306,433 +1266,25 @@ let wxCurrent = null, wxForecast = null, wxFetchKey = '', wxCurAtMs = 0, wxFcAtM
 // on the DEM surface and particles spawn at random screen points. Self-throttling (adaptive particle
 // count, pauses hidden/off/below-zoom/replay/paused-3D)
 // so it never makes the app sluggish; reduced-motion draws one static frame.
-const WIND_FLOW_MIN_ZOOM = 11;
-const WIND_FLOW_PX_PER_MS = 6.5; // screen px/s per (m/s), Forsyth tuning
-const windFlowCanvas = document.createElement('canvas');
-windFlowCanvas.style.cssText = 'position:absolute;inset:0;width:100%;height:100%;pointer-events:none;display:none;';
-const windFlowCtx = windFlowCanvas.getContext('2d');
-let windFlowGrid = null; // {west,north,stepX,stepY,nx,ny,u[],v[]}
-let windFlowParticles = [];
-// Camera epoch for cached trail-point projections (see windFlowStepDraw).
-let windFlowCamKey = '';
-let windFlowCamEpoch = 0;
-let windFlowRaf = 0;
-let windFlowLastMs = 0;
-let windFlowCoverCheckAt = 0;
-let windFlowFetchTimer = 0;
-let windFlowFetchSeq = 0;
-let windFlowAbort = null;
-let windFlowPerfScale = 1;
-let windFlowCostEma = 0;
-const windFlowReducedMotion = !!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
-// Display-rate policy: >4GB RAM (Chrome exposes navigator.deviceMemory)
-// steps every rAF at the panel's true rate with larger particle caps;
-// <=4GB keeps the ~30fps throttle + tighter adaptive budget. RAM unknown
-// (Safari/Firefox): probe the rAF rate once on first activation.
+// Wind Flow lives in wind-flow.js. This flag is app-owned because the G
+// bridge exposes it and the watch-HUD throttle reads it; the module gets
+// get/set accessors.
 let windFlowHighSpec = Number(navigator.deviceMemory) > 4;
-let windFlowSpecProbed = Number(navigator.deviceMemory) > 0;
-async function windFlowProbeDisplayRate() {
-  if (windFlowSpecProbed) return;
-  windFlowSpecProbed = true;
-  const stamps = [];
-  await new Promise(res => {
-    const tick = (t) => { stamps.push(t); if (stamps.length < 25) requestAnimationFrame(tick); else res(); };
-    requestAnimationFrame(tick);
-  });
-  if (stamps.length < 10) return;
-  const span = stamps[stamps.length - 1] - stamps[0];
-  const hz = span > 0 ? (stamps.length - 1) * 1000 / span : 0;
-  if (hz >= 90 && (Number(navigator.hardwareConcurrency) || 0) >= 6) windFlowHighSpec = true;
-}
-
-function windFlowOverlayOn() { return map.hasLayer(windFlowLayer); }
-function windFlowActiveMap() { return (map3dActive && map3d) ? map3d : map; }
-function windFlowZoom() { const z = Number(windFlowActiveMap()?.getZoom?.()); return Number.isFinite(z) ? z : 0; }
-function windFlowIsActive() {
-  return windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
-    && windFlowZoom() >= WIND_FLOW_MIN_ZOOM && !!windFlowGrid && !document.hidden;
-}
-function windFlowBounds() {
-  const m = windFlowActiveMap(); if (!m) return null;
-  let b; try { b = m.getBounds(); } catch (_) { return null; }
-  if (!b) return null;
-  const sw = b.getSouthWest(), ne = b.getNorthEast();
-  if (!sw || !ne || !(ne.lng > sw.lng) || !(ne.lat > sw.lat)) return null; // antimeridian-wrapped: skip
-  return { south: sw.lat, north: ne.lat, west: sw.lng, east: ne.lng };
-}
-function windFlowGridCovers(bounds) {
-  const g = windFlowGrid;
-  if (!g || !bounds) return false;
-  const gEast = g.west + (g.nx - 1) * g.stepX;
-  const gSouth = g.north - (g.ny - 1) * g.stepY;
-  const ow = Math.min(bounds.east, gEast) - Math.max(bounds.west, g.west);
-  const oh = Math.min(bounds.north, g.north) - Math.max(bounds.south, gSouth);
-  if (ow <= 0 || oh <= 0) return false;
-  return ow * oh >= 0.55 * (bounds.east - bounds.west) * (bounds.north - bounds.south);
-}
-function windFlowScheduleFetch() {
-  clearTimeout(windFlowFetchTimer);
-  windFlowFetchTimer = setTimeout(fetchWindFlowGrid, 400);
-}
-async function fetchWindFlowGrid() {
-  if (!windFlowOverlayOn() || replayActive || windFlowZoom() < WIND_FLOW_MIN_ZOOM) return;
-  const raw = windFlowBounds(); if (!raw) return;
-  const padX = (raw.east - raw.west) * 0.25, padY = (raw.north - raw.south) * 0.25;
-  const bounds = {
-    west: raw.west - padX, east: raw.east + padX,
-    south: Math.max(-85, raw.south - padY), north: Math.min(85, raw.north + padY)
-  };
-  if (windFlowGridCovers(bounds)) return;
-  const seq = ++windFlowFetchSeq;
-  try { windFlowAbort?.abort(); } catch (_) {}
-  const ac = new AbortController(); windFlowAbort = ac;
-  const qs = new URLSearchParams({
-    north: bounds.north.toFixed(4), south: bounds.south.toFixed(4),
-    east: bounds.east.toFixed(4), west: bounds.west.toFixed(4)
-  });
-  try {
-    const res = await proxyFetch('ogn-proxy.php?windgrid=1&' + qs, { signal: ac.signal, cache: 'no-store' });
-    if (!res.ok || seq !== windFlowFetchSeq) return;
-    const data = await res.json();
-    if (!data || !Array.isArray(data.u) || !data.nx || !data.ny || seq !== windFlowFetchSeq) return;
-    windFlowGrid = data;
-    seedWindFlowParticles(true);
-    if (windFlowReducedMotion) {
-      if (windFlowIsActive()) windFlowStepDraw(0.5);
-    } else if (windFlowIsActive()) {
-      windFlowStartLoop();
-    }
-  } catch (_) { /* superseded or failed: keep any previous grid */ }
-}
-function windFlowParticleTarget() {
-  const w = windFlowCanvas.clientWidth || 0, h = windFlowCanvas.clientHeight || 0;
-  const coarse = !!window.matchMedia?.('(pointer: coarse)').matches;
-  // Further reduced density (Dec 17 2026, user: too many particles) —
-  // ~40% fewer particles than the previous reduced state; EMA shed still applies.
-  const density = coarse ? (windFlowHighSpec ? 3000 : 4500) : (windFlowHighSpec ? 2800 : 3500);
-  const base = Math.round(w * h / density);
-  const cap = coarse ? (windFlowHighSpec ? 550 : 450) : (windFlowHighSpec ? 800 : 550);
-  const floor = coarse ? 150 : 230;
-  return Math.max(floor, Math.min(cap, Math.round(base * windFlowPerfScale)));
-}
-function windFlowSpawn(p, randomAge) {
-  const g = windFlowGrid;
-  if (!g) return null;
-  const m = windFlowActiveMap(); if (!m) return null;
-  const cont = m.getContainer?.();
-  const W = windFlowCanvas.clientWidth || cont?.clientWidth || 0;
-  const H = windFlowCanvas.clientHeight || cont?.clientHeight || 0;
-  if (!W || !H) return null;
-  // Spawn at a random screen point unprojected to the ground: uniform
-  // on-screen density in both modes, and in pitched 3D no particles
-  // start in the bbox corners outside the visible trapezoid (strays
-  // in the sky / beyond the horizon). Sky-row unprojections and points
-  // outside the grid are retried.
-  for (let tries = 0; tries < 8; tries++) {
-    const sx = Math.random() * W, sy = Math.random() * H;
-    let ll = null;
-    try { ll = (map3dActive && map3d) ? m.unproject([sx, sy]) : m.containerPointToLatLng([sx, sy]); } catch (_) {}
-    const lat = Number(ll?.lat), lon = Number(ll?.lng);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85) continue;
-    if (!windFlowSample(lat, lon)) continue;
-    p.lat = lat; p.lon = lon;
-    p.life = 2.5 + Math.random() * 4; // long enough for trails to develop
-    p.age = randomAge ? Math.random() * p.life : 0;
-    p.trail = [[p.lat, p.lon]];
-    // Pre-fill the trail upwind (0.1s steps following the sampled flow
-    // backwards) so seeded/respawned particles show full curved
-    // streaks immediately instead of growing them over ~2s.
-    {
-      const tilePx2 = (map3dActive && map3d) ? 512 : 256;
-      const cosLat2 = Math.max(0.05, Math.cos(lat * Math.PI / 180));
-      const warp2 = WIND_FLOW_PX_PER_MS * (40075016.686 * cosLat2 / (tilePx2 * Math.pow(2, windFlowZoom())));
-      let la = lat, lo = lon;
-      const back = [];
-      for (let i = 0; i < 19; i++) {
-        const bs = windFlowSample(la, lo);
-        if (!bs) break;
-        const [bu, bv] = bs;
-        if (Math.hypot(bu, bv) < 0.05) break;
-        la -= (bv * warp2 * 0.1) / 111320;
-        lo -= (bu * warp2 * 0.1) / (111320 * cosLat2);
-        back.push([la, lo]);
-      }
-      if (back.length) p.trail = [...back.reverse(), [lat, lon]];
-    }
-    p.trailTimer = 0;
-    p.speed = 0;
-    return p;
-  }
-  return null;
-}
-function seedWindFlowParticles(reset) {
-  if (!windFlowGrid) return;
-  const target = windFlowParticleTarget();
-  if (reset) windFlowParticles = [];
-  while (windFlowParticles.length > target) windFlowParticles.pop();
-  while (windFlowParticles.length < target) {
-    const p = {};
-    if (!windFlowSpawn(p, true)) break;
-    windFlowParticles.push(p);
-  }
-}
-function windFlowSample(lat, lon) {
-  const g = windFlowGrid; if (!g) return null;
-  const fx = (lon - g.west) / g.stepX, fy = (g.north - lat) / g.stepY;
-  if (!(fx >= 0 && fy >= 0 && fx <= g.nx - 1 && fy <= g.ny - 1)) return null;
-  const x0 = Math.min(g.nx - 2, Math.floor(fx)), y0 = Math.min(g.ny - 2, Math.floor(fy));
-  const tx = fx - x0, ty = fy - y0;
-  const i00 = y0 * g.nx + x0, i10 = i00 + 1, i01 = i00 + g.nx, i11 = i01 + 1;
-  const bil = arr => arr[i00] * (1 - tx) * (1 - ty) + arr[i10] * tx * (1 - ty) + arr[i01] * (1 - tx) * ty + arr[i11] * tx * ty;
-  return [bil(g.u), bil(g.v)];
-}
-function windFlowProject(lat, lon) {
-  try {
-    // 3D: drape onto the DEM surface (summits included). A plain
-    // map3d.project([lon, lat]) puts the point on the sea-level plane,
-    // which pitched over relief displaces downhill toward the viewer —
-    // streaks then sit on near slopes instead of the surface at their
-    // lat/lon and skew along the view direction (up/down on screen).
-    if (map3dActive && map3d) return s3dProjectGroundPoint(lon, lat);
-    return map.latLngToContainerPoint([lat, lon]);
-  } catch (_) { return null; }
-}
-// 3D aircraft models are drawn into the WebGL canvas beneath this overlay;
-// clear a soft zone around each model so the trails never cover it. DOM-icon
-// markers are already above the canvas and need no mask. The sprite is built
-// once and reused so this stays cheap at the wind loop's display rate.
-let windFlowMaskSprite = null;
-function windFlowMask3DModels(W, H) {
-  if (!map3dActive || !map3d || !map3dDomMarkers?.size) return;
-  if (!windFlowMaskSprite) {
-    const size = 96;
-    const c = document.createElement('canvas'); c.width = c.height = size;
-    const x = c.getContext('2d');
-    const g = x.createRadialGradient(size / 2, size / 2, size * 0.18, size / 2, size / 2, size / 2);
-    g.addColorStop(0, 'rgba(0,0,0,1)');
-    g.addColorStop(1, 'rgba(0,0,0,0)');
-    x.fillStyle = g; x.fillRect(0, 0, size, size);
-    windFlowMaskSprite = c;
-  }
-  const ctx = windFlowCtx;
-  let any = false;
-  for (const item of map3dDomMarkers.values()) {
-    if (!item.onScreen || !item.el?.classList.contains('s3d-model-visible')) continue;
-    const x = item.s3dProjX, y = item.s3dProjY;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    if (x < -48 || y < -48 || x > W + 48 || y > H + 48) continue;
-    if (!any) { ctx.save(); ctx.globalCompositeOperation = 'destination-out'; any = true; }
-    const scale = parseFloat(item.el.style.getPropertyValue('--marker-scale')) || 1;
-    const px = parseFloat(item.el.style.getPropertyValue('--marker-px')) || 72;
-    const r = Math.max(24, Math.min(110, px * scale * 0.8));
-    ctx.drawImage(windFlowMaskSprite, x - r, y - r, r * 2, r * 2);
-  }
-  if (any) ctx.restore();
-}
-function windFlowStepDraw(dt) {
-  const g = windFlowGrid; if (!g) return;
-  seedWindFlowParticles(false);
-  const zoom = windFlowZoom();
-  const activeMap = windFlowActiveMap();
-  const centre = activeMap?.getCenter?.() || { lat: 0 };
-  const centreLat = Number(centre.lat) || 0;
-  // Trail points are stored in lat/lon but drawn in screen space: their
-  // projection is only invalidated by a camera change. Re-projecting every
-  // trail point of every particle each frame (a DEM sample per point in 3D)
-  // was pure waste while the camera is still.
-  const camKey = activeMap
-    ? `${zoom}|${centreLat}|${Number(centre.lng) || 0}|${Number(activeMap.getBearing?.()) || 0}|${Number(activeMap.getPitch?.()) || 0}`
-    : '';
-  if (camKey !== windFlowCamKey) { windFlowCamKey = camKey; windFlowCamEpoch++; }
-  const cosLat = Math.max(0.05, Math.cos(centreLat * Math.PI / 180));
-  // MapLibre zoom is 512-based, Leaflet 256-based: using 256 in 3D
-  // doubled mPerPx, so particles moved 2x too fast on screen.
-  const tilePx = (map3dActive && map3d) ? 512 : 256;
-  const mPerPx = 40075016.686 * cosLat / (tilePx * Math.pow(2, zoom));
-  const warp = WIND_FLOW_PX_PER_MS * mPerPx; // metres travelled per (m/s * s)
-  const satBase = (() => { try { return currentLayerSelection().baseLayer === 'satellite'; } catch (_) { return false; } })();
-  const rgb = (satBase || s3dColorSchemeQuery?.matches) ? '255,255,255' : '28,40,64';
-  const fadeZoom = Math.max(0, Math.min(1, zoom - WIND_FLOW_MIN_ZOOM));
-  const ctx = windFlowCtx;
-  const W = windFlowCanvas.clientWidth || 0, H = windFlowCanvas.clientHeight || 0;
-  ctx.clearRect(0, 0, W, H);
-  ctx.lineWidth = 2;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
-  const spanX = Math.max(1e-9, (g.nx - 1) * g.stepX), spanY = Math.max(1e-9, (g.ny - 1) * g.stepY);
-  for (const p of windFlowParticles) {
-    const s = windFlowSample(p.lat, p.lon);
-    if (!s) { windFlowSpawn(p, false); continue; }
-    const [u, v] = s;
-    const spd = Math.hypot(u, v);
-    p.speed = spd;
-    p.lon += (u * warp * dt) / (111320 * cosLat);
-    p.lat += (v * warp * dt) / 111320;
-    p.age += dt;
-    // Trail points are time-spaced (not per-frame): at 30fps a per-frame
-    // trail spans <1px. 0.1s spacing over up to 20 points (~2s) gives
-    // long streaks that curve along the flow, so even light winds read
-    // as flow lines rather than short rain-like dashes.
-    p.trailTimer = (p.trailTimer || 0) + dt;
-    if (p.trailTimer >= 0.1) {
-      p.trailTimer = 0;
-      // [lat, lon, projectedPoint, cameraEpoch] — the projection is reused
-      // until the camera moves (see windFlowCamEpoch above).
-      p.trail.push([p.lat, p.lon, null, -1]);
-      if (p.trail.length > 20) p.trail.shift();
-    }
-    if (p.age >= p.life) { windFlowSpawn(p, false); continue; }
-    const t = Math.min(1, spd / 12);
-    const sm = t * t * (3 - 2 * t);
-    const fx = (p.lon - g.west) / spanX, fy = (g.north - p.lat) / spanY;
-    const edge = Math.max(0, Math.min(1, Math.min(fx, fy, 1 - fx, 1 - fy) / 0.08));
-    const a = (0.16 + 0.34 * sm) * Math.min(1, p.age / 0.6, (p.life - p.age) / 0.6) * fadeZoom * edge;
-    if (a <= 0.01) continue;
-    const pts = [];
-    for (const entry of p.trail) {
-      if (!entry[2] || entry[3] !== windFlowCamEpoch) {
-        entry[2] = windFlowProject(entry[0], entry[1]);
-        entry[3] = windFlowCamEpoch;
-      }
-      const pt = entry[2];
-      if (!pt || pt.x < -24 || pt.x > W + 24 || pt.y < -24 || pt.y > H + 24) continue;
-      pts.push(pt);
-    }
-    if (!pts.length) continue;
-    // Extend the streak backwards along its travel direction so light
-    // winds still read as flow (single-frame segments have no texture
-    // accumulation like Forsyth's persistent trails).
-    {
-      const ext = Math.min(12, Math.max(2, spd * 2));
-      let extended = false;
-      if (pts.length >= 2) {
-        const dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
-        const len = Math.hypot(dx, dy);
-        if (len >= 0.01) {
-          pts.unshift({ x: pts[0].x + dx / len * ext, y: pts[0].y + dy / len * ext });
-          extended = true;
-        }
-      }
-      if (!extended && spd > 0.01) {
-        // Degenerate/single-point trail: extend from a ground point a
-        // short way upwind of the head and project it. (A screen-space
-        // u/v extension assumed north-up flat and broke under pitch.)
-        const backM = ext * mPerPx;
-        const bp = windFlowProject(
-          p.lat - (v / spd) * backM / 111320,
-          p.lon - (u / spd) * backM / (111320 * cosLat));
-        if (bp) pts.unshift(bp);
-      }
-    }
-    // Tapered segments: bright wide head fading to a thin faint tail
-    // (Forsyth's texture trails taper the same way). Calm air (near-zero
-    // polyline length) draws a small dot instead of an invisible streak.
-    let totalLen = 0;
-    for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (totalLen < 2.5) {
-      const hp = pts[pts.length - 1];
-      ctx.fillStyle = `rgba(${rgb},${(a * 0.7).toFixed(3)})`;
-      ctx.beginPath();
-      ctx.arc(hp.x, hp.y, 1.0, 0, 6.2832);
-      ctx.fill();
-      continue;
-    }
-    const headW = 1.0 + 0.45 * sm;
-    for (let i = 1; i < pts.length; i++) {
-      const f = i / (pts.length - 1); // 0 at tail -> 1 at head
-      const segA = a * (0.22 + 0.78 * Math.pow(f, 1.2));
-      if (segA < 0.015) continue;
-      ctx.strokeStyle = `rgba(${rgb},${segA.toFixed(3)})`;
-      ctx.lineWidth = headW * (0.75 + 0.25 * f);
-      ctx.beginPath();
-      ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
-      ctx.lineTo(pts[i].x, pts[i].y);
-      ctx.stroke();
-    }
-  }
-  windFlowMask3DModels(W, H);
-}
-function windFlowStopLoop() {
-  if (windFlowRaf) cancelAnimationFrame(windFlowRaf);
-  windFlowRaf = 0;
-  windFlowLastMs = 0;
-}
-// Display-rate steps on >4GB/high-refresh devices; ~30fps throttle on
-// <=4GB. Either way the EMA sheds particles if step+draw stays expensive.
-function windFlowLoop(tms) {
-  windFlowRaf = requestAnimationFrame(windFlowLoop);
-  if (!windFlowIsActive()) { windFlowStopLoop(); return; }
-  if (tms >= windFlowCoverCheckAt) {
-    windFlowCoverCheckAt = tms + 2000;
-    const b = windFlowBounds();
-    if (b && !windFlowGridCovers(b)) windFlowScheduleFetch();
-  }
-  if (!windFlowHighSpec && windFlowLastMs && tms - windFlowLastMs < 33) return;
-  const dt = windFlowLastMs ? Math.min(0.05, (tms - windFlowLastMs) / 1000) : 0.016;
-  windFlowLastMs = tms;
-  const t0 = performance.now();
-  windFlowStepDraw(dt);
-  const cost = performance.now() - t0;
-  windFlowCostEma = windFlowCostEma ? windFlowCostEma * 0.92 + cost * 0.08 : cost;
-  const costLimit = windFlowHighSpec ? 10 : 6;
-  const scaleFloor = windFlowHighSpec ? 0.5 : 0.25;
-  if (windFlowCostEma > costLimit && windFlowPerfScale > scaleFloor) {
-    windFlowPerfScale = Math.max(scaleFloor, windFlowPerfScale * 0.6);
-    seedWindFlowParticles(false);
-    windFlowCostEma = 0;
-  }
-}
-function windFlowStartLoop() {
-  if (!windFlowRaf && !windFlowReducedMotion) windFlowRaf = requestAnimationFrame(windFlowLoop);
-}
-function windFlowResizeCanvas() {
-  const parent = windFlowCanvas.parentNode; if (!parent) return;
-  const w = parent.clientWidth || 0, h = parent.clientHeight || 0;
-  if (!w || !h) return;
-  const dpr = Math.min(2, window.devicePixelRatio || 1);
-  const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
-  if (windFlowCanvas.width !== cw || windFlowCanvas.height !== ch) {
-    windFlowCanvas.width = cw;
-    windFlowCanvas.height = ch;
-  }
-  windFlowCtx.setTransform(dpr, 0, 0, dpr, 0, 0);
-}
-function syncWindFlow() {
-  const m = windFlowActiveMap();
-  const container = m?.getContainer?.();
-  // In 3D, attach to the canvas container (same parent as the DOM markers):
-  // z-index 1 puts the trails above the WebGL terrain canvas but below marker
-  // layers. Using the map container with z-index -1 previously hid the trails
-  // behind the terrain mesh. 3D aircraft models are covered by soft clear
-  // zones punched into the canvas after each draw (see windFlowStepDraw).
-  const in3d = !!(map3dActive && map3d);
-  const parent3d = in3d ? (map3d.getCanvasContainer?.() || container) : container;
-  if (parent3d && windFlowCanvas.parentNode !== parent3d) {
-    parent3d.appendChild(windFlowCanvas);
-    windFlowCanvas.style.zIndex = in3d ? '1' : '0';
-  }
-  windFlowCanvas.style.visibility = 'visible';
-  const active = windFlowOverlayOn() && !replayActive && !(map3dActive && map3dPaused)
-    && windFlowZoom() >= WIND_FLOW_MIN_ZOOM;
-  if (!active) {
-    windFlowCanvas.style.display = 'none';
-    windFlowStopLoop();
-    return;
-  }
-  windFlowCanvas.style.display = 'block';
-  if (!windFlowSpecProbed) windFlowProbeDisplayRate();
-  windFlowResizeCanvas();
-  const b = windFlowBounds();
-  if (!windFlowGrid || (b && !windFlowGridCovers(b))) windFlowScheduleFetch();
-  if (windFlowReducedMotion) {
-    if (windFlowGrid) { seedWindFlowParticles(false); windFlowStepDraw(0.5); }
-    return;
-  }
-  if (windFlowGrid) windFlowStartLoop();
-}
-map.on('zoomend moveend', () => syncWindFlow());
-window.addEventListener('resize', () => { if (windFlowOverlayOn()) syncWindFlow(); });
-document.addEventListener('visibilitychange', () => { if (!document.hidden) syncWindFlow(); });
+initWindFlow({
+  map: () => map,
+  map3d: () => map3d,
+  map3dActive: () => map3dActive,
+  map3dPaused: () => map3dPaused,
+  replayActive: () => replayActive,
+  layer: () => windFlowLayer,
+  proxyFetch,
+  projectGroundPoint: (lon, lat) => s3dProjectGroundPoint(lon, lat),
+  currentBaseLayer: () => { try { return currentLayerSelection().baseLayer; } catch (_) { return null; } },
+  colorSchemeQuery: () => s3dColorSchemeQuery,
+  map3dDomMarkers: () => map3dDomMarkers,
+  highSpec: () => windFlowHighSpec,
+  setHighSpec: (v) => { windFlowHighSpec = !!v; },
+});
 
 function dewPointC(tempC, rh) {
   if (!Number.isFinite(tempC) || !Number.isFinite(rh) || rh <= 0) return NaN;
@@ -3156,10 +2708,6 @@ function s3dQueryTerrainElevation(lng, lat) {
   return value;
 }
 
-function s3dWrapLon(lon) {
-  return ((lon + 180) % 360 + 360) % 360 - 180;
-}
-
 // MapLibre's MercatorCoordinate math, mirrored for hot loops that cannot pay
 // one allocation per call. Verified numerically against maplibregl (max error
 // 7e-21): x/y are the standard mercator fractions and one mercator unit spans
@@ -4026,6 +3574,109 @@ function s3dTrackGapPxFor(address) {
   }
   const selected = !!address && selectedTracks.has(a?.address || address);
   return S3D_TRACK_MARKER_GAP_PX * s3dMarkerSizeFactor() * (selected ? 1 : (S3D_UNSELECTED_MARKER_SCALE / S3D_SELECTED_MARKER_SCALE));
+}
+
+// --- 3D track head glide -----------------------------------------------------
+// The tube ends on real fixes (trimmed short of the marker), so it only grows a
+// packet at a time while the marker glides on dead reckoning. Re-fitting the
+// whole tube to the gliding pose every frame made it shimmer (spline + arc
+// length resample with a moving end point). A short SEPARATE tube from the
+// tube's end to the gliding marker keeps the head continuous at the marker's
+// speed while the main tube stays a stable spline over the real fixes.
+const s3dTrackEndAnchor = new Map();  // address -> last point of the trimmed main tube
+const s3dTrackHeads = new Map();      // address -> { mesh, sig }
+const S3D_HEAD_UPDATE_MS = 90;        // ~11 Hz: marker cadence without tube churn
+let s3dTrackHeadsAtMs = 0;
+
+// Where the marker for this address is drawn right now (gliding pose).
+function s3dLiveHeadPose(address) {
+  const addr = canonicalAddress(address);
+  if (!addr) return null;
+  if (!replayActive && followedAddress && canonicalAddress(followedAddress) === addr) {
+    const fp = liveFollowDisplayPos(addr);
+    if (fp && Number.isFinite(fp.lat) && Number.isFinite(fp.lon)) {
+      return { lat: fp.lat, lon: fp.lon, alt: Number.isFinite(fp.alt) ? fp.alt : null };
+    }
+  }
+  const ex = map3dDomMarkers.get(`live:${addr}`)?._liveExtrap;
+  if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
+    return { lat: ex.lat, lon: ex.lon, alt: Number.isFinite(ex.alt) ? ex.alt : null };
+  }
+  return null;
+}
+
+// Two-point head from the tube end to the marker, kept `gapPx` clear of the
+// marker (the same clearance the main tube keeps).
+function s3dTrackHeadSegment(end, pose, gapPx) {
+  if (!Array.isArray(end) || !Number.isFinite(end[0]) || !Number.isFinite(end[1])) return null;
+  if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lon)) return null;
+  const zoom = (typeof s3dTerrainZoomBucket === 'function')
+    ? s3dTerrainZoomBucket()
+    : (map3d?.getZoom?.() ?? map?.getZoom?.() ?? 12);
+  const gapM = trackMetersPerPixel(pose.lat, zoom) * gapPx;
+  const d = distMeters(end[0], end[1], pose.lat, pose.lon);
+  if (!(d > gapM + 1)) return null; // marker at (or behind) the tube end: nothing to extend
+  const t = (d - gapM) / d;
+  const alt = (Number.isFinite(end[2]) && Number.isFinite(pose.alt))
+    ? end[2] + (pose.alt - end[2]) * t
+    : end[2];
+  return [
+    [end[0], end[1], end[2]],
+    [end[0] + (pose.lat - end[0]) * t, end[1] + (pose.lon - end[1]) * t, alt]
+  ];
+}
+
+function s3dClearTrackHeads() {
+  const group = s3dArrowLayer?.lines?.tracks;
+  for (const [, head] of s3dTrackHeads) {
+    group?.remove(head.mesh);
+    s3dDisposeObject(head.mesh);
+  }
+  s3dTrackHeads.clear();
+}
+
+// Cheap per-frame head refresh: only the short head tubes are rebuilt, and
+// only when their end actually moved (signature). The main tube is untouched.
+function s3dUpdateTrackHeads() {
+  const THREE = s3dThree();
+  const group = s3dArrowLayer?.lines?.tracks;
+  if (!THREE || !group || map3dPaused || !map3dReady || replayActive || !tracksVisible || followFpvActive) {
+    if (s3dTrackHeads.size) s3dClearTrackHeads();
+    return;
+  }
+  const now = performance.now();
+  if (now - s3dTrackHeadsAtMs < S3D_HEAD_UPDATE_MS) return;
+  s3dTrackHeadsAtMs = now;
+  const seen = new Set();
+  let changed = false;
+  for (const [address, entry] of selectedTracks.entries()) {
+    const anchor = s3dTrackEndAnchor.get(address);
+    const seg = s3dTrackHeadSegment(anchor, s3dLiveHeadPose(address), s3dTrackGapPxFor(address));
+    if (!seg) continue;
+    seen.add(address);
+    const color = entry.color || THEME.accent;
+    const sig = `${seg[1][0].toFixed(5)}|${seg[1][1].toFixed(5)}|${(seg[1][2] ?? 0).toFixed(0)}|${color}`;
+    const head = s3dTrackHeads.get(address);
+    if (head && head.sig === sig) continue;
+    if (head) { group.remove(head.mesh); s3dDisposeObject(head.mesh); s3dTrackHeads.delete(address); }
+    const curve = s3dCurveFromPoints(seg);
+    if (!curve) continue;
+    const radius = s3dLineRadius(seg, S3D_TRACK_PX);
+    if (!(radius > 0)) continue;
+    const geom = new THREE.TubeGeometry(curve, Math.min(64, Math.max(8, curve.points.length * 4)), radius, 5, false);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: new THREE.Color(s3dResolveColor(color, THEME.accent)) }));
+    group.add(mesh);
+    s3dTrackHeads.set(address, { mesh, sig });
+    changed = true;
+  }
+  for (const [address, head] of s3dTrackHeads) {
+    if (seen.has(address)) continue;
+    group.remove(head.mesh); s3dDisposeObject(head.mesh); s3dTrackHeads.delete(address);
+    changed = true;
+  }
+  if (changed) {
+    try { map3d?.triggerRepaint?.(); } catch (_) {}
+  }
 }
 
 function s3dThree() {
@@ -5287,6 +4938,7 @@ function s3dSyncThreeLines() {
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.progress, []);
+    s3dClearTrackHeads();
     // Station decoration follows selection, not the track-visibility toggle.
     s3dReplaceThreeLines(s3dArrowLayer.lines.stations, stationRangeSegments());
     return;
@@ -5311,6 +4963,15 @@ function s3dSyncThreeLines() {
         // and arc-length resampling with a slightly different end point, which
         // made the whole tube shimmer/wiggle continuously.
         const points = isLast ? trimTrackEndByPx(segs[i], gapPx) : segs[i];
+        // The head-glide extension starts exactly where this tube ends.
+        if (isLast) {
+          if (points.length >= 2) {
+            const p = points[points.length - 1];
+            s3dTrackEndAnchor.set(address, [p[0], p[1], p[2]]);
+          } else {
+            s3dTrackEndAnchor.delete(address);
+          }
+        }
         if (fpvDim && fpvFocus) {
           // Trim the front end: flown track never renders ahead of the aircraft.
           const runs = fpvTrimTrackAheadRuns(points, fpvFocus);
@@ -5328,8 +4989,11 @@ function s3dSyncThreeLines() {
     s3dReplaceThreeLines(s3dArrowLayer.lines.tracks, liveSegments);
     s3dReplaceThreeLines(s3dArrowLayer.lines.replay, []);
     s3dReplaceThreeLines(s3dArrowLayer.lines.progress, []);
+    // Anchors belong to the selected set; drop any for removed tracks.
+    for (const k of s3dTrackEndAnchor.keys()) if (!selectedTracks.has(k)) s3dTrackEndAnchor.delete(k);
   } else {
     const otherTracks = [];
+    s3dClearTrackHeads();
     for (const [address, entry] of selectedTracks.entries()) {
       // Only the replay aircraft's live track is replaced by the replay line.
       if (address === replayFollowAddress) continue;
@@ -10520,7 +10184,12 @@ function s3dSteerCrossTrack(s, baseCourse) {
   if (along < 0 || distM < 30) { s.tTurnRateDps = feed; return; }
   const targetBearing = Math.atan2(east, north) * 180 / Math.PI;
   const errDeg = ((targetBearing - baseCourse + 540) % 360) - 180;
-  const cmd = Math.max(-10, Math.min(10, errDeg * 0.5));
+  // Deadband: packet position noise puts a degree or two of bearing error on
+  // every frame, and steering on it wiggled the marker's ground spot. Only a
+  // genuine cross-track error turns the pose.
+  const deadbandDeg = 2;
+  const effDeg = Math.abs(errDeg) <= deadbandDeg ? 0 : errDeg - Math.sign(errDeg) * deadbandDeg;
+  const cmd = Math.max(-10, Math.min(10, effDeg * 0.5));
   s.tTurnRateDps = Math.max(-35, Math.min(35, feed + cmd));
 }
 
@@ -10762,8 +10431,11 @@ function s3dStepLiveExtrapolation(item, nowMs) {
       ? Math.atan2(tE, tN) * 180 / Math.PI
       : (Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
     const err = ((targetCrs - s.courseDeg + 540) % 360) - 180;
+    // Same deadband as the follow path: a bearing error of a degree or two is
+    // packet noise, and steering on it made the marker's ground spot chatter.
+    const errDead = Math.abs(err) <= 2 ? 0 : err - Math.sign(err) * 2;
     const maxStep = 15 * dt;
-    const step = Math.max(-maxStep, Math.min(maxStep, err * (1 - Math.exp(-dt / 0.8))));
+    const step = Math.max(-maxStep, Math.min(maxStep, errDead * (1 - Math.exp(-dt / 0.8))));
     s.courseDeg = s3dWrapLon(s.courseDeg + step * confidence);
     s.turnRateDps = step / dt; // effective rate, telemetry only
     s.tTurnRateDps = s.turnRateDps;
@@ -11015,6 +10687,9 @@ function ensureMarkerSmoothRaf() {
         if (item && typeof item.key === 'string' && item.key.startsWith('live:')) smooth3dOne(item);
       }
     }
+    // Keep the 3D tube heads attached to their gliding markers (self-throttled;
+    // only the short head tubes rebuild, the main tubes never re-spline).
+    s3dUpdateTrackHeads();
     // Throttle marker-driven repaints to ~10 fps: continuously gliding
     // markers otherwise force full-scene repaints at display rate forever
     // (30 fps still pinned a Chrome renderer at ~100% CPU idle with ~70
@@ -20651,12 +20326,7 @@ document.addEventListener('click', e => {
 });
 
 
-function thermalNormLon(lon) {
-  let v = lon % 360;
-  if (v < -180) v += 360;
-  if (v > 180) v -= 360;
-  return v;
-}
+
 
 // Mirror ogn-proxy.php parse_bounds() so panning inside the same 0.1° cell
 // doesn't trigger another request.
@@ -24950,11 +24620,11 @@ function compTaskInView() {
   } catch (_) { return true; }
 }
 let cinePoolReplayMode = null;
-// User-selected aircraft (not the auto top-3) with a position inside the
-// current viewport, nearest to the viewport centre first. This is the subject
-// set cine activation uses when nothing is followed: one is followed, several
-// are handed to the tour so it films them all.
-function cineSelectionSubjects() {
+// User-selected aircraft (not the auto top-3) with a position, nearest to the
+// viewport centre first. `inView` marks those inside the current viewport,
+// which cine treats as camera range: a multi-selection is handed to the tour
+// only when every member is in view; otherwise the closest one is followed.
+function cineSelectedAircraft() {
   const out = [];
   try {
     for (const addr of selectedTracks.keys()) {
@@ -24972,12 +24642,11 @@ function cineSelectionSubjects() {
       }
       if (!pos) continue;
       const ll = L.latLng(pos.lat, pos.lon);
-      if (!map.getBounds().contains(ll)) continue;
-      out.push({ addr, d: map.getCenter().distanceTo(ll) });
+      out.push({ addr, d: map.getCenter().distanceTo(ll), inView: map.getBounds().contains(ll) });
     }
   } catch (_) {}
   out.sort((a, b) => a.d - b.d);
-  return out.map(o => o.addr);
+  return out;
 }
 // Whether the cinematic camera is actually applying right now: the mode flag
 // alone is not enough. The director only runs inside a chase (or the auto
@@ -25005,7 +24674,7 @@ function cineButtonUiState() {
   }
   let selectionReady = false;
   if (!subjectOk) {
-    try { selectionReady = cineSelectionSubjects().length > 0; } catch (_) { selectionReady = false; }
+    try { selectionReady = cineSelectedAircraft().length > 0; } catch (_) { selectionReady = false; }
   }
   let compActive = false;
   try { compActive = !!activeTask?.() && compTaskInView(); } catch (_) {}
@@ -25029,7 +24698,11 @@ function cineButtonUiState() {
   const chaseRunning = replayActive
     ? (!!replayFollowAddress && !!replayChaseActive && !replayFpvActive)
     : (!!followedAddress && !!followChaseActive && !followFpvActive);
-  const tourRunning = cinematicMode && !following && (selectionReady || tourReady);
+  // A bare selection is not a running tour: the drive loop only runs for a
+  // selection POOL (2+ selected) or a competition field. A single selection is
+  // the subject the next tap follows (see the click handler), so the button
+  // must stay unlit until that tap actually starts the chase.
+  const tourRunning = cinematicMode && !following && (cineSelectionPoolActive() || tourReady);
   const running = !!cinematicMode && (chaseRunning || tourRunning);
   return { show, running };
 }
@@ -25114,17 +24787,19 @@ $('cineBtn')?.addEventListener('click', () => {
   if (cinematicMode) {
     try {
       const sel = ((replayActive && !replayFollowAddress) || (!replayActive && !followedAddress))
-        ? cineSelectionSubjects()
+        ? cineSelectedAircraft()
         : [];
-      if (sel.length >= 2) {
+      // Camera range = the current viewport: pool every subject only when all
+      // of them are in view, otherwise film the closest one alone.
+      if (sel.length >= 2 && sel.every(o => o.inView)) {
         cinePoolReplayMode = replayActive;
-        setCineSelectionSubjects(sel);
+        setCineSelectionSubjects(sel.map(o => o.addr));
         if (replayActive) centerOnFollowed(false, true, 0.3, false);
-      } else if (sel.length === 1) {
+      } else if (sel.length >= 1) {
         setCineSelectionSubjects(null);
         cinePoolReplayMode = null;
-        if (replayActive) focusReplayAircraft(sel[0]);
-        else toggleFollow(sel[0]);
+        if (replayActive) focusReplayAircraft(sel[0].addr);
+        else toggleFollow(sel[0].addr);
       }
       if (replayActive) { if (replayFollowAddress && !replayChaseActive) setReplayChase(true); }
       else if (followedAddress) { if (!followChaseActive) setFollowChase(true); }
