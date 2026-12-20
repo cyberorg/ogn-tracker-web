@@ -1873,7 +1873,53 @@ export function noteReplaySeek(tsMs) {
   const ts = Number(tsMs);
   replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   replayBufferHoldSinceMs = 0;
+  replayPrefetchDone.clear();
   showReplayBufferPill(false);
+}
+
+// Shared query shape for the replay slice (real request and warm-ahead).
+function replaySliceParams(ts) {
+  const filtering = !!G.replayFollowAddress && G.replayOnlyFocus;
+  const b = filtering
+    ? { getSouth: () => -90, getNorth: () => 90, getWest: () => -180, getEast: () => 180 }
+    : G.map.getBounds();
+  const params = new URLSearchParams({
+    ts: String(ts),
+    // 3 decimals: at high zoom a 1-decimal bbox collapses (west === east) and
+    // the slice comes back empty (BUGS.md B1). The server floor/ceil-expands
+    // outward to 0.1°, so precise bounds are always safe to send.
+    south: b.getSouth().toFixed(3), north: b.getNorth().toFixed(3),
+    west: b.getWest().toFixed(3), east: b.getEast().toFixed(3)
+  });
+  if (filtering) params.set('id', G.replayFollowAddress);
+  return params;
+}
+
+// Warm-ahead slices: at Nx a minute of content lasts 60/N s, so a fetch started
+// only when the playhead arrives has no margin. Prefetch the next minutes with
+// the same query shape as the real request (so the server cache key matches),
+// scaled by speed and deduped per minute.
+const replayPrefetchDone = new Set();
+let replayPrefetchAtMs = 0;
+const REPLAY_PREFETCH_MAX_MINUTES = 4;
+function prefetchReplaySlices(wallNow) {
+  if (!G.replayActive || G.replaySource === 'igc' || !G.replayTsMs) return;
+  if (wallNow - replayPrefetchAtMs < 1000) return;
+  replayPrefetchAtMs = wallNow;
+  const speed = Math.abs(Number(typeof G.replaySpeed === 'function' ? G.replaySpeed() : G.replaySpeed)) || 1;
+  const ahead = Math.max(1, Math.min(REPLAY_PREFETCH_MAX_MINUTES, Math.ceil(speed / 12)));
+  const curMinute = Math.floor(G.replayTsMs / 60000);
+  for (const m of replayPrefetchDone) if (m < curMinute) replayPrefetchDone.delete(m);
+  for (let k = 1; k <= ahead; k++) {
+    const minute = curMinute + k;
+    if (replayPrefetchDone.has(minute)) continue;
+    replayPrefetchDone.add(minute);
+    const params = replaySliceParams(minute * 60 + 30);
+    params.set('replay_bin', '1');
+    G.proxyFetch(`ogn-proxy.php?${params}`, { timeoutMs: G.PROXY_TIMEOUT_MS.default })
+      .then(r => r?.arrayBuffer?.())
+      .catch(() => {});
+  }
 }
 
 // Per-section cost of the replay tick (EMA, ms). The cinematic camera is
@@ -1935,6 +1981,7 @@ export function startReplayPlayback() {
       replayBufferHoldSinceMs = 0;
       showReplayBufferPill(false);
       G.replayTsMs = nextTs;
+      prefetchReplaySlices(wallNow);
     }
     updateReplaySliderFromTs();
     updateReplayTimeReadout(G.replayTsMs);
@@ -2479,19 +2526,8 @@ export async function loadReplaySlice(forceProgress = true) {
     return;
   }
 
-  const filtering = hasFocus && G.replayOnlyFocus;
-  const b = filtering
-    ? { getSouth: () => -90, getNorth: () => 90, getWest: () => -180, getEast: () => 180 }
-    : G.map.getBounds();
-  const params = new URLSearchParams({
-    replay: '1', ts: String(ts),
-    // 3 decimals: at high zoom a 1-decimal bbox collapses (west === east) and
-    // the slice comes back empty (BUGS.md B1). The server floor/ceil-expands
-    // outward to 0.1°, so precise bounds are always safe to send.
-    south: b.getSouth().toFixed(3), north: b.getNorth().toFixed(3),
-    west: b.getWest().toFixed(3), east: b.getEast().toFixed(3)
-  });
-  if (filtering) params.set('id', G.replayFollowAddress);
+  const params = replaySliceParams(ts);
+  params.set('replay', '1');
   if (G.replaySliceAbort) G.replaySliceAbort.abort();
   G.replaySliceAbort = new AbortController();
   const signal = G.replaySliceAbort.signal;
