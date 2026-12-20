@@ -395,7 +395,7 @@ let profileGeom = null; // last render's {min,max,span,top,bottom,H,W} for drag 
 let profileAltLineDrag = null;
 let profileDatumKm = 0; // vertical datum position: signed km from transect centre (session-only)
 let profileDatumVDrag = null;
-const PROFILE_DATUM_IDLE_HIDE_MS = 5000; // hide the datum line + readout after this much inactivity
+const PROFILE_DATUM_IDLE_HIDE_MS = 5000; // hide the measuring lines + readout after this much inactivity
 let profileDatumHideTimer = null;
 let profileDatumSeen = false; // datum rendered at least once since the panel opened
 let carGroupExpandedRep = null; // representative address whose car group is fanned out (spiderfy), or null
@@ -16819,7 +16819,7 @@ function renderProfile(force = false) {
     const distLabel = fmtDatumDistKm(profileDatumKm);
     const segTop = Math.min(altLineY, terrY).toFixed(1), segBot = Math.max(altLineY, terrY).toFixed(1);
     const readoutText = `${fmtAltNoCommas(altLineAlt)}, AGL: ${fmtAltNoCommas(altLineAlt - terrAtDatum)}, ${distLabel}`;
-    const readoutW = Math.ceil(readoutText.length * 6.4) + 12;
+    const readoutW = Math.ceil(profileReadoutTextWidth(readoutText)) + 12;
     const rPos = profileDatumReadoutPos(readoutW, 13, datumX, altLineY, (altLineY + terrY) / 2, W, H, top, dotObstacles);
     datumVHtml = `<g class="profile-datumv" data-datumv transform="translate(${datumX.toFixed(1)} 0)" tabindex="0" role="slider" aria-label="Distance from profile centre" aria-valuemin="${Math.round(-totalKmAll / 2 * 100)}" aria-valuemax="${Math.round(totalKmAll / 2 * 100)}" aria-valuenow="${Math.round(profileDatumKm * 100)}" aria-valuetext="${esc(distLabel)}, ${esc(fmtAltNoCommas(altLineAlt - terrAtDatum))} AGL">`
       + `<line class="profile-datumv-hit" x1="0" x2="0" y1="${segTop}" y2="${segBot}" stroke="transparent" stroke-width="16"/>`
@@ -16857,10 +16857,22 @@ function fmtDatumDistKm(km) {
   if (useImperialDistanceUnits()) return `${sign}${(Math.abs(km) * 0.621371).toFixed(2)} mi`;
   return `${sign}${Math.abs(km).toFixed(2)} km`;
 }
-// The vertical datum line + its readout are a measuring aid: they appear on
-// interaction and clear out of the way after PROFILE_DATUM_IDLE_HIDE_MS of
-// inactivity so the chart stays clean. A class on the panel hides the whole
-// datum group without a re-render; any interaction brings it back.
+// Exact width of the datum readout text, so the pill hugs its content (the
+// old 6.4px-per-char estimate left a visible tail on most strings). Same font
+// as the SVG text: 10px, weight 700.
+let profileReadoutMeasureCtx = null;
+function profileReadoutTextWidth(text) {
+  try {
+    profileReadoutMeasureCtx = profileReadoutMeasureCtx || document.createElement('canvas').getContext('2d');
+    profileReadoutMeasureCtx.font = '700 10px system-ui, sans-serif';
+    return profileReadoutMeasureCtx.measureText(text).width;
+  } catch (_) { return text.length * 6.4; }
+}
+// The profile measuring aids (vertical datum line + its readout, horizontal
+// altitude line) appear on interaction and clear out of the way after
+// PROFILE_DATUM_IDLE_HIDE_MS of inactivity so the chart stays clean. A class
+// on the panel hides them without a re-render; any interaction brings them
+// back (a click on the plot also re-places both).
 function noteProfileDatumInteraction() {
   const panel = $('profilePanel');
   if (panel) panel.classList.remove('datum-idle');
@@ -16900,7 +16912,7 @@ function noteProfileDatumInteraction() {
     const altY = profileYAtAlt(datumAlt, g, g.top, g.bottom, g.H);
     const terrY = terrAlt != null ? profileYAtAlt(terrAlt, g, g.top, g.bottom, g.H) : altY;
     if (altY == null) return;
-    const pillW = Math.ceil(text.length * 6.4) + 12;
+    const pillW = Math.ceil(profileReadoutTextWidth(text)) + 12;
     const pos = profileDatumReadoutPos(pillW, 13, datumX, altY, (altY + terrY) / 2, g.W, g.H, g.top, g.dots);
     el.setAttribute('transform', `translate(${pos.x.toFixed(1)} ${pos.y.toFixed(1)})`);
     const bg = el.querySelector('.profile-datumv-readoutbg');

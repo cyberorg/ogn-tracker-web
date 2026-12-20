@@ -31,7 +31,7 @@ const TRACK_EXPIRE_SECONDS    = 86400; // 24 hours for flight tracks
 const TRACK_MIN_INTERVAL       = 15;    // Min seconds between track points for other types
 const TRACK_MIN_INTERVAL_GLIDER = 1;    // Max 1 track point per second for glider/hang glider/paraglider
 const FLUSH_INTERVAL       = 1.0;   // Batch-write to SQLite every second (fresh positions reach the proxy sooner)
-const DDB_SYNC_INTERVAL    = 21600; // Refresh full DDB (and PureTrack labels) every 6 hours
+const DDB_SYNC_INTERVAL    = 86400; // Refresh full DDB (and PureTrack labels) at most once a day
 const PURETRACK_LABELS_URL = 'https://puretrack.io/api/labels.json';
 const MAX_RX_RANGE_KM      = 500.0; // Reject impossible RF glitch distances
 const POS_JUMP_TOLERANCE_KM = 2.0;  // Allow small GPS jitter between closely spaced fixes
@@ -727,9 +727,34 @@ while ($wrow = $stmtLoadWx->fetch(PDO::FETCH_ASSOC)) {
     }
 }
 
-// --- Sync full OGN DDB once every 6 hours ---
+/**
+ * Spare-capacity gate for background syncs (DDB / PureTrack): skip the bulk
+ * download + DB rewrite while the host is already busy. Load average is the
+ * 1-minute figure in core units; require it below half the core count (at
+ * least 1.0 so a single-core host still syncs when idle). A skipped sync is
+ * retried on the next collector start - the interval check uses the last
+ * successful sync, so it simply waits for a quiet hour.
+ */
+function host_has_spare_capacity(): bool {
+    $load = 0.0;
+    if (function_exists('sys_getloadavg')) {
+        $avg = sys_getloadavg();
+        $load = is_array($avg) ? (float)($avg[0] ?? 0.0) : 0.0;
+    }
+    $cores = 1;
+    if (is_readable('/proc/cpuinfo')) {
+        $cores = max(1, substr_count((string)@file_get_contents('/proc/cpuinfo'), 'processor'));
+    }
+    return $load < max(1.0, $cores * 0.5);
+}
+
+// --- Sync full OGN DDB once a day, only with spare host capacity ---
 $ddbUpdated = (int)$pdo->query('SELECT value FROM meta WHERE key = "ddb_updated"')->fetchColumn();
-if ((time() - $ddbUpdated) >= DDB_SYNC_INTERVAL) {
+if ((time() - $ddbUpdated) >= DDB_SYNC_INTERVAL && !host_has_spare_capacity()) {
+    $avg = function_exists('sys_getloadavg') ? (sys_getloadavg() ?: [0, 0, 0]) : [0, 0, 0];
+    clog(sprintf('ddb/puretrack sync deferred: host busy (load %.2f/%.2f/%.2f)', $avg[0], $avg[1], $avg[2]));
+}
+if ((time() - $ddbUpdated) >= DDB_SYNC_INTERVAL && host_has_spare_capacity()) {
     try {
         $ctx  = stream_context_create(['http' => ['timeout' => 15, 'user_agent' => 'OGN-Global-Collector/1.14']]);
         $body = @file_get_contents('https://ddb.glidernet.org/download/?j=1&t=1', false, $ctx);
@@ -782,11 +807,12 @@ $stmtMetaNames = $pdo->prepare('
     ON CONFLICT(key) DO UPDATE SET value = excluded.value
 ');
 
-// --- Sync PureTrack hex-ID labels alongside the DDB, once every 6 hours ---
+// --- Sync PureTrack hex-ID labels alongside the DDB, at most once a day and
+// only with spare host capacity ---
 // PureTrack publishes user-assigned names for OGN/FANET devices that the DDB
 // does not carry. They are stored in `names` keyed by the 6-digit device ID.
 $labelsUpdated = (int)$pdo->query('SELECT value FROM meta WHERE key = "puretrack_labels_updated"')->fetchColumn();
-if ((time() - $labelsUpdated) >= DDB_SYNC_INTERVAL) {
+if ((time() - $labelsUpdated) >= DDB_SYNC_INTERVAL && host_has_spare_capacity()) {
     try {
         $ctx  = stream_context_create(['http' => ['timeout' => 15, 'user_agent' => 'OGN-Global-Collector/1.14']]);
         $body = @file_get_contents(PURETRACK_LABELS_URL, false, $ctx);

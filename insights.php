@@ -103,10 +103,41 @@ $FANET_STATUS = [
 ];
 
 function h($v): string { return htmlspecialchars((string)$v, ENT_QUOTES | ENT_SUBSTITUTE, 'UTF-8'); }
-/** Display label for an aircraft id: registered name when known, else the id. */
-function aircraft_label(string $id, array $names): string {
+/**
+ * Device hex behind a stored aircraft id - same rule as ogn-sounding.php's
+ * callsign_hex_id(): a bare 6-hex id, or a 2-5 letter callsign/relay prefix in
+ * front of one (PUR93C7C6 -> 93c7c6). A longer pure-hex id stays itself and ''
+ * means no hex can be derived.
+ */
+function canonical_hex_id(string $id): string {
+    $id = strtolower(trim($id));
+    if (preg_match('/^[0-9a-f]{6}$/', $id)) return $id;
+    if (preg_match('/^[0-9a-f]+$/', $id)) return $id;
+    if (preg_match('/^[a-z]{2,5}([0-9a-f]{6})$/', $id, $m)) return $m[1];
+    return '';
+}
+/** Best known name for an aircraft id: exact name row, then the bare hex's. */
+function name_for(string $id, array $names): string {
     $l = strtolower($id);
-    return ($l !== '' && isset($names[$l])) ? $names[$l] : strtoupper($id);
+    if ($l !== '' && isset($names[$l])) return (string)$names[$l];
+    $hex = canonical_hex_id($l);
+    return ($hex !== '' && $hex !== $l && isset($names[$hex])) ? (string)$names[$hex] : '';
+}
+/** Display label for an aircraft id: stream name, else DDB registration, else the id. */
+function aircraft_label(string $id, array $names, array $ddbInfo = []): string {
+    $name = name_for($id, $names);
+    if ($name !== '') return $name;
+    // DDB fallback: registration is a real identity; its callsign field is
+    // often just the country prefix ("EL"), still better than nothing.
+    $hex = canonical_hex_id($id);
+    $d = $ddbInfo[$hex] ?? $ddbInfo[strtolower($id)] ?? null;
+    if (is_array($d)) {
+        foreach (['registration', 'callsign'] as $k) {
+            $v = trim((string)($d[$k] ?? ''));
+            if ($v !== '') return $v;
+        }
+    }
+    return strtoupper($id);
 }
 function n(int|float $v): string { return number_format((int)$v); }
 function pct(int $n, int $total): string { return $total > 0 ? number_format($n * 100 / $total, 1) . '%' : '0%'; }
@@ -241,15 +272,16 @@ function sectionCard(string $title, string $subtitle, string $body, string $span
 }
 
 /** Rows for a top-flights table, shared by the overall and per-type leaderboards. */
-function top_flight_rows(array $records, array $posById, array $names, array $typeById, array $ognTypes, bool $withType, string $metric): array {
+function top_flight_rows(array $records, array $posById, array $names, array $ddbInfo, array $typeById, array $ognTypes, bool $withType, string $metric): array {
     $rows = [];
     foreach ($records as $id => $value) {
         $pos = $posById[$id] ?? [null, null];
         $url = tracker_hash_url($pos[0], $pos[1], $id);
-        $label = h(aircraft_label($id, $names));
+        $label = h(aircraft_label($id, $names, $ddbInfo));
         // Tooltip carries the registered name when one exists, with the raw id
         // kept as reference for cross-checking against OGN records.
-        $tip = h(isset($names[$id]) ? ($names[$id] . ' · ' . strtoupper($id)) : strtoupper($id));
+        $known = name_for($id, $names);
+        $tip = h($known !== '' ? ($known . ' · ' . strtoupper($id)) : strtoupper($id));
         $nameHtml = $url !== ''
             ? '<a href="' . h($url) . '" title="Show ' . $tip . ' on the tracker">' . $label . '</a>'
             : $label;
@@ -296,8 +328,6 @@ function scrollChart(array $data, string $c1, string $c2, int $visible = 8): str
 
 // Defaults keep the fatal page well-formed if generation fails before meta load.
 $dataUpdated = 0;
-$dataAge = -1;
-$dataOk = false;
 $nextRefreshAt = $generatedAt + $cacheTtl;
 
 try {
@@ -329,8 +359,6 @@ try {
     $meta = [];
     foreach ($pdo->query('SELECT key, value FROM meta') as $r) $meta[$r['key']] = $r['value'];
     $dataUpdated = (int)($meta['updated'] ?? 0);
-    $dataAge = $dataUpdated > 0 ? time() - $dataUpdated : -1;
-    $dataOk = $dataAge >= 0 && $dataAge < 300;
 
     // Cron runs every 4 hours, so the next refresh is one interval from now.
     $nextRefreshAt = $generatedAt + $cacheTtl;
@@ -341,10 +369,14 @@ try {
     $aircraftRows = $aircraft->fetchAll(PDO::FETCH_ASSOC);
     $aircraftTotal = count($aircraftRows);
 
-    // DDB type lookup by ddb_id.
+    // DDB type lookup by ddb_id, plus the identity fields used as a label
+    // fallback when no stream name is known.
     $ddbTypes = [];
-    foreach ($pdo->query('SELECT id, aircraft_type FROM ddb') as $r) {
-        $ddbTypes[strtolower((string)$r['id'])] = (string)$r['aircraft_type'];
+    $ddbInfo = [];
+    foreach ($pdo->query('SELECT id, aircraft_type, callsign, registration FROM ddb') as $r) {
+        $key = strtolower((string)$r['id']);
+        $ddbTypes[$key] = (string)$r['aircraft_type'];
+        $ddbInfo[$key] = ['callsign' => (string)$r['callsign'], 'registration' => (string)$r['registration']];
     }
     $ddbKnown = 0;
 
@@ -401,7 +433,7 @@ try {
         if ($ddbId !== '' && $ddbType !== '') $ddbKnown++;
         $type = detect_aircraft_type($raw, $sym, $ddbId, $ddbTypes, $packetTypeCounts);
         $typeById[$id] = $type;
-        if (isset($names[$id])) $identifiedCount++;
+        if (name_for($id, $names) !== '') $identifiedCount++;
 
         if ($type === 15) {
             $stationCounts['Ground station'] = ($stationCounts['Ground station'] ?? 0) + 1;
@@ -861,8 +893,8 @@ $genDuration = microtime(true) - $generationStarted;
     </div>
   </div>
   <div class="status" id="insStatus" data-data-ts="<?php echo $dataUpdated; ?>" data-gen-ts="<?php echo $generatedAt; ?>">
-    <span class="dot <?php echo $dataOk ? 'live' : 'error'; ?>"></span>
-    <span id="insStatusText"><?php echo isset($fatal) ? 'Unavailable' : ($dataOk ? 'Snapshot OK' : 'Collector overdue'); ?></span>
+    <span class="dot <?php echo isset($fatal) ? 'error' : 'live'; ?>"></span>
+    <span id="insStatusText"><?php echo isset($fatal) ? 'Unavailable' : 'Snapshot OK'; ?></span>
     <span class="status-updated" id="insStatusAge">
       <?php if ($dataUpdated > 0): ?>data @ <time class="ins-time" data-ts="<?php echo $dataUpdated; ?>"><?php echo h(date('H:i', $dataUpdated)); ?></time><?php else: ?>no data timestamp<?php endif; ?>
     </span>
@@ -919,7 +951,7 @@ $genDuration = microtime(true) - $generationStarted;
             $pos = $posById[$aid] ?? [null, null];
             $url = tracker_hash_url($pos[0], $pos[1], $aid);
             $text = '(max alt ' . n(round($typeMaxAlt[$label])) . ' m)';
-            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show max-altitude aircraft ' . h(aircraft_label($aid, $names)) . ' on the tracker'];
+            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show max-altitude aircraft ' . h(aircraft_label($aid, $names, $ddbInfo)) . ' on the tracker'];
             else $sub = $text;
         }
         if (isset($typeMaxDist[$label])) {
@@ -927,7 +959,7 @@ $genDuration = microtime(true) - $generationStarted;
             $pos = $posById[$aid] ?? [null, null];
             $url = tracker_hash_url($pos[0], $pos[1], $aid);
             $text = '(longest track ' . n(round($typeMaxDist[$label])) . ' km)';
-            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show longest single-track aircraft ' . h(aircraft_label($aid, $names)) . ' on the tracker'];
+            if ($url !== '') $links[] = ['url' => $url, 'text' => $text, 'title' => 'Show longest single-track aircraft ' . h(aircraft_label($aid, $names, $ddbInfo)) . ' on the tracker'];
             else $sub .= ($sub !== '' ? ' ' : '') . $text;
         }
         $typeHtml .= barRow($label, $c, $typeTotal, $colors[$i++ % count($colors)], $sub, $links);
@@ -937,15 +969,15 @@ $genDuration = microtime(true) - $generationStarted;
     // Top flights leaderboards, built from the same 24h record arrays as the links above.
     $topNote = '<p class="ins-note">Plausibility-filtered track data, not verified flights: corrupted positions or reused IDs can still appear. Open a tracker link to inspect the path before relying on a value.</p>';
     $topHtml = '<div class="ins-split">'
-        . simpleTable(['Aircraft', 'Type', 'Distance'], top_flight_rows($topDistance, $posById, $names, $typeById, $OGN_TYPES, true, 'distance'))
-        . simpleTable(['Aircraft', 'Type', 'Max alt'], top_flight_rows($topAltitude, $posById, $names, $typeById, $OGN_TYPES, true, 'altitude'))
+        . simpleTable(['Aircraft', 'Type', 'Distance'], top_flight_rows($topDistance, $posById, $names, $ddbInfo, $typeById, $OGN_TYPES, true, 'distance'))
+        . simpleTable(['Aircraft', 'Type', 'Max alt'], top_flight_rows($topAltitude, $posById, $names, $ddbInfo, $typeById, $OGN_TYPES, true, 'altitude'))
         . '</div>' . $topNote;
     echo sectionCard('Top flights (24h)', 'longest tracks & highest climbs (other types, unverified)', $topHtml);
 
     foreach ($topFlightsByType as $flightType) {
         $typeHtml = '<div class="ins-split">'
-            . simpleTable(['Aircraft', 'Distance'], top_flight_rows($flightType['distance'], $posById, $names, $typeById, $OGN_TYPES, false, 'distance'))
-            . simpleTable(['Aircraft', 'Max alt'], top_flight_rows($flightType['altitude'], $posById, $names, $typeById, $OGN_TYPES, false, 'altitude'))
+            . simpleTable(['Aircraft', 'Distance'], top_flight_rows($flightType['distance'], $posById, $names, $ddbInfo, $typeById, $OGN_TYPES, false, 'distance'))
+            . simpleTable(['Aircraft', 'Max alt'], top_flight_rows($flightType['altitude'], $posById, $names, $ddbInfo, $typeById, $OGN_TYPES, false, 'altitude'))
             . '</div>' . $topNote;
         echo sectionCard($flightType['title'], 'top 10 longest tracks & highest climbs (unverified)', $typeHtml);
     }
@@ -1029,7 +1061,7 @@ $genDuration = microtime(true) - $generationStarted;
         $rows[] = [
             '<b>' . h($s['id']) . '</b>',
             '<span class="num">' . h(number_format((float)$s['max_km'], 1)) . ' km</span>',
-            '<b title="' . h($s['farthest_id']) . '">' . h(aircraft_label((string)$s['farthest_id'], $names)) . '</b>',
+            '<b title="' . h($s['farthest_id']) . '">' . h(aircraft_label((string)$s['farthest_id'], $names, $ddbInfo)) . '</b>',
             ageText((int)$s['farthest_ts']),
         ];
     }
@@ -1127,12 +1159,17 @@ $genDuration = microtime(true) - $generationStarted;
     const dot = status.querySelector('.dot');
     const text = document.getElementById('insStatusText');
     const age = document.getElementById('insStatusAge');
-    let cls = 'dot', label = 'No data timestamp';
-    if (dataTs > 0) {
-      if (dataAge < 5) { cls += ' live'; label = 'Data live'; }
-      else if (dataAge < 60) { cls += ' warn'; label = 'Data delayed'; }
-      else { cls += ' error'; label = 'Collector overdue'; }
-      if (age) age.textContent = 'data ' + dataAge + 'm ago · snapshot ' + genAge + 'm ago';
+    let cls = 'dot', label = 'No snapshot timestamp';
+    // Overdue only when the 4-hourly cron slot was missed (4 h + 30 min of
+    // grace for a late run) - a quiet collector feed is not insights' fault.
+    if (genTs > 0) {
+      if (genAge < 5) { cls += ' live'; label = 'Snapshot fresh'; }
+      else if (genAge <= 270) { cls += ' live'; label = 'Snapshot OK'; }
+      else { cls += ' error'; label = 'Snapshot overdue'; }
+      const parts = [];
+      if (dataTs > 0) parts.push('data ' + dataAge + 'm ago');
+      parts.push('snapshot ' + genAge + 'm ago');
+      if (age) age.textContent = parts.join(' · ');
     }
     if (dot) dot.className = cls;
     if (text) text.textContent = label;
