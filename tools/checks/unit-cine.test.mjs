@@ -469,6 +469,27 @@ recordLandedAddr = '';
   setCineFramePaced(false);
 }
 
+// --- Lost subject: a landing subject must not hijack a pinned action shot --
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  assert.ok(pinShot('over_shoulder'), 'over_shoulder is pinnable');
+  // 20 m AGL, slow, sinking: the shared flight state says "landing". A pinned
+  // Over Shoulder used to be slammed to the 8 deg pitch floor here (eye
+  // kilometres above the subject - "went very high and stays there").
+  const inp = { lat: 30, lon: 77.6, altM: 520, speedKmh: 12, climbMps: -1, course: 90, baseZoom: 14 };
+  let p = null;
+  for (let i = 0; i < 24 * 12; i++) p = cineUpdate({ ...inp });
+  assert.ok(p.pitch > 40, `pinned Over Shoulder keeps its pitch while landing (${p.pitch.toFixed(1)})`);
+  // The landing descent still owns landing-family shots, with a usable floor.
+  cineResetDirector();
+  assert.ok(pinShot('touchdown'), 'touchdown is pinnable');
+  for (let i = 0; i < 24 * 12; i++) p = cineUpdate({ ...inp, altM: 500 });
+  assert.ok(p.pitch >= 14.5 && p.pitch <= 22, `touchdown keeps a low but usable pitch (${p.pitch.toFixed(1)})`);
+  assert.equal(cineDiag().landing, true, 'diag exposes the landing state');
+  setCineFramePaced(false);
+}
+
 // --- R4 regression: re-entering cinematic does not pop the camera ---------
 {
   cineResetDirector();

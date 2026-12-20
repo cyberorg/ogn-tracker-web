@@ -2800,6 +2800,8 @@ function cineTraceSummary() {
       `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
       `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
       ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups}`
+      + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineBaseZoom) ? cineBaseZoom.toFixed(1) : '-'}`
+      + ` errZ=${cineSubjectErrZoom.toFixed(1)} pSet=${chaseUserPitchSet ? 1 : 0} zSet=${chaseUserAdjusted ? 1 : 0}`
     : '';
   return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s r5=${applyRecent}/s${tourTxt} ` +
     `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +

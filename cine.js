@@ -254,6 +254,7 @@ let cinePrevCourseDeg = null;
 let cinePrevCourseMs = 0;
 let cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
 let cineTerrainOk = true;           // DEM loaded under the subject/corridor
+let cineLastLanding = false;        // shared flight state of the last update (diag)
 let cineTerrainCheckAtMs = 0;
 let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot change
 let cineShotHistory = [];           // recent shot sequence for narrative variety
@@ -1490,6 +1491,7 @@ export function cineUpdate(inp) {
 
   const flight = cineFlightState(inp, aglM);
   const { thermalling, landing, turn, climb } = flight;
+  cineLastLanding = landing;
   const speedKmh = flight.speed;
 
   const gaggle = (thermalling || cinePose.gaggle?.n > 1)
@@ -1707,10 +1709,16 @@ export function cineUpdate(inp) {
   // Deliberately still shots stay still: no drift sway, no bank, no dutch.
   if (def.static) { rollTarget = 0; dutchTarget = 0; }
 
-  // Landing descent: lower eye with altitude (AGL, not MSL).
-  if (landing) {
+  // Landing descent: lower the eye with altitude (AGL, not MSL). This belongs
+  // to landing-family shots: applied to every shot it hijacked pinned/action
+  // framings - a low, slow, sinking subject (or a parked glider with a noisy
+  // sink reading) slammed the pitch to the 8 deg floor, where the eye sits
+  // kilometres above the subject and it shrinks to a dot ("loses subject /
+  // went very high and stays there"). The floor keeps a usable angle even at
+  // touch-down.
+  if (landing && def.family === 'landing') {
     const prog = Math.max(0, Math.min(1, (200 - aglM) / 200));
-    pitch = 20 - prog * 15;
+    pitch = Math.max(15, 20 - prog * 15);
     forwardM = 60 - prog * 50;
     elevationTarget = -prog * 40;
   }
@@ -2063,6 +2071,7 @@ export function cineResetDirector() {
   cineNarrativePhase = 'opening'; cinePhaseTimer = 0;
   cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0;
   cineTerrainOk = true; cineTerrainCheckAtMs = 0; cineTerrainBlockedSinceMs = 0;
+  cineLastLanding = false;
   cineSunCached = null; cineSunCheckAtMs = 0; cineSunContentMs = 0;
   cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
   cinePose.gaggle = null;
@@ -2130,6 +2139,7 @@ export function cineDiag() {
     kind: cineTour.kind || '',
     shotAgeS: cineShotSinceMs ? Math.max(0, (cinePacedMs - cineShotSinceMs) / 1000) : 0,
     terrainOk: !!cineTerrainOk,
+    landing: !!cineLastLanding,
     family: CINE_SHOTS[cineShot]?.family || '',
     reason: cineLastReason || '',
     phase: cineNarrativePhase,
