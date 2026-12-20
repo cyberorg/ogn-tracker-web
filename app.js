@@ -5,7 +5,7 @@ import { decodeTrackTransport } from './track-transport.js';
 import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
-import { initCinematic, cineUpdate, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCineFramePaced, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
+import { initCinematic, cineUpdate, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -395,6 +395,9 @@ let profileGeom = null; // last render's {min,max,span,top,bottom,H,W} for drag 
 let profileAltLineDrag = null;
 let profileDatumKm = 0; // vertical datum position: signed km from transect centre (session-only)
 let profileDatumVDrag = null;
+const PROFILE_DATUM_IDLE_HIDE_MS = 5000; // hide the datum line + readout after this much inactivity
+let profileDatumHideTimer = null;
+let profileDatumSeen = false; // datum rendered at least once since the panel opened
 let carGroupExpandedRep = null; // representative address whose car group is fanned out (spiderfy), or null
 let lastCarGroups = null; // last drivingMarkerGroups() result from syncLiveMarkers
 let carSpiderLayer = null;
@@ -16825,6 +16828,9 @@ function renderProfile(force = false) {
       + `</g>`
       + `<g class="profile-datumv-readout" transform="translate(${rPos.x.toFixed(1)} ${rPos.y.toFixed(1)})" pointer-events="none"><rect class="profile-datumv-readoutbg" x="0" y="0" width="${readoutW}" height="13" rx="6.5" fill="${THEME.bg}" fill-opacity="0.88" stroke="${THEME.accent}" stroke-width="1"/><text class="profile-datumv-readoutval" x="6" y="10" fill="${THEME.accent}" font-size="10" font-weight="700">${esc(readoutText)}</text></g>`;
   }
+  // First appearance since the panel opened (terrain can load after the
+  // idle timer would already have hidden it): show it and start the timer.
+  if (datumVHtml && !profileDatumSeen) { profileDatumSeen = true; noteProfileDatumInteraction(); }
 
   const labels = `<text x="4" y="${top + 8}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(max))}</text>` +
     `<text x="4" y="${H - 3}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(min))}</text>` +
@@ -16850,6 +16856,21 @@ function fmtDatumDistKm(km) {
   const sign = km > 0.004 ? '+' : km < -0.004 ? '−' : '';
   if (useImperialDistanceUnits()) return `${sign}${(Math.abs(km) * 0.621371).toFixed(2)} mi`;
   return `${sign}${Math.abs(km).toFixed(2)} km`;
+}
+// The vertical datum line + its readout are a measuring aid: they appear on
+// interaction and clear out of the way after PROFILE_DATUM_IDLE_HIDE_MS of
+// inactivity so the chart stays clean. A class on the panel hides the whole
+// datum group without a re-render; any interaction brings it back.
+function noteProfileDatumInteraction() {
+  const panel = $('profilePanel');
+  if (panel) panel.classList.remove('datum-idle');
+  if (profileDatumHideTimer) clearTimeout(profileDatumHideTimer);
+  profileDatumHideTimer = setTimeout(() => {
+    profileDatumHideTimer = null;
+    // A held (stationary) pointer refreshes nothing, so never hide mid-drag.
+    if (profileDatumVDrag || profileAltLineDrag) { noteProfileDatumInteraction(); return; }
+    $('profilePanel')?.classList.add('datum-idle');
+  }, PROFILE_DATUM_IDLE_HIDE_MS);
 }
 // Datum-line interaction: delegated on #profileBody (survives SVG rebuilds).
 // During a drag only the group's transform/label move (no re-render); the
@@ -16932,6 +16953,7 @@ function fmtDatumDistKm(km) {
   };
   const onDatumPointerMove = (e) => {
     if (!profileDatumVDrag) return;
+    noteProfileDatumInteraction();
     const km = datumKmFromClientX(e.clientX);
     if (km == null) return;
     profileDatumKm = km;
@@ -16947,6 +16969,7 @@ function fmtDatumDistKm(km) {
   };
   const onLinePointerMove = (e) => {
     if (!profileAltLineDrag) return;
+    noteProfileDatumInteraction();
     const alt = altFromClientY(e.clientY);
     if (alt == null) return;
     profileAltLineM = alt;
@@ -16964,6 +16987,7 @@ function fmtDatumDistKm(km) {
     if (e.target.closest?.('.profile-datumv')) {
       e.preventDefault();
       e.stopPropagation();
+      noteProfileDatumInteraction();
       profileDatumVDrag = { pointerId: e.pointerId };
       window.addEventListener('pointermove', onDatumPointerMove);
       window.addEventListener('pointerup', onDatumPointerUp);
@@ -16975,6 +16999,7 @@ function fmtDatumDistKm(km) {
     if (!e.target.closest?.('.profile-altline')) return;
     e.preventDefault();
     e.stopPropagation();
+    noteProfileDatumInteraction();
     profileAltLineDrag = { pointerId: e.pointerId };
     window.addEventListener('pointermove', onLinePointerMove);
     window.addEventListener('pointerup', onLinePointerUp);
@@ -16986,6 +17011,7 @@ function fmtDatumDistKm(km) {
     if (e.target.closest?.('.profile-datumv')) {
       if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
       e.preventDefault();
+      noteProfileDatumInteraction();
       const step = (e.shiftKey ? 0.1 : 0.01) * (e.key === 'ArrowRight' ? 1 : -1);
       profileDatumKm = Math.round(profileClampDatumKm(profileDatumKm + step, profileGeom?.totalKm || 0) * 1000) / 1000;
       renderProfile(true);
@@ -16994,6 +17020,7 @@ function fmtDatumDistKm(km) {
     if (!e.target.closest?.('.profile-altline')) return;
     if (e.key !== 'ArrowUp' && e.key !== 'ArrowDown') return;
     e.preventDefault();
+    noteProfileDatumInteraction();
     const step = (e.shiftKey ? 100 : 10) * (e.key === 'ArrowUp' ? 1 : -1);
     const base = Number.isFinite(profileAltLineM) ? profileAltLineM : (altFromClientY(0) ?? 0);
     profileAltLineM = Math.round(profileClampAltLine(base + step, profileGeom) / 10) * 10;
@@ -17015,6 +17042,7 @@ function fmtDatumDistKm(km) {
     if (km == null || alt == null) return;
     profileDatumKm = km;
     profileAltLineM = alt;
+    noteProfileDatumInteraction();
     renderProfile(true);
   });
 }
@@ -17038,7 +17066,18 @@ function setProfile(on) {
   const panel = $('profilePanel');
   if (panel) panel.hidden = !profileOn;
   syncProfileLauncher(profileOn && profileCollapsed);
-  if (profileOn) renderProfile(true);
+  if (profileOn) {
+    // Fresh open: the datum readout is shown and starts its idle timer.
+    profileDatumSeen = false;
+    noteProfileDatumInteraction();
+    renderProfile(true);
+  } else {
+    profileDatumSeen = false;
+    if (profileDatumHideTimer) {
+      clearTimeout(profileDatumHideTimer);
+      profileDatumHideTimer = null;
+    }
+  }
 }
 
 function addMeasurePoint(lat, lon) {
@@ -24007,230 +24046,16 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
   }, true);
   window.addEventListener('resize', () => { if (replayActive) applyReplayBarPosition(); });
 })();
-// Replay video export: stepped capture from the MapLibre canvas. The playhead
-// advances by a fixed replay-time step per output frame (no realtime playback);
-// each frame waits for the 3D map to finish loading tiles (terrain fully
-// extruded) before requestFrame(), so export pace is tile-bound, not realtime.
-// Runs in the foreground (background tabs throttle rAF/paints); a Wake Lock
-// keeps the screen on. Click again while exporting to stop and save the
-// partial video captured so far.
+// Replay video export: realtime capture of the map, like a screen recorder.
+// Every painted map frame is composited with the DOM overlays that belong in
+// the video (focused name tag, watch HUD, terrain profile) and handed to the
+// recorder with its real timestamp - so the video keeps the playback speed you
+// watched (including 50x time-lapse and pauses) and the UI buttons never enter
+// it. Runs in the foreground (background tabs throttle rAF/paints); a Wake Lock
+// keeps the screen on. Click again to stop and save the video.
 (() => {
   const btn = $('replayExport');
   if (!btn) return;
-  let exporting = false;
-  let exportStop = false;
-  const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)));
-  const waitMapLoaded = async (timeoutMs = 1500) => {
-    const t0 = performance.now();
-    while (!exportStop && performance.now() - t0 < timeoutMs) {
-      let loaded = true;
-      try { loaded = typeof map3d.loaded === 'function' ? map3d.loaded() : true; } catch (_) {}
-      if (loaded) return true;
-      await new Promise(r => setTimeout(r, 60));
-    }
-    return false;
-  };
-  // Minimal buffered WebM muxer for VP8 VideoEncoder output. Timestamps are
-  // synthetic (frameIndex/fps), so playback duration is true realtime
-  // regardless of capture pace. Clusters are ~1 s; sizes are real (buffered).
-  const ebmlBytes = hex => Uint8Array.from(hex.match(/../g).map(b => parseInt(b, 16)));
-  const ebmlSize = n => {
-    if (n < 127) return Uint8Array.of(0x80 | n);
-    if (n < 16383) return Uint8Array.of(0x40 | (n >> 8), n & 0xff);
-    if (n < 2097151) return Uint8Array.of(0x20 | (n >> 16), (n >> 8) & 0xff, n & 0xff);
-    return Uint8Array.of(0x10 | ((n >>> 24) & 0x0f), (n >>> 16) & 0xff, (n >>> 8) & 0xff, n & 0xff);
-  };
-  const ebmlEl = (idHex, payload) => {
-    const id = ebmlBytes(idHex), sz = ebmlSize(payload.length);
-    const out = new Uint8Array(id.length + sz.length + payload.length);
-    out.set(id, 0); out.set(sz, id.length); out.set(payload, id.length + sz.length);
-    return out;
-  };
-  const ebmlUint = (idHex, val) => {
-    let v = Math.max(0, Math.floor(val));
-    const bytes = [];
-    if (v === 0) bytes.push(0);
-    while (v > 0) { bytes.unshift(v & 0xff); v = Math.floor(v / 256); }
-    return ebmlEl(idHex, Uint8Array.from(bytes));
-  };
-  const ebmlStr = (idHex, s) => ebmlEl(idHex, new TextEncoder().encode(s));
-  const concatBytes = parts => {
-    let len = 0; for (const p of parts) len += p.length;
-    const out = new Uint8Array(len); let off = 0;
-    for (const p of parts) { out.set(p, off); off += p.length; }
-    return out;
-  };
-  const muxWebm = (samples, w, h, fps) => {
-    const clusters = [];
-    let cur = null;
-    for (const s of samples) {
-      const tsMs = Math.round(s.tsUs / 1000);
-      if (!cur || tsMs - cur.tsMs >= 1000) { cur = { tsMs, blocks: [] }; clusters.push(cur); }
-      const rel = tsMs - cur.tsMs;
-      const hdr = new Uint8Array([0x81, (rel >> 8) & 0xff, rel & 0xff, s.key ? 0x80 : 0x00]);
-      cur.blocks.push(concatBytes([hdr, s.data]));
-    }
-    const durMs = samples.length ? Math.round(samples[samples.length - 1].tsUs / 1000) : 0;
-    const durBuf = new ArrayBuffer(8);
-    new DataView(durBuf).setFloat64(0, durMs);
-    const info = ebmlEl('1549A966', concatBytes([
-      ebmlUint('2AD7B1', 1000000), ebmlStr('4D80', 'replay-export'), ebmlStr('5741', 'replay-export'),
-      ebmlEl('4489', new Uint8Array(durBuf)),
-    ]));
-    const videoEl = ebmlEl('E0', concatBytes([ebmlUint('B0', w), ebmlUint('BA', h)]));
-    const track = ebmlEl('AE', concatBytes([
-      ebmlUint('D7', 1), ebmlUint('73C5', 1), ebmlUint('83', 1), ebmlStr('86', 'V_VP8'),
-      ebmlUint('23E383', Math.round(1e9 / fps)), videoEl,
-    ]));
-    const tracks = ebmlEl('1654AE6B', track);
-    const clusterEls = clusters.map(c => ebmlEl('1F43B675', concatBytes([ebmlUint('E7', c.tsMs), ...c.blocks])));
-    const segment = ebmlEl('18538067', concatBytes([info, tracks, ...clusterEls]));
-    const header = ebmlEl('1A45DFA3', concatBytes([
-      ebmlUint('4286', 1), ebmlUint('42F7', 1), ebmlUint('42F2', 4), ebmlUint('42F3', 8),
-      ebmlStr('4282', 'webm'), ebmlUint('4287', 2), ebmlUint('4285', 2),
-    ]));
-    return new Blob([header, segment], { type: 'video/webm' });
-  };
-  // Minimal buffered MP4 muxer for AVC VideoEncoder output (Annex-B samples are
-  // converted to AVCC here; AVCC samples pass through with the encoder-supplied
-  // avcC description). Samples are already fully buffered, so moov goes before
-  // mdat with exact chunk offsets and a true duration in mvhd/tkhd/mdhd.
-  const mp4U16 = v => { const b = new Uint8Array(2); new DataView(b.buffer).setUint16(0, v); return b; };
-  const mp4U32 = v => { const b = new Uint8Array(4); new DataView(b.buffer).setUint32(0, v >>> 0); return b; };
-  const mp4Str = s => new TextEncoder().encode(s);
-  const mp4Box = (type, ...parts) => {
-    let len = 8; for (const p of parts) len += p.length;
-    const out = new Uint8Array(len);
-    new DataView(out.buffer).setUint32(0, len); out.set(mp4Str(type), 4);
-    let off = 8; for (const p of parts) { out.set(p, off); off += p.length; }
-    return out;
-  };
-  const splitAnnexB = (data) => {
-    const starts = [];
-    for (let i = 0; i + 2 < data.length;) {
-      if (data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 1) { starts.push({ sc: i, at: i + 3 }); i += 3; }
-      else if (i + 3 < data.length && data[i] === 0 && data[i + 1] === 0 && data[i + 2] === 0 && data[i + 3] === 1) { starts.push({ sc: i, at: i + 4 }); i += 4; }
-      else i++;
-    }
-    const nals = [];
-    for (let k = 0; k < starts.length; k++) {
-      const end = k + 1 < starts.length ? starts[k + 1].sc : data.length;
-      if (end > starts[k].at) nals.push(data.subarray(starts[k].at, end));
-    }
-    return nals;
-  };
-  const muxMp4 = (samples, w, h, fps, annexb) => {
-    const spsList = [], ppsList = [];
-    let desc = null;
-    const tracks = [];
-    const addNal = (list, nal) => {
-      for (const x of list) if (x.length === nal.length && x.every((v, i) => v === nal[i])) return;
-      list.push(Uint8Array.from(nal));
-    };
-    for (const s of samples) {
-      if (s.desc && !desc) desc = Uint8Array.from(s.desc);
-      let data = s.data;
-      if (annexb) {
-        const parts = [];
-        for (const nal of splitAnnexB(s.data)) {
-          const type = nal[0] & 31;
-          if (type === 7) addNal(spsList, nal);
-          else if (type === 8) addNal(ppsList, nal);
-          else if (type === 1 || type === 5) parts.push(mp4U32(nal.length), nal);
-        }
-        if (!parts.length) continue;
-        data = concatBytes(parts);
-      }
-      tracks.push({ data, key: !!s.key, tsUs: s.tsUs });
-    }
-    if (!tracks.length) throw new Error('mp4 mux: no samples');
-    let avcC;
-    if (annexb) {
-      if (!spsList.length || !ppsList.length) throw new Error('mp4 mux: no SPS/PPS in stream');
-      const sps = spsList[0];
-      const parts = [Uint8Array.from([1, sps[1], sps[2], sps[3], 0xff, 0xe0 | spsList.length])];
-      for (const s of spsList) parts.push(mp4U16(s.length), s);
-      parts.push(Uint8Array.from([ppsList.length]));
-      for (const p of ppsList) parts.push(mp4U16(p.length), p);
-      avcC = mp4Box('avcC', concatBytes(parts));
-    } else {
-      if (!desc || desc.length < 7) throw new Error('mp4 mux: no avcC description from encoder');
-      avcC = mp4Box('avcC', desc);
-    }
-    const TS = 90000;
-    const frameUnits = Math.max(1, Math.round(TS / fps));
-    const durs = tracks.map((t, i) => {
-      if (i + 1 >= tracks.length) return frameUnits;
-      const d = Math.round((tracks[i + 1].tsUs - t.tsUs) * TS / 1e6);
-      return d > 0 && d < frameUnits * 5 ? d : frameUnits;
-    });
-    const totalUnits = durs.reduce((a, b) => a + b, 0);
-    const sttsEntries = [];
-    for (const d of durs) {
-      const last = sttsEntries[sttsEntries.length - 1];
-      if (last && last[1] === d) last[0]++; else sttsEntries.push([1, d]);
-    }
-    const keyIdx = tracks.map((t, i) => t.key ? i + 1 : 0).filter(Boolean);
-    const now1904 = (Math.floor(Date.now() / 1000) + 2082844800) >>> 0;
-    const matrix = concatBytes([
-      mp4U32(0x00010000), mp4U32(0), mp4U32(0),
-      mp4U32(0), mp4U32(0x00010000), mp4U32(0),
-      mp4U32(0), mp4U32(0), mp4U32(0x40000000),
-    ]);
-    const buildMoov = (offsets) => {
-      const mvhd = mp4Box('mvhd', concatBytes([
-        mp4U32(0), mp4U32(now1904), mp4U32(now1904), mp4U32(TS), mp4U32(totalUnits),
-        mp4U32(0x00010000), mp4U16(0x0100), mp4U16(0), new Uint8Array(8), matrix, new Uint8Array(24), mp4U32(2),
-      ]));
-      const tkhd = mp4Box('tkhd', concatBytes([
-        mp4U32(0x000007), mp4U32(now1904), mp4U32(now1904), mp4U32(1), mp4U32(0), mp4U32(totalUnits),
-        new Uint8Array(8), mp4U16(0), mp4U16(0), mp4U16(0), mp4U16(0), matrix,
-        mp4U32(w << 16), mp4U32(h << 16),
-      ]));
-      const mdhd = mp4Box('mdhd', concatBytes([
-        mp4U32(0), mp4U32(now1904), mp4U32(now1904), mp4U32(TS), mp4U32(totalUnits),
-        mp4U16(0x55c4), mp4U16(0),
-      ]));
-      const hdlr = mp4Box('hdlr', concatBytes([mp4U32(0), mp4U32(0), mp4Str('vide'), new Uint8Array(12), mp4Str('VideoHandler\0')]));
-      const vmhd = mp4Box('vmhd', concatBytes([mp4U32(1), mp4U16(0), mp4U16(0), mp4U16(0), mp4U16(0)]));
-      const dinf = mp4Box('dinf', mp4Box('dref', concatBytes([mp4U32(0), mp4U32(1)]), mp4Box('url ', mp4U32(1))));
-      const avc1 = mp4Box('avc1', concatBytes([
-        new Uint8Array(6), mp4U16(1), mp4U16(0), mp4U16(0), new Uint8Array(12),
-        mp4U16(w), mp4U16(h), mp4U32(0x00480000), mp4U32(0x00480000), mp4U32(0),
-        mp4U16(1), new Uint8Array(32), mp4U16(0x0018), mp4U16(0xffff),
-      ]), avcC);
-      const stsd = mp4Box('stsd', concatBytes([mp4U32(0), mp4U32(1), avc1]));
-      const sttsParts = [mp4U32(0), mp4U32(sttsEntries.length)];
-      for (const [c, d] of sttsEntries) sttsParts.push(mp4U32(c), mp4U32(d));
-      const stts = mp4Box('stts', concatBytes(sttsParts));
-      let stss = null;
-      if (keyIdx.length && keyIdx.length < tracks.length) {
-        const p = [mp4U32(0), mp4U32(keyIdx.length)];
-        for (const k of keyIdx) p.push(mp4U32(k));
-        stss = mp4Box('stss', concatBytes(p));
-      }
-      const stsc = mp4Box('stsc', concatBytes([mp4U32(0), mp4U32(1), mp4U32(1), mp4U32(1), mp4U32(1)]));
-      const stszParts = [mp4U32(0), mp4U32(0), mp4U32(tracks.length)];
-      for (const t of tracks) stszParts.push(mp4U32(t.data.length));
-      const stsz = mp4Box('stsz', concatBytes(stszParts));
-      const stcoParts = [mp4U32(0), mp4U32(tracks.length)];
-      for (const o of offsets) stcoParts.push(mp4U32(o));
-      const stco = mp4Box('stco', concatBytes(stcoParts));
-      const stbl = mp4Box('stbl', stsd, stts, ...(stss ? [stss] : []), stsc, stsz, stco);
-      const minf = mp4Box('minf', vmhd, dinf, stbl);
-      const mdia = mp4Box('mdia', mdhd, hdlr, minf);
-      const trak = mp4Box('trak', tkhd, mdia);
-      return mp4Box('moov', mvhd, trak);
-    };
-    const ftyp = mp4Box('ftyp', mp4Str('isom'), mp4U32(0x00000200), mp4Str('isomiso2avc1mp41'));
-    let moov = buildMoov(tracks.map(() => 0));
-    const offsets = [];
-    let off = ftyp.length + moov.length + 8;
-    for (const t of tracks) { offsets.push(off); off += t.data.length; }
-    moov = buildMoov(offsets);
-    const mdat = mp4Box('mdat', ...tracks.map(t => t.data));
-    return new Blob([ftyp, moov, mdat], { type: 'video/mp4' });
-  };
   // Export resolution policy: phones target a 1080-class short side (720 on
   // low-memory Androids), desktop 1920 wide, always under a ~2.5 MP budget.
   // The capture canvas must actually have those pixels - raising only the
@@ -24268,8 +24093,8 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       const lock = await Promise.race([p, new Promise(res => setTimeout(() => res(null), 1200))]);
       if (lock) return lock;
       p.then(l => {
-        if (!exporting && !manualRec) { try { l.release(); } catch (_) {} }
-        else if (manualRec) manualWakeLock = l;
+        if (!manualRec) { try { l.release(); } catch (_) {} }
+        else manualWakeLock = l;
       }).catch(() => {});
       return null;
     } catch (_) { return null; }
@@ -24284,21 +24109,166 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   };
-  // Manual interactive capture: realtime canvas recording while the user
+  // WYSIWYG overlays for the recorded video: the DOM layers that belong in the
+  // capture (focused name tag, watch HUD, terrain profile) redrawn into the
+  // composite canvas on every painted frame. UI buttons and chrome are never
+  // drawn. Each painter is independent: one failing never stops the frame.
+  const exportOverlayPainter = (ctx, canvas, outW, outH) => {
+    const cssScale = () => {
+      const cRect = canvas.getBoundingClientRect?.();
+      return { s: outW / Math.max(1, cRect?.width || canvas.clientWidth || outW), cRect };
+    };
+    // Focused aircraft's vertical name tag (DOM labels are not in the canvas):
+    // dark tag above the projected marker, accent tick + pointer, name reading
+    // bottom-to-top, altitude under the pointer. Mirrors the focused 3D label.
+    const drawTag = () => {
+      try {
+        if (!replayFollowAddress) return;
+        const pos = interpolateReplayFocusPosition(replayTsMs);
+        if (!pos || pos.noFix || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return;
+        const pt = s3dProject3DPoint(pos.lon, pos.lat, Number.isFinite(pos.alt) ? pos.alt : null);
+        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+        const name = replayFocusLabel() || replayFollowAddress;
+        const sx = pt.x * (outW / Math.max(1, canvas.clientWidth || canvas.width));
+        const sy = pt.y * (outH / Math.max(1, canvas.clientHeight || canvas.height));
+        ctx.font = '600 13px system-ui, sans-serif';
+        const tagW = 21;
+        const tagH = Math.min(190, ctx.measureText(name).width + 18);
+        const wrapEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-wrap');
+        const haloR = 0.725 * (wrapEl?.offsetHeight || 87) * (outH / Math.max(1, canvas.clientHeight || canvas.height));
+        const cx = sx, bottomY = sy - haloR - 12, topY = bottomY - tagH;
+        if (cx < -tagW || cx > outW + tagW || bottomY < -20) return;
+        ctx.save();
+        ctx.fillStyle = 'rgba(12,22,32,.92)';
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(cx - tagW / 2, topY, tagW, tagH, 5);
+        else ctx.rect(cx - tagW / 2, topY, tagW, tagH);
+        ctx.fill();
+        ctx.fillStyle = THEME.accent;
+        ctx.fillRect(cx - tagW / 2 + 2, topY + 1, tagW - 4, 3);
+        ctx.beginPath();
+        ctx.moveTo(cx - 5, bottomY); ctx.lineTo(cx + 5, bottomY); ctx.lineTo(cx, bottomY + 7); ctx.closePath();
+        ctx.fill();
+        ctx.fillStyle = '#e2e8f0';
+        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+        ctx.save();
+        ctx.translate(cx, topY + tagH / 2); ctx.rotate(-Math.PI / 2);
+        ctx.fillText(name, 0, 0, Math.max(10, tagH - 18));
+        ctx.restore();
+        if (Number.isFinite(pos.alt)) {
+          ctx.font = '600 11px system-ui, sans-serif';
+          ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 3;
+          ctx.fillText(String(Math.round(pos.alt)), cx, bottomY + 17);
+        }
+        ctx.restore();
+      } catch (_) {}
+    };
+    // Watch HUD, only while it is actually on screen.
+    const drawHud = () => {
+      try {
+        const el = $('watchHud');
+        if (!el || el.hidden || watchHudCollapsed) return;
+        const rect = el.getBoundingClientRect?.();
+        const { s, cRect } = cssScale();
+        if (!rect || !cRect || !rect.width || !rect.height) return;
+        const rows = [...el.querySelectorAll('.hud-row')].map(r => {
+          const k = r.querySelector('.hud-k')?.textContent?.trim() || '';
+          if (k === 'FPS') return null;
+          const v = (r.querySelector('.hud-hdg-wrap') || r.lastElementChild)?.textContent?.trim() || '';
+          return [k, v.replace(/[➤▲▼]/g, '').trim()];
+        }).filter((row) => row && row[0] && row[1] && row[1] !== '--');
+        if (!rows.length) return;
+        const x = (rect.left - cRect.left) * s;
+        const y = (rect.top - cRect.top) * s;
+        const pad = 8 * s, lh = 15 * s, keyW = 36 * s;
+        const textW = Math.max(0, ...rows.map(([, v]) => keyW + v.length * 6.4 * s));
+        const w = Math.max(120 * s, pad * 2 + textW), h = pad * 2 + rows.length * lh;
+        ctx.save();
+        ctx.fillStyle = 'rgba(10,20,30,.72)';
+        ctx.strokeStyle = 'rgba(87,211,176,.35)';
+        ctx.lineWidth = Math.max(1, s);
+        ctx.beginPath();
+        if (ctx.roundRect) ctx.roundRect(x, y, w, h, 5 * s); else ctx.rect(x, y, w, h);
+        ctx.fill(); ctx.stroke();
+        ctx.textBaseline = 'top';
+        rows.forEach(([k, v], i) => {
+          const ry = y + pad + i * lh;
+          ctx.font = `600 ${Math.max(9, Math.round(11 * s))}px system-ui, sans-serif`;
+          ctx.fillStyle = '#8fa6b8';
+          ctx.fillText(k, x + pad, ry);
+          ctx.fillStyle = '#e2e8f0';
+          ctx.fillText(v, x + pad + keyW, ry);
+        });
+        ctx.restore();
+      } catch (_) {}
+    };
+    // Terrain profile panel, only while it is on screen.
+    const drawProfile = () => {
+      try {
+        const panel = $('profilePanel');
+        const g = profileGeom;
+        if (!panel || panel.hidden || profileCollapsed || !g) return;
+        const rect = panel.getBoundingClientRect?.();
+        const { s, cRect } = cssScale();
+        if (!rect || !cRect || !rect.width || !rect.height) return;
+        const x = (rect.left - cRect.left) * s;
+        const y = (rect.top - cRect.top) * s;
+        const w = rect.width * s, h = rect.height * s;
+        const padX = 8 * s, padTop = 7 * s, padBottom = 7 * s;
+        const plotW = Math.max(10, w - padX * 2), plotH = Math.max(10, h - padTop - padBottom);
+        const span = Math.max(1, Number(g.span) || 1);
+        const terrain = Array.isArray(g.terrain) ? g.terrain : [];
+        ctx.save();
+        ctx.fillStyle = 'rgba(10,20,30,.78)';
+        ctx.fillRect(x, y, w, h);
+        const pts = [];
+        terrain.forEach((alt, i) => {
+          if (!Number.isFinite(alt)) return;
+          pts.push([
+            x + padX + (i / Math.max(1, terrain.length - 1)) * plotW,
+            y + padTop + (1 - (alt - g.min) / span) * plotH,
+          ]);
+        });
+        if (pts.length > 1) {
+          const baseY = y + padTop + plotH;
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.lineTo(pts[pts.length - 1][0], baseY);
+          ctx.lineTo(pts[0][0], baseY);
+          ctx.closePath();
+          ctx.fillStyle = 'rgba(87,211,176,.20)';
+          ctx.fill();
+          ctx.beginPath();
+          ctx.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+          ctx.strokeStyle = '#57d3b0';
+          ctx.lineWidth = Math.max(1, 1.2 * s);
+          ctx.stroke();
+        }
+        ctx.restore();
+      } catch (_) {}
+    };
+    return { drawTag, drawHud, drawProfile };
+  };
+  // Manual interactive capture: realtime recording of the map while the user
   // drives playback and camera freely (any 3D camera). Clicking the button
   // again stops and saves; replay exit or leaving 3D view auto-stops+saves.
   let manualRec = null, manualTimer = null, manualWakeLock = null, manualChunks = null,
     manualStopped = null, manualMime = null, manualStartedAt = 0, manualStartTs = 0, manualPrevRatio = null,
-    manualRatioUsed = 1,
+    manualRatioUsed = 1, manualOnRender = null, manualStream = null,
     manualStarting = false, manualStartCancel = false;
   const stopManual = async (save) => {
     manualStarting = false; manualStartCancel = false;
     if (!manualRec) return;
     const rec = manualRec; manualRec = null;
     if (manualTimer) { clearInterval(manualTimer); manualTimer = null; }
+    if (manualOnRender) { try { map3d.off('render', manualOnRender); } catch (_) {} manualOnRender = null; }
     const chunks = manualChunks || [], mimeUsed = manualMime, startedAt = manualStartedAt, startTs = manualStartTs;
     try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
     try { await manualStopped; } catch (_) {}
+    try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
+    manualStream = null;
     btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
     try { manualWakeLock?.release?.(); } catch (_) {}
     manualWakeLock = null;
@@ -24307,9 +24277,9 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     if (save && chunks.length) {
       downloadChunks(chunks, mimeUsed, startTs);
       const secs = Math.round((Date.now() - startedAt) / 1000);
-      showToast(`Replay video exported (manual, ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}).`, 3200);
+      showToast(`Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}).`, 3200);
     } else if (save) {
-      showToast('Video export failed in this browser.', 3200);
+      showToast('No video captured - start playback so the map draws frames, then record again.', 3400);
     }
   };
   // Median rAF interval over `ms` of normal rendering, used to decide whether
@@ -24372,9 +24342,41 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       restoreRatio();
       return;
     }
-    const stream = canvas.captureStream(30);
-    const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round((canvas.width || 0) * (canvas.height || 0) * 30 * 0.18)));
-    manualRec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
+    // Record what the screen shows: composite every painted map frame with
+    // the DOM overlays that belong in the video. Frames are requested per
+    // paint (captureStream(0) + requestFrame), so the file keeps the real
+    // playback speed and a pause simply holds the last frame - a screen
+    // recorder's timeline - and the UI buttons never enter it.
+    const comp = document.createElement('canvas');
+    comp.width = Math.max(2, canvas.width || 2);
+    comp.height = Math.max(2, canvas.height || 2);
+    const compCtx = comp.getContext('2d', { alpha: false });
+    const overlays = exportOverlayPainter(compCtx, canvas, comp.width, comp.height);
+    const drawComposite = () => {
+      try { compCtx.drawImage(canvas, 0, 0, comp.width, comp.height); } catch (_) { return false; }
+      overlays.drawTag();
+      overlays.drawHud();
+      overlays.drawProfile();
+      return true;
+    };
+    manualStream = comp.captureStream(0);
+    const track = manualStream.getVideoTracks()[0];
+    if (typeof track?.requestFrame === 'function') {
+      manualOnRender = () => {
+        if (!manualRec) return;
+        if (!drawComposite()) return;
+        try { track.requestFrame(); } catch (_) {}
+      };
+    } else {
+      // No per-frame control (e.g. Safari): let the stream sample the
+      // composite at a fixed rate; the map's paints still drive the content.
+      try { manualStream.getTracks().forEach(t => t.stop()); } catch (_) {}
+      manualStream = comp.captureStream(30);
+      manualOnRender = () => { if (manualRec) drawComposite(); };
+    }
+    try { map3d.on('render', manualOnRender); } catch (_) {}
+    const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round(comp.width * comp.height * 30 * 0.18)));
+    manualRec = new MediaRecorder(manualStream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
     manualRec.ondataavailable = e => { if (e?.data?.size) manualChunks.push(e.data); };
     manualStopped = new Promise(res => { manualRec.onstop = res; });
     manualRec.start(1000);
@@ -24388,369 +24390,20 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
     }, 500);
   };
   btn.addEventListener('click', async () => {
-    if (exporting) { exportStop = true; return; }
     if (manualRec || manualStarting) { manualStartCancel = true; await stopManual(true); return; }
     if (!replayActive) { showToast('Start a replay first, then export its video.', 2600); return; }
-    const camMode = replayCameraModeName();
-    // Stepped WebCodecs capture only for the chase/FPV camera modes it was
-    // built for. The cinematic tour stays on manual capture: routing it here
-    // produced a BLANK mp4 (the stepped path is tile/timing-sensitive and has
-    // only ever been exercised in cc/fpv), and the manual recording is
-    // faithful to the on-screen cadence now that the replay camera applies
-    // per frame (the cadence fix).
-    const stepped = camMode === 'cc' || camMode === 'fpv';
     if (!map3dActive || !map3dReady) {
       showToast('Video export needs the 3D view (Sat3D/Liberty/Topo) — switch views first, then click Export again.', 3400);
       return;
     }
     const canvas = map3d.getCanvas?.();
-    if (!canvas || typeof canvas.captureStream !== 'function' || typeof MediaRecorder === 'undefined') {
+    if (!canvas || typeof MediaRecorder === 'undefined') {
       showToast('Video export is not supported in this browser.', 3200);
       return;
     }
     const mime = pickMime();
     if (!mime) { showToast('No supported video format (WebM/MP4) in this browser.', 3200); return; }
-    if (!stepped) { await startManual(canvas, mime); return; }
-    const endTs = replayWindowStartMs + replaySpanMs();
-    const startTs = replayTsMs;
-    if (!(endTs > startTs + 5000)) { showToast('Nothing to export: playhead is already at the end of the replay window.', 3200); return; }
-    exporting = true; exportStop = false;
-    btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true');
-    const wasPlaying = G.replayRafId !== null;
-    let prevRatio = null;
-    try { prevRatio = map3d.getPixelRatio?.(); } catch (_) {}
-    let appliedRatio = null;
-    let wakeLock = null;
-    wakeLock = await requestWakeLock();
-    const chunks = [];
-    let rec = null;
-    try {
-      stopReplayPlayback();
-      const exportPx = exportPixelRatio(canvas);
-      appliedRatio = exportPx.ratio;
-      if (prevRatio !== appliedRatio) { try { map3d.setPixelRatio(appliedRatio); } catch (_) {} }
-      const durMs0 = endTs - startTs;
-      const FPS = 30;
-      // Capture-paced camera: the director advances per output frame so moves
-      // stay slow in the video regardless of how much replay time a frame
-      // spans. Pass the fps so the paced clock matches the output timeline.
-      setCineFramePaced(true, FPS);
-      const MAX_FRAMES = 10800; // 6 min of output at 30 fps; longer flights step up (sped up)
-      let stepMs = 1000 / FPS;
-      if (durMs0 / stepMs > MAX_FRAMES) stepMs = durMs0 / MAX_FRAMES;
-      const totalFrames = Math.ceil(durMs0 / stepMs);
-      const speedupWc = Math.max(1, Math.round(stepMs / 1000 * FPS));
-      const fmtDur = secs => secs >= 60 ? `${Math.floor(secs / 60)}m${String(Math.round(secs % 60)).padStart(2, '0')}s` : `${Math.round(secs)}s`;
-      const outScale = Math.min(1, exportPx.targetW / (canvas.width || exportPx.targetW));
-      const outW = Math.max(2, Math.round((canvas.width || 1280) * outScale / 2) * 2);
-      const outH = Math.max(2, Math.round((canvas.height || 720) * outScale / 2) * 2);
-      const bitrate = Math.min(20e6, Math.max(4e6, Math.round(outW * outH * FPS * 0.15)));
-      // Prefer AVC -> MP4 (plays everywhere, exact duration); VP8/WebM stays
-      // the fallback where no AVC encoder config is supported.
-      let encCfg = null, encIsAvc = false;
-      if (typeof VideoEncoder !== 'undefined' && typeof VideoFrame !== 'undefined' && typeof OffscreenCanvas !== 'undefined') {
-        const avcCandidates = [
-          { codec: 'avc1.640028', avc: { format: 'annexb' } },
-          { codec: 'avc1.640028' },
-          { codec: 'avc1.42001f', avc: { format: 'annexb' } },
-          { codec: 'avc1.42001f' },
-        ];
-        for (const c of avcCandidates) {
-          try {
-            if ((await VideoEncoder.isConfigSupported({ ...c, width: outW, height: outH, bitrate, framerate: FPS })).supported) { encCfg = c; encIsAvc = true; break; }
-          } catch (_) {}
-        }
-        if (!encCfg) {
-          try {
-            if ((await VideoEncoder.isConfigSupported({ codec: 'vp8', width: outW, height: outH, bitrate, framerate: FPS })).supported) encCfg = { codec: 'vp8' };
-          } catch (_) {}
-        }
-      }
-      const wcOk = !!encCfg;
-      if (wcOk) {
-        // WebCodecs path: synthetic frame timestamps -> true realtime-duration
-        // playback no matter how fast capture runs. Frames are drawn inside
-        // the render event (drawing buffer still valid pre-compositing).
-        const off = new OffscreenCanvas(outW, outH);
-        const offCtx = off.getContext('2d');
-        const samples = [];
-        let encErr = null;
-        const encoder = new VideoEncoder({
-          output: (chunk, metadata) => {
-            const data = new Uint8Array(chunk.byteLength);
-            chunk.copyTo(data);
-            let desc = null;
-            try {
-              const d = metadata?.decoderConfig?.description;
-              if (d) desc = ArrayBuffer.isView(d) ? Uint8Array.from(new Uint8Array(d.buffer, d.byteOffset, d.byteLength)) : Uint8Array.from(new Uint8Array(d));
-            } catch (_) {}
-            samples.push({ data, tsUs: chunk.timestamp, key: chunk.type === 'key', desc });
-          },
-          error: e => { encErr = e; }
-        });
-        encoder.configure({ ...encCfg, width: outW, height: outH, bitrate, framerate: FPS });
-        // Burn the focused aircraft's vertical name tag into the capture
-        // (DOM labels are not part of the WebGL canvas): dark tag above the
-        // projected marker, accent tick + pointer, name reading bottom-to-top,
-        // altitude under the pointer. Mirrors the focused 3D DOM label.
-        const drawExportTag = () => {
-          try {
-            if (!replayFollowAddress) return;
-            const pos = interpolateReplayFocusPosition(replayTsMs);
-            if (!pos || pos.noFix || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return;
-            const pt = s3dProject3DPoint(pos.lon, pos.lat, Number.isFinite(pos.alt) ? pos.alt : null);
-            if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
-            const name = replayFocusLabel() || replayFollowAddress;
-            const sx = pt.x * (outW / Math.max(1, canvas.clientWidth || canvas.width));
-            const sy = pt.y * (outH / Math.max(1, canvas.clientHeight || canvas.height));
-            offCtx.font = '600 13px system-ui, sans-serif';
-            const tagW = 21;
-            const tagH = Math.min(190, offCtx.measureText(name).width + 18);
-            const wrapEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-wrap');
-            const haloR = 0.725 * (wrapEl?.offsetHeight || 87) * (outH / Math.max(1, canvas.clientHeight || canvas.height));
-            const cx = sx, bottomY = sy - haloR - 12, topY = bottomY - tagH;
-            if (cx < -tagW || cx > outW + tagW || bottomY < -20) return;
-            offCtx.save();
-            offCtx.fillStyle = 'rgba(12,22,32,.92)';
-            offCtx.beginPath();
-            if (offCtx.roundRect) offCtx.roundRect(cx - tagW / 2, topY, tagW, tagH, 5);
-            else offCtx.rect(cx - tagW / 2, topY, tagW, tagH);
-            offCtx.fill();
-            offCtx.fillStyle = THEME.accent;
-            offCtx.fillRect(cx - tagW / 2 + 2, topY + 1, tagW - 4, 3);
-            offCtx.beginPath();
-            offCtx.moveTo(cx - 5, bottomY); offCtx.lineTo(cx + 5, bottomY); offCtx.lineTo(cx, bottomY + 7); offCtx.closePath();
-            offCtx.fill();
-            offCtx.fillStyle = '#e2e8f0';
-            offCtx.textAlign = 'center'; offCtx.textBaseline = 'middle';
-            offCtx.save();
-            offCtx.translate(cx, topY + tagH / 2); offCtx.rotate(-Math.PI / 2);
-            offCtx.fillText(name, 0, 0, Math.max(10, tagH - 18));
-            offCtx.restore();
-            if (Number.isFinite(pos.alt)) {
-              offCtx.font = '600 11px system-ui, sans-serif';
-              offCtx.shadowColor = 'rgba(0,0,0,.7)'; offCtx.shadowBlur = 3;
-              offCtx.fillText(String(Math.round(pos.alt)), cx, bottomY + 17);
-            }
-            offCtx.restore();
-          } catch (_) {}
-        };
-        // WYSIWYG overlays (user decision): only the HUD and the profile panel,
-        // and only while they are actually on screen. Both are DOM, so they are
-        // redrawn into the capture canvas like the name tag above.
-        const exportCssScale = () => {
-          const cRect = canvas.getBoundingClientRect?.();
-          return { s: outW / Math.max(1, cRect?.width || canvas.clientWidth || outW), cRect };
-        };
-        const drawExportHud = () => {
-          const el = $('watchHud');
-          if (!el || el.hidden || watchHudCollapsed) return;
-          const rect = el.getBoundingClientRect?.();
-          const { s, cRect } = exportCssScale();
-          if (!rect || !cRect || !rect.width || !rect.height) return;
-          const rows = [...el.querySelectorAll('.hud-row')].map(r => {
-            const k = r.querySelector('.hud-k')?.textContent?.trim() || '';
-            if (k === 'FPS') return null;
-            const v = (r.querySelector('.hud-hdg-wrap') || r.lastElementChild)?.textContent?.trim() || '';
-            return [k, v.replace(/[➤▲▼]/g, '').trim()];
-          }).filter((row) => row && row[0] && row[1] && row[1] !== '--');
-          if (!rows.length) return;
-          const x = (rect.left - cRect.left) * s;
-          const y = (rect.top - cRect.top) * s;
-          const pad = 8 * s, lh = 15 * s, keyW = 36 * s;
-          const textW = Math.max(0, ...rows.map(([, v]) => keyW + v.length * 6.4 * s));
-          const w = Math.max(120 * s, pad * 2 + textW), h = pad * 2 + rows.length * lh;
-          offCtx.save();
-          offCtx.fillStyle = 'rgba(10,20,30,.72)';
-          offCtx.strokeStyle = 'rgba(87,211,176,.35)';
-          offCtx.lineWidth = Math.max(1, s);
-          offCtx.beginPath();
-          if (offCtx.roundRect) offCtx.roundRect(x, y, w, h, 5 * s); else offCtx.rect(x, y, w, h);
-          offCtx.fill(); offCtx.stroke();
-          offCtx.textBaseline = 'top';
-          rows.forEach(([k, v], i) => {
-            const ry = y + pad + i * lh;
-            offCtx.font = `600 ${Math.max(9, Math.round(11 * s))}px system-ui, sans-serif`;
-            offCtx.fillStyle = '#8fa6b8';
-            offCtx.fillText(k, x + pad, ry);
-            offCtx.fillStyle = '#e2e8f0';
-            offCtx.fillText(v, x + pad + keyW, ry);
-          });
-          offCtx.restore();
-        };
-        const drawExportProfile = () => {
-          const panel = $('profilePanel');
-          const g = profileGeom;
-          if (!panel || panel.hidden || profileCollapsed || !g) return;
-          const rect = panel.getBoundingClientRect?.();
-          const { s, cRect } = exportCssScale();
-          if (!rect || !cRect || !rect.width || !rect.height) return;
-          const x = (rect.left - cRect.left) * s;
-          const y = (rect.top - cRect.top) * s;
-          const w = rect.width * s, h = rect.height * s;
-          const padX = 8 * s, padTop = 7 * s, padBottom = 7 * s;
-          const plotW = Math.max(10, w - padX * 2), plotH = Math.max(10, h - padTop - padBottom);
-          const span = Math.max(1, Number(g.span) || 1);
-          const terrain = Array.isArray(g.terrain) ? g.terrain : [];
-          offCtx.save();
-          offCtx.fillStyle = 'rgba(10,20,30,.78)';
-          offCtx.fillRect(x, y, w, h);
-          const pts = [];
-          terrain.forEach((alt, i) => {
-            if (!Number.isFinite(alt)) return;
-            pts.push([
-              x + padX + (i / Math.max(1, terrain.length - 1)) * plotW,
-              y + padTop + (1 - (alt - g.min) / span) * plotH,
-            ]);
-          });
-          if (pts.length > 1) {
-            const baseY = y + padTop + plotH;
-            offCtx.beginPath();
-            offCtx.moveTo(pts[0][0], pts[0][1]);
-            for (let i = 1; i < pts.length; i++) offCtx.lineTo(pts[i][0], pts[i][1]);
-            offCtx.lineTo(pts[pts.length - 1][0], baseY);
-            offCtx.lineTo(pts[0][0], baseY);
-            offCtx.closePath();
-            offCtx.fillStyle = 'rgba(87,211,176,.20)';
-            offCtx.fill();
-            offCtx.beginPath();
-            offCtx.moveTo(pts[0][0], pts[0][1]);
-            for (let i = 1; i < pts.length; i++) offCtx.lineTo(pts[i][0], pts[i][1]);
-            offCtx.strokeStyle = '#57d3b0';
-            offCtx.lineWidth = Math.max(1, 1.2 * s);
-            offCtx.stroke();
-          }
-          offCtx.restore();
-        };
-        // Terrain guarantee: a frame is never captured while the DEM under the
-        // subject/corridor is missing (unextruded terrain). Querying primes the
-        // DEM tile loads, so this also speeds the next frames up. After a few
-        // misses (offline DEM) stop paying the timeout on every frame.
-        let terrainWaitMisses = 0;
-        const waitCineTerrain = async (pos, timeoutMs = 2500) => {
-          if (terrainWaitMisses > 5) return false;
-          if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return true;
-          const course = Number.isFinite(pos.course) ? pos.course : chaseCourseForMode();
-          const t0 = performance.now();
-          while (!exportStop && performance.now() - t0 < timeoutMs) {
-            if (cineTerrainReady(pos.lat, pos.lon, Number.isFinite(course) ? course : null)) return true;
-            try { map3d.triggerRepaint?.(); } catch (_) {}
-            await new Promise(r => setTimeout(r, 80));
-          }
-          terrainWaitMisses++;
-          return false;
-        };
-        let ts = startTs, frame = 0, lastSliceMinute = -1;
-        while (ts < endTs && !exportStop && !encErr) {
-          replayTsMs = ts;
-          updateReplaySliderFromTs();
-          const minute = Math.floor(ts / 60000);
-          if (minute !== lastSliceMinute) { lastSliceMinute = minute; try { loadReplaySlice(); } catch (_) {} }
-          updateReplayFocusMarker();
-          centerOnFollowed(false, false);
-          await waitMapLoaded(1200);
-          if (exportStop) break;
-          // Terrain guarantee: hold the frame until the DEM under the subject
-          // and the corridor ahead is loaded (missing/unextruded terrain).
-          await waitCineTerrain(interpolateReplayFocusPosition(replayTsMs), 2500);
-          if (exportStop) break;
-          // Profile panel is DOM/SVG rebuilt from the current view: refresh it
-          // periodically so the burned-in copy tracks the moving camera.
-          if (profileOn && frame % 15 === 0) renderProfile();
-          await new Promise(res => {
-            let done = false;
-            const capture = () => {
-              if (done) return; done = true;
-              try { offCtx.drawImage(canvas, 0, 0, outW, outH); } catch (_) {}
-              drawExportTag();
-              drawExportHud();
-              drawExportProfile();
-              res();
-            };
-            try { map3d.once('render', capture); } catch (_) {}
-            try { map3d.triggerRepaint?.(); } catch (_) {}
-            setTimeout(capture, 300);
-          });
-          if (exportStop) break;
-          const vf = new VideoFrame(off, { timestamp: Math.round(frame * 1e6 / FPS), duration: Math.round(1e6 / FPS) });
-          try { encoder.encode(vf, { keyFrame: frame % (FPS * 5) === 0 }); } catch (e) { encErr = e; }
-          vf.close();
-          frame++;
-          if (encoder.encodeQueueSize > 8) {
-            await Promise.race([
-              new Promise(res => encoder.addEventListener('dequeue', res, { once: true })),
-              new Promise(res => setTimeout(res, 2000)),
-            ]);
-          }
-          if (frame % 30 === 0) btn.textContent = `⏹ ${Math.min(100, Math.round(frame / totalFrames * 100))}%`;
-          ts += stepMs;
-        }
-        if (!encErr) { try { await encoder.flush(); } catch (e) { encErr = e; } }
-        try { encoder.close(); } catch (_) {}
-        if (encErr) throw encErr;
-        if (samples.length) {
-          const blob = encIsAvc ? muxMp4(samples, outW, outH, FPS, encCfg.avc?.format === 'annexb') : muxWebm(samples, outW, outH, FPS);
-          const url = URL.createObjectURL(blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = `replay-${new Date(startTs).toISOString().replace(/[:.]/g, '-')}.${encIsAvc ? 'mp4' : 'webm'}`;
-          document.body.appendChild(a); a.click(); a.remove();
-          setTimeout(() => URL.revokeObjectURL(url), 30000);
-          showToast(`Replay video exported (${encIsAvc ? 'MP4' : 'WebM'}, ${fmtDur(frame / FPS)} at ${speedupWc}x${frame < totalFrames ? ', partial' : ''}).`, 3200);
-        } else if (exportStop) {
-          showToast('Video export cancelled.', 2200);
-        }
-      } else {
-        // MediaRecorder fallback: wall-clock timestamps, so effective speedup
-        // varies with capture pace. ~2700 frames max, step 1-10 s per frame.
-        const stream = canvas.captureStream(0);
-        const track = stream.getVideoTracks()[0];
-        rec = new MediaRecorder(stream, { mimeType: mime, videoBitsPerSecond: 5000000 });
-        rec.ondataavailable = e => { if (e?.data?.size) chunks.push(e.data); };
-        const stopped = new Promise(res => { rec.onstop = res; });
-        rec.start(2000);
-        const fbStepMs = Math.max(1000, Math.min(10000, Math.round(durMs0 / 2700)));
-        const fbTotal = Math.ceil(durMs0 / fbStepMs);
-        let ts = startTs, frame = 0, lastSliceMinute = -1;
-        while (ts < endTs && !exportStop) {
-          replayTsMs = ts;
-          updateReplaySliderFromTs();
-          const minute = Math.floor(ts / 60000);
-          if (minute !== lastSliceMinute) { lastSliceMinute = minute; try { loadReplaySlice(); } catch (_) {} }
-          updateReplayFocusMarker();
-          centerOnFollowed(false, false);
-          try { map3d.triggerRepaint?.(); } catch (_) {}
-          await nextFrame();
-          await waitMapLoaded(1500);
-          if (exportStop) break;
-          try { track?.requestFrame?.(); } catch (_) {}
-          frame++;
-          if (frame % 30 === 0) btn.textContent = `⏹ ${Math.min(100, Math.round(frame / fbTotal * 100))}%`;
-          ts += fbStepMs;
-        }
-        try { rec.stop(); } catch (_) {}
-        await stopped;
-        if (chunks.length) {
-          downloadChunks(chunks, mime, startTs);
-          showToast(`Replay video exported (${Math.round(frame / 30)}s at ${Math.round(fbStepMs / 1000 * 30)}x${frame < fbTotal ? ', partial' : ''}).`, 3200);
-        } else if (exportStop) {
-          showToast('Video export cancelled.', 2200);
-        }
-      }
-    } catch (err) {
-      try { if (rec && rec.state !== 'inactive') rec.stop(); } catch (_) {}
-      showToast('Video export failed in this browser.', 3200);
-    } finally {
-      exporting = false;
-      setCineFramePaced(false);
-      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
-      try { wakeLock?.release?.(); } catch (_) {}
-      if (prevRatio != null && prevRatio !== appliedRatio) { try { map3d.setPixelRatio(prevRatio); } catch (_) {} }
-      replayTsMs = startTs;
-      updateReplaySliderFromTs();
-      updateReplayFocusMarker();
-      if (wasPlaying && replayActive) startReplayPlayback();
-    }
+    await startManual(canvas, mime);
   });
 })();
 $('replayExit').addEventListener('click', () => setReplayMode(false));
