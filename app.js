@@ -2800,6 +2800,7 @@ function cineTraceSummary() {
       `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
       `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
       ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups} lost=${cd.lost || 0}`
+      + ` lastLoss=${cd.lastLoss ? `${cd.lastLoss.shot}/p${cd.lastLoss.pitch ?? '-'}/z${cd.lastLoss.zoom ?? '-'}/${cd.lastLoss.phase || '-'}/${(cd.lastLoss.outMs / 1000).toFixed(1)}s` : '-'}`
       + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineBaseZoom) ? cineBaseZoom.toFixed(1) : '-'}`
       + ` errZ=${cineSubjectErrZoom.toFixed(1)} pSet=${chaseUserPitchSet ? 1 : 0} zSet=${chaseUserAdjusted ? 1 : 0}`
     : '';
@@ -14046,7 +14047,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // so they never count. Episodes (1 s out) are debounced in cine.js.
     if (cine && !fullTaskFrame) {
       cineNoteSubjectLoss(cineSubjectOnScreen(lat, lon, alt),
-        (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now());
+        (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+        { pitch: Number(map3d.getPitch?.()), zoom: Number(map3d.getZoom?.()) });
     }
   }
   return true;

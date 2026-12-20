@@ -258,6 +258,7 @@ let cineLastLanding = false;        // shared flight state of the last update (d
 let cineSubjectLostCount = 0;       // subject-out-of-viewport episodes (diag)
 let cineSubjectOutSinceMs = 0;      // wall start of the current out-of-view streak
 let cineSubjectLossCounted = false;
+let cineSubjectLastLoss = null;     // { shot, pitch, zoom, phase, outMs } of the last loss
 let cineTerrainCheckAtMs = 0;
 let cineTerrainBlockedSinceMs = 0;  // first tick the DEM gate blocked a shot change
 let cineShotHistory = [];           // recent shot sequence for narrative variety
@@ -2134,7 +2135,9 @@ export function setCineFramePaced(v, fps) {
 // `inView` from the 3D projection after the camera is applied; null/unknown
 // never books a loss. One episode counts once, after 1 s continuously out, so
 // a transition frame or a deliberately framed whole-task shot is not a loss.
-export function cineNoteSubjectLoss(inView, nowMs) {
+// `camera` ({pitch, zoom}) is the applied camera at the moment of counting,
+// kept on the last loss so the diag says WHICH pose loses the subject.
+export function cineNoteSubjectLoss(inView, nowMs, camera = null) {
   const t = Number(nowMs);
   if (inView !== false) { cineSubjectOutSinceMs = 0; cineSubjectLossCounted = false; return; }
   if (!Number.isFinite(t)) return;
@@ -2142,6 +2145,14 @@ export function cineNoteSubjectLoss(inView, nowMs) {
   if (!cineSubjectLossCounted && t - cineSubjectOutSinceMs >= 1000) {
     cineSubjectLostCount++;
     cineSubjectLossCounted = true;
+    const pitch = Number(camera?.pitch), zoom = Number(camera?.zoom);
+    cineSubjectLastLoss = {
+      shot: cineShot,
+      pitch: Number.isFinite(pitch) ? Math.round(pitch * 10) / 10 : null,
+      zoom: Number.isFinite(zoom) ? Math.round(zoom * 10) / 10 : null,
+      phase: cineNarrativePhase,
+      outMs: Math.round(t - cineSubjectOutSinceMs),
+    };
   }
 }
 
@@ -2159,6 +2170,7 @@ export function cineDiag() {
     terrainOk: !!cineTerrainOk,
     landing: !!cineLastLanding,
     lost: cineSubjectLostCount,
+    lastLoss: cineSubjectLastLoss,
     family: CINE_SHOTS[cineShot]?.family || '',
     reason: cineLastReason || '',
     phase: cineNarrativePhase,
