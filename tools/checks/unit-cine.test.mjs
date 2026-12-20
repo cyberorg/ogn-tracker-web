@@ -304,8 +304,8 @@ recordLandedAddr = '';
   assert.ok(pinShot('trail_classic'), 'trail_classic is pinnable');
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
   let prev = null, acc = 0, ticks = 0, minEarly = Infinity, maxLate = 0;
-  const REST_DONE_S = 26; // CINE_REST_AFTER_MS (14s) + CINE_REST_FADE_MS (8s) + margin
-  for (let i = 0; i < 24 * 32; i++) {
+  const REST_DONE_S = 32; // CINE_REST_AFTER_MS (14s) + CINE_REST_FADE_MS (8s) + the stretched settle
+  for (let i = 0; i < 24 * 40; i++) {
     const p = cineUpdate({ ...inp });
     if (prev) acc += Math.abs(p.orbit - prev.orbit) + Math.abs(p.zoom - prev.zoom);
     prev = { orbit: p.orbit, zoom: p.zoom };

@@ -1315,5 +1315,13 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
   .replay-bar.show:not(.collapsed) button{min-height:28px;padding:2px 5px;min-width:26px}
   .replay-bar.show:not(.collapsed) .replay-speed-arrow,
   .replay-bar.show:not(.collapsed) .replay-speed-readout{height:30px;min-height:30px}
-  .replay-bar.show:not(.collapsed) .replay-timeline{flex:1 1 90px;min-width:0;gap:2px}
+  .replay-bar.show:not(.collapsed) .replay-timeline{gap:2px}
+}
+/* Requested layout on the mobile dock: controls on row 1; speed group +
+   slider + record on row 2. The timeline basis reserves the Export width so
+   both share row 2 and no item is left alone on an otherwise empty row. */
+@media (max-width:800px){
+  .replay-bar.show:not(.collapsed) #replayTime{order:1}
+  .replay-bar.show:not(.collapsed) #replayTimeline{order:2;flex:1 1 calc(100% - 40px);min-width:0}
+  .replay-bar.show:not(.collapsed) #replayExport{order:3}
 }
