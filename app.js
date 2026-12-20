@@ -5,7 +5,7 @@ import { decodeTrackTransport } from './track-transport.js';
 import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode } from './replay.js';
-import { initCinematic, cineUpdate, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCineFramePaced, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag } from './cine.js';
+import { initCinematic, cineUpdate, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCineFramePaced, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive } from './cine.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -13356,7 +13356,7 @@ function ensureLiveFollowSmoothRaf() {
   const tick = (nowMs) => {
     liveFollowSmoothRaf = null;
     // Cinematic auto-subject tour: drive the camera with nothing followed.
-    if (!followedAddress && cinematicMode && !replayActive && activeTask?.()) {
+    if (!followedAddress && cinematicMode && !replayActive && (activeTask?.() || cineSelectionPoolActive())) {
       if (!map3dActive || !map3dReady || map3dPaused) {
         liveFollowSmoothRaf = requestAnimationFrame(tick);
         return;
@@ -24923,16 +24923,79 @@ function compTaskInView() {
     return vb.intersects(L.latLngBounds([b.south, b.west], [b.north, b.east]));
   } catch (_) { return true; }
 }
+let cinePoolReplayMode = null;
+// User-selected aircraft (not the auto top-3) with a position inside the
+// current viewport, nearest to the viewport centre first. This is the subject
+// set cine activation uses when nothing is followed: one is followed, several
+// are handed to the tour so it films them all.
+function cineSelectionSubjects() {
+  const out = [];
+  try {
+    for (const addr of selectedTracks.keys()) {
+      if (autoSelectedTracks.has(addr)) continue;
+      let pos = null;
+      if (replayActive) {
+        const key = String(addr).toLowerCase();
+        const p = (replayPoints || []).find(p => p && Number.isFinite(p.lat) && !p.noFix &&
+          (String(p.id).toLowerCase() === key ||
+           String(canonicalAddress(p.id) || '').toLowerCase() === key));
+        pos = p ? { lat: p.lat, lon: p.lon } : null;
+      } else {
+        const a = findAircraftByAddress(addr);
+        pos = a && Number.isFinite(a.lat) && Number.isFinite(a.lon) ? { lat: a.lat, lon: a.lon } : null;
+      }
+      if (!pos) continue;
+      const ll = L.latLng(pos.lat, pos.lon);
+      if (!map.getBounds().contains(ll)) continue;
+      out.push({ addr, d: map.getCenter().distanceTo(ll) });
+    }
+  } catch (_) {}
+  out.sort((a, b) => a.d - b.d);
+  return out.map(o => o.addr);
+}
 function syncCineButton() {
   const btn = $('cineBtn');
   if (!btn) return;
-  const followBtn = $('followChaseBtn');
-  // Competitions can tour the field with nothing followed, so the button is
-  // available there even without a follow target - but only over the task.
+  const mapOk = map3dReady && map3dActive && !map3dPaused;
+  // A subject captured in one transport mode is meaningless in the other.
+  if (cineSelectionPoolActive() && cinePoolReplayMode !== replayActive) setCineSelectionSubjects(null);
+  // Cine needs a subject it can actually frame: a followed aircraft with a
+  // position at the playhead, a user selection in view (activating follows it
+  // or hands several to the tour), or a competition field the tour can film.
+  // An empty/all-landed field leaves the tour with nothing to frame, so the
+  // button stays hidden rather than doing nothing.
+  const following = replayActive ? !!replayFollowAddress : !!followedAddress;
+  let subjectOk = false;
+  if (following) {
+    if (replayActive) {
+      const pos = interpolateReplayFocusPosition(replayTsMs);
+      subjectOk = !!(pos && Number.isFinite(pos.lat) && !pos.noFix);
+    } else {
+      subjectOk = !!findAircraftByAddress(followedAddress);
+    }
+  }
+  let selectionReady = false;
+  if (!subjectOk) {
+    try { selectionReady = cineSelectionSubjects().length > 0; } catch (_) { selectionReady = false; }
+  }
   let compActive = false;
   try { compActive = !!activeTask?.() && compTaskInView(); } catch (_) {}
-  const mapOk = map3dReady && map3dActive && !map3dPaused;
-  const show = !!(((followBtn && !followBtn.hidden) || compActive) && mapOk);
+  let tourReady = false;
+  if (compActive && !subjectOk) {
+    try {
+      if (replayActive) {
+        // Ranked includes landed records (the replay tour ranks standings), so
+        // also require someone actually flying at this moment of the replay.
+        tourReady = competitionRankedAddresses(1).length > 0 &&
+          (replayPoints || []).some(p => p && Number.isFinite(p.lat) && !p.noFix &&
+            Number(p.speed) > 2 && Number(p.aircraftType) !== 15);
+      } else {
+        // Live list already skips landed records; empty = nothing to film.
+        tourReady = competitionTourAddresses(1).length > 0;
+      }
+    } catch (_) { tourReady = true; } // never hide on doubt
+  }
+  const show = !!((subjectOk || selectionReady || tourReady) && mapOk);
   const st = cineButtonState();
   const sig = `${show}|${cinematicMode}|${st.auto}|${st.shot}`;
   if (sig === cineBtnSig) return;
@@ -24990,6 +25053,7 @@ $('cineBtn')?.addEventListener('click', () => {
   cinematicMode = !cinematicMode;
   if (!cinematicMode) {
     cineResetDirector();
+    cinePoolReplayMode = null;
     // The camera loop stops with the mode, so centerOnFollowed's restore path
     // may never run: put the framing zoom back here.
     if (cineZoomApplied && Number.isFinite(cineBaseZoom) && !chaseUserAdjusted) {
@@ -24999,10 +25063,25 @@ $('cineBtn')?.addEventListener('click', () => {
     cineBaseZoom = null;
   }
   // Cinematic is a chase layer: turning it on enters chase when plain follow
-  // (or FPV) is active, so the toggle always has a visible effect. With no
-  // target in a competition the director tours the field itself.
+  // (or FPV) is active, so the toggle always has a visible effect. With
+  // nothing followed, a user selection supplies the subject: one aircraft is
+  // followed; several in view are all handed to the tour (it rotates through
+  // them). Otherwise a competition field is toured by the director itself.
   if (cinematicMode) {
     try {
+      const sel = ((replayActive && !replayFollowAddress) || (!replayActive && !followedAddress))
+        ? cineSelectionSubjects()
+        : [];
+      if (sel.length >= 2) {
+        cinePoolReplayMode = replayActive;
+        setCineSelectionSubjects(sel);
+        if (replayActive) centerOnFollowed(false, true, 0.3, false);
+      } else if (sel.length === 1) {
+        setCineSelectionSubjects(null);
+        cinePoolReplayMode = null;
+        if (replayActive) focusReplayAircraft(sel[0]);
+        else toggleFollow(sel[0]);
+      }
       if (replayActive) { if (replayFollowAddress && !replayChaseActive) setReplayChase(true); }
       else if (followedAddress) { if (!followChaseActive) setFollowChase(true); }
       else ensureLiveFollowSmoothRaf();
@@ -25243,7 +25322,7 @@ setInterval(() => fetchBircomNodes(false), 60000);
 setInterval(() => {
   syncCineButton();
   // Keep the cinematic tour alive across reloads / task activation.
-  if (!replayActive && cinematicMode && !followedAddress && activeTask?.() && !document.hidden) ensureLiveFollowSmoothRaf();
+  if (!replayActive && cinematicMode && !followedAddress && (activeTask?.() || cineSelectionPoolActive()) && !document.hidden) ensureLiveFollowSmoothRaf();
   if (document.hidden || replayActive) return;
   const now = serverNow();
   document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #buddiesSummary .age[data-ts]').forEach(el => {

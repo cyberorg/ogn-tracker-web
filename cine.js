@@ -289,6 +289,12 @@ let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, 
   lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
   leaderAddr: '', leaderAtMs: 0, still: null };
 let cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
+// A user selection can act as the tour's subject set: several aircraft
+// selected in view are ALL filmed by rotating through them (leader/visit
+// machinery treats the pool as the candidate ranking). app.js sets it when
+// cinematic starts on a multi-selection with nothing followed, and clears it
+// when cinematic ends.
+let cineSelectionPool = null;
 
 // Director clock: replay time while replaying (so exports are deterministic),
 // wall time live (epoch ms so sun position / lighting math stays valid).
@@ -364,6 +370,7 @@ function cineManualSubjectAddress() {
 // with the cache, not rebuilt per call); positions are re-read per tick so
 // the camera stays smooth.
 function cineTourOrderedAddresses(nowMs) {
+  if (cineSelectionPool) return cineSelectionPool;
   if (nowMs - cineTourOrder.atMs < 1000 && cineTourOrder.replay === replayOn()) return cineTourOrder.list;
   const list = [];
   const seen = new Set();
@@ -2052,6 +2059,7 @@ export function cineResetDirector() {
     lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
     leaderAddr: '', leaderAtMs: 0, still: null };
   cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
+  cineSelectionPool = null;
 }
 // Chase camera exited while cinematic stays on: stop the loop/dolly state.
 export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false; }
@@ -2061,6 +2069,13 @@ export function cineStopLoop() { cineLoopOrbit = null; cineVertigoActive = false
 // and inert in normal use.
 let cinePanTestMode = false;
 export function setCinePanTestMode(v) { cinePanTestMode = !!v; }
+// Multi-selection subject set for the tour (see cineSelectionPool): all listed
+// aircraft are filmed by rotation. Empty/null clears it.
+export function setCineSelectionSubjects(list) {
+  cineSelectionPool = Array.isArray(list) && list.length ? list.slice() : null;
+  cineTourOrder.atMs = -Infinity;
+}
+export function cineSelectionPoolActive() { return !!cineSelectionPool; }
 // Video export advances the director per output frame. The frame step is the
 // export's own frame duration: a fixed 24 fps step made every cine move run
 // 25% fast in a 30 fps export (the director advances 41.7 ms per 33.3 ms frame).

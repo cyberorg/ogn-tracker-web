@@ -50,6 +50,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 
 const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced,
+  setCineSelectionSubjects, cineSelectionPoolActive,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis
 } = await import('file://' + resolve(repo, 'cine.js'));
 
@@ -181,6 +182,27 @@ for (let i = 0; i < 60 * 6; i++) {
 assert.ok(sawCheckin, 'leader check-in while manual subject is pinned');
 assert.ok(sawManual, 'manual selection becomes the main subject');
 selectedTracks.clear();
+
+// --- multi-selection pool: every selected aircraft is a subject ------------
+{
+  cineResetDirector();
+  setCineSelectionSubjects(['aaa001', 'bbb001']);
+  assert.equal(cineSelectionPoolActive(), true, 'pool active after set');
+  const seenPool = new Set();
+  for (let i = 0; i < 150; i++) {
+    t += 1000;
+    advanceFleet(1000);
+    const s = cineTourSubject(t);
+    if (s) seenPool.add(s.addr);
+  }
+  assert.ok(seenPool.has('aaa001') && seenPool.has('bbb001'),
+    `tour rotates through every pooled selection (saw ${[...seenPool].join(',')})`);
+  assert.ok([...seenPool].every(a => a === 'aaa001' || a === 'bbb001'),
+    'pool restricts the tour to the selected subjects');
+  setCineSelectionSubjects(null);
+  assert.equal(cineSelectionPoolActive(), false, 'pool clears');
+  cineResetDirector();
+}
 
 // --- shot commands ---------------------------------------------------------
 const before = cineButtonState().shot;

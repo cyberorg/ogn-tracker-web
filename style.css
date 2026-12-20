@@ -1318,10 +1318,12 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
   .replay-bar.show:not(.collapsed) .replay-timeline{gap:2px}
 }
 /* Requested layout on the mobile dock: controls on row 1; speed group +
-   slider + record on row 2. The timeline basis reserves the Export width so
-   both share row 2 and no item is left alone on an otherwise empty row. */
+   slider + record on row 2. The timeline basis is nearly the full width (it
+   always wraps to row 2) but reserves more than the widest record label
+   ("⏹ 1:00:00"), so when the record button expands the slider shrinks
+   instead of wrapping onto a third row. */
 @media (max-width:800px){
   .replay-bar.show:not(.collapsed) #replayTime{order:1}
-  .replay-bar.show:not(.collapsed) #replayTimeline{order:2;flex:1 1 calc(100% - 40px);min-width:0}
+  .replay-bar.show:not(.collapsed) #replayTimeline{order:2;flex:1 1 calc(100% - 130px);min-width:0}
   .replay-bar.show:not(.collapsed) #replayExport{order:3}
 }
