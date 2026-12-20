@@ -24118,48 +24118,53 @@ $('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
       const cRect = canvas.getBoundingClientRect?.();
       return { s: outW / Math.max(1, cRect?.width || canvas.clientWidth || outW), cRect };
     };
-    // Focused aircraft's vertical name tag (DOM labels are not in the canvas):
-    // dark tag above the projected marker, accent tick + pointer, name reading
-    // bottom-to-top, altitude under the pointer. Mirrors the focused 3D label.
+    // Focused aircraft's vertical name tag: the DOM label is not part of the
+    // WebGL canvas, so redraw it at the exact rect the real label occupies
+    // (same place, same size) instead of guessing an offset from the marker.
     const drawTag = () => {
       try {
         if (!replayFollowAddress) return;
-        const pos = interpolateReplayFocusPosition(replayTsMs);
-        if (!pos || pos.noFix || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) return;
-        const pt = s3dProject3DPoint(pos.lon, pos.lat, Number.isFinite(pos.alt) ? pos.alt : null);
-        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return;
+        const labelEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-label');
+        const { s, cRect } = cssScale();
+        if (!labelEl || !cRect) return;
+        const lr = labelEl.getBoundingClientRect();
+        if (!(lr.width > 0 && lr.height > 0)) return;
+        const x = (lr.left - cRect.left) * s;
+        const y = (lr.top - cRect.top) * s;
+        const w = Math.max(2, lr.width * s);
+        const h = Math.max(2, lr.height * s);
+        if (x + w < 0 || x > outW || y > outH) return;
         const name = replayFocusLabel() || replayFollowAddress;
-        const sx = pt.x * (outW / Math.max(1, canvas.clientWidth || canvas.width));
-        const sy = pt.y * (outH / Math.max(1, canvas.clientHeight || canvas.height));
-        ctx.font = '600 13px system-ui, sans-serif';
-        const tagW = 21;
-        const tagH = Math.min(190, ctx.measureText(name).width + 18);
-        const wrapEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-wrap');
-        const haloR = 0.725 * (wrapEl?.offsetHeight || 87) * (outH / Math.max(1, canvas.clientHeight || canvas.height));
-        const cx = sx, bottomY = sy - haloR - 12, topY = bottomY - tagH;
-        if (cx < -tagW || cx > outW + tagW || bottomY < -20) return;
+        const accent = THEME.accent;
+        const markerColor = labelEl.closest('.glider-wrap')?.style.getPropertyValue('--marker-color')?.trim() || accent;
         ctx.save();
-        ctx.fillStyle = 'rgba(12,22,32,.92)';
+        // Same recipe as .glider-label: 50% panel fill, focus-tinted border.
+        ctx.globalAlpha = 0.5;
+        ctx.fillStyle = THEME.panel;
         ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(cx - tagW / 2, topY, tagW, tagH, 5);
-        else ctx.rect(cx - tagW / 2, topY, tagW, tagH);
+        if (ctx.roundRect) ctx.roundRect(x, y, w, h, 7 * s); else ctx.rect(x, y, w, h);
         ctx.fill();
-        ctx.fillStyle = THEME.accent;
-        ctx.fillRect(cx - tagW / 2 + 2, topY + 1, tagW - 4, 3);
+        ctx.globalAlpha = 0.65;
+        ctx.strokeStyle = accent;
+        ctx.lineWidth = Math.max(1, s);
+        ctx.stroke();
+        ctx.globalAlpha = 1;
+        // Marker-colored bar along the top and pointer triangle at the bottom.
+        ctx.fillStyle = markerColor;
+        if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, w, 3 * s, [7 * s, 7 * s, 0, 0]); ctx.fill(); }
+        else ctx.fillRect(x, y, w, 3 * s);
+        const cx = x + w / 2, tipY = y + h;
         ctx.beginPath();
-        ctx.moveTo(cx - 5, bottomY); ctx.lineTo(cx + 5, bottomY); ctx.lineTo(cx, bottomY + 7); ctx.closePath();
+        ctx.moveTo(cx - 6 * s, tipY); ctx.lineTo(cx + 6 * s, tipY); ctx.lineTo(cx, tipY + 8 * s); ctx.closePath();
         ctx.fill();
+        // Name reading bottom-to-top, as the CSS writing-mode does.
         ctx.fillStyle = '#e2e8f0';
+        ctx.font = `600 ${Math.max(8, Math.round(9 * s * 10) / 10)}px system-ui, sans-serif`;
         ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
         ctx.save();
-        ctx.translate(cx, topY + tagH / 2); ctx.rotate(-Math.PI / 2);
-        ctx.fillText(name, 0, 0, Math.max(10, tagH - 18));
+        ctx.translate(cx, y + h / 2); ctx.rotate(-Math.PI / 2);
+        ctx.fillText(name, 0, 0, Math.max(10, h - 12 * s));
         ctx.restore();
-        if (Number.isFinite(pos.alt)) {
-          ctx.font = '600 11px system-ui, sans-serif';
-          ctx.shadowColor = 'rgba(0,0,0,.7)'; ctx.shadowBlur = 3;
-          ctx.fillText(String(Math.round(pos.alt)), cx, bottomY + 17);
-        }
         ctx.restore();
       } catch (_) {}
     };
