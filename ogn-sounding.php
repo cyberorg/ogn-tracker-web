@@ -306,9 +306,12 @@ function packet_hex_id(string $raw): string {
  */
 function callsign_hex_id(string $id): string {
     $id = strtolower(trim($id));
-    if (preg_match('/^(?:flr|fnt|ogn|ica)?([0-9a-f]{6})$/i', $id, $m)) {
-        return $m[1];
-    }
+    if (preg_match('/^[0-9a-f]{6}$/', $id)) return $id;
+    // A longer pure-hex id is a distinct device id, never a truncated prefix.
+    if (preg_match('/^[0-9a-f]+$/', $id)) return '';
+    // Callsign/relay prefix in front of the 24-bit device hex (PGP66E4F5,
+    // FNT66E4F5) - mirrors the client's aircraftHexId.
+    if (preg_match('/^[a-z]{2,5}([0-9a-f]{6})$/', $id, $m)) return $m[1];
     return '';
 }
 

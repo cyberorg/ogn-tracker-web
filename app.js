@@ -19224,8 +19224,15 @@ async function fetchSearch24h(q) {
 // Live packets and the 24h search can describe the same device under different
 // relay IDs (FNT<hex> vs the callsign). Group by 24-bit hex when available so
 // the list and marker layer show one aircraft per device.
+// 24-bit device hex from an address. OGN addresses may carry a callsign or
+// relay prefix in front of the hex (pgp66e4f5, FNT66E4F5), so accept a 2-5
+// letter prefix - but never truncate a longer pure-hex id (aabbccdd is its own
+// device, not bbccdd).
 function aircraftHexId(value) {
-  const match = String(value || '').trim().toLowerCase().match(/^(?:flr|fnt|ogn|ica)?([0-9a-f]{6})$/);
+  const s = String(value || '').trim().toLowerCase();
+  if (/^[0-9a-f]{6}$/.test(s)) return s;
+  if (/^[0-9a-f]+$/.test(s)) return '';
+  const match = s.match(/^[a-z]{2,5}([0-9a-f]{6})$/);
   return match ? match[1] : '';
 }
 
