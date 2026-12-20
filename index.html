@@ -21,6 +21,23 @@
 </head>
 <body>
 <div class="app header-collapsed">
+<script type="application/json" id="brandConf"><?php
+// Optional header branding: OGN_SITE_LOGO / OGN_SITE_TITLE / OGN_SITE_SUBTITLE
+// in ../conf.php (array keys or constants). Unset keys keep the markup
+// defaults below. A JSON island (non-JS script type) keeps index.html valid
+// when it is served without PHP: the block is then inert, unrendered text.
+$__brand = [];
+$__confPath = __DIR__ . '/../conf.php';
+if (is_readable($__confPath)) {
+    $__conf = @include $__confPath;
+    if (!is_array($__conf)) $__conf = [];
+    foreach (['OGN_SITE_LOGO' => 'logo', 'OGN_SITE_TITLE' => 'title', 'OGN_SITE_SUBTITLE' => 'subtitle'] as $__key => $__field) {
+        $__v = $__conf[$__key] ?? (defined($__key) ? constant($__key) : null);
+        if (is_string($__v) && trim($__v) !== '') $__brand[$__field] = trim($__v);
+    }
+}
+echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+?></script>
 <header id="siteHeader" role="button" tabindex="0" aria-label="Expand header" aria-expanded="false" title="Expand header">
   <div class="brand"><div class="logo"><a href="https://paratracker.in" target="_blank" rel="noopener noreferrer" aria-label="paratracker.in"><img src="icons/logo-dark.png" alt="Paratracker logo"></a></div><div><h1>Paratracker</h1><div class="sub">Live OGN APRS-IS &amp; Bircom Meshtastic feed</div></div></div>
 </header>

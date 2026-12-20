@@ -86,16 +86,27 @@ export function profileProject(lat, lon, transect) {
 }
 
 // Extents from terrain heights (array of numbers|null) and aircraft altitudes.
-// Returns { min, max, span } in metres, with a minimum span for flat terrain.
+// Returns { min, max, span } in metres. The vertical range is floored at
+// PROFILE_MIN_SPAN_M: the chart maps min..max onto the full panel height, so a
+// nearly flat transect (a 20 m undulation over 20 km) would otherwise be
+// stretched into an alpine silhouette (100x+ vertical exaggeration). The axis
+// labels stay truthful absolute elevations.
+export const PROFILE_MIN_SPAN_M = 500;
 export function profileExtents(terrain, altitudes, pad = 0.08) {
   const vals = [];
   if (Array.isArray(terrain)) for (const v of terrain) if (Number.isFinite(v)) vals.push(v);
   if (Array.isArray(altitudes)) for (const v of altitudes) if (Number.isFinite(v)) vals.push(v);
   if (!vals.length) return { min: 0, max: 1000, span: 1000 };
   let min = Math.min(...vals), max = Math.max(...vals);
-  if (!(max > min)) { const mid = min; min = mid - 500; max = mid + 500; }
   const p = (max - min) * pad;
-  return { min: min - p, max: max + p, span: (max - min) + 2 * p };
+  min -= p;
+  max += p;
+  if (max - min < PROFILE_MIN_SPAN_M) {
+    const mid = (min + max) / 2;
+    min = mid - PROFILE_MIN_SPAN_M / 2;
+    max = mid + PROFILE_MIN_SPAN_M / 2;
+  }
+  return { min, max, span: max - min };
 }
 
 // Altitude <-> profile-pixel conversions for the draggable datum line.

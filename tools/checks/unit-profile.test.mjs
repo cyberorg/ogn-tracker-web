@@ -82,7 +82,16 @@ console.log('== unit tests (topographic profile) ==');
 }
 {
   const flat = profileExtents([500, 500], []);
-  assert.ok(flat.span >= 1000);
+  assert.equal(flat.span, 500);
+  assert.equal((flat.min + flat.max) / 2, 500);
+  // Near-flat terrain keeps the 500 m span floor (centred on the real range):
+  // a 15 m undulation must not be stretched across the whole panel height.
+  const nearlyFlat = profileExtents([1230, 1240, 1225], []);
+  assert.ok(Math.abs(nearlyFlat.span - 500) < 1e-6, `span ${nearlyFlat.span}`);
+  assert.equal((nearlyFlat.min + nearlyFlat.max) / 2, 1232.5);
+  // Real relief (or aircraft above it) is untouched by the floor.
+  const relief = profileExtents([1000, 1800], []);
+  assert.ok(relief.span > 500 && relief.max > 1800 && relief.min < 1000);
   const empty = profileExtents([], []);
   assert.equal(empty.min, 0);
   assert.equal(empty.max, 1000);

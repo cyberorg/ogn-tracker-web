@@ -87,6 +87,31 @@ Requirements: PHP 8.0+ with `pdo_sqlite` and `sqlite3`, cron access, outbound TC
 
 ---
 
+## Site identity
+
+The header logo, title and subtitle have built-in defaults, and can be overridden per deployment with optional keys in `conf.php` (the same file used for API keys, one directory above the app):
+
+| Key | Header item | Default |
+|---|---|---|
+| `OGN_SITE_LOGO` | Logo image path or URL | `icons/logo-dark.png` |
+| `OGN_SITE_TITLE` | Title | `Paratracker` |
+| `OGN_SITE_SUBTITLE` | Subtitle | `Live OGN APRS-IS & Bircom Meshtastic feed` |
+
+`conf.php` returns an array (PHP constants with the same names also work):
+
+```php
+<?php
+return [
+    'OGN_SITE_TITLE' => 'My Tracker',
+    'OGN_SITE_SUBTITLE' => 'Live local glider feed',
+    'OGN_SITE_LOGO' => 'icons/my-logo.png',
+];
+```
+
+Omit a key to keep its default. The values are read when `index.html` is served by PHP; if it is served as a plain static file, the defaults in the markup are used.
+
+---
+
 ## Proxy API
 
 Most endpoints are read-only `GET` requests to `ogn-proxy.php` and return JSON; the competition write endpoints and `flymaster_config` require `POST` (and a token where noted). Select one action parameter per request; unknown actions return HTTP 400 with `{"error": "..."}`.

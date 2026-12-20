@@ -6444,14 +6444,13 @@ function s3dUpdateDomMarkerPosition(item) {
   // render, incl. rotation gestures). Label/HUD are siblings of the svg
   // inside the wrap and stay screen-aligned untouched.
   if (item._isCarMarker || item._isWalkingMarker) {
-    const ga = groundPictogramAngleDeg(item.popupData || {}, map3d.getBearing?.() || 0);
-    if (ga != null) {
+    const gt = groundPictogramTransform(item.popupData || {}, map3d.getBearing?.() || 0);
+    if (gt) {
       const svgEl = (item._s3dIconSvgEl && item._s3dIconSvgEl.isConnected)
         ? item._s3dIconSvgEl
         : (item._s3dIconSvgEl = item.el.querySelector('.glider-wrap svg'));
       if (svgEl) {
-        const rot = `rotate(${ga.toFixed(1)}deg)`;
-        if (item._s3dSvgRot !== rot) { item._s3dSvgRot = rot; svgEl.style.transform = rot; }
+        if (item._s3dSvgRot !== gt) { item._s3dSvgRot = gt; svgEl.style.transform = gt; }
       }
     }
   }
@@ -10837,8 +10836,8 @@ function ensureMarkerSmoothRaf() {
               if (svg) {
                 const pathD = svg.querySelector('path')?.getAttribute('d') || '';
                 if (pathD === ICONS.vehicle || pathD === ICONS.walking) {
-                  const ga = groundPictogramAngleDeg(m._data, 0);
-                  if (ga != null) svg.style.transform = `rotate(${ga}deg)`;
+                  const gt = groundPictogramTransform(m._data, 0);
+                  if (gt) svg.style.transform = gt;
                 } else {
                   svg.style.transform = `rotate(${dc}deg)`;
                 }
@@ -10887,8 +10886,8 @@ function ensureMarkerSmoothRaf() {
         if (svg) {
           const pathD = svg.querySelector('path')?.getAttribute('d') || '';
           if (pathD === ICONS.vehicle || pathD === ICONS.walking) {
-            const ga = groundPictogramAngleDeg(m._data, 0);
-            if (ga != null) svg.style.transform = `rotate(${ga}deg)`;
+            const gt = groundPictogramTransform(m._data, 0);
+            if (gt) svg.style.transform = gt;
           } else {
             svg.style.transform = `rotate(${m._displayCourse}deg)`;
           }
@@ -18662,13 +18661,21 @@ function drivingMarkerGroups(list) {
 // Pilot-marker groups: one pilot can carry several devices (main, reserve,
 // backup) that transmit under different 24-bit ids but resolve to the same
 // name - PureTrack groups exactly these under one account. We only have the
-// resolved name, so equal non-address-like names within the car-group radius
-// (and speed tolerance) collapse onto one representative marker with the same
-// count badge and tap-to-fan-out as car groups. Distance-gated on purpose:
-// devices far apart (a tracker riding in the car at the LZ, the glider in the
-// air) stay separate markers. The representative is the freshest member with
-// hysteresis, so the single marker follows the latest packet without hopping
-// between devices.
+// resolved name, so equal non-address-like names within PILOT_GROUP_RADIUS_M
+// collapse onto one representative marker with the same count badge and
+// tap-to-fan-out as car groups. The radius is wider than the car radius on
+// purpose: a device's last fix can lag the pilot by up to a minute (600 m at
+// 40 km/h), and no speed tolerance is applied - speed is noisy per device and
+// one pilot's devices report different values while flying together. Devices
+// genuinely apart (a tracker riding in the car at the LZ, the glider in the
+// air) stay separate markers; car-classified devices are claimed by the car
+// pass first. The representative is the freshest member with hysteresis, so
+// the single marker follows the latest packet without hopping between
+// devices.
+const PILOT_GROUP_RADIUS_M = 1000;
+// A name shared by many live devices is generic ("XCT" appears on 32) - never
+// merge those, or a whole fleet would collapse onto one marker.
+const PILOT_GROUP_MAX_DEVICES = 6;
 const pilotGroupRepByName = new Map();
 function pilotMarkerGroups(list, taken) {
   const reps = new Map();
@@ -18689,16 +18696,17 @@ function pilotMarkerGroups(list, taken) {
     .map(a => ({ a, name: nameOf(a) }))
     .filter(x => x.name)
     .sort((x, y) => x.name.localeCompare(y.name) || String(x.a.address).localeCompare(String(y.a.address)));
+  const nameCount = new Map();
+  for (const cand of candidates) nameCount.set(cand.name, (nameCount.get(cand.name) || 0) + 1);
   const grouped = new Set();
   for (const cand of candidates) {
     if (grouped.has(cand.a.address)) continue;
+    if ((nameCount.get(cand.name) || 0) > PILOT_GROUP_MAX_DEVICES) continue;
     grouped.add(cand.a.address);
     const cluster = [cand.a];
     for (const other of candidates) {
       if (other.a === cand.a || grouped.has(other.a.address) || other.name !== cand.name) continue;
-      if (distMeters(cand.a.lat, cand.a.lon, other.a.lat, other.a.lon) > DRIVE_GROUP_RADIUS_M) continue;
-      const s1 = Number(cand.a.speed), s2 = Number(other.a.speed);
-      if (Number.isFinite(s1) && Number.isFinite(s2) && Math.abs(s1 - s2) > DRIVE_GROUP_SPEED_TOLERANCE_KMH) continue;
+      if (distMeters(cand.a.lat, cand.a.lon, other.a.lat, other.a.lon) > PILOT_GROUP_RADIUS_M) continue;
       grouped.add(other.a.address);
       cluster.push(other.a);
     }
@@ -18742,16 +18750,26 @@ function liveMarkerIconSig(a, focused = false) {
 }
 
 // Ground pictograms (driving/vehicle van, walking figure) are side profiles
-// facing east at 0deg, so their screen rotation is course-bearing-90 (2D
-// bearing is always 0). Retrieve vans keep their baked icon rotation.
-function groundPictogramAngleDeg(a, bearingDeg = 0) {
+// facing east at 0deg, so their screen direction of travel is
+// course-bearing-90 (2D bearing is always 0). A side profile rotated past a
+// quarter turn would be upside down, so leftward headings are mirrored
+// left-right instead of rotated through half a turn: the pictogram still
+// points along travel, stays upright, and lies on its side at most when
+// heading due north/south. Retrieve vans keep their baked icon rotation.
+function groundPictogramTransform(a, bearingDeg = 0) {
   if (!a) return null;
   if (a.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address)) return null;
   if (!(getDisplayStatus(a) === 'Vehicle' || getResolvedType(a) === 21 || getInferredStatus(a) === 'Driving' || walkingMarkerEligible(a))) return null;
   const course = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
   if (!Number.isFinite(course)) return null;
   const b = Number.isFinite(bearingDeg) ? bearingDeg : 0;
-  return ((course - b - 90) % 360 + 360) % 360;
+  // Screen direction of travel, clockwise from east (screen y points down).
+  const dir = ((course - b - 90) % 360 + 360) % 360;
+  const mirrored = dir > 90 && dir < 270;
+  // Mirroring reverses the nose by half a turn, so fold the rotation back.
+  let angle = mirrored ? dir - 180 : dir;
+  if (angle > 180) angle -= 360;
+  return `rotate(${angle.toFixed(1)}deg)${mirrored ? ' scaleX(-1)' : ''}`;
 }
 
 function markerIcon(a, opts = {}) {
@@ -18767,13 +18785,15 @@ function markerIcon(a, opts = {}) {
   const useVehicleSvg = isRetrieve || isVehicle || isDriving;
   const useWalkingSvg = !useVehicleSvg && isWalking;
   const rawAngle = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
-  // The car and walking pictograms are side profiles facing east, so both
-  // rotate by course-90 to point along the heading at every bearing
-  // (tipped onto their side at due north/south — the price of true pointing
-  // for a side-view pictogram). Retrieve vans stay unrotated (their course
-  // is the pilot's flight course, not a van's heading). The cluster-count
-  // badge is HTML outside the rotating SVG, so the number stays upright.
+  // Car/walking pictograms are upright side profiles that point along their
+  // travel direction (mirrored rather than tipped over when heading left);
+  // everything else rotates plainly by its course. Retrieve vans keep the
+  // baked course-90 rotation (their course is the pilot's, not a van's).
+  // The cluster-count badge is HTML outside the rotating SVG, so the number
+  // stays upright.
+  const pictoTransform = type === 15 ? null : ((useVehicleSvg || useWalkingSvg) ? groundPictogramTransform(a, 0) : null);
   const angle = (rawAngle == null || type === 15) ? 0 : ((useVehicleSvg || useWalkingSvg) ? rawAngle - 90 : rawAngle);
+  const svgTransform = pictoTransform || `rotate(${angle}deg)`;
   const emergClass = isEmergency(a) ? ' emergency' : '';
   const focused = isLiveHudActive(a.address);
   const showHud = focused && shouldShowLiveHud(a);
@@ -18809,7 +18829,7 @@ function markerIcon(a, opts = {}) {
   const countBadgeHtml = groupCount > 1 ? `<span class="car-count-badge">${groupCount}</span>` : '';
   return L.divIcon({
     className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:rotate(${angle}deg)" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
+    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
   });
 }
 
@@ -22735,6 +22755,28 @@ document.querySelector('.status-row')?.addEventListener('click', e => {
 
 const appRoot = document.querySelector('.app');
 const siteHeader = $('siteHeader');
+// Optional header branding from the #brandConf JSON island (index.html reads
+// OGN_SITE_LOGO / OGN_SITE_TITLE / OGN_SITE_SUBTITLE from conf.php). Missing
+// keys, or an island served without PHP, keep the markup defaults.
+function applyBrandConf() {
+  let conf = null;
+  try { conf = JSON.parse($('brandConf')?.textContent || '{}'); } catch (_) {}
+  if (!conf || typeof conf !== 'object') return;
+  const brand = siteHeader?.querySelector('.brand');
+  if (!brand) return;
+  const logo = brand.querySelector('.logo img');
+  if (typeof conf.title === 'string' && conf.title) {
+    const h1 = brand.querySelector('h1');
+    if (h1) h1.textContent = conf.title;
+    if (logo) logo.alt = `${conf.title} logo`;
+  }
+  if (typeof conf.subtitle === 'string' && conf.subtitle) {
+    const sub = brand.querySelector('.sub');
+    if (sub) sub.textContent = conf.subtitle;
+  }
+  if (typeof conf.logo === 'string' && conf.logo && logo) logo.src = conf.logo;
+}
+applyBrandConf();
 const HEADER_AUTO_CLOSE_MS = 5000;
 let headerAutoCloseTimer = null;
 function syncHeaderUi() {
