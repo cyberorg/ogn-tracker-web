@@ -24873,12 +24873,40 @@ function syncCineButton() {
   btn.classList.toggle('active', cinematicMode);
   btn.setAttribute('aria-pressed', String(cinematicMode));
   const title = cinematicMode
-    ? `Cinematic camera on · ${st.label}${st.auto ? ' (auto)' : ' (manual)'}`
+    ? `Cinematic camera on · ${st.label}${st.auto ? ' (auto)' : ' (manual)'} · hold for next shot`
     : 'Cinematic camera off';
   btn.title = title;
   btn.setAttribute('aria-label', title);
 }
+// Touch: tap toggles cinematic mode, a ~500 ms hold cycles to the next shot
+// (same path as the [ ] keys). Holding while OFF falls through to the tap, so
+// the hold only ever means "cycle" when there is a shot to cycle. The hold
+// consumes its trailing click; contextmenu is suppressed because Android fires
+// it on long-press and it would eat the hold.
+let cineBtnHoldTimer = null;
+let cineBtnHoldConsumed = false;
+$('cineBtn')?.addEventListener('pointerdown', (e) => {
+  if (e.button != null && e.button !== 0) return;
+  clearTimeout(cineBtnHoldTimer);
+  cineBtnHoldConsumed = false;
+  cineBtnHoldTimer = setTimeout(() => {
+    cineBtnHoldTimer = null;
+    if (!cinematicMode) return;
+    cineBtnHoldConsumed = true;
+    if (cineKeyCommand(']')) {
+      syncCineButton();
+      showToast(`Cinematic shot: ${cineButtonState().label}`);
+      render();
+    }
+  }, 500);
+});
+const cineBtnHoldStop = () => { clearTimeout(cineBtnHoldTimer); cineBtnHoldTimer = null; };
+$('cineBtn')?.addEventListener('pointerup', cineBtnHoldStop);
+$('cineBtn')?.addEventListener('pointercancel', cineBtnHoldStop);
+$('cineBtn')?.addEventListener('pointerleave', cineBtnHoldStop);
+$('cineBtn')?.addEventListener('contextmenu', (e) => e.preventDefault());
 $('cineBtn')?.addEventListener('click', () => {
+  if (cineBtnHoldConsumed) { cineBtnHoldConsumed = false; return; }
   cinematicMode = !cinematicMode;
   if (!cinematicMode) {
     cineResetDirector();

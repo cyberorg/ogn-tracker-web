@@ -771,7 +771,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .recenter-btn{padding:6px 12px;border-radius:7px;background:var(--control-bg);border:1px solid var(--line);color:var(--yellow);font-size:12px;font-weight:700;box-shadow:0 1px 5px #0009}
 .recenter-btn:hover{background:var(--hover);border-color:var(--line);color:var(--accent)}
 .recenter-btn[hidden]{display:none}
-.cine-btn{padding:6px 8px;min-width:34px;justify-content:center;font-size:13px;line-height:1}
+.cine-btn{padding:6px 8px;min-width:34px;justify-content:center;font-size:13px;line-height:1;user-select:none;-webkit-user-select:none;-webkit-touch-callout:none;touch-action:manipulation}
 .cine-btn.active{color:var(--accent);border-color:var(--accent);background:#123243}
 .watch-hud{position:absolute;top:184px;right:12px;left:auto;bottom:auto;z-index:calc(var(--overlay-z) + 3);background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;padding:8px 10px;color:var(--text);font:600 11px/1.3 system-ui,Segoe UI,sans-serif;box-shadow:0 3px 12px #0009;min-width:124px;cursor:grab;touch-action:none;user-select:none}
 .watch-hud.dragging{cursor:grabbing}
