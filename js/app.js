@@ -32,6 +32,7 @@ import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTe
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold } from './replay-ui.js';
 import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './replay-camera.js';
 import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown } from './aircraft-list.js';
+import { initWebglRecovery, bindWebglContextRecovery, s3dContextIsLost, s3dScheduleHealthRecheck, s3dCheck3DHealth, s3dRecreate3DMap, recoverAfterResume } from './webgl-recovery.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -12583,35 +12584,57 @@ let _s3dRecreating3D = false;
 let s3dRecreatedCamera = null;
 let s3dWatchdogTimers = [];
 let s3dHealthRecheckTimer = null;
-function bindWebglContextRecovery(canvas) {
-  if (!canvas || canvas._ognCtxRecoveryBound) return;
-  canvas._ognCtxRecoveryBound = true;
-  // The lost/restored state is global, but listeners live per-canvas: a stale
-  // canvas from a recreated map must not poison the new map's state (its
-  // removal can fire a late webglcontextlost). Only the current map's canvas
-  // reports.
-  const isCurrentCanvas = () => { try { return map3d?.getCanvas?.() === canvas; } catch (_) { return false; } };
-  canvas.addEventListener('webglcontextlost', e => {
-    if (!isCurrentCanvas()) return;
-    e.preventDefault();
-    s3dContextLost = true;
-    s3dContextLostAtMs = Date.now();
-    // Escalation check in case the browser never restores this context.
-    s3dScheduleHealthRecheck(16000);
-  });
-  canvas.addEventListener('webglcontextrestored', () => {
-    if (!isCurrentCanvas()) return;
-    s3dContextLost = false;
-    s3dContextLostAtMs = 0;
-    recoverAfterResume();
-  });
-}
-function s3dContextIsLost() {
-  // Once the arrow layer exists its GL context is the shared MapLibre context:
-  // trust the ground truth over the event flag (which can be stale).
-  try { const gl = s3dArrowLayer?._gl; if (gl) return !!gl.isContextLost?.(); } catch (_) {}
-  return s3dContextLost;
-}
+initWebglRecovery({
+  get map3d() { return map3d; },
+  set map3d(v) { map3d = v; },
+  get s3dContextLost() { return s3dContextLost; },
+  set s3dContextLost(v) { s3dContextLost = v; },
+  get s3dContextLostAtMs() { return s3dContextLostAtMs; },
+  set s3dContextLostAtMs(v) { s3dContextLostAtMs = v; },
+  get s3dArrowLayer() { return s3dArrowLayer; },
+  set s3dArrowLayer(v) { s3dArrowLayer = v; },
+  get s3dHealthRecheckTimer() { return s3dHealthRecheckTimer; },
+  set s3dHealthRecheckTimer(v) { s3dHealthRecheckTimer = v; },
+  map3dActive: () => map3dActive,
+  get _s3dRecreating3D() { return _s3dRecreating3D; },
+  set _s3dRecreating3D(v) { _s3dRecreating3D = v; },
+  get map3dReady() { return map3dReady; },
+  set map3dReady(v) { map3dReady = v; },
+  get s3dZeroSizeSinceMs() { return s3dZeroSizeSinceMs; },
+  set s3dZeroSizeSinceMs(v) { s3dZeroSizeSinceMs = v; },
+  resize3D: (...a) => resize3D(...a),
+  get s3dNotReadySinceMs() { return s3dNotReadySinceMs; },
+  set s3dNotReadySinceMs(v) { s3dNotReadySinceMs = v; },
+  get s3dStyleRetryAtMs() { return s3dStyleRetryAtMs; },
+  set s3dStyleRetryAtMs(v) { s3dStyleRetryAtMs = v; },
+  get s3dRecreate3DCount() { return s3dRecreate3DCount; },
+  set s3dRecreate3DCount(v) { s3dRecreate3DCount = v; },
+  s3dMapCreatedAtMs: () => s3dMapCreatedAtMs,
+  s3dRetry3DStyleLoad: (...a) => s3dRetry3DStyleLoad(...a),
+  get s3dRecreateToastShown() { return s3dRecreateToastShown; },
+  set s3dRecreateToastShown(v) { s3dRecreateToastShown = v; },
+  showToast: (...a) => showToast(...a),
+  get s3dRecreatedCamera() { return s3dRecreatedCamera; },
+  set s3dRecreatedCamera(v) { s3dRecreatedCamera = v; },
+  get s3dStyleSwapSeq() { return s3dStyleSwapSeq; },
+  set s3dStyleSwapSeq(v) { s3dStyleSwapSeq = v; },
+  s3dClearStartupWatchdog: (...a) => s3dClearStartupWatchdog(...a),
+  compass3DControl: () => compass3DControl,
+  s3dInvalidateTerrainCaches: (...a) => s3dInvalidateTerrainCaches(...a),
+  $: (...a) => $(...a),
+  ensure3DMap: (...a) => ensure3DMap(...a),
+  sync3DMapVisibility: (...a) => sync3DMapVisibility(...a),
+  map: () => map,
+  s3dInvalidateViewportSize: (...a) => s3dInvalidateViewportSize(...a),
+  get s3dMarkerGeoJsonSig() { return s3dMarkerGeoJsonSig; },
+  set s3dMarkerGeoJsonSig(v) { s3dMarkerGeoJsonSig = v; },
+  map3dDomMarkers: () => map3dDomMarkers,
+  get s3dProjectionFrame() { return s3dProjectionFrame; },
+  set s3dProjectionFrame(v) { s3dProjectionFrame = v; },
+  syncAll3DData: (...a) => syncAll3DData(...a),
+  s3dUpdateDomMarkerPositions: (...a) => s3dUpdateDomMarkerPositions(...a),
+  ensureMarkerSmoothRaf: (...a) => ensureMarkerSmoothRaf(...a),
+});
 function s3dScheduleStartupWatchdog() {
   s3dClearStartupWatchdog();
   s3dWatchdogTimers = [
@@ -12626,13 +12649,6 @@ function s3dClearStartupWatchdog() {
 // MapLibre's 'load' can fire on a lost context, and the startup timers are
 // cleared then — so unhealthy states chain their own rechecks until they
 // either recover or escalate to recreation.
-function s3dScheduleHealthRecheck(delayMs) {
-  if (s3dHealthRecheckTimer) clearTimeout(s3dHealthRecheckTimer);
-  s3dHealthRecheckTimer = setTimeout(() => {
-    s3dHealthRecheckTimer = null;
-    s3dCheck3DHealth('recheck');
-  }, delayMs);
-}
 // Startup/resume health check for the 3D canvas. A context lost before the
 // recovery binding existed, a style that never loaded at PWA launch, or a
 // 0-sized canvas all left a permanent black map that only a manual refresh
@@ -12642,43 +12658,6 @@ function s3dScheduleHealthRecheck(delayMs) {
 // load (slow tile/glyph path) must not be restarted by the retry/recreation
 // — each restart re-downloads from zero (user-reported Dec 16: style took
 // >20s, recreation at 20s blanked the map, then loaded fine and stayed).
-function s3dCheck3DHealth(source) {
-  if (!map3d || !map3dActive || _s3dRecreating3D) return;
-  const now = Date.now();
-  const lost = s3dContextIsLost();
-  let canvas = null;
-  try { canvas = map3d.getCanvas?.(); } catch (_) {}
-  if (map3dReady && !lost) {
-    if (canvas && (canvas.width === 0 || canvas.height === 0)) {
-      if (!s3dZeroSizeSinceMs) s3dZeroSizeSinceMs = now;
-      try { resize3D(); } catch (_) {}
-      try { map3d.triggerRepaint?.(); } catch (_) {}
-      if (now - s3dZeroSizeSinceMs > 10000) s3dRecreate3DMap('zero-size canvas');
-      else s3dScheduleHealthRecheck(5000);
-      return;
-    }
-    if (s3dHealthRecheckTimer) { clearTimeout(s3dHealthRecheckTimer); s3dHealthRecheckTimer = null; }
-    s3dZeroSizeSinceMs = 0;
-    s3dNotReadySinceMs = 0;
-    s3dStyleRetryAtMs = 0;
-    s3dRecreate3DCount = 0;
-    return;
-  }
-  if (lost) {
-    const lostFor = now - (s3dContextLostAtMs || s3dNotReadySinceMs || s3dMapCreatedAtMs || now);
-    if (lostFor > 15000) s3dRecreate3DMap('context lost');
-    else s3dScheduleHealthRecheck(4000);
-    return;
-  }
-  const stuckFor = now - (s3dNotReadySinceMs || s3dMapCreatedAtMs || now);
-  if (!s3dStyleRetryAtMs && stuckFor > 15000) s3dRetry3DStyleLoad();
-  else if (stuckFor > 45000) {
-    let styleLoaded = false;
-    try { styleLoaded = !!map3d.isStyleLoaded?.(); } catch (_) {}
-    s3dRecreate3DMap(`style never loaded (${Math.round(stuckFor / 1000)}s, styleLoaded=${styleLoaded})`);
-  }
-  else s3dScheduleHealthRecheck(4000);
-}
 function s3dRetry3DStyleLoad() {
   if (!map3d || map3dReady || _s3dRecreating3D) return;
   s3dStyleRetryAtMs = Date.now();
@@ -12709,68 +12688,6 @@ function s3dRetry3DStyleLoad() {
     if (++attempts < 80) setTimeout(poll, 150);
   };
   setTimeout(poll, 150);
-}
-async function s3dRecreate3DMap(reason) {
-  if (_s3dRecreating3D || !map3d || !map3dActive) return;
-  if (s3dRecreate3DCount >= 2) {
-    if (!s3dRecreateToastShown) {
-      s3dRecreateToastShown = true;
-      showToast('3D map could not start. Refresh the page to recover.');
-    }
-    return;
-  }
-  _s3dRecreating3D = true;
-  s3dRecreate3DCount++;
-  if (s3dHealthRecheckTimer) { clearTimeout(s3dHealthRecheckTimer); s3dHealthRecheckTimer = null; }
-  console.warn(`Recreating 3D map (${reason})`);
-  let cam = null;
-  try {
-    const c = map3d.getCenter?.();
-    if (c) cam = { center: [c.lng, c.lat], zoom: map3d.getZoom?.(), pitch: map3d.getPitch?.(), bearing: map3d.getBearing?.() };
-  } catch (_) {}
-  s3dRecreatedCamera = cam;
-  s3dStyleSwapSeq++;
-  s3dClearStartupWatchdog();
-  const oldMap = map3d;
-  map3d = null;
-  map3dReady = false;
-  s3dArrowLayer = null;
-  s3dContextLost = false;
-  s3dContextLostAtMs = 0;
-  s3dStyleRetryAtMs = 0;
-  s3dZeroSizeSinceMs = 0;
-  try { oldMap.remove?.(); } catch (_) {}
-  try { compass3DControl.getContainer()?.replaceChildren?.(); } catch (_) {}
-  try { s3dInvalidateTerrainCaches(); } catch (_) {}
-  const el3d = $('map3d');
-  if (el3d) el3d.hidden = false;
-  try {
-    await ensure3DMap();
-    sync3DMapVisibility();
-    resize3D();
-  } catch (err) {
-    console.warn('3D map recreation failed:', err);
-  } finally {
-    _s3dRecreating3D = false;
-  }
-}
-function recoverAfterResume() {
-  try { map.invalidateSize({ pan: false }); } catch (_) {}
-  try { resize3D(); } catch (_) {}
-  try { s3dInvalidateViewportSize(); } catch (_) {}
-  try { s3dMarkerGeoJsonSig = ''; } catch (_) {}
-  for (const item of map3dDomMarkers.values()) {
-    item.s3dProjFrame = -1;
-    item.s3dProjX = undefined;
-    item.s3dProjY = undefined;
-    item.s3dLastDisplay = null;
-  }
-  s3dProjectionFrame++;
-  try { syncAll3DData(); } catch (_) {}
-  try { s3dUpdateDomMarkerPositions(); } catch (_) {}
-  try { map3d?.triggerRepaint?.(); } catch (_) {}
-  try { ensureMarkerSmoothRaf(); } catch (_) {}
-  try { s3dCheck3DHealth('resume'); } catch (_) {}
 }
 
 document.addEventListener('visibilitychange', () => {
