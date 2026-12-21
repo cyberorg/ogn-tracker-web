@@ -703,6 +703,15 @@ window.addEventListener('appinstalled', () => {
 </script>
 <script type="module" src="js/app.js?v=<?php echo filemtime(__DIR__ . '/js/app.js'); ?>"></script>
 <script>
+// Dead-boot diagnostics (phones have no console): remember the first
+// errors and show them in the fallback box, so a blank map can be reported
+// with its cause instead of "it's broken".
+const bootErrors = [];
+const noteBootError = (text) => {
+  if (window.__OGN_APP_BOOTED || bootErrors.length >= 4) return;
+  const t = String(text || 'unknown error').slice(0, 400);
+  if (!bootErrors.includes(t)) bootErrors.push(t);
+};
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     let refreshing = false;
@@ -782,15 +791,6 @@ if ('serviceWorker' in navigator) {
         });
       });
     };
-    // Dead-boot diagnostics (phones have no console): remember the first
-    // errors and show them in the fallback box, so a blank map can be reported
-    // with its cause instead of "it's broken".
-    const bootErrors = [];
-    const noteBootError = (text) => {
-      if (window.__OGN_APP_BOOTED || bootErrors.length >= 4) return;
-      const t = String(text || 'unknown error').slice(0, 400);
-      if (!bootErrors.includes(t)) bootErrors.push(t);
-    };
     window.addEventListener('error', (e) => {
       // Resource errors (a module 404) have the element as target.
       if (e.target && e.target !== window && (e.target.src || e.target.href)) {
@@ -849,11 +849,12 @@ if ('serviceWorker' in navigator) {
         const detail = document.createElement('pre');
         detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
         const jsRes = performance.getEntriesByType('resource').filter(e => /\.m?js(\?|$)/.test(e.name));
-        const last = jsRes.length ? jsRes[jsRes.length - 1].name.split('/').pop() : 'none';
+        const names = jsRes.map(e => e.name.split('/').pop().split('?')[0]);
         detail.textContent = [
           'G: ' + typeof window.__OGN_G + '  ready: ' + document.readyState,
           'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
-          'modules: ' + jsRes.length + ' loaded, last: ' + last,
+          'modules: ' + names.length + ' loaded',
+          'mods: ' + names.join(' '),
           'ua: ' + String(navigator.userAgent || '').slice(0, 140),
           ...bootErrors
         ].join('\n');
@@ -873,17 +874,6 @@ if ('serviceWorker' in navigator) {
       window.location.reload();
     });
     let swReg = null;
-    // Dead-boot self-heal / fallback, independent of registration success: if
-    // the app module never finished binding its UI (blank map, dead toolbar),
-    // activate a waiting worker if there is one (the controllerchange handler
-    // above then reloads onto the fresh pair), otherwise surface the
-    // boot-failure fallback. A failed install must not remove this safety net.
-    setTimeout(async () => {
-      if (window.__OGN_APP_BOOTED) return;
-      const reg = swReg || await navigator.serviceWorker.getRegistration().catch(() => null);
-      if (reg?.waiting) { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); return; }
-      showBootFailure();
-    }, 12000);
     navigator.serviceWorker.register('./sw.js', { updateViaCache: 'none' }).then((reg) => {
       swReg = reg;
       watchWaiting(reg);
@@ -897,6 +887,18 @@ if ('serviceWorker' in navigator) {
     });
   });
 }
+// Dead-boot watchdog (always, with or without service workers): if the app
+// module never finished binding its UI, activate a waiting worker when there
+// is one (its controllerchange reloads onto the fresh pair), else surface the
+// fallback box.
+setTimeout(async () => {
+  if (window.__OGN_APP_BOOTED) return;
+  if ('serviceWorker' in navigator) {
+    const reg = await navigator.serviceWorker.getRegistration().catch(() => null);
+    if (reg?.waiting) { reg.waiting.postMessage({ type: 'SKIP_WAITING' }); return; }
+  }
+  showBootFailure();
+}, 12000);
 </script>
 </body>
 </html>
