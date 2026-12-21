@@ -24,6 +24,7 @@ import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
 import { initAirspace, AIRSPACE_CLASS_GROUPS, AIRSPACE_DEFAULT_PREFS, AIRSPACE_GROUP_BY_CLASS, AIRSPACE_PREFS_STORAGE_KEY, AIRSPACE_STORAGE_KEY, SAVED_AIRSPACES_STORAGE_KEY, airspaceFilteredGeoJSON, airspacePopupHtml, airspaceFeatureColor, airspaceClassRaw, airspaceFeaturesAtLatLng, airspaceAltMeters, airspaceFeatureVisible, parseAirspaceAltToken, savedAirspaces, airspacePrefs, airspaceLayer, parseOpenAirToGeoJson, normalizeAirspaceGeoJson, deriveAirspaceName, renderAirspaceLayer, renderSavedAirspaces, syncAirspaceSettingsUI, renderAirspaceClassList, refreshAirspaceDisplay, initAirspaceSettingsUI, syncClearAirspaceButton, airspaceGroupId, airspaceGroupColor, airspaceClassEnabled, airspaceStyleFeature, airspaceVisibleFeatureCollection, getLoadedAirspaceClasses, saveSavedAirspaces, loadAirspacePrefs, saveAirspacePrefs } from './airspace.js';
 import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults } from './prefs.js';
+import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnbindPopupDetails, s3dBind2DPopupHandlers, s3dPositionPopup, s3dRepositionOpenPopups, refresh3DPopup, refresh3DPopupForAddress, s3dOpenPopupForKey, s3dCloseOffscreenPopups, forgetPopupForMarker, popupSourceStillAlive, showMessagePopup, showHashLookupMessage, raisePopupPane, syncRaisedPopupPane, popupSafeBottom, panPopupInView, centerPopupInView, centerFocusedPopupInView, keepOpenPopupAboveBar, popupRow, popupRowHtml, popup, refreshMarkerPopup, refreshOpenPopupForAddress } from './popups.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -1175,6 +1176,86 @@ function setTracksVisible(on) {
 }
 
 
+
+initPopups({
+  aircraft: () => aircraft,
+  getResolvedType: (...a) => getResolvedType(...a),
+  aglTileCoord: (...a) => aglTileCoord(...a),
+  scheduleRender: (...a) => scheduleRender(...a),
+  map3dDomPopupState: () => map3dDomPopupState,
+  copyTextToClipboard: (...a) => copyTextToClipboard(...a),
+  get replayFollowAddress() { return replayFollowAddress; },
+  set replayFollowAddress(v) { replayFollowAddress = v; },
+  clear3DReplayFollowMarkers: (...a) => clear3DReplayFollowMarkers(...a),
+  get replayOnlyFocus() { return replayOnlyFocus; },
+  set replayOnlyFocus(v) { replayOnlyFocus = v; },
+  get replayDirection() { return replayDirection; },
+  set replayDirection(v) { replayDirection = v; },
+  get followCenteringPaused() { return followCenteringPaused; },
+  set followCenteringPaused(v) { followCenteringPaused = v; },
+  syncReplayDirectionButton: (...a) => syncReplayDirectionButton(...a),
+  syncRecenterButton: (...a) => syncRecenterButton(...a),
+  $: (...a) => $(...a),
+  compParticipantPopupInfo: (...a) => compParticipantPopupInfo(...a),
+  displayName: (...a) => displayName(...a),
+  statusColor: (...a) => statusColor(...a),
+  get lastReplayScrubValue() { return lastReplayScrubValue; },
+  set lastReplayScrubValue(v) { lastReplayScrubValue = v; },
+  setReplayMode: (...a) => setReplayMode(...a),
+  syncReplayFollowLabel: (...a) => syncReplayFollowLabel(...a),
+  toggleSelection: (...a) => toggleSelection(...a),
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  getShareUrl: (...a) => getShareUrl(...a),
+  getCurrentViewToken: (...a) => getCurrentViewToken(...a),
+  copySarInfo: (...a) => copySarInfo(...a),
+  downloadIgc: (...a) => downloadIgc(...a),
+  map3dActive: () => map3dActive,
+  map3d: () => map3d,
+  map3dDomMarkers: () => map3dDomMarkers,
+  replayActive: () => replayActive,
+  s3dCreatePopupController: (...a) => s3dCreatePopupController(...a),
+  map: () => map,
+  openPopups: () => openPopups,
+  popupMoveSnapshot: () => popupMoveSnapshot,
+  markers: () => markers,
+  clusterGroup: () => clusterGroup,
+  searchResultMarkers: () => searchResultMarkers,
+  get hashMessagePopup() { return hashMessagePopup; },
+  set hashMessagePopup(v) { hashMessagePopup = v; },
+  initialCenter: () => initialCenter,
+  keepPopupAboveBottomBar: (...a) => keepPopupAboveBottomBar(...a),
+  get hashLookupMessageUntilMs() { return hashLookupMessageUntilMs; },
+  set hashLookupMessageUntilMs(v) { hashLookupMessageUntilMs = v; },
+  setStatus: (...a) => setStatus(...a),
+  showToast: (...a) => showToast(...a),
+  visibleBottomBarEl: (...a) => visibleBottomBarEl(...a),
+  isFollowedMapMarker: (...a) => isFollowedMapMarker(...a),
+  isActiveSelectionMarker: (...a) => isActiveSelectionMarker(...a),
+  fmtAltCompact: (...a) => fmtAltCompact(...a),
+  getDisplayStatus: (...a) => getDisplayStatus(...a),
+  getInferredStatus: (...a) => getInferredStatus(...a),
+  formatWeatherHtml: (...a) => formatWeatherHtml(...a),
+  displaySeenMs: (...a) => displaySeenMs(...a),
+  serverNow: (...a) => serverNow(...a),
+  formatClockAtZone: (...a) => formatClockAtZone(...a),
+  lastSeenClockText: (...a) => lastSeenClockText(...a),
+  fmtAge: (...a) => fmtAge(...a),
+  approximateAglFor: (...a) => approximateAglFor(...a),
+  getStationReceptionStats: (...a) => getStationReceptionStats(...a),
+  baroEnabled: () => baroEnabled,
+  barogramChart: (...a) => barogramChart(...a),
+  typeName: (...a) => typeName(...a),
+  displayStreamName: (...a) => displayStreamName(...a),
+  displayRegistration: (...a) => displayRegistration(...a),
+  displayModel: (...a) => displayModel(...a),
+  esc: (...a) => esc(...a),
+  BIRCOM_TYPE: () => BIRCOM_TYPE,
+  buddies: () => buddies,
+  fmtAltValue: (...a) => fmtAltValue(...a),
+  fmtClimb: (...a) => fmtClimb(...a),
+  fmtWindSpeed: (...a) => fmtWindSpeed(...a),
+  formatSnrHtml: (...a) => formatSnrHtml(...a),
+});
 
 raisePopupPane();
 
@@ -2696,24 +2777,7 @@ function approximateAglFor(a) {
   return rawAglFor(a);
 }
 
-function refreshAglPopupsForAddress(address) {
-  if (!address) return;
-  refreshOpenPopupForAddress(address);
-  refresh3DPopupForAddress(address);
-}
 
-function refreshAglPopupsForTile(tileKey) {
-  let changed = false;
-  for (const a of aircraft) {
-    if (!a.address || getResolvedType(a) === 15) continue;
-    const c = aglTileCoord(a.lon, a.lat);
-    if (!c || c.key !== tileKey) continue;
-    changed = true;
-    refreshAglPopupsForAddress(a.address);
-  }
-  if (changed) scheduleRender();
-  return changed;
-}
 
 function s3dFpvLiftSkip(item) {
   return !!(item && isFollowedLiveMarker(item) && (followFpvActive || replayFpvActive));
@@ -3673,91 +3737,7 @@ function maybeResetNorthPitchForLowZoom() {
 }
 
 
-function s3dUnbindPopupDetails(state) {
-  if (!state) return;
-  if (state.detailsEl && state.detailsHandler) {
-    try { state.detailsEl.removeEventListener('toggle', state.detailsHandler); } catch (err) {}
-  }
-  state.detailsEl = null;
-  state.detailsHandler = null;
-}
 
-function s3dBind2DPopupHandlers(popupEl, key, address) {
-  if (!popupEl) return;
-  const state = map3dDomPopupState.get(key) || { popup: null, detailsOpen: false };
-  const detailsEl = popupEl.querySelector('[data-popup-details]');
-  s3dUnbindPopupDetails(state);
-  if (detailsEl) {
-    detailsEl.open = !!state.detailsOpen;
-    // <details> emits toggle, not change. Store the listener so a replaced
-    // popup body can unbind it instead of accumulating detached handlers.
-    const handler = () => {
-      state.detailsOpen = detailsEl.open;
-      map3dDomPopupState.set(key, state);
-    };
-    detailsEl.addEventListener('toggle', handler);
-    state.detailsEl = detailsEl;
-    state.detailsHandler = handler;
-  }
-  map3dDomPopupState.set(key, state);
-  popupEl.querySelectorAll('.popup-actions button').forEach(btn => {
-    btn.onclick = ev => {
-      ev.preventDefault();
-      ev.stopPropagation();
-      const act = btn.dataset.act;
-      const addr = (btn.dataset.addr || address || '').toLowerCase();
-      if (act === 'alert-sar') {
-        const txt = btn.dataset.sar || '';
-        if (txt) copyTextToClipboard(txt, 'SAR copied');
-        return;
-      }
-      if (act === 'replay') {
-        if (!addr) return;
-        replayFollowAddress = addr;
-        clear3DReplayFollowMarkers();
-        replayOnlyFocus = true;
-        replayDirection = 1;
-        followCenteringPaused = false;
-        syncReplayDirectionButton();
-        syncRecenterButton();
-        $('replaySlider').value = '0';
-        lastReplayScrubValue = null;
-        if (state.popup) state.popup.remove();
-        setReplayMode(true, { startAtTrackStart: true, play: true });
-        syncReplayFollowLabel();
-        return;
-      }
-      if (act === 'track') {
-        if (!addr) return;
-        toggleSelection(addr, false);
-        const aa = findAircraftByAddress(addr);
-        if (aa && state.popup && state.popup.isOpen()) {
-          state.popup.setHTML(popup(aa));
-          s3dBind2DPopupHandlers(state.popup.getElement(), key, addr);
-        }
-      } else if (act === 'share') {
-        const base = getShareUrl();
-        let url = base;
-        if (addr) {
-          const hashParts = (base.split('#')[1] || '').split(',');
-          while (hashParts.length < 5) hashParts.push('');
-          if (!hashParts[4]) hashParts[4] = getCurrentViewToken();
-          hashParts[3] = encodeURIComponent(addr);
-          url = `${base.replace(/#.*/, '')}#${hashParts.join(',')}`;
-        }
-        copyTextToClipboard(url, 'Link copied');
-      } else if (act === 'bircom') {
-        const nodeId = btn.dataset.nodeid || String(addr || '').replace(/^bircom:/, '');
-        if (nodeId) window.open(`https://tracker.bircom.in/?nodeId=${encodeURIComponent(nodeId)}`, '_blank', 'noopener,noreferrer');
-      } else if (act === 'sar') {
-        const aa = findAircraftByAddress(addr);
-        if (aa) copySarInfo(aa);
-      } else if (act === 'igc') {
-        downloadIgc(addr);
-      }
-    };
-  });
-}
 
 function s3dPopupPane() {
   let pane = $('mapWrap').querySelector('.ogn-3d-popup-pane');
@@ -3771,29 +3751,7 @@ function s3dPopupPane() {
   return pane;
 }
 
-function s3dPositionPopup(popupEl) {
-  if (!popupEl?.isConnected) return;
-  const wrap = $('mapWrap');
-  const mapEl = map3dActive ? ($('map3d') || map3d?.getContainer()) : $('map');
-  if (!wrap || !mapEl) return;
-  const wrapRect = wrap.getBoundingClientRect();
-  const mapRect = mapEl.getBoundingClientRect();
-  const popupRect = popupEl.getBoundingClientRect();
-  const safeBottom = popupSafeBottom(mapRect);
-  const margin = 8;
-  let targetY = mapRect.height / 2;
-  if (safeBottom != null) targetY = Math.min(targetY, safeBottom / 2);
-  targetY = Math.max(popupRect.height / 2 + margin, Math.min(targetY, mapRect.height - popupRect.height / 2 - margin));
-  popupEl.style.left = `${mapRect.left - wrapRect.left + mapRect.width / 2}px`;
-  popupEl.style.top = `${mapRect.top - wrapRect.top + targetY}px`;
-}
 
-function s3dRepositionOpenPopups() {
-  if (!map3dActive) return;
-  for (const st of map3dDomPopupState.values()) {
-    if (st.popup?.isOpen()) s3dPositionPopup(st.popup.getElement());
-  }
-}
 
 function s3dCreatePopupController(key) {
   const el = document.createElement('div');
@@ -3847,52 +3805,8 @@ function s3dCreatePopupController(key) {
 // Refresh an already-open custom popup used in 3D mode. Unlike Leaflet
 // popups, these are not in `openPopups`, so track/bargo updates must call this
 // directly or the popup would wait for the next live poll to rebuild.
-function refresh3DPopup(key, data = null) {
-  const st = map3dDomPopupState.get(key);
-  if (!st?.popup?.isOpen()) return false;
-  const item = map3dDomMarkers.get(key);
-  const source = data || item?.popupData || st.data || findAircraftByAddress(key.startsWith('live:') ? key.slice(5) : key);
-  if (!source) return false;
-  const html = popup(source);
-  if (st.popup.setHTML(html, html)) {
-    requestAnimationFrame(() => {
-      if (!st.popup?.isOpen()) return;
-      s3dBind2DPopupHandlers(st.popup.getElement(), key, source.address || key);
-      s3dPositionPopup(st.popup.getElement());
-    });
-  }
-  return true;
-}
 
-function refresh3DPopupForAddress(address, data = null) {
-  const key = `live:${String(address || '').toLowerCase()}`;
-  return refresh3DPopup(key, data);
-}
 
-function s3dOpenPopupForKey(key, dataObj) {
-  if (!map3d || !dataObj) return;
-  // Replay uses the focus HUD instead of popups. The typeof guard keeps this
-  // function usable in the popup harness, which evaluates it without replay state.
-  if (typeof replayActive !== 'undefined' && replayActive) return;
-  for (const [otherKey, st] of map3dDomPopupState.entries()) {
-    if (otherKey !== key && st.popup && st.popup.isOpen()) {
-      st.popup.remove();
-    }
-  }
-  let st = map3dDomPopupState.get(key) || { popup: null, detailsOpen: false, data: null };
-  if (!st.popup) st.popup = s3dCreatePopupController(key);
-  // Keep the source on the popup state. Fallback stations/search hits have no
-  // DOM marker, so close/refresh logic must be able to inspect their position.
-  st.data = dataObj;
-  const html = popup(dataObj);
-  st.popup.setHTML(html, html);
-  st.popup.addTo(map3d);
-  map3dDomPopupState.set(key, st);
-  requestAnimationFrame(() => {
-    s3dBind2DPopupHandlers(st.popup.getElement(), key, dataObj.address);
-    s3dPositionPopup(st.popup.getElement());
-  });
-}
 
 
 
@@ -4056,26 +3970,6 @@ function s3dGridQuery(grid, rect, pad, stamp) {
 }
 
 
-function s3dCloseOffscreenPopups() {
-  if (!map3dActive) return;
-  for (const [key, st] of map3dDomPopupState.entries()) {
-    if (!st.popup?.isOpen()) continue;
-    const item = map3dDomMarkers.get(key);
-    if (item) {
-      // 3D popups are centred in the map instead of pinned to the marker, so an
-      // open popup would otherwise keep showing an aircraft that has left the
-      // visible viewport.
-      if (item.onScreen === false) st.popup.remove();
-      continue;
-    }
-    // A fallback station or a 24h search hit has no DOM marker. Keep its popup
-    // while its reported position is still in view; otherwise close it.
-    const src = st.data;
-    const inView = src && Number.isFinite(src.lat) && Number.isFinite(src.lon) &&
-      map.getBounds().contains([src.lat, src.lon]);
-    if (!inView) st.popup.remove();
-  }
-}
 
 // Motion frames only move markers. Collision detection, popup checks and GeoJSON
 // signature work are layout-heavy, so they run on a trailing timer / moveend.
@@ -4956,33 +4850,9 @@ Object.defineProperty(G, 'popupMoveSnapshot', { get(){ return popupMoveSnapshot;
 
 // Eagerly forget popups whose source layer is gone. Checking only at moveend
 // would let a detached marker be reopened after render() replaced it.
-function forgetPopupForMarker(marker) {
-  for (const popup of openPopups) if (popup._source === marker) openPopups.delete(popup);
-  if (popupMoveSnapshot) {
-    for (const popup of popupMoveSnapshot) if (popup._source === marker) popupMoveSnapshot.delete(popup);
-  }
-}
 
 // A snapshot popup is only restored if its marker still exists and is visible
 // (markercluster may have collapsed it into a parent cluster during the move).
-function popupSourceStillAlive(popup) {
-  const src = popup._source;
-  if (!src) return true; // map-level popup, e.g. the shared-link message
-  if (src._trackerMarker || src._isEmergency) {
-    let found = false;
-    for (const m of markers.values()) if (m === src) { found = true; break; }
-    if (!found) return false;
-    if (clusterGroup.hasLayer(src)) {
-      try { return clusterGroup.getVisibleParent(src) === src; } catch (e) { return false; }
-    }
-    return true;
-  }
-  if (src._searchResult) {
-    for (const m of searchResultMarkers.values()) if (m === src) return true;
-    return false;
-  }
-  return true;
-}
 
 map.getContainer().addEventListener('click', event => {
   if (!event.target.closest?.('.leaflet-popup-close-button')) return;
@@ -6511,32 +6381,7 @@ function showToast(msg, durationMs = 1800) {
   showToast._timer = setTimeout(() => t.classList.remove('show'), durationMs);
 }
 
-function showMessagePopup(msg) {
-  if (hashMessagePopup) {
-    map.closePopup(hashMessagePopup);
-    hashMessagePopup = null;
-  }
-  const latlng = Array.isArray(initialCenter) &&
-    Number.isFinite(initialCenter[0]) && Number.isFinite(initialCenter[1])
-    ? initialCenter
-    : map.getCenter();
 
-  hashMessagePopup = L.popup({ ...POPUP_OPTIONS, maxWidth: 320, autoPan: false, keepInView: false })
-    .setLatLng(latlng)
-    .setContent(`<div class="message-popup"><div class="popup-title"><span class="popup-name">${esc(msg)}</span></div></div>`)
-    .openOn(map);
-
-  requestAnimationFrame(() => {
-    if (hashMessagePopup) keepPopupAboveBottomBar(hashMessagePopup.getElement());
-  });
-}
-
-function showHashLookupMessage(msg) {
-  hashLookupMessageUntilMs = Date.now() + 6000;
-  setStatus('error', msg);
-  showToast(msg, 6000);
-  showMessagePopup(msg);
-}
 
 // Restore competition members whose last packet is older than the Active
 // window (and therefore absent from a fresh live payload after a reload) from
@@ -11761,25 +11606,7 @@ function formatSnrHtml(snr) {
 
 // Leaflet's map pane is its own stacking context, which traps popups under map controls.
 // Move the popup pane next to the other map overlays and follow the map pane's transform.
-function raisePopupPane() {
-  const pane = map.getPane('popupPane');
-  const container = map.getContainer();
-  if (!pane || !container || pane.parentElement === container) return;
-  pane.classList.add('popup-pane-raised');
-  container.appendChild(pane);
-  syncRaisedPopupPane();
-}
 
-function syncRaisedPopupPane() {
-  const pane = map.getPane('popupPane');
-  const mapPane = map.getPane('mapPane');
-  if (!pane || !mapPane) return;
-  // Leaflet keeps the pane transform inline; reading it directly avoids a
-  // getComputedStyle recalc on every call (this runs during pans/renders).
-  // Fall back to computed style only when no inline transform is present.
-  const transform = mapPane.style.transform || getComputedStyle(mapPane).transform;
-  if (pane.style.transform !== transform) pane.style.transform = transform;
-}
 
 function visibleBottomBarEl() {
   const replay = $('replayBar');
@@ -11790,40 +11617,8 @@ function visibleBottomBarEl() {
 }
 
 // Bottom edge of the map area that is safe for popups (above the replay bar).
-function popupSafeBottom(mapRect) {
-  const bar = visibleBottomBarEl();
-  if (!bar) return null;
-  return bar.getBoundingClientRect().top - mapRect.top - 8;
-}
 
-function panPopupInView(popupEl, center) {
-  if (!popupEl) return;
-  const mapRect = $('map').getBoundingClientRect();
-  const popupRect = popupEl.getBoundingClientRect();
-  const safeBottom = popupSafeBottom(mapRect);
-  const margin = 8;
-  let dx = 0, dy = 0;
-  if (center) {
-    const popupCenterX = popupRect.left - mapRect.left + popupRect.width / 2;
-    const popupCenterY = popupRect.top - mapRect.top + popupRect.height / 2;
-    const targetX = mapRect.width / 2;
-    const targetY = safeBottom == null ? mapRect.height / 2
-      : Math.max(popupRect.height / 2 + margin, Math.min(safeBottom / 2, safeBottom - popupRect.height / 2 - margin));
-    dx = popupCenterX - targetX;
-    dy = popupCenterY - targetY;
-  } else if (safeBottom != null) {
-    const overflow = popupRect.bottom - mapRect.top - safeBottom;
-    if (overflow > 2) dy = overflow;
-  }
-  if (Math.abs(dx) < 4 && Math.abs(dy) < 4) return;
-  // Centering on open animates; later corrections apply immediately so the popup never sits over the bar.
-  map.panBy([dx, dy], { animate: center });
-}
 
-function centerPopupInView(marker) {
-  if (!marker || !marker.isPopupOpen()) return;
-  panPopupInView(marker.getPopup()?.getElement(), true);
-}
 
 // Only the followed aircraft is kept centered on popup refresh. Selection no
 // longer creates a single pop-up focus; every selected aircraft has a HUD.
@@ -11844,43 +11639,11 @@ function isActiveSelectionMarker(marker) {
 
 // A focused aircraft stays at the map center. Shift only the popup element so
 // it can open centered (and cover the marker) without panning the map away.
-function centerFocusedPopupInView(marker) {
-  if (!marker?.isPopupOpen?.()) return;
-  const popupEl = marker.getPopup()?.getElement?.();
-  if (!popupEl) return;
-  const previousTranslate = popupEl.style.translate;
-  // Measure the Leaflet-placed position, then offset only enough to centre the
-  // popup. Keep any existing offset when the popup is already centred so a
-  // later correction cannot accidentally clear it.
-  popupEl.style.translate = '';
-  const mapRect = $('map').getBoundingClientRect();
-  const popupRect = popupEl.getBoundingClientRect();
-  const safeBottom = popupSafeBottom(mapRect);
-  const margin = 8;
-  const targetX = mapRect.width / 2;
-  const targetY = safeBottom == null ? mapRect.height / 2
-    : Math.max(popupRect.height / 2 + margin, Math.min(safeBottom / 2, safeBottom - popupRect.height / 2 - margin));
-  const dx = popupRect.left + popupRect.width / 2 - (mapRect.left + targetX);
-  const dy = popupRect.top + popupRect.height / 2 - (mapRect.top + targetY);
-  if (Math.abs(dx) < 4 && Math.abs(dy) < 4) {
-    popupEl.style.translate = previousTranslate;
-    return;
-  }
-  popupEl.style.translate = `${-dx}px ${-dy}px`;
-}
 
 function keepPopupAboveBottomBar(popupEl = $('map').querySelector('.leaflet-popup')) {
   panPopupInView(popupEl, false);
 }
 
-function keepOpenPopupAboveBar(marker) {
-  if (!marker?.isPopupOpen()) return;
-  requestAnimationFrame(() => {
-    if (!marker.isPopupOpen()) return;
-    if (isFollowedMapMarker(marker) || isActiveSelectionMarker(marker)) centerFocusedPopupInView(marker);
-    else keepPopupAboveBottomBar(marker.getPopup()?.getElement());
-  });
-}
 
 function signalBarsHtml(snr) {
   if (snr == null) return '';
@@ -11903,149 +11666,9 @@ function resolveCssColor(value, fallback = THEME.accent) {
 // still follows the track colour so it matches the list dot and track line.
 
 
-function popupRow(label, value) {
-  if (value == null || String(value).trim() === '') return '';
-  return `<div class="popup-value"><span>${esc(label)}</span><br><b>${esc(String(value))}</b></div>`;
-}
-function popupRowHtml(label, html) {
-  if (!html) return '';
-  return `<div class="popup-value"><span>${esc(label)}</span><br><b>${html}</b></div>`;
-}
 
-function popup(a) {
-  const latStr = a.lat.toFixed(6), lonStr = a.lon.toFixed(6);
-  const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lonStr)}`;
-  const posText = [latStr, lonStr, a.altitude != null ? fmtAltCompact(a.altitude) : ''].filter(Boolean).join(', ');
-  const compInfo = compParticipantPopupInfo?.(a.address) || null;
-  const positionRow = `<div class="popup-value popup-full"><span>${compInfo?.offline ? 'Last known position' : 'Position'}</span><br><a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline">${esc(posText)}</a></div>`;
-  const statusText = getDisplayStatus(a);
-  const inferredText = getInferredStatus(a);
-  const wxText = formatWeatherHtml(a.weather, false);
-  const weatherRow = wxText
-    ? `<div class="popup-value popup-full"><span>Weather</span><br><b>${wxText}</b></div>`
-    : '';
-  const seenMs = displaySeenMs(a);
-  const ageSec = Math.max(0, Math.floor((serverNow() - (seenMs || a.receivedAtMs)) / 1000));
-  const lastSeenMs = seenMs
-    || (Number.isFinite(Number(a.aprsReceivedAt)) ? Number(a.aprsReceivedAt) * 1000 : 0);
-  const localClock = lastSeenMs ? formatClockAtZone(lastSeenMs)
-    : (typeof a.aprsReceivedAt === 'string' ? a.aprsReceivedAt : '');
-  const lastSeenClock = lastSeenClockText(lastSeenMs, a.lat, a.lon, localClock);
-  const lastSeenText = lastSeenClock ? `${lastSeenClock} (${fmtAge(ageSec)})` : fmtAge(ageSec);
-  const course = a.course != null && Number.isFinite(Number(a.course)) ? Number(a.course) : null;
-  const courseValue = course != null
-    ? `${Math.round(course)}° <span class="popup-course-arrow" style="transform:rotate(${course}deg)" aria-hidden="true">↑</span>`
-    : null;
 
-  const isStation = getResolvedType(a) === 15;
-  const aglM = isStation ? null : approximateAglFor(a);
-  const stationRows = [];
-  if (isStation) {
-    const rxStats = getStationReceptionStats(a);
-    if (rxStats) {
-      stationRows.push(popupRow('Aircraft heard', String(rxStats.count)));
-      if (rxStats.best24h) {
-        const bestAgeSec = Math.max(0, Math.floor((serverNow() / 1000) - rxStats.best24h.ts));
-        stationRows.push(popupRow('Farthest heard (24h)', `${rxStats.best24h.max_km.toFixed(1)} km (${rxStats.best24h.label} · ${fmtAge(bestAgeSec)})`));
-      }
-    }
-  }
 
-  const baro = (!isStation && baroEnabled) ? barogramChart(a.address) : null;
-  const baroVisible = !!baro;
-  const detailRows = [
-    popupRow('Aircraft type', typeName(a)),
-    popupRow('Over-the-air Name', displayStreamName(a)),
-    popupRow('Callsign / CN', a.callsign),
-    popupRow('Registration', displayRegistration(a)),
-    popupRow('Aircraft model', displayModel(a))
-  ].join('');
-  const rawSection = a.aprsPacket
-    ? `<div class="popup-raw">${esc(a.aprsPacket)}</div>${a.aprsReceivedAt ? `<div class="muted">Recv: ${esc(a.aprsReceivedAt)}</div>` : ''}` : '';
-  const detailsBlock = (detailRows.replace(/\s+/g, '') || rawSection)
-    ? `<details class="popup-details" data-popup-details="1"><summary>Details & raw packet</summary><div class="popup-grid">${detailRows}</div>${rawSection}</details>`
-    : '';
-  const isBircom = getResolvedType(a) === BIRCOM_TYPE;
-  const isStarred = buddies.has(a.address);
-  // Popup actions for every aircraft popup (not just live competition
-  // participants): add/remove Starred. The button uses the popup's generic
-  // button styling; the active state is the standard button.active look.
-  const starBtnHtml = `<button type="button"${isStarred ? ' class="active"' : ''} data-act="buddy" data-addr="${esc(a.address)}" title="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-label="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-pressed="${isStarred}">${isStarred ? '★' : '☆'}</button>`;
-  const actionButtons = isStation
-    ? `<button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
-    : isBircom
-      ? `${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
-      <button type="button" data-act="bircom" data-addr="${esc(a.address)}" data-nodeid="${esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
-      <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
-      <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>`
-      : `${starBtnHtml}<button type="button" data-act="replay" data-addr="${esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
-      <button type="button" data-act="sar" data-addr="${esc(a.address)}">📋 SAR</button>
-      <button type="button" data-act="share" data-addr="${esc(a.address)}">🔗 Link</button>
-      <button type="button" data-act="igc" data-addr="${esc(a.address)}">⬇ IGC</button>`;
-
-  const telemetryRows = [
-    positionRow,
-    ...(isStation ? [] : [popupRow('~AGL', aglM == null ? 'N/A' : fmtAltValue(aglM))]),
-    popupRow('Climb', a.climb != null ? fmtClimb(a.climb) : null),
-    popupRow('Ground speed', a.speed != null ? fmtWindSpeed(a.speed) : null),
-    popupRowHtml('Track Direction', courseValue),
-    `<div class="popup-value popup-full popup-last-seen"><span>Last seen</span><b>${esc(lastSeenText)}</b></div>`,
-    popupRowHtml('Signal (SNR)', formatSnrHtml(a.snr)),
-    weatherRow,
-    popupRow('Receiver', a.receiver),
-    ...stationRows
-  ].join('');
-
-  const baroBlock = baroVisible
-    ? `<div class="popup-baro">
-        <div class="baro-head"><strong>${esc(baro.title)}</strong></div>
-        <svg class="baro-svg popup-baro-svg" data-addr="${esc(a.address)}" viewBox="0 0 460 70" preserveAspectRatio="none" role="img" aria-label="Altitude profile: ${esc(baro.title)}" tabindex="0">${baro.svg}</svg>
-      </div>`
-    : '';
-
-  return `<div class="popup-title"><span class="popup-name">${compInfo?.rank ? `#${compInfo.rank} ` : ''}${esc(displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${statusColor(a, statusText)}" title="${esc(statusText)}">${esc(statusText)}</span>` : ''}${inferredText ? `<span class="popup-status inferred" title="Inferred from recent fixes, speed, and terrain">${esc(inferredText)}</span>` : ''}${compInfo?.offline ? `<span class="popup-status">Last known</span>` : ''}</div>
-    ${compInfo?.taskName ? `<div class="popup-comp-task">${esc(compInfo.taskName)}</div>` : ''}
-    <div class="popup-actions">${actionButtons}</div>
-    ${compInfo?.html || ''}
-    <div class="popup-grid">${telemetryRows}</div>
-    ${baroBlock}
-    ${detailsBlock}`;
-}
-
-function refreshMarkerPopup(address, data = null) {
-  const m = markers.get(address);
-  if (!m || !m.isPopupOpen()) return;
-  const a = data || m._data || aircraft.find(x => x.address === address);
-  if (!a) return;
-  const popupEl = m.getPopup()?.getElement();
-  const detailsEl = popupEl?.querySelector('[data-popup-details]');
-  if (detailsEl) m._detailsOpen = detailsEl.open;
-  const html = popup(a);
-  if (m._popupSig !== html) {
-    m._popupSig = html;
-    m.setPopupContent(html);
-    keepOpenPopupAboveBar(m);
-  }
-  const newDetails = m.getPopup()?.getElement()?.querySelector('[data-popup-details]');
-  if (newDetails) {
-    newDetails.open = !!m._detailsOpen;
-    newDetails.onTogglePopupDetails = newDetails.onTogglePopupDetails || (() => { m._detailsOpen = newDetails.open; keepOpenPopupAboveBar(m); });
-    newDetails.removeEventListener('toggle', newDetails.onTogglePopupDetails);
-    newDetails.addEventListener('toggle', newDetails.onTogglePopupDetails);
-  }
-}
-
-function refreshOpenPopupForAddress(address) {
-  const m = markers.get(address) || searchResultMarkers.get(address);
-  if (!m || !m.isPopupOpen()) return;
-  const html = popup(m._data);
-  if (m._popupSig === html) return;
-  m._popupSig = html;
-  m.setPopupContent(html);
-  if (m._trackerMarker) keepOpenPopupAboveBar(m);
-  else if (isFollowedMapMarker(m) || isActiveSelectionMarker(m)) requestAnimationFrame(() => centerFocusedPopupInView(m));
-  else requestAnimationFrame(() => centerPopupInView(m));
-}
 
 function refreshOpenSoundingPopups() {
   for (const p of openPopups) {
