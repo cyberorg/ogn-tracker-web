@@ -22,6 +22,7 @@ import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
+import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
@@ -348,8 +349,6 @@ let savedViewMode = '2d'; // '2d' | '3d' (globe is auto by zoom, not a mode)
 let savedBaseLayer = 'terrain';
 let savedOverlays = ['atmosphere'];
 let listSort = 'name';
-let search24hResults = [];   // aircraft found outside the viewport via the 24h search fallback
-let search24hSeq = 0;
 let applyingSavedLayers = false;
 let baroEnabled = false;
 let collectorPaused = false;
@@ -557,14 +556,6 @@ function updateFilterBadge() {
   $('mapFilterToggle').classList.toggle('has-badge', !isDefaultPrefsState());
 }
 
-function updateSearchUi() {
-  const has = $('search').value.trim().length > 0;
-  $('btnSearchToggle')?.classList.toggle('has-query', has);
-  // One shared search: the same query filters the competition participant
-  // cards (comp.js owns that filter; a stale comp.js just has no hook).
-  if (typeof setCompSearchQuery === 'function') setCompSearchQuery($('search').value);
-  updateFilterBadge();
-}
 
 function syncNotifyButtons() {
   ['Pinned', 'Starred'].forEach(name => {
@@ -721,20 +712,6 @@ function resetFilters(restoreDefaults = false) {
   showToast(restoreDefaults ? 'Defaults restored' : 'Filters reset');
 }
 
-function fitToResults() {
-  const visible = filtered();
-  const pts = visible.filter(a => Number.isFinite(a.lat) && Number.isFinite(a.lon)).map(a => [a.lat, a.lon]);
-  if (!pts.length) {
-    showToast('No visible results to fit');
-    return;
-  }
-  if (pts.length === 1) {
-    map.setView(pts[0], Math.max(map.getZoom(), 12));
-  } else {
-    const bounds = L.latLngBounds(pts);
-    map.fitBounds(bounds.pad(0.15), { maxZoom: 13 });
-  }
-}
 
 function isMetricPreset() {
   return altUnit === 'm' && speedUnit === 'kmh' && tempUnit === 'c' && climbUnit === 'mps';
@@ -11809,7 +11786,7 @@ function mergeDuplicateAircraftMeta(newer, older) {
 }
 
 function rebuildAircraftArray() {
-  searchTextEpoch++;
+  bumpSearchTextEpoch();
   const now = serverNow();
   const maxAgeMs = (Number($('markerWindow').value) || 900) * 1000;
   const wxTtlMs = Math.max(maxAgeMs, WX_CACHE_TTL_MS);
@@ -12883,34 +12860,7 @@ function matchesSelectedTypes(a, selectedTypes) {
     (selectedTypes.has('wx') && Boolean(a.weather));
 }
 
-function aircraftSearchTokens(q) {
-  return String(q || '').trim().toLowerCase().split(/\s+/).filter(Boolean).slice(0, 12);
-}
 
-// Search text is rebuilt for every aircraft on every filtered() pass (several
-// per render); cache per object, invalidated whenever live data is rebuilt.
-let searchTextEpoch = 0;
-const searchTextCache = new WeakMap();
-function aircraftSearchText(a) {
-  const cached = searchTextCache.get(a);
-  if (cached && cached.epoch === searchTextEpoch) return cached.text;
-  const values = [displayName(a), a.streamName, a.callsign, a.registration,
-    a.model, typeName(a), a.id, a.ognId, a.ddbId, a.address, a.liveLabel];
-  for (const key of [a.address, a.ddbId, a.id, a.ognId]) {
-    const cachedName = nameCache.get(String(key || '').trim().toLowerCase());
-    if (cachedName) values.push(cachedName);
-  }
-  const text = values.filter(Boolean).map(v => String(v).toLowerCase()).join(' ');
-  searchTextCache.set(a, { epoch: searchTextEpoch, text });
-  return text;
-}
-
-function matchesAircraftSearch(a, q) {
-  const tokens = aircraftSearchTokens(q);
-  if (!tokens.length) return true;
-  const text = aircraftSearchText(a);
-  return tokens.every(token => text.includes(token));
-}
 
 function clearHashSelectionBypass() {
   // A shared/bookmarked aircraft is honored only until the user changes the
@@ -12938,50 +12888,7 @@ function filtered() {
   });
 }
 
-function hasViewportSearchMatches(visible = null, bounds = null) {
-  const rows = visible || filtered();
-  const b = bounds || currentBounds();
-  return rows.some(a => isInCurrentViewport(a.lat, a.lon, b, a.altitude));
-}
 
-function clearSearch24h() {
-  search24hSeq++;
-  search24hResults = [];
-  for (const m of searchResultMarkers.values()) {
-    forgetPopupForMarker(m);
-    searchResultGroup.removeLayer(m);
-  }
-  searchResultMarkers.clear();
-}
-
-async function fetchSearch24h(q) {
-  const key = q.trim().toLowerCase();
-  const seq = ++search24hSeq;
-  if (!key) { search24hResults = []; render(); return; }
-  try {
-    const res = await proxyFetch(`ogn-proxy.php?search=1&q=${encodeURIComponent(key)}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error('24h search failed');
-    const data = await res.json();
-    if (seq !== search24hSeq || $('search').value.trim().toLowerCase() !== key) return;
-    search24hResults = (Array.isArray(data.results) ? data.results : []).map(r => {
-      const a = parseAprsLine(String(r.raw || ''), (Number(r.timestamp) || 0) * 1000);
-      if (!a || a.__telemetryOnly || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
-      a.aprsPacket = String(r.raw || '');
-      a.aprsReceivedAt = Number(r.timestamp) || 0;
-      if (r.name) a.streamName = cleanName(r.name);
-      if (r.callsign) a.callsign = String(r.callsign);
-      if (r.registration) a.registration = String(r.registration);
-      if (r.model) a.model = String(r.model);
-      if (r.aircraft_type !== '') a.ddbAircraftType = String(r.aircraft_type);
-      a.search24h = true;
-      applyCachedAircraftMeta(a);
-      return a;
-    }).filter(Boolean);
-    render();
-  } catch (e) {
-    if (seq === search24hSeq) { search24hResults = []; render(); }
-  }
-}
 
 // Live packets and the 24h search can describe the same device under different
 // relay IDs (FNT<hex> vs the callsign). Group by 24-bit hex when available so
@@ -13007,18 +12914,6 @@ function deviceGroupKey(a) {
   return hex ? 'hex:' + hex : 'id:' + canonicalAddress(a?.address || a?.id);
 }
 
-function effectiveSearch24hResults() {
-  const liveByKey = new Map();
-  for (const a of aircraft) {
-    const key = deviceGroupKey(a);
-    const prev = liveByKey.get(key);
-    if (!prev || (a.receivedAtMs || 0) >= (prev.receivedAtMs || 0)) liveByKey.set(key, a);
-  }
-  return search24hResults.filter(r => {
-    const live = liveByKey.get(deviceGroupKey(r));
-    return !live || (Number(r.receivedAtMs) || 0) > (Number(live.receivedAtMs) || 0);
-  });
-}
 
 // Per-tick memo: one render tick asks for the same addresses repeatedly (list
 // rows, comp cards, selected set) and each uncached call is up to four linear
@@ -15973,71 +15868,29 @@ window.addEventListener('online', () => {
   fetchLive(true);
 });
 
-const searchPanel = $('searchPanel');
-const searchToggle = $('btnSearchToggle');
-// One search, always: the shared search control lives in the Competition head
-// while a competition is shown, otherwise in the aircraft list head. The comp
-// head's visibility is owned by comp.js, so observe it rather than polling.
-const listSearchHost = document.querySelector('.list-head-actions');
-const compSearchHost = $('compSectionHead');
-function syncSharedSearchPlacement() {
-  if (!searchToggle || !searchPanel || !listSearchHost) return;
-  const host = compSearchHost && !compSearchHost.hidden ? compSearchHost : listSearchHost;
-  if (searchToggle.parentElement === host) return;
-  host.appendChild(searchToggle);
-  host.appendChild(searchPanel);
-}
-syncSharedSearchPlacement();
-if (compSearchHost) {
-  try {
-    new MutationObserver(syncSharedSearchPlacement)
-      .observe(compSearchHost, { attributes: true, attributeFilter: ['hidden'] });
-  } catch (_) {}
-}
-
-function openSearchPanel() {
-  if (!searchPanel || !searchToggle) return;
-  searchPanel.hidden = false;
-  searchToggle.setAttribute('aria-expanded', 'true');
-  searchToggle.classList.add('active');
-  updateSearchUi();
-  const input = $('search');
-  input.focus();
-  input.select();
-}
-function closeSearchPanel(restoreFocus = false) {
-  if (!searchPanel || searchPanel.hidden || !searchToggle) return;
-  searchPanel.hidden = true;
-  searchToggle.setAttribute('aria-expanded', 'false');
-  searchToggle.classList.remove('active');
-  if (restoreFocus) searchToggle.focus();
-}
-
-searchToggle?.addEventListener('click', event => {
-  event.stopPropagation();
-  if (searchPanel.hidden) openSearchPanel();
-  else closeSearchPanel(true);
-});
-
-let searchTimer = null;
-$('search').addEventListener('input', () => {
-  updateSearchUi();
-  clearTimeout(searchTimer);
-  searchTimer = setTimeout(() => {
-    const q = $('search').value.trim();
-    clearHashSelectionBypass();
-    render();
-    if (!q) {
-      clearSearch24h();
-      render();
-      return;
-    }
-    if (hasViewportSearchMatches()) {
-      if (search24hResults.length) { clearSearch24h(); render(); }
-    } else {
-      fetchSearch24h(q);
-    }
-  }, 120);
+initSearch({
+  $: (...a) => $(...a),
+  cleanName: (...a) => cleanName(...a),
+  updateFilterBadge: (...a) => updateFilterBadge(...a),
+  filtered: (...a) => filtered(...a),
+  showToast: (...a) => showToast(...a),
+  displayName: (...a) => displayName(...a),
+  typeName: (...a) => typeName(...a),
+  currentBounds: (...a) => currentBounds(...a),
+  isInCurrentViewport: (...a) => isInCurrentViewport(...a),
+  forgetPopupForMarker: (...a) => forgetPopupForMarker(...a),
+  render: (...a) => render(...a),
+  proxyFetch: (...a) => proxyFetch(...a),
+  parseAprsLine: (...a) => parseAprsLine(...a),
+  applyCachedAircraftMeta: (...a) => applyCachedAircraftMeta(...a),
+  deviceGroupKey: (...a) => deviceGroupKey(...a),
+  clearHashSelectionBypass: (...a) => clearHashSelectionBypass(...a),
+  setCompSearchQuery: (...a) => setCompSearchQuery(...a),
+  map: () => map,
+  nameCache: () => nameCache,
+  searchResultMarkers: () => searchResultMarkers,
+  searchResultGroup: () => searchResultGroup,
+  aircraft: () => aircraft,
 });
 $('listFilterPill').addEventListener('click', e => {
   e.stopPropagation();
