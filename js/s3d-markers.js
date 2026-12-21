@@ -217,7 +217,7 @@ function s3dRefreshMarkerStyle(item) {
   const color = ctx.s3dResolveColor(s3dMarkerColor(item), ctx.THEME.accent);
   item.s3dType = type;
   item.s3dColor = color;
-  item.s3dTemplateKey = ctx.s3dTemplateKey(type, color);
+  item.s3dTemplateKey = s3dTemplateKey(type, color);
   if (item.s3dColor !== prevStyleColor || item.s3dType !== prevStyleType) ctx.s3dMarkerGeometryDirty = true;
   const markerPx = s3dMarkerPxForType(type);
   item.s3dMarkerPx = markerPx;
@@ -1340,3 +1340,41 @@ function s3dSetCameraMoving(moving) {
 }
 
 export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving };
+
+// Marker model factory: s3d-models.js loads lazily, templates are cached per
+// type|colour|lod by the model module. State lives here; app.js reads it back
+// for the G bridge.
+let _s3dModels = null;
+let _s3dModelsPromise = null;
+async function ensureS3DModels() {
+  if (_s3dModels) return _s3dModels;
+  if (!_s3dModelsPromise) {
+    _s3dModelsPromise = import('./s3d-models.js?v=20261212aft2').then(m => {
+      m.initS3DModels({ three: ctx.s3dThree, resolveColor: ctx.s3dResolveColor, theme: () => ctx.THEME });
+      _s3dModels = m;
+      return m;
+    }).catch(err => { _s3dModelsPromise = null; throw err; });
+  }
+  return _s3dModelsPromise;
+}
+function s3dTemplateKey(type, colorHex, lod = 'low') {
+  if (_s3dModels) return _s3dModels.s3dTemplateKey(type, colorHex, lod);
+  const color = ctx.s3dResolveColor(colorHex, ctx.THEME.accent) || '#38bdf8';
+  const sfx = lod === 'selected' ? '|s' : lod === 'selectedHi' ? '|s2' : lod === 'high' ? '|h' : '';
+  if (type === ctx.S3D_STATION_TYPE) return `station|${color}${sfx}`;
+  if (type === 7 || type === 20) return `paraglider|${color}${sfx}`;
+  if (type === 1) return `glider|${color}${sfx}`;
+  if (type === 6) return `hangglider|${color}${sfx}`;
+  if (type === 3) return `helicopter|${color}${sfx}`;
+  if (type === 9) return `jet|${color}${sfx}`;
+  if (type === 2 || type === 4 || type === 5 || type === 8) return `powered|${color}${sfx}`;
+  if (type === 13) return `drone|${color}${sfx}`;
+  return `dart|${color}${sfx}`;
+}
+function s3dBuildMarkerTemplate(type, colorHex) {
+  return _s3dModels ? _s3dModels.s3dBuildMarkerTemplate(type, colorHex) : null;
+}
+function s3dCreateMarkerInstance(type, colorHex, lod = 'low') {
+  return _s3dModels ? _s3dModels.s3dCreateMarkerInstance(type, colorHex, lod) : null;
+}
+export { _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance };
