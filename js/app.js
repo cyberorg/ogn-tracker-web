@@ -42,6 +42,7 @@ import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVis
 import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from './export.js';
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
+import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -9118,159 +9119,9 @@ $('listFilterPill').addEventListener('click', e => {
   listHintExpanded = !listHintExpanded;
   syncListFilterPill();
 });
-function enhanceSelect(select) {
-  if (!select || select.dataset.enhanced === '1') return;
-  const wrap = document.createElement('div');
-  wrap.className = 'custom-select';
-  if (select.id) wrap.dataset.for = select.id;
-  select.parentNode.insertBefore(wrap, select);
-  wrap.appendChild(select);
-  select.dataset.enhanced = '1';
-
-  const trigger = document.createElement('button');
-  trigger.type = 'button';
-  trigger.className = 'custom-select-trigger';
-  trigger.setAttribute('aria-haspopup', 'listbox');
-  trigger.setAttribute('aria-expanded', 'false');
-  if (select.id) trigger.id = select.id + 'Trigger';
-  const valueEl = document.createElement('span');
-  valueEl.className = 'custom-select-value';
-  const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
-  arrow.setAttribute('class', 'custom-select-arrow');
-  arrow.setAttribute('viewBox', '0 0 10 10');
-  arrow.setAttribute('aria-hidden', 'true');
-  arrow.innerHTML = '<path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
-  trigger.append(valueEl, arrow);
-
-  const menu = document.createElement('div');
-  menu.className = 'custom-select-menu';
-  menu.setAttribute('role', 'listbox');
-  menu.hidden = true;
-  if (select.id) menu.id = select.id + 'Menu';
-  trigger.setAttribute('aria-controls', menu.id || '');
-
-  function optionLabel(opt) { return (opt.textContent || '').trim(); }
-  function selectedOption() {
-    return select.options[select.selectedIndex] || select.options[0] || null;
-  }
-  function buildMenu() {
-    menu.innerHTML = '';
-    [...select.options].forEach((opt, i) => {
-      const btn = document.createElement('button');
-      btn.type = 'button';
-      btn.className = 'custom-select-option';
-      btn.setAttribute('role', 'option');
-      btn.dataset.value = opt.value;
-      btn.dataset.index = String(i);
-      const check = document.createElement('span');
-      check.className = 'custom-select-check';
-      check.textContent = '✓';
-      const text = document.createElement('span');
-      text.textContent = optionLabel(opt);
-      btn.append(check, text);
-      const sel = opt.value === select.value;
-      btn.classList.toggle('selected', sel);
-      btn.setAttribute('aria-selected', String(sel));
-      btn.addEventListener('click', (e) => {
-        e.preventDefault();
-        e.stopPropagation();
-        setValue(opt.value, true);
-        closeMenu();
-        trigger.focus();
-      });
-      menu.appendChild(btn);
-    });
-  }
-  function syncUI() {
-    const sel = selectedOption();
-    valueEl.textContent = sel ? optionLabel(sel) : '';
-    menu.querySelectorAll('.custom-select-option').forEach((btn) => {
-      const on = btn.dataset.value === select.value;
-      btn.classList.toggle('selected', on);
-      btn.setAttribute('aria-selected', String(on));
-    });
-  }
-  function openMenu() {
-    closeAllCustomSelects(wrap);
-    buildMenu();
-    syncUI();
-    menu.hidden = false;
-    wrap.classList.add('open');
-    trigger.setAttribute('aria-expanded', 'true');
-    const active = menu.querySelector('.custom-select-option.selected') || menu.querySelector('.custom-select-option');
-    active?.classList.add('highlighted');
-    active?.scrollIntoView({ block: 'nearest' });
-  }
-  function closeMenu() {
-    if (menu.hidden) return;
-    menu.hidden = true;
-    wrap.classList.remove('open');
-    trigger.setAttribute('aria-expanded', 'false');
-    menu.querySelectorAll('.highlighted').forEach(el => el.classList.remove('highlighted'));
-  }
-  function setValue(val, fromUser) {
-    if (select.value === val) { syncUI(); return; }
-    select.value = val;
-    syncUI();
-    if (fromUser) select.dispatchEvent(new Event('change', { bubbles: true }));
-  }
-
-  // Keep custom UI in sync when code sets select.value programmatically.
-  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
-  if (desc && desc.get && desc.set) {
-    Object.defineProperty(select, 'value', {
-      get() { return desc.get.call(this); },
-      set(v) { desc.set.call(this, v); syncUI(); },
-      configurable: true,
-      enumerable: true
-    });
-  }
-
-  trigger.addEventListener('click', (e) => {
-    e.preventDefault();
-    e.stopPropagation();
-    menu.hidden ? openMenu() : closeMenu();
-  });
-  trigger.addEventListener('keydown', (e) => {
-    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      if (menu.hidden) { openMenu(); return; }
-      const opts = [...menu.querySelectorAll('.custom-select-option')];
-      let idx = opts.findIndex(o => o.classList.contains('highlighted'));
-      if (idx < 0) idx = opts.findIndex(o => o.classList.contains('selected'));
-      idx = e.key === 'ArrowDown' ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
-      opts.forEach(o => o.classList.remove('highlighted'));
-      opts[idx]?.classList.add('highlighted');
-      opts[idx]?.scrollIntoView({ block: 'nearest' });
-    } else if (e.key === 'Enter' || e.key === ' ') {
-      if (!menu.hidden) {
-        e.preventDefault();
-        const hl = menu.querySelector('.custom-select-option.highlighted') || menu.querySelector('.custom-select-option.selected');
-        if (hl) { setValue(hl.dataset.value, true); closeMenu(); trigger.focus(); }
-      }
-    } else if (e.key === 'Escape') {
-      if (!menu.hidden) { e.preventDefault(); closeMenu(); trigger.focus(); }
-    } else if (e.key === 'Tab') {
-      closeMenu();
-    }
-  });
-  menu.addEventListener('keydown', (e) => {
-    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); trigger.focus(); }
-  });
-
-  select.addEventListener('change', syncUI);
-  wrap.append(trigger, menu);
-  buildMenu();
-  syncUI();
-  const label = select.id ? document.querySelector(`label[for="${CSS.escape(select.id)}"]`) : null;
-  if (label) {
-    label.addEventListener('click', (e) => {
-      e.preventDefault();
-      trigger.focus();
-      trigger.click();
-    });
-  }
-}
+initEnhanceSelect({
+  closeAllCustomSelects: (...a) => closeAllCustomSelects(...a),
+});
 
 function closeAllCustomSelects(exceptWrap = null) {
   document.querySelectorAll('.custom-select.open').forEach(wrap => {

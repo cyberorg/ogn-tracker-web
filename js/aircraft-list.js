@@ -605,3 +605,169 @@ function effectiveSearch24hResults() {
   });
 }
 export { search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel };
+
+// enhanceSelect: upgrades a native <select> into the styled dropdown used by the
+// sidebar and filter chips. Extracted from app.js Dec 21 2026. Live state stays in
+// app.js and is reached through selCtx accessors.
+
+let selCtx = null;
+
+function enhanceSelect(select) {
+  if (!select || select.dataset.enhanced === '1') return;
+  const wrap = document.createElement('div');
+  wrap.className = 'custom-select';
+  if (select.id) wrap.dataset.for = select.id;
+  select.parentNode.insertBefore(wrap, select);
+  wrap.appendChild(select);
+  select.dataset.enhanced = '1';
+
+  const trigger = document.createElement('button');
+  trigger.type = 'button';
+  trigger.className = 'custom-select-trigger';
+  trigger.setAttribute('aria-haspopup', 'listbox');
+  trigger.setAttribute('aria-expanded', 'false');
+  if (select.id) trigger.id = select.id + 'Trigger';
+  const valueEl = document.createElement('span');
+  valueEl.className = 'custom-select-value';
+  const arrow = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  arrow.setAttribute('class', 'custom-select-arrow');
+  arrow.setAttribute('viewBox', '0 0 10 10');
+  arrow.setAttribute('aria-hidden', 'true');
+  arrow.innerHTML = '<path d="M1.5 3.5 5 7l3.5-3.5" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/>';
+  trigger.append(valueEl, arrow);
+
+  const menu = document.createElement('div');
+  menu.className = 'custom-select-menu';
+  menu.setAttribute('role', 'listbox');
+  menu.hidden = true;
+  if (select.id) menu.id = select.id + 'Menu';
+  trigger.setAttribute('aria-controls', menu.id || '');
+
+  function optionLabel(opt) { return (opt.textContent || '').trim(); }
+  function selectedOption() {
+    return select.options[select.selectedIndex] || select.options[0] || null;
+  }
+  function buildMenu() {
+    menu.innerHTML = '';
+    [...select.options].forEach((opt, i) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'custom-select-option';
+      btn.setAttribute('role', 'option');
+      btn.dataset.value = opt.value;
+      btn.dataset.index = String(i);
+      const check = document.createElement('span');
+      check.className = 'custom-select-check';
+      check.textContent = '✓';
+      const text = document.createElement('span');
+      text.textContent = optionLabel(opt);
+      btn.append(check, text);
+      const sel = opt.value === select.value;
+      btn.classList.toggle('selected', sel);
+      btn.setAttribute('aria-selected', String(sel));
+      btn.addEventListener('click', (e) => {
+        e.preventDefault();
+        e.stopPropagation();
+        setValue(opt.value, true);
+        closeMenu();
+        trigger.focus();
+      });
+      menu.appendChild(btn);
+    });
+  }
+  function syncUI() {
+    const sel = selectedOption();
+    valueEl.textContent = sel ? optionLabel(sel) : '';
+    menu.querySelectorAll('.custom-select-option').forEach((btn) => {
+      const on = btn.dataset.value === select.value;
+      btn.classList.toggle('selected', on);
+      btn.setAttribute('aria-selected', String(on));
+    });
+  }
+  function openMenu() {
+    selCtx.closeAllCustomSelects(wrap);
+    buildMenu();
+    syncUI();
+    menu.hidden = false;
+    wrap.classList.add('open');
+    trigger.setAttribute('aria-expanded', 'true');
+    const active = menu.querySelector('.custom-select-option.selected') || menu.querySelector('.custom-select-option');
+    active?.classList.add('highlighted');
+    active?.scrollIntoView({ block: 'nearest' });
+  }
+  function closeMenu() {
+    if (menu.hidden) return;
+    menu.hidden = true;
+    wrap.classList.remove('open');
+    trigger.setAttribute('aria-expanded', 'false');
+    menu.querySelectorAll('.highlighted').forEach(el => el.classList.remove('highlighted'));
+  }
+  function setValue(val, fromUser) {
+    if (select.value === val) { syncUI(); return; }
+    select.value = val;
+    syncUI();
+    if (fromUser) select.dispatchEvent(new Event('change', { bubbles: true }));
+  }
+
+  // Keep custom UI in sync when code sets select.value programmatically.
+  const desc = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value');
+  if (desc && desc.get && desc.set) {
+    Object.defineProperty(select, 'value', {
+      get() { return desc.get.call(this); },
+      set(v) { desc.set.call(this, v); syncUI(); },
+      configurable: true,
+      enumerable: true
+    });
+  }
+
+  trigger.addEventListener('click', (e) => {
+    e.preventDefault();
+    e.stopPropagation();
+    menu.hidden ? openMenu() : closeMenu();
+  });
+  trigger.addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      if (menu.hidden) { openMenu(); return; }
+      const opts = [...menu.querySelectorAll('.custom-select-option')];
+      let idx = opts.findIndex(o => o.classList.contains('highlighted'));
+      if (idx < 0) idx = opts.findIndex(o => o.classList.contains('selected'));
+      idx = e.key === 'ArrowDown' ? Math.min(opts.length - 1, idx + 1) : Math.max(0, idx - 1);
+      opts.forEach(o => o.classList.remove('highlighted'));
+      opts[idx]?.classList.add('highlighted');
+      opts[idx]?.scrollIntoView({ block: 'nearest' });
+    } else if (e.key === 'Enter' || e.key === ' ') {
+      if (!menu.hidden) {
+        e.preventDefault();
+        const hl = menu.querySelector('.custom-select-option.highlighted') || menu.querySelector('.custom-select-option.selected');
+        if (hl) { setValue(hl.dataset.value, true); closeMenu(); trigger.focus(); }
+      }
+    } else if (e.key === 'Escape') {
+      if (!menu.hidden) { e.preventDefault(); closeMenu(); trigger.focus(); }
+    } else if (e.key === 'Tab') {
+      closeMenu();
+    }
+  });
+  menu.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape') { e.preventDefault(); closeMenu(); trigger.focus(); }
+  });
+
+  select.addEventListener('change', syncUI);
+  wrap.append(trigger, menu);
+  buildMenu();
+  syncUI();
+  const label = select.id ? document.querySelector(`label[for="${CSS.escape(select.id)}"]`) : null;
+  if (label) {
+    label.addEventListener('click', (e) => {
+      e.preventDefault();
+      trigger.focus();
+      trigger.click();
+    });
+  }
+}
+
+export function initEnhanceSelect(c) {
+  selCtx = c;
+}
+
+export { enhanceSelect };
