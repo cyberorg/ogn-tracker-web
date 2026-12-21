@@ -44,6 +44,7 @@ import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3D
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
 import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
 import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } from './navigation.js';
+import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -2323,63 +2324,39 @@ function cineTracePush(o) {
   cineTrace.push(o);
   if (cineTrace.length > CINE_TRACE_MAX) cineTrace.shift();
 }
-function cineTraceSummary() {
-  if (cineTrace.length < 10) return '';
-  const stat = (key, wrap = false, eps = 1e-3) => {
-    let rev = 0, dir = 0, min = Infinity, max = -Infinity;
-    let lastRaw = null, unwrapped = 0, lastV = null;
-    for (const x of cineTrace) {
-      const raw = x[key];
-      if (!Number.isFinite(raw)) continue;
-      let v = raw;
-      if (wrap) {
-        if (lastRaw != null) unwrapped += ((raw - lastRaw + 540) % 360) - 180;
-        lastRaw = raw;
-        v = unwrapped;
-      }
-      min = Math.min(min, v); max = Math.max(max, v);
-      if (lastV != null) {
-        const d = v - lastV;
-        if (Math.abs(d) > eps) { const dd = Math.sign(d); if (dir && dd !== dir) rev++; dir = dd; }
-      }
-      lastV = v;
-    }
-    if (!Number.isFinite(min)) return `${key} -`;
-    return `${key} ${min.toFixed(1)}..${max.toFixed(1)} rev${rev}`;
-  };
-  const st = cineButtonState();
-  const last = cineTrace[cineTrace.length - 1];
-  const spanMs = last.t - cineTrace[0].t;
-  const spanS = (spanMs / 1000).toFixed(1);
-  const applyRate = spanMs > 0 ? ((cineTrace.length - 1) * 1000 / spanMs).toFixed(0) : '?';
-  // Recent apply rate over the last 5 s of trace: the span average dilutes
-  // with pauses/mode toggles, this shows the in-play cadence (compare fps=).
-  let applyRecent = '?';
-  {
-    const cutoff = last.t - 5000;
-    let n = 0;
-    for (let i = cineTrace.length - 1; i >= 0 && cineTrace[i].t >= cutoff; i--) n++;
-    if (n >= 2) {
-      const wMs = last.t - cineTrace[cineTrace.length - n].t;
-      applyRecent = wMs > 0 ? String(Math.round((n - 1) * 1000 / wMs)) : '?';
-    }
-  }
-  const fps = Number.isFinite(s3dLastFps) ? s3dLastFps.toFixed(0) : '?';
-  const cd = typeof cineDiag === 'function' ? cineDiag() : null;
-  const tourTxt = cd
-    ? ` subj=${cd.subj || '-'} kind=${cd.kind || '-'} shotAge=${Math.max(0, Math.round(cd.shotAgeS))}s gate=${cd.terrainOk ? 'ok' : 'dem'}` +
-      ` phase=${cd.phase || '-'}${cd.reason ? `/${cd.reason}` : ''}` +
-      `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
-      `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
-      ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups} lost=${cd.lost || 0}`
-      + ` lastLoss=${cd.lastLoss ? `${cd.lastLoss.shot}/p${cd.lastLoss.pitch ?? '-'}/z${cd.lastLoss.zoom ?? '-'}/${cd.lastLoss.phase || '-'}/${(cd.lastLoss.outMs / 1000).toFixed(1)}s${cd.lastLoss.marginPx != null ? `/out${cd.lastLoss.marginPx}px@${cd.lastLoss.pos}` : ''}` : '-'}`
-      + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineBaseZoom) ? cineBaseZoom.toFixed(1) : '-'}`
-      + ` errZ=${cineSubjectErrZoom.toFixed(1)} pSet=${chaseUserPitchSet ? 1 : 0} zSet=${chaseUserAdjusted ? 1 : 0}`
-    : '';
-  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s r5=${applyRecent}/s${tourTxt} ` +
-    `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
-    `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
-}
+initCineExtra({
+  cineTrace: () => cineTrace,
+  cineButtonState: (...a) => cineButtonState(...a),
+  s3dLastFps: () => s3dLastFps,
+  cineDiag: (...a) => cineDiag(...a),
+  cineBaseZoom: () => cineBaseZoom,
+  cineSubjectErrZoom: () => cineSubjectErrZoom,
+  chaseUserPitchSet: () => chaseUserPitchSet,
+  chaseUserAdjusted: () => chaseUserAdjusted,
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  map3dPaused: () => map3dPaused,
+  cineSelectionPoolActive: (...a) => cineSelectionPoolActive(...a),
+  cinePoolReplayMode: () => cinePoolReplayMode,
+  replayActive: () => replayActive,
+  setCineSelectionSubjects: (...a) => setCineSelectionSubjects(...a),
+  replayFollowAddress: () => replayFollowAddress,
+  followedAddress: () => followedAddress,
+  interpolateReplayFocusPosition: (...a) => interpolateReplayFocusPosition(...a),
+  replayTsMs: () => replayTsMs,
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  cineSelectedAircraft: (...a) => cineSelectedAircraft(...a),
+  activeTask: () => activeTask,
+  compTaskInView: (...a) => compTaskInView(...a),
+  competitionRankedAddresses: (...a) => competitionRankedAddresses(...a),
+  replayPoints: () => replayPoints,
+  competitionTourAddresses: (...a) => competitionTourAddresses(...a),
+  replayChaseActive: () => replayChaseActive,
+  replayFpvActive: () => replayFpvActive,
+  followChaseActive: () => followChaseActive,
+  followFpvActive: () => followFpvActive,
+  cinematicMode: () => cinematicMode,
+});
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
 let s3dFollowInputBound = false; // follow/chase input listeners registered once
@@ -10093,59 +10070,6 @@ function cineSelectedAircraft() {
 // tour), so a persisted/leftover flag with a plain follow used to light the
 // button while nothing happened - the first tap then turned it OFF and only
 // the second one entered chase. The button and the tap both use this state.
-function cineButtonUiState() {
-  const mapOk = map3dReady && map3dActive && !map3dPaused;
-  // A subject captured in one transport mode is meaningless in the other.
-  if (cineSelectionPoolActive() && cinePoolReplayMode !== replayActive) setCineSelectionSubjects(null);
-  // Cine needs a subject it can actually frame: a followed aircraft with a
-  // position at the playhead, a user selection in view (activating follows it
-  // or hands several to the tour), or a competition field the tour can film.
-  // An empty/all-landed field leaves the tour with nothing to frame, so the
-  // button stays hidden rather than doing nothing.
-  const following = replayActive ? !!replayFollowAddress : !!followedAddress;
-  let subjectOk = false;
-  if (following) {
-    if (replayActive) {
-      const pos = interpolateReplayFocusPosition(replayTsMs);
-      subjectOk = !!(pos && Number.isFinite(pos.lat) && !pos.noFix);
-    } else {
-      subjectOk = !!findAircraftByAddress(followedAddress);
-    }
-  }
-  let selectionReady = false;
-  if (!subjectOk) {
-    try { selectionReady = cineSelectedAircraft().length > 0; } catch (_) { selectionReady = false; }
-  }
-  let compActive = false;
-  try { compActive = !!activeTask?.() && compTaskInView(); } catch (_) {}
-  let tourReady = false;
-  if (compActive && !subjectOk) {
-    try {
-      if (replayActive) {
-        // Ranked includes landed records (the replay tour ranks standings), so
-        // also require someone actually flying at this moment of the replay.
-        tourReady = competitionRankedAddresses(1).length > 0 &&
-          (replayPoints || []).some(p => p && Number.isFinite(p.lat) && !p.noFix &&
-            Number(p.speed) > 2 && Number(p.aircraftType) !== 15);
-      } else {
-        // Live list already skips landed records; empty = nothing to film.
-        tourReady = competitionTourAddresses(1).length > 0;
-      }
-    } catch (_) { tourReady = true; } // never hide on doubt
-  }
-  const show = !!((subjectOk || selectionReady || tourReady) && mapOk);
-  // FPV is excluded: the eye path owns the camera there, the director is skipped.
-  const chaseRunning = replayActive
-    ? (!!replayFollowAddress && !!replayChaseActive && !replayFpvActive)
-    : (!!followedAddress && !!followChaseActive && !followFpvActive);
-  // A bare selection is not a running tour: the drive loop only runs for a
-  // selection POOL (2+ selected) or a competition field. A single selection is
-  // the subject the next tap follows (see the click handler), so the button
-  // must stay unlit until that tap actually starts the chase.
-  const tourRunning = cinematicMode && !following && (cineSelectionPoolActive() || tourReady);
-  const running = !!cinematicMode && (chaseRunning || tourRunning);
-  return { show, running };
-}
 
 function syncCineButton() {
   const btn = $('cineBtn');

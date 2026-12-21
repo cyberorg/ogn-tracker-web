@@ -2304,3 +2304,126 @@ export function cineDiag() {
     groups: (cineTour.groups || []).length
   };
 }
+
+// Cine helpers: the cinematic trace summary and the honest button state.
+// Extracted from app.js Dec 21 2026. Live state stays in app.js and is reached
+// through cineExtraCtx accessors.
+
+let cineExtraCtx = null;
+
+function cineTraceSummary() {
+  if (cineExtraCtx.cineTrace().length < 10) return '';
+  const stat = (key, wrap = false, eps = 1e-3) => {
+    let rev = 0, dir = 0, min = Infinity, max = -Infinity;
+    let lastRaw = null, unwrapped = 0, lastV = null;
+    for (const x of cineExtraCtx.cineTrace()) {
+      const raw = x[key];
+      if (!Number.isFinite(raw)) continue;
+      let v = raw;
+      if (wrap) {
+        if (lastRaw != null) unwrapped += ((raw - lastRaw + 540) % 360) - 180;
+        lastRaw = raw;
+        v = unwrapped;
+      }
+      min = Math.min(min, v); max = Math.max(max, v);
+      if (lastV != null) {
+        const d = v - lastV;
+        if (Math.abs(d) > eps) { const dd = Math.sign(d); if (dir && dd !== dir) rev++; dir = dd; }
+      }
+      lastV = v;
+    }
+    if (!Number.isFinite(min)) return `${key} -`;
+    return `${key} ${min.toFixed(1)}..${max.toFixed(1)} rev${rev}`;
+  };
+  const st = cineExtraCtx.cineButtonState();
+  const last = cineExtraCtx.cineTrace()[cineExtraCtx.cineTrace().length - 1];
+  const spanMs = last.t - cineExtraCtx.cineTrace()[0].t;
+  const spanS = (spanMs / 1000).toFixed(1);
+  const applyRate = spanMs > 0 ? ((cineExtraCtx.cineTrace().length - 1) * 1000 / spanMs).toFixed(0) : '?';
+  // Recent apply rate over the last 5 s of trace: the span average dilutes
+  // with pauses/mode toggles, this shows the in-play cadence (compare fps=).
+  let applyRecent = '?';
+  {
+    const cutoff = last.t - 5000;
+    let n = 0;
+    for (let i = cineExtraCtx.cineTrace().length - 1; i >= 0 && cineExtraCtx.cineTrace()[i].t >= cutoff; i--) n++;
+    if (n >= 2) {
+      const wMs = last.t - cineExtraCtx.cineTrace()[cineExtraCtx.cineTrace().length - n].t;
+      applyRecent = wMs > 0 ? String(Math.round((n - 1) * 1000 / wMs)) : '?';
+    }
+  }
+  const fps = Number.isFinite(cineExtraCtx.s3dLastFps()) ? cineExtraCtx.s3dLastFps().toFixed(0) : '?';
+  const cd = typeof cineExtraCtx.cineDiag === 'function' ? cineExtraCtx.cineDiag() : null;
+  const tourTxt = cd
+    ? ` subj=${cd.subj || '-'} kind=${cd.kind || '-'} shotAge=${Math.max(0, Math.round(cd.shotAgeS))}s gate=${cd.terrainOk ? 'ok' : 'dem'}` +
+      ` phase=${cd.phase || '-'}${cd.reason ? `/${cd.reason}` : ''}` +
+      `${cd.cooldown ? ` cd${cd.cooldown}` : ''} m[${cd.milestones || '---'}]` +
+      `${cd.formation != null ? ` form=${cd.formation}` : ''}` +
+      ` leader=${cd.leader || '-'} cands=${cd.cands} groups=${cd.groups} lost=${cd.lost || 0}`
+      + ` lastLoss=${cd.lastLoss ? `${cd.lastLoss.shot}/p${cd.lastLoss.pitch ?? '-'}/z${cd.lastLoss.zoom ?? '-'}/${cd.lastLoss.phase || '-'}/${(cd.lastLoss.outMs / 1000).toFixed(1)}s${cd.lastLoss.marginPx != null ? `/out${cd.lastLoss.marginPx}px@${cd.lastLoss.pos}` : ''}` : '-'}`
+      + ` landing=${cd.landing ? 1 : 0} base=${Number.isFinite(cineExtraCtx.cineBaseZoom()) ? cineExtraCtx.cineBaseZoom().toFixed(1) : '-'}`
+      + ` errZ=${cineExtraCtx.cineSubjectErrZoom().toFixed(1)} pSet=${cineExtraCtx.chaseUserPitchSet() ? 1 : 0} zSet=${cineExtraCtx.chaseUserAdjusted() ? 1 : 0}`
+    : '';
+  return `cine: shot=${st.label}${st.auto ? '' : ' (pinned)'} span=${spanS}s fps=${fps} apply=${applyRate}/s r5=${applyRecent}/s${tourTxt} ` +
+    `${stat('pitch', false, 0.05)} | ${stat('bearing', true, 0.05)} | ${stat('zoom', false, 0.005)} | ${stat('elev', false, 0.3)} | ` +
+    `below=${(Number(last.below) || 0).toFixed(0)} travel=${(Number(last.travel) || 0).toFixed(2)}`;
+}
+function cineButtonUiState() {
+  const mapOk = cineExtraCtx.map3dReady() && cineExtraCtx.map3dActive() && !cineExtraCtx.map3dPaused();
+  // A subject captured in one transport mode is meaningless in the other.
+  if (cineExtraCtx.cineSelectionPoolActive() && cineExtraCtx.cinePoolReplayMode() !== cineExtraCtx.replayActive()) cineExtraCtx.setCineSelectionSubjects(null);
+  // Cine needs a subject it can actually frame: a followed aircraft with a
+  // position at the playhead, a user selection in view (activating follows it
+  // or hands several to the tour), or a competition field the tour can film.
+  // An empty/all-landed field leaves the tour with nothing to frame, so the
+  // button stays hidden rather than doing nothing.
+  const following = cineExtraCtx.replayActive() ? !!cineExtraCtx.replayFollowAddress() : !!cineExtraCtx.followedAddress();
+  let subjectOk = false;
+  if (following) {
+    if (cineExtraCtx.replayActive()) {
+      const pos = cineExtraCtx.interpolateReplayFocusPosition(cineExtraCtx.replayTsMs());
+      subjectOk = !!(pos && Number.isFinite(pos.lat) && !pos.noFix);
+    } else {
+      subjectOk = !!cineExtraCtx.findAircraftByAddress(cineExtraCtx.followedAddress());
+    }
+  }
+  let selectionReady = false;
+  if (!subjectOk) {
+    try { selectionReady = cineExtraCtx.cineSelectedAircraft().length > 0; } catch (_) { selectionReady = false; }
+  }
+  let compActive = false;
+  try { compActive = !!cineExtraCtx.activeTask()?.() && cineExtraCtx.compTaskInView(); } catch (_) {}
+  let tourReady = false;
+  if (compActive && !subjectOk) {
+    try {
+      if (cineExtraCtx.replayActive()) {
+        // Ranked includes landed records (the replay tour ranks standings), so
+        // also require someone actually flying at this moment of the replay.
+        tourReady = cineExtraCtx.competitionRankedAddresses(1).length > 0 &&
+          (cineExtraCtx.replayPoints() || []).some(p => p && Number.isFinite(p.lat) && !p.noFix &&
+            Number(p.speed) > 2 && Number(p.aircraftType) !== 15);
+      } else {
+        // Live list already skips landed records; empty = nothing to film.
+        tourReady = cineExtraCtx.competitionTourAddresses(1).length > 0;
+      }
+    } catch (_) { tourReady = true; } // never hide on doubt
+  }
+  const show = !!((subjectOk || selectionReady || tourReady) && mapOk);
+  // FPV is excluded: the eye path owns the camera there, the director is skipped.
+  const chaseRunning = cineExtraCtx.replayActive()
+    ? (!!cineExtraCtx.replayFollowAddress() && !!cineExtraCtx.replayChaseActive() && !cineExtraCtx.replayFpvActive())
+    : (!!cineExtraCtx.followedAddress() && !!cineExtraCtx.followChaseActive() && !cineExtraCtx.followFpvActive());
+  // A bare selection is not a running tour: the drive loop only runs for a
+  // selection POOL (2+ selected) or a competition field. A single selection is
+  // the subject the next tap follows (see the click handler), so the button
+  // must stay unlit until that tap actually starts the chase.
+  const tourRunning = cineExtraCtx.cinematicMode() && !following && (cineExtraCtx.cineSelectionPoolActive() || tourReady);
+  const running = !!cineExtraCtx.cinematicMode() && (chaseRunning || tourRunning);
+  return { show, running };
+}
+
+export function initCineExtra(c) {
+  cineExtraCtx = c;
+}
+
+export { cineTraceSummary, cineButtonUiState };
