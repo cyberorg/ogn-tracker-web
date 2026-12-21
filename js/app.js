@@ -19,7 +19,7 @@ import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix } from './s3d-map.js';
-import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale } from './s3d-markers.js';
+import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -1339,8 +1339,23 @@ initS3dMap({
 // system); state comes in as getters.
 initS3dMarkers({
   map3d: () => map3d,
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  map3dPaused: () => map3dPaused,
   replayActive: () => replayActive,
+  followChaseActive: () => followChaseActive,
+  followFpvActive: () => followFpvActive,
   followedAddress: () => followedAddress,
+  activeTrackAddress: () => activeTrackAddress,
+  selectedTracks: () => selectedTracks,
+  map3dDomMarkers: () => map3dDomMarkers,
+  get followCenteringPaused() { return followCenteringPaused; },
+  set followCenteringPaused(v) { followCenteringPaused = v; },
+  toggleFollow,
+  setFollowChase,
+  arm3DCameraStop,
+  s3dCameraCenterForPoint,
+  stationRangePointKm,
   canonicalAddress,
   liveFollowSmooth: () => liveFollowSmooth,
   S3D_MARKER_CLEARANCE_M: () => S3D_MARKER_CLEARANCE_M,
@@ -4904,108 +4919,6 @@ function s3dUpdateDomMarkerPositions() {
   for (const item of map3dDomMarkers.values()) s3dUpdateDomMarkerPosition(item);
 }
 
-let s3dInspectAddr = '';
-let s3dInspectAt = 0;
-
-// When the user zooms in on a selected/followed glider, the pitched 3D camera
-// targets the ground and a high-altitude aircraft can drift off the top of the
-// viewport. Re-frame top-down on the aircraft so the detailed model stays in
-// view while it is being inspected.
-function s3dInspectFocusedGlider() {
-  if (!map3dActive || !map3dReady || map3dPaused || replayActive) return;
-  const zoom = Number(map3d.getZoom?.());
-  if (!Number.isFinite(zoom) || zoom < 15) {
-    s3dInspectAddr = '';
-    return;
-  }
-  if (followChaseActive || followFpvActive) return;
-  const addr = followedAddress
-    ? canonicalAddress(followedAddress)
-    : (activeTrackAddress && selectedTracks.has(activeTrackAddress)
-      ? activeTrackAddress
-      : (selectedTracks.size === 1 ? [...selectedTracks.keys()][0] : ''));
-  if (!addr) return;
-  const item = map3dDomMarkers.get(`live:${addr}`);
-  if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lon)) return;
-  // Only reframe when the user is following this aircraft or the aircraft's
-  // ground position is already near the middle of the current view. Zooming
-  // somewhere else must not snap the camera back to a distant selection.
-  const groundPt = map3d.project?.([item.lon, item.lat]);
-  const view = s3dViewportSize();
-  const nearCenter = !!(groundPt && view.width && view.height &&
-    Math.abs(groundPt.x - view.width / 2) < view.width * 0.35 &&
-    Math.abs(groundPt.y - view.height / 2) < view.height * 0.35);
-  if (!nearCenter && canonicalAddress(followedAddress || '') !== addr) return;
-  const onScreen = item.onScreen !== false;
-  // Never override the user's camera while the focused marker is already
-  // visible. Re-framing here was resetting the zoom and viewing angle during
-  // manual inspection, which made the model look distorted.
-  if (onScreen) {
-    s3dInspectAddr = addr;
-    return;
-  }
-  const now = Date.now();
-  if (s3dInspectAddr === addr && now - s3dInspectAt < 2500) return;
-  s3dInspectAddr = addr;
-  s3dInspectAt = now;
-  // A high-altitude glider can sit above the ground-based camera at this zoom.
-  // The chase camera puts the eye above/behind the aircraft and keeps it in
-  // frame, which is the reliable way to inspect the detailed model.
-  if (!onScreen) {
-    try {
-      if (canonicalAddress(followedAddress || '') !== addr) {
-        toggleFollow(addr, { noFocus: true });
-      }
-      setFollowChase(true);
-    } catch (_) {}
-    return;
-  }
-  try {
-    // Stop follow from re-framing while the inspect view settles.
-    followCenteringPaused = true;
-    setTimeout(() => { followCenteringPaused = false; }, 1600);
-    const alt = Number.isFinite(item.alt) ? Number(item.alt) : 0;
-    const bearing = Number(map3d.getBearing?.()) || 0;
-    const distM = 160;
-    const eyeAlt = alt + 130;
-    const behind = stationRangePointKm(item.lat, item.lon, (bearing + 180) % 360, distM / 1000);
-    let applied = false;
-    if (behind && Number.isFinite(behind[0]) && Number.isFinite(behind[1]) &&
-        typeof map3d.calculateCameraOptionsFromCameraLngLatAltRotation === 'function') {
-      // Put the camera above/behind the aircraft so a high-altitude glider is
-      // actually inside the viewport instead of above the ground-based camera.
-      const pitch = Math.atan2(eyeAlt - alt, distM) * 180 / Math.PI;
-      const cam = map3d.calculateCameraOptionsFromCameraLngLatAltRotation(
-        [behind[1], behind[0]], eyeAlt, bearing, pitch, 0);
-      if (cam && cam.center && Number.isFinite(cam.zoom)) {
-        const opts = {
-          center: cam.center, zoom: cam.zoom,
-          pitch: cam.pitch, bearing: cam.bearing
-        };
-        if (Number.isFinite(cam.elevation)) opts.elevation = cam.elevation;
-        arm3DCameraStop(cam.center.lng ?? cam.center[0], cam.center.lat ?? cam.center[1], cam.zoom);
-        map3d.jumpTo(opts);
-        applied = true;
-      }
-    }
-    if (!applied) {
-      const center = s3dCameraCenterForPoint(item.lon, item.lat, item.alt) ||
-        { lat: item.lat, lng: item.lon };
-      arm3DCameraStop(center.lng, center.lat, zoom);
-      map3d.jumpTo({
-        center: [center.lng, center.lat],
-        zoom,
-        pitch: map3d.getPitch(),
-        bearing: map3d.getBearing()
-      });
-    }
-  } catch (_) {}
-  setTimeout(() => {
-    if (!map3dActive || map3dPaused) return;
-    s3dUpdateDomMarkerPositions();
-    try { map3d.triggerRepaint?.(); } catch (_) {}
-  }, 140);
-}
 
 function s3dMarkerColor(item) {
   // The inline marker colour (set by markerColorStyle on the glider-wrap) wins

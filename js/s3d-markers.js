@@ -3,9 +3,112 @@
 // first slice of s3d-markers.js. initS3dMarkers(ctx) receives getters for the
 // live state; the helpers are exported back for the rest of the app.
 
-import { s3dProjectMercatorWithMatrix } from './s3d-map.js';
+import { s3dProjectMercatorWithMatrix, s3dViewportSize } from './s3d-map.js';
 
 let ctx = null;
+
+let s3dInspectAddr = '';
+let s3dInspectAt = 0;
+
+// When the user zooms in on a selected/followed glider, the pitched 3D camera
+// targets the ground and a high-altitude aircraft can drift off the top of the
+// viewport. Re-frame top-down on the aircraft so the detailed model stays in
+// view while it is being inspected.
+function s3dInspectFocusedGlider() {
+  if (!ctx.map3dActive() || !ctx.map3dReady() || ctx.map3dPaused() || ctx.replayActive()) return;
+  const zoom = Number(ctx.map3d().getZoom?.());
+  if (!Number.isFinite(zoom) || zoom < 15) {
+    s3dInspectAddr = '';
+    return;
+  }
+  if (ctx.followChaseActive() || ctx.followFpvActive()) return;
+  const addr = ctx.followedAddress()
+    ? ctx.canonicalAddress(ctx.followedAddress())
+    : (ctx.activeTrackAddress() && ctx.selectedTracks().has(ctx.activeTrackAddress())
+      ? ctx.activeTrackAddress()
+      : (ctx.selectedTracks().size === 1 ? [...ctx.selectedTracks().keys()][0] : ''));
+  if (!addr) return;
+  const item = ctx.map3dDomMarkers().get(`live:${addr}`);
+  if (!item || !Number.isFinite(item.lat) || !Number.isFinite(item.lon)) return;
+  // Only reframe when the user is following this aircraft or the aircraft's
+  // ground position is already near the middle of the current view. Zooming
+  // somewhere else must not snap the camera back to a distant selection.
+  const groundPt = ctx.map3d().project?.([item.lon, item.lat]);
+  const view = s3dViewportSize();
+  const nearCenter = !!(groundPt && view.width && view.height &&
+    Math.abs(groundPt.x - view.width / 2) < view.width * 0.35 &&
+    Math.abs(groundPt.y - view.height / 2) < view.height * 0.35);
+  if (!nearCenter && ctx.canonicalAddress(ctx.followedAddress() || '') !== addr) return;
+  const onScreen = item.onScreen !== false;
+  // Never override the user's camera while the focused marker is already
+  // visible. Re-framing here was resetting the zoom and viewing angle during
+  // manual inspection, which made the model look distorted.
+  if (onScreen) {
+    s3dInspectAddr = addr;
+    return;
+  }
+  const now = Date.now();
+  if (s3dInspectAddr === addr && now - s3dInspectAt < 2500) return;
+  s3dInspectAddr = addr;
+  s3dInspectAt = now;
+  // A high-altitude glider can sit above the ground-based camera at this zoom.
+  // The chase camera puts the eye above/behind the aircraft and keeps it in
+  // frame, which is the reliable way to inspect the detailed model.
+  if (!onScreen) {
+    try {
+      if (ctx.canonicalAddress(ctx.followedAddress() || '') !== addr) {
+        ctx.toggleFollow(addr, { noFocus: true });
+      }
+      ctx.setFollowChase(true);
+    } catch (_) {}
+    return;
+  }
+  try {
+    // Stop follow from re-framing while the inspect view settles.
+    ctx.followCenteringPaused = true;
+    setTimeout(() => { ctx.followCenteringPaused = false; }, 1600);
+    const alt = Number.isFinite(item.alt) ? Number(item.alt) : 0;
+    const bearing = Number(ctx.map3d().getBearing?.()) || 0;
+    const distM = 160;
+    const eyeAlt = alt + 130;
+    const behind = ctx.stationRangePointKm(item.lat, item.lon, (bearing + 180) % 360, distM / 1000);
+    let applied = false;
+    if (behind && Number.isFinite(behind[0]) && Number.isFinite(behind[1]) &&
+        typeof ctx.map3d().calculateCameraOptionsFromCameraLngLatAltRotation === 'function') {
+      // Put the camera above/behind the aircraft so a high-altitude glider is
+      // actually inside the viewport instead of above the ground-based camera.
+      const pitch = Math.atan2(eyeAlt - alt, distM) * 180 / Math.PI;
+      const cam = ctx.map3d().calculateCameraOptionsFromCameraLngLatAltRotation(
+        [behind[1], behind[0]], eyeAlt, bearing, pitch, 0);
+      if (cam && cam.center && Number.isFinite(cam.zoom)) {
+        const opts = {
+          center: cam.center, zoom: cam.zoom,
+          pitch: cam.pitch, bearing: cam.bearing
+        };
+        if (Number.isFinite(cam.elevation)) opts.elevation = cam.elevation;
+        ctx.arm3DCameraStop(cam.center.lng ?? cam.center[0], cam.center.lat ?? cam.center[1], cam.zoom);
+        ctx.map3d().jumpTo(opts);
+        applied = true;
+      }
+    }
+    if (!applied) {
+      const center = ctx.s3dCameraCenterForPoint(item.lon, item.lat, item.alt) ||
+        { lat: item.lat, lng: item.lon };
+      ctx.arm3DCameraStop(center.lng, center.lat, zoom);
+      ctx.map3d().jumpTo({
+        center: [center.lng, center.lat],
+        zoom,
+        pitch: ctx.map3d().getPitch(),
+        bearing: ctx.map3d().getBearing()
+      });
+    }
+  } catch (_) {}
+  setTimeout(() => {
+    if (!ctx.map3dActive() || ctx.map3dPaused()) return;
+    s3dUpdateDomMarkerPositions();
+    try { ctx.map3d().triggerRepaint?.(); } catch (_) {}
+  }, 140);
+}
 
 function isFollowedLiveMarker(item) {
   if (!item || ctx.replayActive() || !ctx.followedAddress()) return false;
@@ -119,4 +222,4 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mx, my, mz, meter
 
 export function initS3dMarkers(c) { ctx = c; }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale };
+export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider };
