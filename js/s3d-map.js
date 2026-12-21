@@ -2244,3 +2244,399 @@ export function initWebglRecovery(c) {
 }
 
 export { bindWebglContextRecovery, s3dContextIsLost, s3dScheduleHealthRecheck, s3dCheck3DHealth, s3dRecreate3DMap, recoverAfterResume };
+
+// View mode: 2D/3D/globe switching, the auto-globe projection blend, the 3D base
+// style (satellite/terrain vector) and the view-mode control. Extracted from
+// app.js Dec 21 2026. Live state stays in app.js and is reached through viewCtx
+// accessors.
+
+let viewCtx = null;
+
+function buildSatelliteVectorStyle() {
+  if (viewCtx.s3dSatVectorStyleBuilt) return Promise.resolve(viewCtx.MAP3D_BASE_STYLES().satellite);
+  if (!viewCtx.s3dSatVectorStylePromise) {
+    if (viewCtx.s3dSatVectorFailedAtMs && Date.now() - viewCtx.s3dSatVectorFailedAtMs < viewCtx.S3D_SAT_VECTOR_FAIL_COOLDOWN_MS()) {
+      return Promise.reject(new Error('OFM dark style recently failed'));
+    }
+    viewCtx.s3dSatVectorStatus = 'pending';
+    viewCtx.s3dSatVectorStylePromise = (async () => {
+      const ctrl = new AbortController();
+      const timer = setTimeout(() => ctrl.abort(), viewCtx.S3D_SAT_VECTOR_FETCH_TIMEOUT_MS());
+      try {
+        const res = await fetch('https://tiles.openfreemap.org/styles/dark', { signal: ctrl.signal });
+        if (!res.ok) throw new Error('OFM dark style ' + res.status);
+        const dark = await res.json();
+        const omt = dark.sources?.openmaptiles;
+        if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
+        const labelLayers = [];
+        for (const src of dark.layers) {
+          if (src.type !== 'symbol' && !/boundary/.test(src.id || '')) continue;
+          const l = JSON.parse(JSON.stringify(src));
+          l.id = 'satlabel-' + l.id;
+          l.layout = { ...(l.layout || {}), visibility: 'none' };
+          // White text on a dark halo reads over imagery (Forsyth-style hybrid).
+          if (l.type === 'symbol' && l.layout['text-field']) {
+            l.paint = { 'text-color': '#f4f6f8', 'text-halo-color': 'rgba(0,0,0,0.8)', 'text-halo-width': 1.4, 'text-halo-blur': 0.3 };
+          }
+          labelLayers.push(l);
+        }
+        if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
+        viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);
+        viewCtx.s3dSatVectorStyleBuilt = true;
+        viewCtx.s3dSatVectorStatus = 'built';
+        return {
+          version: 8,
+          glyphs: dark.glyphs,
+          ...(dark.sprite ? { sprite: dark.sprite } : {}),
+          sources: {
+            esri: viewCtx.MAP3D_BASE_STYLES().satellite.sources.esri,
+            openmaptiles: omt
+          },
+          layers: [
+            { id: 'esri-sat', type: 'raster', source: 'esri' },
+            ...labelLayers
+          ]
+        };
+      } finally { clearTimeout(timer); }
+    })().catch(err => { viewCtx.s3dSatVectorStylePromise = null; viewCtx.s3dSatVectorStatus = 'failed'; viewCtx.s3dSatVectorFailedAtMs = Date.now(); throw err; });
+  }
+  return viewCtx.s3dSatVectorStylePromise;
+}
+function syncAutoGlobeProjection(zoomVal = null) {
+  if (!viewCtx.map3d() || !viewCtx.map3dActive || viewCtx.map3dPaused()) return;
+  // `zoomVal` should be a number; null means use current zoom from map.
+  // Number(null) === 0, which would incorrectly force globe mode at zoom 0.
+  const z = zoomVal != null ? Number(zoomVal) : Number(viewCtx.map3d().getZoom?.());
+  if (!Number.isFinite(z)) return;
+  // Pure function of zoom (no hysteresis): autoGlobeActive means "not
+  // fully mercator". The projection expression itself morphs the basemap
+  // between z3 and z5; this boolean only gates the discrete behaviours
+  // (bulk reset, sky, model/task-label projection paths, button globe
+  // dot) on the flip across GLOBE_BLEND_MERCATOR_ZOOM.
+  const nextGlobe = z < viewCtx.GLOBE_BLEND_MERCATOR_ZOOM();
+  const enteringGlobe = nextGlobe && !viewCtx.autoGlobeActive;
+  const exitingGlobe = !nextGlobe && viewCtx.autoGlobeActive;
+  if (enteringGlobe) {
+    // Snapshot orientation for the zoom-coupled correction blend below
+    // (replaces the old instant north reset at the flip).
+    viewCtx.globeEntryOrient = {
+      pitch: Number(viewCtx.map3d().getPitch?.()) || 0,
+      bearing: Number(viewCtx.map3d().getBearing?.()) || 0,
+      roll: Number(viewCtx.map3d().getRoll?.()) || 0
+    };
+  }
+  if (nextGlobe !== viewCtx.autoGlobeActive) {
+    viewCtx.autoGlobeActive = nextGlobe;
+    viewCtx.s3dBulkFallback = false;
+    viewCtx.s3dBulkModeActive = false;
+    viewCtx.s3dBulkReset();
+    viewCtx.apply3DProjectionAndSky();
+    // The zoom-coupled blend below owns the entering-globe correction;
+    // keep maybeResetNorthPitchForLowZoom from also easing on zoomend.
+    if (enteringGlobe) viewCtx.lowZoomNorthPitchApplied = true;
+    viewCtx.s3dInvalidateTerrainCaches();
+    viewCtx.$('mapWrap')?.classList.toggle('view-globe', viewCtx.autoGlobeActive);
+    syncViewModeControl();
+    if (viewCtx.map3dReady) {
+      viewCtx.syncAll3DData();
+      viewCtx.positionMeasure3D();
+      viewCtx.updateMeasureReadout();
+    }
+  }
+  if (exitingGlobe) viewCtx.globeEntryOrient = null;
+  // Zoom-coupled pitch/orientation correction: blend the entry orientation
+  // to north-upright as globeness rises z5 -> z3, completing exactly at
+  // full globe. Zooming back in does not restore the entry orientation
+  // (same semantics as the old reset); the snapshot clears at g>=1 so
+  // manual rotation at full-globe zoom is free again.
+  if (viewCtx.autoGlobeActive && viewCtx.globeEntryOrient) {
+    const g = Math.max(0, Math.min(1,
+      (viewCtx.GLOBE_BLEND_MERCATOR_ZOOM() - z) / (viewCtx.GLOBE_BLEND_MERCATOR_ZOOM() - viewCtx.GLOBE_BLEND_FULL_ZOOM())));
+    if (g > 0) {
+      const { pitch, bearing, roll } = viewCtx.globeEntryOrient;
+      const bearingDelta = (((0 - bearing) % 360) + 540) % 360 - 180;
+      const normBearing = (b) => ((b + 540) % 360) - 180;
+      try {
+        viewCtx.map3d().jumpTo?.({
+          pitch: pitch * (1 - g),
+          bearing: normBearing(bearing + bearingDelta * g),
+          roll: roll * (1 - g)
+        });
+      } catch (err) {}
+      if (g >= 1) viewCtx.globeEntryOrient = null;
+    }
+  }
+}
+function set3DBaseStyle(key) {
+  if (!viewCtx.MAP3D_BASE_STYLES()[key] || viewCtx.map3dBaseKey === key) return;
+  const seq = ++viewCtx.s3dStyleSwapSeq;
+  const prevKey = viewCtx.map3dBaseKey;
+  const prevStyle = viewCtx.MAP3D_BASE_STYLES()[prevKey] || viewCtx.MAP3D_BASE_STYLES().liberty;
+  viewCtx.map3dBaseKey = key;
+  viewCtx.savedBaseLayer = viewCtx.VIEW3D_TO_BASE()[key] || viewCtx.savedBaseLayer;
+  viewCtx.updateMapAttribution();
+  if (!viewCtx.map3d()) return;
+  viewCtx.map3dReady = false;
+  viewCtx.s3dNotReadySinceMs = Date.now();
+  viewCtx.s3dStyleRetryAtMs = 0;
+  // Clear terrain before swapping styles; MapLibre cannot recompile the DEM
+  // shader while its source is being removed by setStyle().
+  try { viewCtx.map3d().setTerrain(null); } catch (err) {}
+  let recovering = false;
+  const sourceFor = k => (k === 'topo' ? 'opentopo' : k === 'satellite' ? 'esri' : 'openmaptiles');
+
+  const waitForStyle = (targetKey, allowRecovery) => {
+    const expectedSource = sourceFor(targetKey);
+    let attempts = 0;
+    const finish = () => {
+      if (seq !== viewCtx.s3dStyleSwapSeq || !viewCtx.map3d()) return;
+      let style = null;
+      try { style = viewCtx.map3d().getStyle(); } catch (err) {
+        if (allowRecovery && !recovering) recover('getStyle failed', err);
+        return;
+      }
+      let loaded = false;
+      try { loaded = !!viewCtx.map3d().isStyleLoaded?.(); } catch (err) {}
+      if (!loaded || !style?.sources?.[expectedSource]) {
+        // A stalled style must not leave map3dReady false forever.
+        if (++attempts >= 60) {
+          if (allowRecovery && !recovering) recover('style did not finish loading');
+          else viewCtx.showToast('Could not switch 3D map style. Reload the page to restore 3D.');
+          return;
+        }
+        setTimeout(finish, 100);
+        return;
+      }
+      try {
+        viewCtx.setup3DLayers();
+      } catch (err) {
+        if (allowRecovery && !recovering) recover('layer setup failed', err);
+        else viewCtx.showToast('Could not set up 3D map layers. Reload the page to restore 3D.');
+        return;
+      }
+      viewCtx.map3dReady = true;
+      viewCtx.syncAll3DData();
+    };
+    setTimeout(finish, 100);
+  };
+
+  const recover = (reason, err) => {
+    if (seq !== viewCtx.s3dStyleSwapSeq || !viewCtx.map3d() || recovering) return;
+    recovering = true;
+    console.warn('3D base style swap failed:', reason, err || '');
+    viewCtx.map3dBaseKey = prevKey;
+    let retries = 0;
+    const applyRecovery = () => {
+      if (seq !== viewCtx.s3dStyleSwapSeq || !viewCtx.map3d()) return;
+      try { viewCtx.map3d().setTerrain(null); } catch (e) {}
+      try {
+        // Force a clean rebuild of the previous style, including custom layers.
+        viewCtx.map3d().setStyle(prevStyle, { diff: false });
+      } catch (restoreErr) {
+        if (++retries < 5) {
+          setTimeout(applyRecovery, 200);
+          return;
+        }
+        console.warn('3D style recovery failed:', restoreErr);
+        viewCtx.showToast('Could not restore the 3D map style. Reload the page to recover.');
+        // Last chance: if the previous style is actually loaded, keep 3D usable.
+        try {
+          const style = viewCtx.map3d().getStyle();
+          if (viewCtx.map3d().isStyleLoaded?.() && style?.sources?.[sourceFor(prevKey)]) {
+            viewCtx.setup3DLayers();
+            viewCtx.map3dReady = true;
+            viewCtx.syncAll3DData();
+          }
+        } catch (e) {}
+        return;
+      }
+      waitForStyle(prevKey, false);
+    };
+    applyRecovery();
+  };
+
+  // Force a clean rebuild instead of a diff: the old style still contains the
+  // custom DEM/GeoJSON sources that would otherwise collide with setup3DLayers().
+  const applyStyle = () => {
+    if (seq !== viewCtx.s3dStyleSwapSeq || !viewCtx.map3d()) return;
+    try {
+      viewCtx.map3d().setStyle(viewCtx.MAP3D_BASE_STYLES()[key], { diff: false });
+    } catch (err) {
+      recover('setStyle threw', err);
+      return;
+    }
+    waitForStyle(key, true);
+  };
+  if (key === 'satellite' && !viewCtx.s3dSatVectorStyleBuilt) {
+    // Upgrade sat3d labels to vector before applying; a fetch failure
+    // keeps the inline Esri raster-label fallback style.
+    Promise.race([
+      buildSatelliteVectorStyle(),
+      new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), viewCtx.S3D_SAT_VECTOR_BUDGET_MS())),
+    ])
+      .then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; })
+      .catch(() => {})
+      .finally(applyStyle);
+  } else {
+    applyStyle();
+  }
+}
+function syncViewModeControl() {
+  const button = viewCtx.view3DModeControl()?._button;
+  if (!button) return;
+  const is3D = viewCtx.map3dActive;
+  const isGlobe = is3D && viewCtx.autoGlobeActive;
+  const label = is3D ? '3D' : '2D';
+  button.innerHTML = `<span class="mode-btn-main">${label}</span>` +
+    `<span class="mode-btn-dots" aria-hidden="true">` +
+    `<span class="mode-dot${!is3D ? ' on' : ''}"></span>` +
+    `<span class="mode-dot${is3D && !isGlobe ? ' on' : ''}"></span>` +
+    `<span class="mode-dot globe${isGlobe ? ' on' : ''}"></span>` +
+    `</span>`;
+  button.title = isGlobe
+    ? 'Globe view (auto) active — tap for 2D map'
+    : is3D ? '3D terrain view active — tap for 2D map' : '2D map active — tap for 3D terrain';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', String(is3D ? '3d' : '2d'));
+  button.classList.toggle('active', is3D);
+  button.classList.toggle('globe', isGlobe);
+
+  const compass = viewCtx.compass3DControl().getContainer();
+  if (compass) compass.hidden = !is3D;
+}
+async function setViewMode(nextMode) {
+  // No manually-settable globe mode: a stray 'globe' request just turns
+  // 3D on, and auto-globe follows from zoom alone.
+  const normalizedMode = (nextMode === '3d' || nextMode === 'globe' || nextMode === true) ? '3d' : '2d';
+  const turningOn = normalizedMode === '3d';
+  if (turningOn === viewCtx.map3dActive && viewCtx.viewMode3D === normalizedMode) return;
+  if (viewCtx._setViewModeBusy) return;
+  const el3d = viewCtx.$('map3d');
+
+  // MapLibre measures its container on init, so reveal it before creating the map.
+  if (turningOn && !viewCtx.map3d()) el3d.hidden = false;
+  if (turningOn) {
+    viewCtx._setViewModeBusy = true;
+    try {
+      if (!(await viewCtx.ensure3DMap())) {
+        if (!viewCtx.map3d()) el3d.hidden = true;
+        return;
+      }
+    } finally {
+      viewCtx._setViewModeBusy = false;
+    }
+  }
+
+  const was3D = viewCtx.map3dActive;
+  viewCtx.viewMode3D = normalizedMode;
+  viewCtx.map3dActive = turningOn;
+  viewCtx.savedViewMode = viewCtx.viewMode3D;
+  viewCtx.saveMenuPrefs();
+
+  el3d.hidden = !viewCtx.map3dActive;
+  viewCtx.$('mapWrap').classList.toggle('view3d', viewCtx.map3dActive);
+  viewCtx.syncTrackLayersOnMap();
+  viewCtx.sync3DMapVisibility();
+  if (viewCtx.map3dActive) viewCtx.s3dCheck3DHealth('activate');
+  viewCtx.syncReplayChaseButton(); viewCtx.syncFollowChaseButton();
+  viewCtx.syncMeasureCursor();
+  viewCtx.renderMeasure();
+
+  if (viewCtx.map3dActive) {
+    if (!was3D) {
+      // Leaflet's popup pane is reparented above the map, so hiding the map pane
+      // alone would leave 2D popups floating over the 3D canvas.
+      for (const popup of [...viewCtx.openPopups()]) {
+        try { viewCtx.map().closePopup(popup); } catch (err) {}
+      }
+      viewCtx.openPopups().clear();
+      viewCtx.popupMoveSnapshot = null;
+      set3DBaseStyle(viewCtx.BASE_TO_3D()[viewCtx.currentLayerSelection().baseLayer] || 'liberty');
+      viewCtx.resize3D();
+    }
+    let activeZoom = Number.isFinite(Number(viewCtx.pending3DFocusZoom()))
+      ? Math.max(2, Math.min(18, Number(viewCtx.pending3DFocusZoom())))
+      : (Number.isFinite(Number(viewCtx.map3d()?.getZoom?.()))
+          ? Number(viewCtx.map3d().getZoom())
+          : Math.max(2, Math.min(18, viewCtx.map().getZoom() + 1)));
+    if (viewCtx.map3dReady && !was3D) {
+      const c = viewCtx.map().getCenter();
+      const leafletZoom = viewCtx.map().getZoom();
+      if (!viewCtx.applyPending3DFocus(true)) {
+        const zoom = viewCtx.consume3DActivationZoom();
+        activeZoom = zoom;
+        viewCtx.arm3DCameraStop(c.lng, c.lat, zoom, true);
+        viewCtx.map3d().jumpTo({ center: [c.lng, c.lat], zoom });
+      } else {
+        activeZoom = viewCtx.map3d().getZoom?.() ?? activeZoom;
+      }
+      viewCtx.restoreLeafletZoomFor3DActivation(leafletZoom);
+      viewCtx.maybeResetNorthPitchForLowZoom();
+    }
+    viewCtx.autoGlobeActive = Number.isFinite(Number(activeZoom)) &&
+      Number(activeZoom) < viewCtx.GLOBE_BLEND_MERCATOR_ZOOM();
+    viewCtx.s3dBulkFallback = false;
+    viewCtx.s3dBulkModeActive = false;
+    viewCtx.s3dBulkReset();
+    viewCtx.s3dInvalidateTerrainCaches();
+    viewCtx.$('mapWrap').classList.toggle('view-globe', viewCtx.autoGlobeActive);
+    syncViewModeControl();
+    viewCtx.apply3DProjectionAndSky();
+    // Defer expensive operations to avoid UI lag during rapid toggling
+    if (viewCtx.viewModeSwitchTimer) {
+      clearTimeout(viewCtx.viewModeSwitchTimer);
+    }
+    viewCtx.viewModeSwitchPending = true;
+    viewCtx.viewModeSwitchTimer = setTimeout(() => {
+      viewCtx.viewModeSwitchPending = false;
+      if (viewCtx.map3dActive && viewCtx.map3dReady) {
+        viewCtx.syncAll3DData();
+        viewCtx.positionMeasure3D();
+        viewCtx.updateMeasureReadout();
+      }
+      viewCtx.s3dInvalidateTerrainCaches();
+    }, 100);  // Debounce by 100ms
+  } else {
+    // Leaving 3D while CC/FPV was driving: do one final Leaflet sync so the 2D
+    // map resumes at the last 3D view (the live sync is guarded in chase modes).
+    if (was3D && viewCtx.map3dReady) {
+      try {
+        const c = viewCtx.map3d().getCenter();
+        if (c) viewCtx.map().setView([c.lat, c.lng], Math.max(1, Math.min(18, Math.round(viewCtx.map3d().getZoom() - 1))), { animate: false });
+      } catch (_) {}
+    }
+    viewCtx.autoGlobeActive = false;
+    viewCtx.$('mapWrap').classList.remove('view-globe');
+    syncViewModeControl();
+    viewCtx.apply3DProjectionAndSky();
+    for (const st of viewCtx.map3dDomPopupState().values()) {
+      if (st.popup && st.popup.isOpen()) st.popup.remove();
+    }
+    viewCtx.disableReplayCameraMode({ noCamera: true });
+    viewCtx.disableFollowCameraMode({ noCamera: true });
+    viewCtx.syncWatchHud();
+    // 2D task layer must re-evaluate the bulk-spot state for the restored
+    // Leaflet zoom (the moveend from setView above is not guaranteed).
+    viewCtx.syncTaskLayer()?.();
+    viewCtx.syncReplayChaseButton(); viewCtx.syncFollowChaseButton();
+    if (viewCtx.replayActive()) {
+      if (!viewCtx.map().hasLayer(viewCtx.replayGroup())) viewCtx.replayGroup().addTo(viewCtx.map());
+      if (!viewCtx.map().hasLayer(viewCtx.replayFocusGroup())) viewCtx.replayFocusGroup().addTo(viewCtx.map());
+      if (viewCtx.tracksVisible() && !viewCtx.map().hasLayer(viewCtx.replayTrackGroup())) viewCtx.replayTrackGroup().addTo(viewCtx.map());
+      viewCtx.updateReplayFocusMarker();
+    } else if (viewCtx.followedAddress()) {
+      const fa = viewCtx.findAircraftByAddress(viewCtx.followedAddress());
+      if (fa && Number.isFinite(fa.lat) && Number.isFinite(fa.lon)) {
+        viewCtx.map().setView([fa.lat, fa.lon], Math.max(viewCtx.map().getZoom(), viewCtx.FOLLOW_START_ZOOM()), { animate: false });
+      }
+    }
+    requestAnimationFrame(() => viewCtx.map().invalidateSize({ pan: false, animate: false }));
+  }
+  viewCtx.syncWindFlow();
+}
+
+export function initViewMode(c) {
+  viewCtx = c;
+}
+
+export { buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode };
