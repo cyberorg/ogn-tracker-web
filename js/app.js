@@ -28,6 +28,7 @@ import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnb
 import { initAlerts, save24hAlerts, jumpToAlertAddress, describeAlertOutcome, record24hAlerts, buildAlertRowHtml, render24hAlertsSummary, checkPinnedNotifications, renderEmergencyBanner, ensureNotifyPermission } from './alerts.js';
 import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './weather.js';
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
+import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-aloft.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -12678,55 +12679,92 @@ function soundingPointKey(lat, lon, radiusKm) {
   return soundingPointParams(lat, lon, radiusKm).toString();
 }
 
-function windAloftSoundingKeyForView() {
-  const c = map.getCenter();
-  return soundingPointKey(c.lat, c.lng, windAloftLastPointRadius);
-}
+initWindAloft({
+  map: () => map,
+  soundingPointKey: (...a) => soundingPointKey(...a),
+  get windAloftLastPointRadius() { return windAloftLastPointRadius; },
+  set windAloftLastPointRadius(v) { windAloftLastPointRadius = v; },
+  bearingDeg: () => bearingDeg,
+  thermalNormLon: (...a) => thermalNormLon(...a),
+  windAloftTerrainCache: () => windAloftTerrainCache,
+  WIND_TERRAIN_SAMPLE_KM: () => WIND_TERRAIN_SAMPLE_KM,
+  aglGroundElevationAsync: (...a) => aglGroundElevationAsync(...a),
+  WIND_LOCAL_RELIEF_M: () => WIND_LOCAL_RELIEF_M,
+  get windAloftGridData() { return windAloftGridData; },
+  set windAloftGridData(v) { windAloftGridData = v; },
+  get windAloftGridFetchAt() { return windAloftGridFetchAt; },
+  set windAloftGridFetchAt(v) { windAloftGridFetchAt = v; },
+  get windAloftGridPromise() { return windAloftGridPromise; },
+  set windAloftGridPromise(v) { windAloftGridPromise = v; },
+  get windAloftGridPending() { return windAloftGridPending; },
+  set windAloftGridPending(v) { windAloftGridPending = v; },
+  proxyFetch: (...a) => proxyFetch(...a),
+  get windAloftChipInfoOpen() { return windAloftChipInfoOpen; },
+  set windAloftChipInfoOpen(v) { windAloftChipInfoOpen = v; },
+  $: (...a) => $(...a),
+  CHIP_INFO_ICON: () => CHIP_INFO_ICON,
+  CHIP_COLLAPSE_ICON_DOWN: () => CHIP_COLLAPSE_ICON_DOWN,
+  WIND_ALOFT_ICON: () => WIND_ALOFT_ICON,
+  useImperialDistanceUnits: (...a) => useImperialDistanceUnits(...a),
+  windAloftOwmHtml: (...a) => windAloftOwmHtml(...a),
+  windAloftImageryHtml: (...a) => windAloftImageryHtml(...a),
+  fmtDistanceKm: (...a) => fmtDistanceKm(...a),
+  fmtTemp: (...a) => fmtTemp(...a),
+  fmtWindSpeed: (...a) => fmtWindSpeed(...a),
+  SOUNDING_WIND_TIP: () => SOUNDING_WIND_TIP,
+  SOUNDING_CEILING_TIP: () => SOUNDING_CEILING_TIP,
+  SOUNDING_CLOUD_TIP: () => SOUNDING_CLOUD_TIP,
+  esc: (...a) => esc(...a),
+  fmtAltValue: (...a) => fmtAltValue(...a),
+  get windAloftAtSec() { return windAloftAtSec; },
+  set windAloftAtSec(v) { windAloftAtSec = v; },
+  serverNow: (...a) => serverNow(...a),
+  get windPrevSliceAvail() { return windPrevSliceAvail; },
+  set windPrevSliceAvail(v) { windPrevSliceAvail = v; },
+  soundingWindArrow: (...a) => soundingWindArrow(...a),
+  fmtAltCompact: (...a) => fmtAltCompact(...a),
+  windAloftChipLauncherControl: () => windAloftChipLauncherControl,
+  windAloftChipMapWrap: (...a) => windAloftChipMapWrap(...a),
+  get windAloftChipPos() { return windAloftChipPos; },
+  set windAloftChipPos(v) { windAloftChipPos = v; },
+  WIND_CHIP_POS_STORAGE_KEY: () => WIND_CHIP_POS_STORAGE_KEY,
+  get windAloftChipCollapsed() { return windAloftChipCollapsed; },
+  set windAloftChipCollapsed(v) { windAloftChipCollapsed = v; },
+  windAloftOverlayEnabled: (...a) => windAloftOverlayEnabled(...a),
+  get windAloftChipLastData() { return windAloftChipLastData; },
+  set windAloftChipLastData(v) { windAloftChipLastData = v; },
+  get windAloftChipEventsBound() { return windAloftChipEventsBound; },
+  set windAloftChipEventsBound(v) { windAloftChipEventsBound = v; },
+  selectAircraftFromList: (...a) => selectAircraftFromList(...a),
+  windAloftChipStationFallback: (...a) => windAloftChipStationFallback(...a),
+  get windPrevSliceKey() { return windPrevSliceKey; },
+  set windPrevSliceKey(v) { windPrevSliceKey = v; },
+  get lastSoundingData() { return lastSoundingData; },
+  set lastSoundingData(v) { lastSoundingData = v; },
+  get windAloftWxOpen() { return windAloftWxOpen; },
+  set windAloftWxOpen(v) { windAloftWxOpen = v; },
+  get windAloftChipDrag() { return windAloftChipDrag; },
+  set windAloftChipDrag(v) { windAloftChipDrag = v; },
+  fetchOwmWeather: (...a) => fetchOwmWeather(...a),
+  probeWindPrevSlice: (...a) => probeWindPrevSlice(...a),
+  windAloftRegionLabel: (...a) => windAloftRegionLabel(...a),
+  windAloftRegionHash: (...a) => windAloftRegionHash(...a),
+  soundingDataIsFresh: (...a) => soundingDataIsFresh(...a),
+  get windAloftRenderKey() { return windAloftRenderKey; },
+  set windAloftRenderKey(v) { windAloftRenderKey = v; },
+  sync3DWindAloft: (...a) => sync3DWindAloft(...a),
+  windAloftLayer: () => windAloftLayer,
+  windAloftOutlinePaneName: (...a) => windAloftOutlinePaneName(...a),
+  soundingPointParams: (...a) => soundingPointParams(...a),
+  refreshOpenSoundingPopups: (...a) => refreshOpenSoundingPopups(...a),
+  replayActive: () => replayActive,
+});
 
 // Offset a coordinate by a distance on a bearing. Used for the DEM relief
 // samples and for drawing the local wind circle.
-function windAloftSpoke(lat, lon, bearingDeg, km) {
-  const rad = bearingDeg * Math.PI / 180;
-  const cosLat = Math.max(0.01, Math.cos(lat * Math.PI / 180));
-  const dLat = (km / 111.32) * Math.cos(rad);
-  const dLon = (km / (111.32 * cosLat)) * Math.sin(rad);
-  return [Math.max(-85, Math.min(85, lat + dLat)), thermalNormLon(lon + dLon)];
-}
 
 
-async function windAloftTerrainForPoint(lat, lon) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-    return { radiusKm: 10, mountainous: null, reliefM: null };
-  }
-  const key = `${lat.toFixed(4)},${lon.toFixed(4)}`;
-  const cached = windAloftTerrainCache.get(key);
-  if (cached) return cached;
-  const points = [[lat, lon]];
-  for (let i = 0; i < 8; i++) {
-    points.push(windAloftSpoke(lat, lon, i * 45, WIND_TERRAIN_SAMPLE_KM));
-  }
-  const elevations = await Promise.all(points.map(p => aglGroundElevationAsync(p[1], p[0])));
-  const valid = elevations.filter(v => Number.isFinite(v));
-  const reliefM = valid.length ? Math.max(...valid) - Math.min(...valid) : null;
-  const mountainous = reliefM === null ? null : reliefM >= WIND_LOCAL_RELIEF_M;
-  const result = { radiusKm: mountainous === false ? 25 : 10, mountainous, reliefM };
-  // An unknown result is retryable: DEM tiles may still be loading. Only a
-  // definite classification is cached, so a later refresh can widen flat land.
-  if (mountainous !== null) {
-    if (windAloftTerrainCache.size > 256) windAloftTerrainCache.clear();
-    windAloftTerrainCache.set(key, result);
-  }
-  return result;
-}
 
-function windAloftCircleRing(lat, lon, radiusKm, steps = 48) {
-  const ring = [];
-  for (let i = 0; i <= steps; i++) {
-    const p = windAloftSpoke(lat, lon, i * 360 / steps, radiusKm);
-    ring.push([p[1], p[0]]);
-  }
-  return ring;
-}
 
 function soundingContextForAircraft(a) {
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
@@ -12776,75 +12814,10 @@ function windAloftOverlayEnabled() {
   return !!(typeof windAloftLayer !== 'undefined' && map.hasLayer(windAloftLayer));
 }
 
-function windAloftBoundsArea(bounds) {
-  const s = bounds.getSouth(), n = bounds.getNorth(), w = bounds.getWest(), e = bounds.getEast();
-  const spanLat = Math.max(0, n - s);
-  const spanLon = (e - w) >= 360 ? 360 : ((e - w + 360) % 360);
-  return spanLat * spanLon;
-}
 
-function windAloftBoundsContainsPoint(bounds, lat, lon) {
-  if (!bounds || !Number.isFinite(lat) || !Number.isFinite(lon)) return false;
-  const latOk = lat >= bounds.south && lat <= bounds.north;
-  if (!latOk) return false;
-  const w = bounds.west, e = bounds.east;
-  const nlon = thermalNormLon(lon);
-  if (w <= e) return nlon >= w && nlon <= e;
-  return nlon >= w || nlon <= e;
-}
 
-function windAloftHasCenterCell() {
-  const zoom = map.getZoom();
-  if (zoom < 9) return false;
-  const center = map.getCenter();
-  const lat = center.lat, lon = center.lng;
-  const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
-  const inCell = cells.some(cell =>
-    cell &&
-    Number.isFinite(cell.south) && Number.isFinite(cell.west) &&
-    Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
-    windAloftBoundsContainsPoint(cell, lat, lon)
-  );
-  if (inCell) return true;
-  // At local zoom, allow on-demand point sounding even when grid has no cell.
-  return zoom >= 11;
-}
 
-function windAloftBoundsIntersects(a, b) {
-  const latOk = a.south < b.north && a.north > b.south;
-  if (!latOk) return false;
-  const aWrap = a.west > a.east;
-  const bWrap = b.west > b.east;
-  if (!aWrap && !bWrap) return a.west < b.east && a.east > b.west;
-  if (aWrap && !bWrap) return b.west <= a.east || b.east >= a.west;
-  if (!aWrap && bWrap) return a.west <= b.east || a.east >= b.west;
-  return true;
-}
 
-async function fetchWindAloftGrid(force = false) {
-  if (!force && windAloftGridData && Date.now() - windAloftGridFetchAt < 5 * 60 * 1000) return;
-  // Share one in-flight request so overlayadd and the first render cannot race
-  // ahead of the grid fetch and leave the availability regions blank.
-  if (windAloftGridPromise) return windAloftGridPromise;
-  windAloftGridPending = true;
-  windAloftGridPromise = (async () => {
-    try {
-      const res = await proxyFetch('ogn-proxy.php?sounding_grid=1', { cache: 'no-store' });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const data = await res.json();
-      windAloftGridData = data && Array.isArray(data.cells) ? data : { cells: [] };
-      windAloftGridFetchAt = Date.now();
-    } catch (e) {
-      if (!windAloftGridData) windAloftGridData = { cells: [] };
-    }
-  })();
-  try {
-    await windAloftGridPromise;
-  } finally {
-    windAloftGridPending = false;
-    windAloftGridPromise = null;
-  }
-}
 
 // At low zoom a fixed 0.5° cell is only a few pixels wide and disappears under
 // cluster icons. Aggregate the same data into larger visible regions while the
@@ -12861,180 +12834,13 @@ function windAloftOutlinePaneName() {
   return name;
 }
 
-function windAloftGridStepForZoom(zoom) {
-  const z = Number(zoom);
-  if (!Number.isFinite(z)) return 0.5;
-  if (z <= 6) return 2;
-  if (z <= 8) return 1;
-  return 0.5;
-}
 
-function windAloftAggregateCells(cells, step) {
-  const groups = new Map();
-  for (const cell of cells) {
-    if (!cell || !Number.isFinite(cell.south) || !Number.isFinite(cell.west) || !Number.isFinite(cell.north) || !Number.isFinite(cell.east)) continue;
-    const southIdx = Math.floor(Math.min(cell.south, cell.north) / step);
-    const westIdx = Math.floor(cell.west / step);
-    const key = `${southIdx}|${westIdx}`;
-    let group = groups.get(key);
-    if (!group) {
-      const south = Math.max(-90, southIdx * step);
-      const west = Math.max(-180, westIdx * step);
-      group = {
-        south, west, north: Math.min(90, south + step), east: Math.min(180, west + step),
-        bands: [], _latSum: 0, _lonSum: 0, _count: 0
-      };
-      groups.set(key, group);
-    }
-    if (Array.isArray(cell.bands)) group.bands.push(...cell.bands);
-    group._latSum += (cell.south + cell.north) / 2;
-    group._lonSum += (cell.west + cell.east) / 2;
-    group._count += 1;
-  }
-  return [...groups.values()].map(group => {
-    // Jump links should target the actual data cells, not the centre of the
-    // snapped display rectangle (which can be mostly empty at low zoom).
-    const center = group._count
-      ? { lat: group._latSum / group._count, lon: group._lonSum / group._count }
-      : { lat: (group.south + group.north) / 2, lon: (group.west + group.east) / 2 };
-    delete group._latSum;
-    delete group._lonSum;
-    delete group._count;
-    return { ...group, center };
-  });
-}
 
-function windAloftCellStyle(cell, step = 0.5) {
-  const bands = Array.isArray(cell?.bands) ? cell.bands : [];
-  const lowOnly = bands.length > 0 && bands.every(b => b.confidence === 'low');
-  const lineWidth = step >= 2 ? 2.2 : step === 1 ? 1.8 : 1.2;
-  const lineOpacity = step >= 2 ? 0.75 : step === 1 ? 0.65 : 0.5;
-  return lowOnly
-    ? { color: '#d97706', weight: 1, opacity: 0.45, fillColor: '#d97706', fillOpacity: 0.045, dashArray: '4 4', lineWidth, lineOpacity }
-    : { color: '#38bdf8', weight: 1, opacity: 0.35, fillColor: '#38bdf8', fillOpacity: 0.05, lineWidth, lineOpacity };
-}
 
-function windAloftChipActionsHtml() {
-  const expanded = windAloftChipInfoOpen ? 'true' : 'false';
-  return `<span class="wind-aloft-chip-actions">` +
-    `<button type="button" class="wind-aloft-chip-info-btn${windAloftChipInfoOpen ? ' active' : ''}" data-chip-action="info" aria-expanded="${expanded}" aria-label="About these wind aloft estimates" title="About these estimates">${CHIP_INFO_ICON}</button>` +
-    `<button type="button" class="wind-aloft-chip-collapse" data-chip-action="collapse" aria-label="Collapse wind aloft chip" title="Collapse">${CHIP_COLLAPSE_ICON_DOWN}</button>` +
-    `</span>`;
-}
 
-function windAloftChipIconHtml() {
-  return `<span class="wind-aloft-chip-title-icon">${WIND_ALOFT_ICON}</span>`;
-}
 
-function windAloftBuildSurfaceHtml(surface) {
-  if (!surface) return '';
-  const bits = [];
-  const station = typeof surface.station === 'string' && surface.station ? surface.station : '';
-  const stationId = String(surface?.station_id || '').trim().toLowerCase();
-  const stationLat = Number(surface?.station_lat);
-  const stationLon = Number(surface?.station_lon);
-  const stationAttrs = `data-station-id="${esc(stationId)}"` +
-    (Number.isFinite(stationLat) ? ` data-station-lat="${esc(stationLat.toFixed(6))}"` : '') +
-    (Number.isFinite(stationLon) ? ` data-station-lon="${esc(stationLon.toFixed(6))}"` : '');
-  if (station) {
-    bits.push(stationId && /^[a-z0-9]+$/.test(stationId)
-      ? `<button type="button" class="wind-aloft-chip-station" ${stationAttrs} title="Select station on tracker">${esc(station)}</button>`
-      : `<span class="wind-aloft-chip-station">${esc(station)}</span>`);
-  }
-  const distance = fmtDistanceKm(surface.distance_km);
-  if (distance) bits.push(distance);
-  const temp = fmtTemp(surface.temp_c);
-  if (temp) bits.push(temp);
-  if (Number.isFinite(surface.humidity_pct) && surface.humidity_pct > 1 && surface.humidity_pct <= 100) {
-    bits.push(`${Math.round(surface.humidity_pct)}% RH`);
-  }
-  if (Number.isFinite(surface.wind_dir) && Number.isFinite(surface.wind_kmh)) {
-    const spd = fmtWindSpeed(surface.wind_kmh);
-    if (spd) bits.push(`${soundingWindArrow(surface.wind_dir)} ${Math.round(surface.wind_dir)}° ${spd}`);
-  }
-  return bits.length ? `<div class="wind-aloft-chip-surface">${bits.join(' · ')}</div>` : '';
-}
 
-function windAloftBuildInfoHtml(data, surface, wide = false) {
-  const notes = [
-    SOUNDING_WIND_TIP,
-    SOUNDING_CEILING_TIP,
-    SOUNDING_CLOUD_TIP,
-    '"low" means the estimate comes from a single aircraft with sparse turns and no independent cross-check; treat the direction and speed as rough guidance only. Low rows are dashed and marked "low".',
-    'Radar/Clouds times in the chip are approximate imagery update times, not observation times.',
-    'Estimates only — not a forecast. The chip refreshes every 5 minutes while Wind Aloft is on.'
-  ];
-  if (wide) {
-    notes.push('Links jump to an area with recent wind evidence at zoom 9; shaded regions are coarse availability, not exact flight paths.');
-  } else {
-    const radiusKm = Number.isFinite(data?.radius_km) ? data.radius_km : windAloftLastPointRadius;
-    if (Number.isFinite(radiusKm)) {
-      notes.push(`Wind rows use only turn and climb samples within ${Math.round(radiusKm)} km of the map centre. Mountain terrain uses 10 km, flat terrain 25 km; shaded boxes are coarse availability only.`);
-    }
-    if (!surface) notes.push('No recent station weather in view for cloud base.');
-  }
-  return `<div class="wind-aloft-chip-info"${windAloftChipInfoOpen ? '' : ' hidden'}>` +
-    `<strong>About these estimates</strong>${notes.map(note => `<p>${esc(note)}</p>`).join('')}</div>`;
-}
 
-function windAloftBuildReadingsHtml(data, reason) {
-  const layers = Array.isArray(data?.layers) ? data.layers : [];
-  const hasSounding = !!data && data.available !== false;
-  const headBits = [];
-  if (hasSounding && Number.isFinite(data.thermal_ceiling_m)) {
-    headBits.push(`Thermal top ≈ ${fmtAltValue(data.thermal_ceiling_m)}`);
-  }
-  const surface = hasSounding ? data.surface || null : null;
-  const cloudAgl = surface && Number.isFinite(surface.lcl_agl_m) ? fmtAltValue(surface.lcl_agl_m) : null;
-  const cloudMsl = surface && Number.isFinite(surface.lcl_msl_m) ? fmtAltValue(surface.lcl_msl_m) : null;
-  if (cloudAgl || cloudMsl) {
-    const detail = cloudAgl && cloudMsl
-      ? `${cloudAgl} AGL / ${cloudMsl} MSL`
-      : cloudAgl ? `${cloudAgl} AGL` : `${cloudMsl} MSL`;
-    headBits.push(`Cu base ≈ ${detail}`);
-  }
-  const head = headBits.length ? `<div class="wind-aloft-chip-meta">${esc(headBits.join(' · '))}</div>` : '';
-  const radiusKm = Number.isFinite(data?.radius_km) ? data.radius_km : windAloftLastPointRadius;
-  const scope = hasSounding && Number.isFinite(radiusKm)
-    ? `last hour (${useImperialDistanceUnits() ? fmtDistanceKm(radiusKm) : `${Math.round(radiusKm)} km`})`
-    : 'last hour';
-  const winEndSec = Number.isFinite(data?.window_end) ? data.window_end : (windAloftAtSec > 0 ? windAloftAtSec : 0);
-  const winLabel = winEndSec > 0
-    ? new Date(winEndSec * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })
-    : 'latest';
-  const nowSec = Math.floor((typeof serverNow === 'function' ? serverNow() : Date.now()) / 1000);
-  const canStepBack = (windAloftAtSec === 0 || windAloftAtSec > nowSec - 3600) && windPrevSliceAvail !== false;
-  const canStepFwd = windAloftAtSec > 0;
-  const timeCtl = (canStepBack || canStepFwd)
-    ? `<span class="wind-aloft-chip-time">${canStepBack ? '<button type="button" data-chip-action="wind-time-back" title="Earlier window (15 min steps)" aria-label="Earlier wind window">‹</button>' : ''}<span>${esc(winLabel)}</span>${canStepFwd ? '<button type="button" data-chip-action="wind-time-now" title="Latest window" aria-label="Latest wind window">›</button>' : ''}</span>`
-    : '';
-  const shell = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft <span>${esc(scope)}</span></span>${timeCtl}${windAloftChipActionsHtml()}</div>` +
-    `${head}${windAloftBuildSurfaceHtml(surface)}`;
-  const info = windAloftBuildInfoHtml(data, surface, false);
-  if (!hasSounding || !layers.length) {
-    const msg = reason || data?.reason || 'No wind aloft data for this area yet.';
-    return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-chip-empty">${esc(msg)}</div>${info}`;
-  }
-  const rows = layers.map(l => {
-    const low = l.confidence === 'low' || l.single_aircraft === true;
-    const arrow = Number.isFinite(l.dir_deg) ? soundingWindArrow(l.dir_deg) : '·';
-    const dir = Number.isFinite(l.dir_deg) ? `${Math.round(l.dir_deg)}°` : '—';
-    const spd = Number.isFinite(l.spd_kmh) ? fmtWindSpeed(l.spd_kmh) : '—';
-    const alt = Number.isFinite(l.alt_m) ? fmtAltCompact(l.alt_m) : '—';
-    const aircraft = Math.max(0, Math.round(l.aircraft || 0));
-    const samples = Math.max(0, Math.round(l.samples || 0));
-    const q = low
-      ? `<span class="wind-aloft-low">low · ${aircraft}ac</span>`
-      : `${aircraft}ac · ${samples}t`;
-    return `<div class="wind-aloft-row${low ? ' low' : ''}">` +
-      `<span class="wind-aloft-alt">${esc(alt)}</span>` +
-      `<span class="wind-aloft-arrow" aria-hidden="true">${esc(arrow)}</span>` +
-      `<span class="wind-aloft-dir">${esc(dir)}</span>` +
-      `<span class="wind-aloft-spd">${esc(spd)}</span>` +
-      `<span class="wind-aloft-q">${q}</span></div>`;
-  }).join('');
-  return `${shell}${windAloftOwmHtml()}<div class="wind-aloft-chip-meta">Wind sounding:</div><div class="wind-aloft-rows">${rows}</div>${info}`;
-}
 
 function windAloftRegionCenter(region) {
   if (region?.center && Number.isFinite(region.center.lat) && Number.isFinite(region.center.lon)) return region.center;
@@ -13053,72 +12859,17 @@ function windAloftRegionLabel(region) {
   return `${Math.abs(c.lat).toFixed(2)}°${ns} ${Math.abs(c.lon).toFixed(2)}°${ew}`;
 }
 
-function syncWindAloftChipLauncher(show) {
-  const container = windAloftChipLauncherControl?.getContainer?.();
-  if (container) container.hidden = !show;
-}
 
 function windAloftChipMapWrap() {
   return $('mapWrap') || document.getElementById('mapWrap');
 }
 
-function applyWindAloftChipPosition(el, pos) {
-  const wrap = windAloftChipMapWrap();
-  if (!wrap || !pos) return;
-  const maxLeft = Math.max(4, wrap.clientWidth - el.offsetWidth - 4);
-  const maxTop = Math.max(4, wrap.clientHeight - el.offsetHeight - 4);
-  windAloftChipPos = {
-    left: Math.min(maxLeft, Math.max(4, Number(pos.left) || 0)),
-    top: Math.min(maxTop, Math.max(4, Number(pos.top) || 0))
-  };
-  el.style.left = `${windAloftChipPos.left}px`;
-  el.style.top = `${windAloftChipPos.top}px`;
-  el.style.transform = 'none';
-}
 
-function persistWindAloftChipPosition() {
-  if (!windAloftChipPos) return;
-  try {
-    localStorage.setItem(WIND_CHIP_POS_STORAGE_KEY, JSON.stringify(windAloftChipPos));
-  } catch (e) {}
-}
 
 // Keep the info button in a non-scrolling footer so it stays visible at the
 // chip's bottom-right even when the readings/info body is taller than the
 // chip's viewport-capped height.
-function wrapWindAloftChipScroll(el) {
-  let infoBtn = el.querySelector('.wind-aloft-chip-info-btn');
-  if (infoBtn) infoBtn.remove();
-  let scroller = el.querySelector(':scope > .wind-aloft-chip-scroll');
-  if (!scroller) {
-    scroller = document.createElement('div');
-    scroller.className = 'wind-aloft-chip-scroll';
-  }
-  let footer = el.querySelector(':scope > .wind-aloft-chip-footer');
-  if (!footer) {
-    footer = document.createElement('div');
-    footer.className = 'wind-aloft-chip-footer';
-  }
-  while (el.firstChild && el.firstChild !== scroller && el.firstChild !== footer && el.firstChild !== infoBtn) {
-    scroller.appendChild(el.firstChild);
-  }
-  if (!scroller.parentNode) el.appendChild(scroller);
-  if (infoBtn) footer.replaceChildren(infoBtn);
-  if (!footer.parentNode) el.appendChild(footer);
-}
 
-function setWindAloftChipCollapsed(collapsed) {
-  windAloftChipCollapsed = !!collapsed;
-  try {
-    localStorage.setItem('ogn_wind_aloft_chip_collapsed', windAloftChipCollapsed ? '1' : '0');
-  } catch (e) {}
-  const el = ensureWindAloftChip();
-  if (el) el.hidden = windAloftChipCollapsed || !windAloftOverlayEnabled();
-  syncWindAloftChipLauncher(windAloftChipCollapsed && windAloftOverlayEnabled());
-  if (!windAloftChipCollapsed && windAloftOverlayEnabled()) {
-    updateWindAloftChip(null, windAloftChipLastData);
-  }
-}
 
 // A station named in the chip may no longer be in the live aircraft feed. Keep
 // its sounding position so selection can still center the map and open a popup.
@@ -13155,150 +12906,6 @@ function windAloftChipStationFallback(btn) {
   };
 }
 
-function ensureWindAloftChip() {
-  let el = document.getElementById('windAloftChip');
-  if (!el) {
-    const wrap = $('mapWrap');
-    if (!wrap) return null;
-    el = document.createElement('div');
-    el.id = 'windAloftChip';
-    el.className = 'wind-aloft-chip';
-    el.setAttribute('role', 'group');
-    el.setAttribute('aria-label', 'Wind aloft readings and region links');
-    el.setAttribute('aria-live', 'polite');
-    el.hidden = true;
-    wrap.appendChild(el);
-  }
-  if (!windAloftChipEventsBound) {
-    el.addEventListener('click', event => {
-      const stationBtn = event.target.closest?.('.wind-aloft-chip-station[data-station-id]');
-      if (stationBtn && el.contains(stationBtn)) {
-        event.preventDefault();
-        event.stopPropagation();
-        selectAircraftFromList(stationBtn.dataset.stationId, true, windAloftChipStationFallback(stationBtn));
-        return;
-      }
-      const btn = event.target.closest?.('[data-chip-action]');
-      if (!btn || !el.contains(btn)) return;
-      if (btn.dataset.chipAction === 'wind-time-back' || btn.dataset.chipAction === 'wind-time-now') {
-        const nowSec = Math.floor((typeof serverNow === 'function' ? serverNow() : Date.now()) / 1000);
-        if (btn.dataset.chipAction === 'wind-time-now') {
-          windAloftAtSec = 0;
-        } else {
-          const cur = windAloftAtSec > 0 ? windAloftAtSec : nowSec;
-          windAloftAtSec = Math.max(nowSec - 3600, cur - 900);
-        }
-        windPrevSliceAvail = null;
-        windPrevSliceKey = '';
-        lastSoundingData = null;
-        if (typeof updateWindAloftLayer === 'function') updateWindAloftLayer();
-        return;
-      }
-      if (btn.dataset.chipAction === 'info') {
-        windAloftChipInfoOpen = !windAloftChipInfoOpen;
-        const info = el.querySelector('.wind-aloft-chip-info');
-        if (info) info.hidden = !windAloftChipInfoOpen;
-        btn.classList.toggle('active', windAloftChipInfoOpen);
-        btn.setAttribute('aria-expanded', String(windAloftChipInfoOpen));
-        if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
-      } else if (btn.dataset.chipAction === 'wind-wx') {
-        windAloftWxOpen = !windAloftWxOpen;
-        const body = el.querySelector('.wind-aloft-wx-body');
-        if (body) body.hidden = !windAloftWxOpen;
-        btn.classList.toggle('collapsed', !windAloftWxOpen);
-        btn.setAttribute('aria-expanded', String(windAloftWxOpen));
-        if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
-      } else if (btn.dataset.chipAction === 'collapse') {
-        setWindAloftChipCollapsed(true);
-      }
-    });
-    // Drag from anywhere on the chip — including the readings area when it
-    // isn't actually scrolling. Only controls and open info keep their own gestures.
-    el.addEventListener('pointerdown', event => {
-      if (!el.contains(event.target)) return;
-      if (event.target.closest?.('button,a,[data-chip-action],.wind-aloft-chip-info')) return;
-      const scroller = event.target.closest?.('.wind-aloft-chip-scroll');
-      if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) return;
-      if (event.pointerType === 'mouse' && event.button !== 0) return;
-      const wrap = windAloftChipMapWrap();
-      if (!wrap) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const wrapRect = wrap.getBoundingClientRect();
-      const chipRect = el.getBoundingClientRect();
-      windAloftChipDrag = {
-        pointerId: event.pointerId,
-        startX: event.clientX,
-        startY: event.clientY,
-        startLeft: chipRect.left - wrapRect.left,
-        startTop: chipRect.top - wrapRect.top,
-        width: chipRect.width,
-        height: chipRect.height,
-        handle: el
-      };
-      try { el.setPointerCapture(event.pointerId); } catch (e) {}
-    });
-    el.addEventListener('pointermove', event => {
-      const drag = windAloftChipDrag;
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      event.preventDefault();
-      event.stopPropagation();
-      const wrap = windAloftChipMapWrap();
-      if (!wrap) return;
-      const maxLeft = Math.max(4, wrap.clientWidth - drag.width - 4);
-      const maxTop = Math.max(4, wrap.clientHeight - drag.height - 4);
-      windAloftChipPos = {
-        left: Math.min(maxLeft, Math.max(4, drag.startLeft + event.clientX - drag.startX)),
-        top: Math.min(maxTop, Math.max(4, drag.startTop + event.clientY - drag.startY))
-      };
-      el.style.left = `${windAloftChipPos.left}px`;
-      el.style.top = `${windAloftChipPos.top}px`;
-      el.style.transform = 'none';
-    });
-    const stopChipDrag = event => {
-      const drag = windAloftChipDrag;
-      if (!drag || event.pointerId !== drag.pointerId) return;
-      try { drag.handle.releasePointerCapture(event.pointerId); } catch (e) {}
-      windAloftChipDrag = null;
-      persistWindAloftChipPosition();
-    };
-    window.addEventListener('pointerup', stopChipDrag);
-    window.addEventListener('pointercancel', stopChipDrag);
-    el.addEventListener('lostpointercapture', stopChipDrag);
-    // Keep wheel/touch gestures wholly inside the chip. Even when the readings
-    // fit, scrolling here must never chain to the page or open the aircraft list
-    // on compact layouts.
-    el.addEventListener('wheel', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      const scroller = el.querySelector('.wind-aloft-chip-scroll') || el;
-      if (scroller.scrollHeight <= scroller.clientHeight + 1) return;
-      const step = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? scroller.clientHeight : 1;
-      scroller.scrollTop += event.deltaY * step;
-    }, { passive: false });
-    let chipTouchY = 0;
-    el.addEventListener('touchstart', event => {
-      if (event.target.closest?.('.wind-aloft-chip-title')) return;
-      chipTouchY = event.touches[0]?.clientY ?? 0;
-    }, { passive: true });
-    el.addEventListener('touchmove', event => {
-      event.preventDefault();
-      event.stopPropagation();
-      if (event.target.closest?.('.wind-aloft-chip-title')) return;
-      const scroller = el.querySelector('.wind-aloft-chip-scroll') || el;
-      if (scroller.scrollHeight <= scroller.clientHeight + 1) return;
-      const y = event.touches[0]?.clientY ?? chipTouchY;
-      scroller.scrollTop += chipTouchY - y;
-      chipTouchY = y;
-    }, { passive: false });
-    window.addEventListener('resize', () => {
-      const chip = document.getElementById('windAloftChip');
-      if (chip && !chip.hidden && windAloftChipPos) applyWindAloftChipPosition(chip, windAloftChipPos);
-    });
-    windAloftChipEventsBound = true;
-  }
-  return el;
-}
 
 // Probe whether the previous 15-min slice has sounding data at the centre;
 // the chip's back stepper only shows when it does (proxy caches by 5-min
@@ -13326,222 +12933,8 @@ async function probeWindPrevSlice() {
   } catch (_) {}
 }
 
-function updateWindAloftChip(regions = null, data = undefined) {
-  const el = ensureWindAloftChip();
-  if (!el) return;
-  if (!windAloftOverlayEnabled()) {
-    el.hidden = true;
-    syncWindAloftChipLauncher(false);
-    return;
-  }
-  if (data !== undefined) windAloftChipLastData = data;
-  if (windAloftChipCollapsed) {
-    el.hidden = true;
-    syncWindAloftChipLauncher(true);
-    return;
-  }
-  syncWindAloftChipLauncher(false);
-  const bounds = map.getBounds();
-  const zoomedIn = windAloftHasCenterCell();
-  // Once we are in a region, show its readings instead of jump links/hints.
-  if (zoomedIn) {
-    el.classList.add('has-readings');
-    el.setAttribute('aria-label', 'Wind aloft readings');
-    fetchOwmWeather();
-    probeWindPrevSlice();
-    el.innerHTML = windAloftBuildReadingsHtml(data, data?.reason || null);
-    wrapWindAloftChipScroll(el);
-    el.hidden = false;
-    if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
-    return;
-  }
-  el.classList.remove('has-readings');
-  el.setAttribute('aria-label', 'Wind aloft region links');
-  let list = regions;
-  if (!Array.isArray(list)) {
-    const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
-    const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
-    list = windAloftAggregateCells(cells.filter(cell => cell && windAloftBoundsIntersects(view, cell)), windAloftGridStepForZoom(map.getZoom()));
-  }
-  if (!list.length) { el.hidden = true; el.innerHTML = ''; return; }
-  const links = list.map(region => {
-    const label = windAloftRegionLabel(region);
-    const href = windAloftRegionHash(region);
-    return `<a class="wind-aloft-chip-link" href="${esc(href)}" title="Jump to ${esc(label)} at zoom 9">${esc(label)} ↗</a>`;
-  }).join('');
-  el.innerHTML = `<div class="wind-aloft-chip-title"><span>${windAloftChipIconHtml()}Wind aloft · ${list.length} region${list.length === 1 ? '' : 's'} <span>zoom in for readings</span></span>${windAloftChipActionsHtml()}</div>` +
-    `<div class="wind-aloft-chip-links">${links}</div>${windAloftImageryHtml()}${windAloftBuildInfoHtml(null, null, true)}`;
-  wrapWindAloftChipScroll(el);
-  el.hidden = false;
-  if (windAloftChipPos) applyWindAloftChipPosition(el, windAloftChipPos);
-}
 
-async function updateWindAloftLayer(force = false) {
-  if (!windAloftOverlayEnabled()) return;
-  await fetchWindAloftGrid(force);
-  const bounds = map.getBounds();
-  const zoomedIn = windAloftHasCenterCell();
-  const view = { south: bounds.getSouth(), north: bounds.getNorth(), west: bounds.getWest(), east: bounds.getEast() };
 
-  // Local readings are anchored at the map centre. Terrain relief picks the
-  // radius: 10 km in mountains, 25 km in flat land, 10 km if DEM is missing.
-  let point = null;
-  let skey = '';
-  if (zoomedIn) {
-    point = map.getCenter();
-    const terrain = await windAloftTerrainForPoint(point.lat, point.lng);
-    windAloftLastPointRadius = terrain.radiusKm;
-    skey = soundingPointKey(point.lat, point.lng, windAloftLastPointRadius);
-  }
-  const key = [view.south.toFixed(2), view.west.toFixed(2), view.north.toFixed(2), view.east.toFixed(2), Math.round(map.getZoom()), windAloftGridData?.generated_at || 0, skey].join('|');
-  const detailStale = zoomedIn && !soundingDataIsFresh(lastSoundingData, skey, 5 * 60 * 1000);
-  if (!force && !detailStale && key === windAloftRenderKey) { sync3DWindAloft(); return; }
-  windAloftRenderKey = key;
-
-  windAloftLayer.clearLayers();
-  const features = [];
-  const cells = Array.isArray(windAloftGridData?.cells) ? windAloftGridData.cells : [];
-  const step = windAloftGridStepForZoom(map.getZoom());
-  const visibleCells = cells.filter(cell => cell &&
-    Number.isFinite(cell.south) && Number.isFinite(cell.west) && Number.isFinite(cell.north) && Number.isFinite(cell.east) &&
-    windAloftBoundsIntersects(view, cell));
-  const regions = windAloftAggregateCells(visibleCells, step);
-  // At local zoom the chip waits for the detailed sounding so it can show
-  // readings instead of jump links/hints.
-  if (!zoomedIn) updateWindAloftChip(regions);
-  // Coarse grid boxes stay as a faint availability cue only. The local reading
-  // itself is drawn as a circle below, not painted across the whole box.
-  if (regions.length) {
-    for (const region of regions) {
-      if (!windAloftBoundsIntersects(view, region)) continue;
-      const c = region;
-      const style = windAloftCellStyle(c, step);
-      if (zoomedIn) {
-        // The grid is only a coarse availability cue once a local point
-        // reading is shown; keep it visually behind the circle.
-        style.opacity *= 0.5;
-        style.fillOpacity *= 0.5;
-        style.lineOpacity *= 0.5;
-      }
-      const rectBounds = [[c.south, c.west], [c.north, c.east]];
-      L.rectangle(rectBounds, { ...style, interactive: false }).addTo(windAloftLayer);
-      L.rectangle(rectBounds, {
-        color: style.color, weight: style.lineWidth, opacity: style.lineOpacity,
-        dashArray: style.dashArray, fill: false, interactive: false,
-        pane: windAloftOutlinePaneName()
-      }).addTo(windAloftLayer);
-      features.push({
-        type: 'Feature',
-        geometry: { type: 'Polygon', coordinates: [[[c.west,c.south],[c.east,c.south],[c.east,c.north],[c.west,c.north],[c.west,c.south]]] },
-        properties: {
-          fillColor: style.fillColor, fillOpacity: style.fillOpacity,
-          lineColor: style.color, lineWidth: style.lineWidth, lineOpacity: style.lineOpacity
-        }
-      });
-    }
-  }
-
-  const drawGridCircles = map.getZoom() >= 11;
-  if (drawGridCircles) {
-    for (const cell of visibleCells) {
-      const bands = Array.isArray(cell?.bands) ? cell.bands : [];
-      if (!bands.length) continue;
-      const lat = (Number(cell.south) + Number(cell.north)) / 2;
-      const lon = (Number(cell.west) + Number(cell.east)) / 2;
-      const radiusKm = 20;
-      const lowOnly = bands.every(b => b?.confidence === 'low' || b?.single_aircraft === true);
-      const style = lowOnly
-        ? { color: '#d97706', weight: 1.1, opacity: 0.5, fillColor: '#d97706', fillOpacity: 0.05, dashArray: '5 4' }
-        : { color: '#38bdf8', weight: 1.1, opacity: 0.42, fillColor: '#38bdf8', fillOpacity: 0.06 };
-      L.circle([lat, lon], { radius: radiusKm * 1000, ...style, interactive: false }).addTo(windAloftLayer);
-      L.circle([lat, lon], {
-        radius: radiusKm * 1000,
-        color: style.color, weight: Math.max(2, style.weight || 1.1), opacity: Math.max(0.55, style.opacity || 0.4),
-        dashArray: style.dashArray, fill: false, interactive: false,
-        pane: windAloftOutlinePaneName()
-      }).addTo(windAloftLayer);
-      features.push({
-        type: 'Feature',
-        geometry: { type: 'Polygon', coordinates: [windAloftCircleRing(lat, lon, radiusKm)] },
-        properties: { fillColor: style.fillColor, fillOpacity: Math.max(style.fillOpacity, 0.08), lineColor: style.color }
-      });
-    }
-  }
-
-  if (zoomedIn) {
-    const params = soundingPointParams(point.lat, point.lng, windAloftLastPointRadius);
-    let data = detailStale ? null : lastSoundingData;
-    if (!data) {
-      try {
-        const res = await proxyFetch(`ogn-proxy.php?${params}`, { cache: 'no-store' });
-        if (res.ok) {
-          data = await res.json();
-          lastSoundingData = { ...data, _key: skey };
-          refreshOpenSoundingPopups();
-        }
-      } catch (e) {}
-    }
-    const drawGridCircles = map.getZoom() >= 11;
-    let chipData = data || { available: false, reason: 'Could not load wind aloft right now.', layers: [] };
-    if ((!chipData?.available || !Array.isArray(chipData.layers) || !chipData.layers.length)) {
-      const centerCell = visibleCells.find(c => windAloftBoundsContainsPoint(c, point.lat, point.lng));
-      const bands = Array.isArray(centerCell?.bands) ? centerCell.bands : [];
-      if (bands.length) {
-        chipData = {
-          ...chipData,
-          available: true,
-          reason: null,
-          radius_km: 20,
-          layers: bands.map(b => ({ ...b }))
-        };
-      }
-    }
-    updateWindAloftChip(regions, chipData);
-
-    const circleData = (data?.available && Array.isArray(data.layers) && data.layers.length) ? data : chipData;
-    if (!drawGridCircles && circleData?.available && Array.isArray(circleData.layers) && circleData.layers.length) {
-      const lat = Number.isFinite(circleData.center_lat) ? circleData.center_lat : point.lat;
-      const lon = Number.isFinite(circleData.center_lon) ? circleData.center_lon : point.lng;
-      const radiusKm = Number.isFinite(circleData.radius_km) ? circleData.radius_km : windAloftLastPointRadius;
-      const lowOnly = circleData.layers.every(l => l.confidence === 'low' || l.single_aircraft === true);
-      const style = lowOnly
-        ? { color: '#d97706', weight: 1.2, opacity: 0.55, fillColor: '#d97706', fillOpacity: 0.06, dashArray: '5 4' }
-        : { color: '#38bdf8', weight: 1.2, opacity: 0.45, fillColor: '#38bdf8', fillOpacity: 0.07 };
-      L.circle([lat, lon], {
-        radius: radiusKm * 1000, ...style, interactive: false
-      }).addTo(windAloftLayer);
-      L.circle([lat, lon], {
-        radius: radiusKm * 1000,
-        color: style.color, weight: Math.max(2, style.lineWidth || 1.2), opacity: Math.max(0.6, style.opacity || 0.4),
-        dashArray: style.dashArray, fill: false, interactive: false,
-        pane: windAloftOutlinePaneName()
-      }).addTo(windAloftLayer);
-      features.push({
-        type: 'Feature',
-        geometry: { type: 'Polygon', coordinates: [windAloftCircleRing(lat, lon, radiusKm)] },
-        properties: { fillColor: style.fillColor, fillOpacity: Math.max(style.fillOpacity, 0.08), lineColor: style.color }
-      });
-    }
-  }
-
-  window._windAloft3DGeoJSON = { type: 'FeatureCollection', features };
-  sync3DWindAloft();
-}
-
-function maybeRefreshWindAloft() {
-  if (!windAloftOverlayEnabled() || document.hidden || replayActive) return;
-  if (!windAloftGridFetchAt || Date.now() - windAloftGridFetchAt >= 5 * 60 * 1000) {
-    fetchWindAloftGrid(true).then(() => updateWindAloftLayer(true));
-    return;
-  }
-  // The chip's detailed sounding has its own 5-minute clock, independent of
-  // the coarse grid refresh, so an open local view keeps its readings current.
-  const bounds = map.getBounds();
-  if (windAloftHasCenterCell() &&
-      !soundingDataIsFresh(lastSoundingData, windAloftSoundingKeyForView(), 5 * 60 * 1000)) {
-    updateWindAloftLayer();
-  }
-}
 
 const WIDE_VIEW_AREA = 100;
 const LIVE_BBOX_PAD_FRACTION = 0.15;
