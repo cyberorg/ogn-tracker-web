@@ -599,3 +599,69 @@ export function initLiveData(c) {
 }
 
 export { applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive };
+
+// renderFeedStatusBanner: the feed/collector status line above the map. Extracted
+// from app.js Dec 21 2026. Live state stays in app.js and is reached through feedCtx
+// accessors.
+
+let feedCtx = null;
+
+function renderFeedStatusBanner() {
+  const banner = feedCtx.$('feedStatusBanner');
+  if (!banner) return;
+  if (feedCtx.replayActive()) { banner.hidden = true; return; }
+  // A tab that was backgrounded (or a device waking up) still holds the last
+  // payload timestamp until its first poll completes; that is not a collector
+  // pause, so keep the banner hidden until fetchLive resolves.
+  if (feedCtx.feedResumePending()) { banner.hidden = true; return; }
+  // Nothing has ever connected and we are still inside the grace window:
+  // "Connecting…" is the expected state, not a problem to explain.
+  if (!feedCtx.lastFetchOkAtMs() && !feedCtx.feedDataUpdatedMs() && Date.now() < feedCtx.feedBannerGraceUntilMs()) { banner.hidden = true; return; }
+
+  const now = Date.now();
+  const fetchAgeSec = feedCtx.lastFetchOkAtMs()
+    ? Math.max(0, Math.floor((now - feedCtx.lastFetchOkAtMs()) / 1000)) : null;
+  const dataAgeSec = feedCtx.feedDataUpdatedMs()
+    ? Math.max(0, Math.floor((feedCtx.serverNow() - feedCtx.feedDataUpdatedMs()) / 1000)) : null;
+
+  let kind = 'warning', title = '', detail = '', age = '';
+  if (!feedCtx.lastFetchOkAtMs() && feedCtx.liveFailures() >= 2) {
+    kind = 'error';
+    title = 'Feed unavailable';
+    detail = 'ogn-proxy.php has not returned data yet. Check the proxy service, then retry.';
+  } else if (feedCtx.liveFailures() > 0 && fetchAgeSec !== null && fetchAgeSec > 30) {
+    title = 'Live updates delayed';
+    detail = 'The browser cannot reach the proxy reliably; showing the last data received.';
+    age = `last fetch ${feedCtx.fmtAge(fetchAgeSec)}`;
+  } else if (dataAgeSec === null) {
+    title = feedCtx.lastFetchOkAtMs() ? 'Feed status unknown' : 'Waiting for first data…';
+    detail = 'Waiting for the first successful proxy response.';
+  } else if (dataAgeSec > 120 && feedCtx.feedPausedConfirmPolls() >= 2) {
+    kind = 'error';
+    title = 'Collector looks paused';
+    detail = 'No new positions have been stored for over two minutes. Existing aircraft may be stale.';
+    age = `newest packet ${feedCtx.fmtAge(dataAgeSec)}`;
+  } else if (dataAgeSec > 60 && feedCtx.feedSlowConfirmPolls() >= 2) {
+    title = 'Feed running slow';
+    detail = 'The newest stored position is older than usual; delayed packets will appear automatically.';
+    age = `newest packet ${feedCtx.fmtAge(dataAgeSec)}`;
+  } else {
+    banner.hidden = true;
+    return;
+  }
+
+  banner.hidden = false;
+  banner.className = `feed-status-banner ${kind}`;
+  const icon = feedCtx.$('feedStatusIcon'), titleEl = feedCtx.$('feedStatusTitle');
+  const detailEl = feedCtx.$('feedStatusDetail'), ageEl = feedCtx.$('feedStatusAge');
+  if (icon) icon.textContent = kind === 'error' ? '⚠' : '⏱';
+  if (titleEl) titleEl.textContent = title;
+  if (detailEl) detailEl.textContent = detail;
+  if (ageEl) ageEl.textContent = age;
+}
+
+export function initFeedBanner(c) {
+  feedCtx = c;
+}
+
+export { renderFeedStatusBanner };

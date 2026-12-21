@@ -48,6 +48,7 @@ import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
 import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-map.js';
 import { initMenuHover, bindDesktopMenuHover } from './prefs.js';
+import { initFeedBanner, renderFeedStatusBanner } from './live-data.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -4851,59 +4852,19 @@ function setStatus(kind, text) {
 // Cold start: give the first connection attempt a grace period before
 // explaining a degraded feed — the status line already says "Connecting".
 const feedBannerGraceUntilMs = Date.now() + 10000;
-function renderFeedStatusBanner() {
-  const banner = $('feedStatusBanner');
-  if (!banner) return;
-  if (replayActive) { banner.hidden = true; return; }
-  // A tab that was backgrounded (or a device waking up) still holds the last
-  // payload timestamp until its first poll completes; that is not a collector
-  // pause, so keep the banner hidden until fetchLive resolves.
-  if (feedResumePending) { banner.hidden = true; return; }
-  // Nothing has ever connected and we are still inside the grace window:
-  // "Connecting…" is the expected state, not a problem to explain.
-  if (!lastFetchOkAtMs && !feedDataUpdatedMs && Date.now() < feedBannerGraceUntilMs) { banner.hidden = true; return; }
-
-  const now = Date.now();
-  const fetchAgeSec = lastFetchOkAtMs
-    ? Math.max(0, Math.floor((now - lastFetchOkAtMs) / 1000)) : null;
-  const dataAgeSec = feedDataUpdatedMs
-    ? Math.max(0, Math.floor((serverNow() - feedDataUpdatedMs) / 1000)) : null;
-
-  let kind = 'warning', title = '', detail = '', age = '';
-  if (!lastFetchOkAtMs && liveFailures >= 2) {
-    kind = 'error';
-    title = 'Feed unavailable';
-    detail = 'ogn-proxy.php has not returned data yet. Check the proxy service, then retry.';
-  } else if (liveFailures > 0 && fetchAgeSec !== null && fetchAgeSec > 30) {
-    title = 'Live updates delayed';
-    detail = 'The browser cannot reach the proxy reliably; showing the last data received.';
-    age = `last fetch ${fmtAge(fetchAgeSec)}`;
-  } else if (dataAgeSec === null) {
-    title = lastFetchOkAtMs ? 'Feed status unknown' : 'Waiting for first data…';
-    detail = 'Waiting for the first successful proxy response.';
-  } else if (dataAgeSec > 120 && feedPausedConfirmPolls >= 2) {
-    kind = 'error';
-    title = 'Collector looks paused';
-    detail = 'No new positions have been stored for over two minutes. Existing aircraft may be stale.';
-    age = `newest packet ${fmtAge(dataAgeSec)}`;
-  } else if (dataAgeSec > 60 && feedSlowConfirmPolls >= 2) {
-    title = 'Feed running slow';
-    detail = 'The newest stored position is older than usual; delayed packets will appear automatically.';
-    age = `newest packet ${fmtAge(dataAgeSec)}`;
-  } else {
-    banner.hidden = true;
-    return;
-  }
-
-  banner.hidden = false;
-  banner.className = `feed-status-banner ${kind}`;
-  const icon = $('feedStatusIcon'), titleEl = $('feedStatusTitle');
-  const detailEl = $('feedStatusDetail'), ageEl = $('feedStatusAge');
-  if (icon) icon.textContent = kind === 'error' ? '⚠' : '⏱';
-  if (titleEl) titleEl.textContent = title;
-  if (detailEl) detailEl.textContent = detail;
-  if (ageEl) ageEl.textContent = age;
-}
+initFeedBanner({
+  $: (...a) => $(...a),
+  replayActive: () => replayActive,
+  feedResumePending: () => feedResumePending,
+  lastFetchOkAtMs: () => lastFetchOkAtMs,
+  feedDataUpdatedMs: () => feedDataUpdatedMs,
+  feedBannerGraceUntilMs: () => feedBannerGraceUntilMs,
+  serverNow: (...a) => serverNow(...a),
+  liveFailures: () => liveFailures,
+  fmtAge: (...a) => fmtAge(...a),
+  feedPausedConfirmPolls: () => feedPausedConfirmPolls,
+  feedSlowConfirmPolls: () => feedSlowConfirmPolls,
+});
 
 function showToast(msg, durationMs = 1800) {
   let t = document.getElementById('appToast');
