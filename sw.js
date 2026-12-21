@@ -23,6 +23,7 @@ const SHELL = [
   './js/export.js',
   './js/hud.js',
   './js/mobile-ui.js',
+  './js/s3d-map.js',
   './js/replay.js',
   './js/track-transport.js',
   './js/live-transport.js',
