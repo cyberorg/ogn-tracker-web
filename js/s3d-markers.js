@@ -217,7 +217,7 @@ function s3dRefreshMarkerStyle(item) {
   const color = ctx.s3dResolveColor(s3dMarkerColor(item), ctx.THEME.accent);
   item.s3dType = type;
   item.s3dColor = color;
-  item.ctx.s3dTemplateKey = ctx.s3dTemplateKey(type, color);
+  item.s3dTemplateKey = ctx.s3dTemplateKey(type, color);
   if (item.s3dColor !== prevStyleColor || item.s3dType !== prevStyleType) ctx.s3dMarkerGeometryDirty = true;
   const markerPx = s3dMarkerPxForType(type);
   item.s3dMarkerPx = markerPx;
@@ -677,4 +677,194 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mx, my, mz, meter
 
 export function initS3dMarkers(c) { ctx = c; }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker };
+function replayMarkerType(address, baseAc, replayType, igcTrack) {
+  if (igcTrack) return igcTrack.aircraftType || 0;
+  const fromReplay = Number(replayType);
+  if (Number.isFinite(fromReplay) && fromReplay > 0) return fromReplay;
+  const live = ctx.getResolvedType(baseAc || {});
+  if (live) return live;
+  const hex = ctx.aircraftHexId(address) || String(address || '').toLowerCase();
+  const cachedType = Number(ctx.ddbCache().get(hex)?.ddbAircraftType);
+  return Number.isFinite(cachedType) && cachedType > 0 ? cachedType : 0;
+}
+
+function sync3DReplayPoints() {
+  if (ctx.map3dPaused() || !ctx.map3d() || !ctx.map3dActive() || !ctx.replayActive()) return;
+  const seen = new Set();
+  let changed = false;
+  for (const p of ctx.replayPoints() || []) {
+    if (!Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
+    if (ctx.replayFollowAddress() && ctx.replayDeviceKey(p.id) === ctx.replayDeviceKey(ctx.replayFollowAddress())) continue;
+    const key = `rpts:${p.id}`;
+    seen.add(key);
+    const addr = String(p.id).toLowerCase();
+    const selAddr = ctx.findAircraftByAddress(addr)?.address || ctx.canonicalAddress(addr);
+    const baseAc = ctx.findAircraftByAddress(addr);
+    const igcTrack = (ctx.replaySource() === 'igc') ? ctx.igcTracks().get(p.id) : null;
+    const selectedColor = igcTrack ? igcTrack.color : (ctx.aircraftColorOverride(selAddr) || ctx.selectedTracks().get(selAddr)?.color || ctx.replayColorFor(addr));
+    // Selection is manual in replay: only aircraft the user actually selected
+    // get the halo, always-on label and full model. Others use the normal
+    // unselected treatment.
+    const selected = ctx.selectedTracks().has(selAddr);
+    const course = Number.isFinite(p.course) ? p.course : (baseAc?.course ?? null);
+    const iconSig = `${p.id}|${p.label ?? ''}|${selectedColor}`;
+    // Identity/appearance only: lat/lon/alt/ts/course are mutated in place
+    // every frame by updateReplayFieldMarkers() and moved by
+    // sync3DReplayFieldPositions(), so including them here made every marker
+    // re-upsert (popup rebuild + label re-schedule) on every single frame.
+    const replaySig = [
+      p.id, p.label ?? '',
+      selectedColor, selected ? '1' : '0',
+      baseAc?.type ?? '', p.type ?? '', baseAc?.snr ?? '', baseAc?.receiver ?? '',
+      igcTrack ? `igc${igcTrack.aircraftType}` : ''
+    ].join('|');
+    const existing = ctx.map3dDomMarkers().get(key);
+    if (existing && existing.replaySig === replaySig) continue;
+    changed = true;
+    const name = ctx.esc(p.label);
+    const iconHtml = selectedColor
+      ? `<div class="glider-wrap" style="${ctx.markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`
+      : `<div class="glider-wrap" style="${ctx.markerColorStyle(ctx.THEME.yellow)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`;
+    const popupObj = {
+      lat: p.lat,
+      lon: p.lon,
+      id: p.id,
+      liveLabel: p.label,
+      address: addr,
+      altitude: p.alt ?? null,
+      speed: Number.isFinite(p.speed) ? p.speed * 3.6 : null,
+      course,
+      climb: p.climb ?? null,
+      snr: baseAc?.snr ?? null,
+      weather: baseAc?.weather ?? null,
+      type: replayMarkerType(addr, baseAc, p.type, igcTrack),
+      receiver: baseAc?.receiver ?? '',
+      aprsPacket: baseAc?.aprsPacket || '',
+      aprsReceivedAt: p.ts || '',
+      receivedAtMs: (Number(p.ts) || 0) * 1000,
+      selected
+    };
+    s3dUpsertDomMarker(key, p.lat, p.lon, p.alt, iconHtml, popupObj, {
+      iconSig,
+      replaySig,
+      selected,
+      onClick: () => {
+        // Tap toggles manual selection (halo + track), even in IGC replay.
+        ctx.toggleSelection(igcTrack ? (igcTrack.id || addr) : addr, false);
+        sync3DReplayPoints();
+      }
+    });
+    // Replay markers carry their own class so the always-on label rule can
+    // target them without touching the shared show-name/collision logic.
+    const rpItem = ctx.map3dDomMarkers().get(key);
+    if (rpItem) rpItem.el.classList.add('s3d-replay-point');
+  }
+  for (const [key, item] of [...ctx.map3dDomMarkers().entries()]) {
+    if (key.startsWith('rpts:') && !seen.has(key)) {
+      item.el.remove();
+      ctx.map3dDomMarkers().delete(key);
+      ctx.s3dMarkerGeometryDirty = true;
+      changed = true;
+    }
+  }
+  if (changed) ctx.s3dScheduleLabelUpdate();
+}
+
+// Per-frame pose update for the non-focused replay fleet. sync3DReplayPoints()
+// still owns creation/labels/colours on slice loads; this path only moves
+// existing markers, so it skips markerIcon(), innerHTML and popup rebuilds.
+function sync3DReplayFieldPositions(entries) {
+  if (ctx.map3dPaused() || !ctx.map3dActive() || !ctx.replayActive() || !Array.isArray(entries)) return;
+  let changed = false;
+  for (const e of entries) {
+    if (!e || !Number.isFinite(e.lat) || !Number.isFinite(e.lon)) continue;
+    const item = ctx.map3dDomMarkers().get(`rpts:${e.id}`);
+    if (!item) continue;
+    const alt = Number.isFinite(e.alt) ? e.alt : null;
+    if (item.lat === e.lat && item.lon === e.lon && item.alt === alt) continue;
+    item.lat = e.lat;
+    item.lon = e.lon;
+    item.alt = alt;
+    // Force the projection cache to re-project this marker on the next frame.
+    item.s3dProjFrame = -1;
+    if (item.popupData) {
+      const p = item.popupData;
+      p.lat = e.lat;
+      p.lon = e.lon;
+      p.altitude = alt;
+      if (Number.isFinite(e.course)) p.course = e.course;
+      if (Number.isFinite(e.speed)) p.speed = e.speed * 3.6;
+      if (Number.isFinite(e.climb)) p.climb = e.climb;
+      if (Number.isFinite(e.ts)) p.receivedAtMs = e.ts * 1000;
+    }
+    changed = true;
+  }
+  if (changed) {
+    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+  }
+}
+
+function sync3DReplayFocus(pos) {
+  if (ctx.map3dPaused() || !ctx.map3d() || !ctx.map3dActive()) return;
+  const key = 'rfocus:active';
+  if (!pos || !ctx.replayActive() || !ctx.replayFollowAddress()) {
+    const existing = ctx.map3dDomMarkers().get(key);
+    if (existing) { existing.el.remove(); ctx.map3dDomMarkers().delete(key); ctx.s3dMarkerGeometryDirty = true; }
+    return;
+  }
+  const label = ctx.esc(ctx.replayFocusLabel());
+  const baseAc = ctx.findAircraftByAddress(ctx.replayFollowAddress());
+  const igcTrack = (ctx.replaySource() === 'igc') ? ctx.igcTracks().get(ctx.replayFollowAddress()) : null;
+  const replayEntry = (ctx.replayPoints() || []).find(p => p.id === ctx.replayFollowAddress());
+  const addr = ctx.replayFollowAddress().toLowerCase();
+  const selAddr = ctx.canonicalAddress(addr);
+  const selected = ctx.selectedTracks().has(selAddr);
+  const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
+  const metricsText = ctx.replayFocusMetricsText(pos);
+  const replayColor = igcTrack ? igcTrack.color : (ctx.aircraftColorOverride(selAddr) || ctx.selectedTracks().get(selAddr)?.color || ctx.replayColorFor(ctx.replayFollowAddress()));
+  const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
+  const iconHtml = `<div class="glider-wrap focused" style="${ctx.markerColorStyle(replayColor)}"><div class="glider-label" title="${label}"><span class="label-name">${label}</span></div>${ctx.focusHudHtml(metricsText)}</div>`;
+  const popupObj = {
+    ...(baseAc || {}),
+    lat: pos.lat,
+    lon: pos.lon,
+    id: ctx.replayFollowAddress(),
+    liveLabel: baseAc?.liveLabel || ctx.replayFocusLabel(),
+    address: addr,
+    altitude: pos.alt ?? baseAc?.altitude ?? null,
+    speed: pos.speed != null ? pos.speed * 3.6 : (baseAc?.speed ?? null),
+    climb: pos.climb != null ? Number(pos.climb.toFixed(1)) : (baseAc?.climb ?? null),
+    course,
+    snr: baseAc?.snr ?? null,
+    receiver: baseAc?.receiver ?? '',
+    type: replayMarkerType(addr, baseAc, replayEntry?.type, igcTrack),
+    selected,
+    receivedAtMs: (Number(pos.ts) || Math.floor(ctx.replayTsMs() / 1000)) * 1000
+  };
+  s3dUpsertDomMarker(key, pos.lat, pos.lon, pos.alt, iconHtml, popupObj, {
+    focused: true,
+    selected,
+    iconSig,
+    onClick: () => {
+      if (igcTrack) {
+        ctx.focusReplayAircraft(igcTrack.id || addr, { pan: true });
+      } else {
+        if (!ctx.selectedTracks().has(addr)) ctx.toggleSelection(addr, false);
+      }
+    }
+  });
+  const item = ctx.map3dDomMarkers().get(key);
+  if (item) {
+    item.el.classList.toggle('no-replay-fix', !!pos.noFix);
+    item.el.classList.toggle('replay-interpolated', !!pos.interpolated);
+  }
+  ctx.s3dScheduleLabelUpdate();
+  try { if (ctx.map3dActive()) ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+}
+
+// Coalesce 3D line geometry rebuilds into one pass per frame. Several
+// independent callers (live data ticks, follow smoothing, zoom, terrain
+// refresh) can mark dirty for the same frame; without this they each rebuild
+// the same tubes.
+
+export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus };
