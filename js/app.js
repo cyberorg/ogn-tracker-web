@@ -25,6 +25,7 @@ import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_
 import { initAirspace, AIRSPACE_CLASS_GROUPS, AIRSPACE_DEFAULT_PREFS, AIRSPACE_GROUP_BY_CLASS, AIRSPACE_PREFS_STORAGE_KEY, AIRSPACE_STORAGE_KEY, SAVED_AIRSPACES_STORAGE_KEY, airspaceFilteredGeoJSON, airspacePopupHtml, airspaceFeatureColor, airspaceClassRaw, airspaceFeaturesAtLatLng, airspaceAltMeters, airspaceFeatureVisible, parseAirspaceAltToken, savedAirspaces, airspacePrefs, airspaceLayer, parseOpenAirToGeoJson, normalizeAirspaceGeoJson, deriveAirspaceName, renderAirspaceLayer, renderSavedAirspaces, syncAirspaceSettingsUI, renderAirspaceClassList, refreshAirspaceDisplay, initAirspaceSettingsUI, syncClearAirspaceButton, airspaceGroupId, airspaceGroupColor, airspaceClassEnabled, airspaceStyleFeature, airspaceVisibleFeatureCollection, getLoadedAirspaceClasses, saveSavedAirspaces, loadAirspacePrefs, saveAirspacePrefs } from './airspace.js';
 import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults } from './prefs.js';
 import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnbindPopupDetails, s3dBind2DPopupHandlers, s3dPositionPopup, s3dRepositionOpenPopups, refresh3DPopup, refresh3DPopupForAddress, s3dOpenPopupForKey, s3dCloseOffscreenPopups, forgetPopupForMarker, popupSourceStillAlive, showMessagePopup, showHashLookupMessage, raisePopupPane, syncRaisedPopupPane, popupSafeBottom, panPopupInView, centerPopupInView, centerFocusedPopupInView, keepOpenPopupAboveBar, popupRow, popupRowHtml, popup, refreshMarkerPopup, refreshOpenPopupForAddress } from './popups.js';
+import { initAlerts, save24hAlerts, jumpToAlertAddress, describeAlertOutcome, record24hAlerts, buildAlertRowHtml, render24hAlertsSummary, checkPinnedNotifications, renderEmergencyBanner, ensureNotifyPermission } from './alerts.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -6063,15 +6064,58 @@ try {
   }
 } catch (e) {}
 
-function save24hAlerts(nowMs) {
-  try {
-    const pruned = [...alerts24hHistory.values()]
-      .filter(item => (nowMs - item.tsMs) <= ALERT_24H_TTL_MS && !/^need a ride/i.test(String(item.status)))
-      .sort((a, b) => b.tsMs - a.tsMs)
-      .slice(0, 100);
-    localStorage.setItem(ALERTS_24H_STORAGE_KEY, JSON.stringify(pruned));
-  } catch (e) {}
-}
+initAlerts({
+  ALERT_24H_TTL_MS: () => ALERT_24H_TTL_MS,
+  ALERTS_24H_STORAGE_KEY: () => ALERTS_24H_STORAGE_KEY,
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  markers: () => markers,
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  aircraft: () => aircraft,
+  revealMapForListAction: (...a) => revealMapForListAction(...a),
+  map: () => map,
+  ALERT_FOCUS_ZOOM: () => ALERT_FOCUS_ZOOM,
+  selectedTracks: () => selectedTracks,
+  toggleSelection: (...a) => toggleSelection(...a),
+  clearLastKnownAlertVisuals: (...a) => clearLastKnownAlertVisuals(...a),
+  openAircraftOnMap: (...a) => openAircraftOnMap(...a),
+  alerts24hHistory: () => alerts24hHistory,
+  serverNow: (...a) => serverNow(...a),
+  fmtAge: (...a) => fmtAge(...a),
+  formatClockAtZone: (...a) => formatClockAtZone(...a),
+  lastSeenClockText: (...a) => lastSeenClockText(...a),
+  lastAltCache: () => lastAltCache,
+  distMeters: (...a) => distMeters(...a),
+  getInferredStatus: (...a) => getInferredStatus(...a),
+  alertAircraftForItem: (...a) => alertAircraftForItem(...a),
+  $: (...a) => $(...a),
+  fmtAltCompact: (...a) => fmtAltCompact(...a),
+  fmtAlt: (...a) => fmtAlt(...a),
+  typeName: (...a) => typeName(...a),
+  getCurrentViewToken: (...a) => getCurrentViewToken(...a),
+  esc: (...a) => esc(...a),
+  showLastKnownAlertMarker: (...a) => showLastKnownAlertMarker(...a),
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  openAlertPopup3D: (...a) => openAlertPopup3D(...a),
+  OFFLINE_THRESHOLD_SEC: () => OFFLINE_THRESHOLD_SEC,
+  parseEmergencyStatus: (...a) => parseEmergencyStatus(...a),
+  displayName: (...a) => displayName(...a),
+  HMS_FORMAT: () => HMS_FORMAT,
+  get alertsSummarySig() { return alertsSummarySig; },
+  set alertsSummarySig(v) { alertsSummarySig = v; },
+  alertsCollapsed: () => alertsCollapsed,
+  alertsEnabled: () => alertsEnabled,
+  notifyPinnedEnabled: () => notifyPinnedEnabled,
+  pinnedAircraft: () => pinnedAircraft,
+  notifyStarredEnabled: () => notifyStarredEnabled,
+  buddies: () => buddies,
+  lastPinnedStatus: () => lastPinnedStatus,
+  getDisplayStatus: (...a) => getDisplayStatus(...a),
+  isEmergency: (...a) => isEmergency(...a),
+  playBeep: (...a) => playBeep(...a),
+  get emergencyBannerDismissedSig() { return emergencyBannerDismissedSig; },
+  set emergencyBannerDismissedSig(v) { emergencyBannerDismissedSig = v; },
+});
 
 const pinnedAircraft = new Set();
 try {
@@ -9513,101 +9557,6 @@ function alertAircraftForItem(item, key, altM, lastSeenMs) {
   return a;
 }
 
-function jumpToAlertAddress(address) {
-  const rawKey = String(address || '').toLowerCase();
-  const key = canonicalAddress(rawKey);
-  if (!key) return;
-  if (markers.has(key)) {
-    const liveA = findAircraftByAddress(key) || aircraft.find(x => x.address === key);
-    if (liveA && Number.isFinite(liveA.lat) && Number.isFinite(liveA.lon)) {
-      if (window.innerWidth <= 800) revealMapForListAction();
-      map.setView([liveA.lat, liveA.lon], Math.max(map.getZoom(), ALERT_FOCUS_ZOOM), { animate: false });
-    }
-    if (!selectedTracks.has(key)) toggleSelection(key, false);
-    clearLastKnownAlertVisuals();
-    openAircraftOnMap(key, liveA);
-    return;
-  }
-  const item = alerts24hHistory.get(key) || alerts24hHistory.get(rawKey);
-  if (item && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
-    // Mobile: exit the list overlay so the map and the alert pin are visible.
-    // The old scrollIntoView was a no-op while list-mode covered the map.
-    revealMapForListAction();
-    // Select like the live branch so the unselect/cancel controls appear;
-    // without this the pin+popup looked selected with no way to cancel.
-    if (!selectedTracks.has(key)) toggleSelection(key, false);
-    const nowMs = serverNow();
-    const lastSeenMs = item.latestTsMs || item.tsMs;
-    const lastSeenAge = fmtAge(Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000)));
-    const exactTime = formatClockAtZone(lastSeenMs);
-    const lastSeenClock = lastSeenClockText(lastSeenMs, item.lat, item.lon, exactTime);
-    const outcome = describeAlertOutcome(item, nowMs);
-    const lastStatus = item.lastStatus || item.status;
-    const liveA = aircraft.find(x => x.address === key);
-    let altM = Number.isFinite(item.alt) ? item.alt : liveA?.altitude;
-    if (altM == null && item.raw) {
-      const altMatch = item.raw.match(/\/A=(-?\d{6})/);
-      if (altMatch) altM = Math.round(parseInt(altMatch[1], 10) * 0.3048);
-    }
-    if (altM == null) {
-      const lastAlt = lastAltCache.get(key);
-      if (lastAlt) {
-        const d = distMeters(lastAlt.lat, lastAlt.lon, item.lat, item.lon);
-        if (d <= 20) altM = lastAlt.alt;
-      }
-    }
-    const latStr = item.lat.toFixed(6), lonStr = item.lon.toFixed(6);
-    const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lonStr)}`;
-    const posText = altM != null ? `${latStr},${lonStr},${fmtAltCompact(altM)}` : `${latStr},${lonStr}`;
-    const shareUrl = `${location.href.replace(/#.*/, '')}#${item.lat.toFixed(4)},${item.lon.toFixed(4)},${Math.max(map.getZoom(), ALERT_FOCUS_ZOOM)},${encodeURIComponent(item.address)},${getCurrentViewToken()}`;
-    const updateStatus = outcome || (item.alertStillOn ? 'Alert still on' : (item.normalAfter ? 'Normal after alert' : ''));
-    const inferredStatus = typeof getInferredStatus === 'function' ? getInferredStatus(liveA || { lat: item.lat, lon: item.lon, altitude: altM, speed: 0, climb: 0, aprsPacket: item.raw || '' }) : '';
-    const sarTxt = [
-      `SAR Info: ${item.name}`,
-      `Status: ${item.status || 'Unknown'}`,
-      updateStatus ? `Update status: ${updateStatus}` : null,
-      inferredStatus ? `Inferred status: ${inferredStatus}` : null,
-      `Coords: ${latStr}, ${lonStr}`,
-      `Alt: ${altM != null ? fmtAlt(altM) : 'N/A'}`,
-      `Last heard: ${lastSeenAge}`,
-      `Map: ${mapsUrl}`,
-      `Tracker: ${shareUrl}`
-    ].filter(Boolean).join('\n');
-    const alertA = alertAircraftForItem(item, key, altM, lastSeenMs);
-    const alertHtml = `
-        <div class="popup-title">${esc(item.name)}</div>
-        <div class="popup-actions">
-          <button type="button" data-act="alert-sar" data-sar="${esc(sarTxt)}">📋 SAR</button>
-        </div>
-        <div class="popup-grid">
-          <div class="popup-value"><span>Alert</span><br><b style="color:var(--red)">${esc(item.status)}</b></div>
-          <div class="popup-value"><span>Type</span><br><b>${esc(typeName(alertA))}</b></div>
-          <div class="popup-value"><span>Last status</span><br><b>${esc(lastStatus)}</b></div>
-          <div class="popup-value popup-full popup-last-seen"><span>Last seen</span><b>${esc(`${lastSeenClock} (${lastSeenAge})`)}</b></div>
-          ${outcome ? `<div class="popup-value popup-full"><span>State</span><br><b style="color:var(--yellow)">${esc(outcome)}</b></div>` : ''}
-          <div class="popup-value popup-full"><span>Position</span><br><a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline">${esc(posText)}</a></div>
-        </div>
-        ${item.raw ? `<div class="popup-raw">${esc(item.raw)}</div>` : ''}
-      `;
-    showLastKnownAlertMarker(alertA, alertHtml);
-    if (map3dReady && map3dActive) {
-      // 3D: move the camera to the last known location and open the custom 3D
-      // popup. A Leaflet popup would be attached to the hidden 2D map and never
-      // visible.
-      openAircraftOnMap(key, alertA, ALERT_FOCUS_ZOOM, false);
-      openAlertPopup3D(`alert:${key}`, alertHtml, alertA);
-    } else {
-      map.setView([item.lat, item.lon], Math.max(map.getZoom(), ALERT_FOCUS_ZOOM));
-      // Defer until after the view move so Leaflet doesn't close/auto-pan it.
-      requestAnimationFrame(() => {
-        L.popup({ ...POPUP_OPTIONS, maxWidth: 360 })
-          .setLatLng([item.lat, item.lon])
-          .setContent(alertHtml)
-          .openOn(map);
-      });
-    }
-  }
-}
 
 function focusListRow(address) {
   if (!address) return;
@@ -10750,75 +10699,8 @@ function isInCurrentViewport(lat, lon, bounds = null, altitude = null) {
   try { return b.contains([lat, lon]); } catch (e) { return false; }
 }
 
-function describeAlertOutcome(item, nowMs) {
-  if (item.normalAfter) return 'Update: Seems back to normal';
-  const latestAgeSec = Math.max(0, Math.floor((nowMs - (item.latestTsMs || item.tsMs)) / 1000));
-  if (item.alertStillOn) {
-    return latestAgeSec < OFFLINE_THRESHOLD_SEC ? 'still live · alert on' : 'Went offline with alert still on';
-  }
-  return latestAgeSec >= OFFLINE_THRESHOLD_SEC ? 'offline' : '';
-}
 
-function record24hAlerts(list, nowMs) {
-  let changed = false;
-  for (const [key, item] of alerts24hHistory.entries()) {
-    if ((nowMs - item.tsMs) > ALERT_24H_TTL_MS || /^need a ride/i.test(String(item.status))) {
-      alerts24hHistory.delete(key);
-      changed = true;
-    }
-  }
-  for (const a of list) {
-    const emergText = parseEmergencyStatus(a.aprsPacket);
-    if (!emergText || /^need a ride/i.test(emergText)) continue;
-    const prev = alerts24hHistory.get(a.address);
-    const nextTs = Math.max(a.receivedAtMs || nowMs, prev ? prev.tsMs : 0);
-    const nextLatestTs = Math.max(a.receivedAtMs || nowMs, prev ? (prev.latestTsMs || 0) : 0);
-    const nextLat = Number.isFinite(a.lat) ? a.lat : (prev ? prev.lat : null);
-    const nextLon = Number.isFinite(a.lon) ? a.lon : (prev ? prev.lon : null);
-    if (!prev || prev.status !== emergText || prev.tsMs !== nextTs || prev.latestTsMs !== nextLatestTs || !prev.firstTsMs) {
-      alerts24hHistory.set(a.address, {
-        address: a.address,
-        name: displayName(a),
-        status: emergText,
-        lastStatus: emergText,
-        lat: nextLat,
-        lon: nextLon,
-        alt: Number.isFinite(a.altitude) ? a.altitude : (prev ? prev.alt : null),
-        raw: a.aprsPacket || (prev ? prev.raw : ''),
-        tsMs: nextTs,
-        firstTsMs: prev ? (prev.firstTsMs || nextTs) : nextTs,
-        latestTsMs: nextLatestTs,
-        normalAfter: false,
-        alertStillOn: true
-      });
-      changed = true;
-    }
-  }
-  if (changed) save24hAlerts(nowMs);
-}
 
-function buildAlertRowHtml(it, nowMs) {
-  const lastSeenMs = it.latestTsMs || it.tsMs;
-  const ageSec = Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000));
-  const outcome = describeAlertOutcome(it, nowMs);
-  const statusText = it.status || 'Emergency alert';
-  const lastStatus = it.lastStatus || statusText;
-  const outcomeHtml = outcome ? `<br><span style="color:var(--yellow);font-weight:600">${esc(outcome)}</span>` : '';
-  const lastStatusHtml = (lastStatus && lastStatus !== statusText) ? `<br><span style="color:var(--muted)">Last: ${esc(lastStatus)}</span>` : '';
-  // Show when the alert was first received; the age below stays "last seen",
-  // matching the age shown for aircraft in the main list.
-  const alertTimeMs = it.firstTsMs || it.tsMs;
-  const alertTime = HMS_FORMAT.format(alertTimeMs);
-  const label = `${it.name} - ${statusText}`;
-  return `<div class="aircraft emergency" data-alert-addr="${esc(it.address)}" data-key="${esc(it.address)}" tabindex="0" role="option" aria-selected="false" aria-label="${esc(label)}">
-    <div class="stripe" style="background:var(--red)"></div>
-    <div>
-      <div class="callsign">${esc(it.name)}</div>
-      <div class="meta"><span style="color:var(--red);font-weight:600">${esc(statusText)}</span>${lastStatusHtml}${outcomeHtml}</div>
-    </div>
-    <div class="alt station-alt" title="Alert first received"><span data-ts="${alertTimeMs}">${esc(alertTime)}</span><div class="age-row"><span class="age" data-ts="${lastSeenMs}" title="Last seen">${fmtAge(ageSec)}</span></div></div>
-  </div>`;
-}
 
 let alertsCollapsed = true;
 try {
@@ -10835,45 +10717,6 @@ try {
 } catch (e) {}
 
 let alertsSummarySig = '';
-function render24hAlertsSummary(nowMs) {
-  const box = $('alerts24hSummary');
-  const head = $('alertsSectionHead');
-  const toggle = $('alertsToggle');
-  const countEl = $('alertsCount');
-  for (const [key, item] of alerts24hHistory.entries()) {
-    if ((nowMs - item.tsMs) > ALERT_24H_TTL_MS || /^need a ride/i.test(String(item.status))) {
-      alerts24hHistory.delete(key);
-    }
-  }
-  const allItems = [...alerts24hHistory.values()].sort((a, b) => (b.latestTsMs || b.tsMs) - (a.latestTsMs || a.tsMs));
-
-  if (!allItems.length) {
-    alertsSummarySig = '';
-    box.hidden = true;
-    box.innerHTML = '';
-    if (head) head.hidden = true;
-    if (countEl) countEl.textContent = '0';
-    return;
-  }
-
-  // Ages tick in place via the 1 s ticker (data-ts spans); rebuild this
-  // innerHTML only on data/collapse changes and a 15 s time bucket (the
-  // outcome text is time-derived). Rebuilding it every second destroyed
-  // hover/focus and reparsed the list for nothing.
-  const sig = `${Math.floor(nowMs / 15000)}|${alertsCollapsed ? 1 : 0}|`
-    + allItems.map(it => `${it.address}|${it.status}|${it.lastStatus}|${it.tsMs}|${it.latestTsMs}|${it.name}|${it.normalAfter ? 1 : 0}${it.alertStillOn ? 1 : 0}`).join(';');
-  if (sig === alertsSummarySig) return;
-  alertsSummarySig = sig;
-
-  if (head) {
-    head.hidden = false;
-    head.classList.toggle('collapsed', alertsCollapsed);
-  }
-  if (toggle) toggle.setAttribute('aria-expanded', String(!alertsCollapsed));
-  if (countEl) countEl.textContent = String(allItems.length);
-  box.hidden = alertsCollapsed;
-  box.innerHTML = `<div class="aircraft-list alerts-list" role="listbox" aria-label="Emergency alerts">${allItems.map(it => buildAlertRowHtml(it, nowMs)).join('')}</div>`;
-}
 
 function buildBuddyRowHtml(address, entry, nowMs) {
   const live = findAircraftByAddress(address);
@@ -10991,27 +10834,6 @@ function playBeep() {
   } catch (e) {}
 }
 
-function checkPinnedNotifications() {
-  if (!alertsEnabled) return;
-  const isNotifyTarget = id => (notifyPinnedEnabled && pinnedAircraft.has(id)) ||
-    (notifyStarredEnabled && buddies.has(id));
-  for (const id of lastPinnedStatus.keys()) {
-    if (!isNotifyTarget(id)) lastPinnedStatus.delete(id);
-  }
-  const notifyStatuses = new Set(['Distress call', 'Distress call automatically', 'Need medical help', 'Need a ride', 'Landed well']);
-  for (const a of aircraft) {
-    if (!isNotifyTarget(a.address)) continue;
-    const st = getDisplayStatus(a);
-    const prev = lastPinnedStatus.get(a.address);
-    if (st && st !== prev && (notifyStatuses.has(st) || isEmergency(a))) {
-      playBeep();
-      if ('Notification' in window && Notification.permission === 'granted') {
-        new Notification(`${displayName(a)}: ${st}`, { body: `Alt: ${fmtAlt(a.altitude) || 'N/A'} · ${a.lat.toFixed(4)}, ${a.lon.toFixed(4)}` });
-      }
-    }
-    if (st) lastPinnedStatus.set(a.address, st);
-  }
-}
 
 function getStationKeys(station) {
   const rawKeys = [station.id, station.address, station.liveLabel, station.streamName, station.callsign, displayName(station)]
@@ -12120,25 +11942,6 @@ function updateListHint(visible = null, bounds = null, candidates = null) {
   syncListFilterPill();
 }
 
-function renderEmergencyBanner(visible) {
-  const emergencies = visible.filter(isEmergency);
-  if (emergencies.length > 0) {
-    const first = emergencies[0];
-    const msg = `🚨 ${emergencies.length} Emergency: ${displayName(first)}`;
-    const sig = `${first.address}|${emergencies.length}|${msg}`;
-    if (emergencyBannerDismissedSig && emergencyBannerDismissedSig !== sig) emergencyBannerDismissedSig = null;
-    if ($('emergencyBannerText').textContent !== msg) $('emergencyBannerText').textContent = msg;
-    $('emergencyJump').dataset.addr = first.address;
-    $('emergencyBanner').dataset.sig = sig;
-    const showBanner = !emergencyBannerDismissedSig;
-    $('emergencyBanner').classList.toggle('show', showBanner);
-    $('mapWrap').classList.toggle('has-emergency', showBanner);
-  } else {
-    $('emergencyBanner').classList.remove('show');
-    $('mapWrap').classList.remove('has-emergency');
-    emergencyBannerDismissedSig = null;
-  }
-}
 
 // Marker-group spiderfy (2D): temporary fan-out markers + legs around the
 // representative while carGroupExpandedRep is set. 3D uses per-item screen
@@ -16367,11 +16170,6 @@ document.addEventListener('pointerdown', () => {
 
 $('btnResetDefaults').addEventListener('click', () => resetFilters(true));
 
-async function ensureNotifyPermission() {
-  if ('Notification' in window && Notification.permission === 'default') {
-    await Notification.requestPermission();
-  }
-}
 
 $('btnNotifyPinned').addEventListener('click', async () => {
   if (!notifyPinnedEnabled) await ensureNotifyPermission();

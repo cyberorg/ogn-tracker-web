@@ -30,6 +30,7 @@ const SHELL = [
   './js/airspace.js',
   './js/prefs.js',
   './js/popups.js',
+  './js/alerts.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',
