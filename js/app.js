@@ -1279,6 +1279,7 @@ initS3dVolumes({
   S3D_VOLUME_RING_MAX_SEG_M: () => S3D_VOLUME_RING_MAX_SEG_M,
   S3D_VOLUME_RING_BULGE_M: () => S3D_VOLUME_RING_BULGE_M,
   s3dVolumesNeedTerrainRebuild: () => s3dVolumesNeedTerrainRebuild,
+  setS3dVolumesNeedTerrainRebuild: v => { s3dVolumesNeedTerrainRebuild = !!v; },
   autoGlobeActive: () => autoGlobeActive,
   s3dLineRadius: (...a) => s3dLineRadius(...a),
   S3D_VOLUME_BASE_WIDTH_PX: () => S3D_VOLUME_BASE_WIDTH_PX,

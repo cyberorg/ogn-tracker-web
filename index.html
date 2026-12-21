@@ -796,10 +796,16 @@ const showBootFailure = () => {
         const r = await withTimeout(import(u).then(() => 'ok', e => String((e && e.message) || e)), 6000);
         out.push(f + ': ' + r);
       };
-      await probe('js/globals.js');
-      out.push('G after globals: ' + typeof window.__OGN_G);
-      await probe('js/replay.js');
-      await probe('js/app.js');
+      // Every module the page fetched, imported one at a time: the already
+      // evaluated ones return instantly, the broken one reports its error.
+      const urls = [...new Set(performance.getEntriesByType('resource')
+        .map(e => e.name)
+        .filter(n => n.startsWith(location.origin) && /\.m?js(\?|$)/.test(n)))];
+      for (const u of urls) {
+        const r = await withTimeout(import(u).then(() => 'ok', e => String((e && e.message) || e)), 4000);
+        out.push(u.split('/').pop().split('?')[0] + ': ' + r);
+      }
+      out.push('G after probes: ' + typeof window.__OGN_G);
       detail.textContent += '\n--- probe ---\n' + out.join('\n');
     })();
   }

@@ -117,7 +117,7 @@ function s3dDensifyVolumeRing(ring, floorM, ref, maxPtsOverride) {
 // build that sampled any not-yet-loaded DEM tile re-queues a rebuild on the
 // next terrain refresh instead of keeping its fallback base.
 function s3dVolumeBuildBegin() { ctx.s3dVolumeTerrainMissed = false; }
-function s3dVolumeBuildEnd() { if (ctx.s3dVolumeTerrainMissed) ctx.s3dVolumesNeedTerrainRebuild() = true; }
+function s3dVolumeBuildEnd() { if (ctx.s3dVolumeTerrainMissed) ctx.setS3dVolumesNeedTerrainRebuild(true); }
 
 // Expanded camera bounds for volume-build culling (pad = one full view span
 // per side, so small pans don't churn the culled set). Null = build
