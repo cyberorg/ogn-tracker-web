@@ -109,12 +109,41 @@ const CINE_SHOTS = {
 };
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
+// Manual [ / ] cycle order (Dec 21 2026, user report "cycling keeps giving top
+// views"): declaration order groups the whole establishing block - all
+// top-down - at the start of the cycle. Bucket by camera elevation and
+// round-robin the buckets so consecutive taps always change the viewing
+// direction. 1-5 keep indexing CINE_SHOT_IDS (their bindings are stable).
+const CINE_CYCLE_IDS = (() => {
+  const tier = id => {
+    const p = Number(CINE_SHOTS[id]?.pitch) || 0;
+    return p < 45 ? 0 : p < 70 ? 1 : 2; // top-down / oblique / air-to-air
+  };
+  const buckets = [[], [], []];
+  for (const id of CINE_SHOT_IDS) buckets[tier(id)].push(id);
+  const out = [];
+  while (out.length < CINE_SHOT_IDS.length) {
+    for (const b of buckets) if (b.length) out.push(b.shift());
+  }
+  return out;
+})();
 const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', 'elevation', 'belowM', 'crane'];
 // Per-shot hold floor in BASE seconds (multiplied by the shot's pace at use).
 // User directive Dec 20 2026: fit as many scenes as possible into a short
 // duration - most scenes should read as 10-40 s segments. 8 s base is
 // ~14 s at the relaxed pace; establishing shots keep the long end.
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch (slow mount needs settle time)
+// Viewing-direction contrast (Dec 21 2026, user report "mostly top views"): a
+// candidate within this pitch band of the current shot reads as the same
+// camera elevation - two top-downs in a row feel like one endless map view
+// even when the shot ids differ - so it pays a score penalty.
+const CINE_PITCH_DIVERSITY_DEG = 20;
+const CINE_PITCH_DIVERSITY_PENALTY = 3;
+export function cinePitchDiversityPenalty(fromPitchDeg, toPitchDeg) {
+  const a = Number(fromPitchDeg), b = Number(toPitchDeg);
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  return Math.abs(a - b) < CINE_PITCH_DIVERSITY_DEG ? -CINE_PITCH_DIVERSITY_PENALTY : 0;
+}
 // Long-hold camera language (pgpilot promo reference, Dec 19 2026): the good
 // cinematic feel is ONE deliberate monotone move per idea, held ~30 s, then a
 // real settle. Shorter holds read as restless re-framing.
@@ -1318,16 +1347,18 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   const scores = {};
 
   // --- ESTABLISHING / ENVIRONMENTAL ---
-  scores.wide_establishing = (cineNarrativePhase === 'opening') ? 8 : 2;
+  // wide_establishing used to open at 8 and, with the opening-phase +3, beat
+  // every air-to-air shot for minutes (user report: mostly top views).
+  scores.wide_establishing = (cineNarrativePhase === 'opening') ? 5 : 2;
   scores.ridge_reveal = ridge ? 9 : 0;
   scores.valley_sweep = (agl > 800 && speed > 30 && !thermalling) ? 6 : 1;
   scores.cloud_street = nearCloudBase ? 7 : 0;
   scores.godseye = (cineNarrativePhase === 'opening' && agl > 1500) ? 5 : 1;
 
   // --- INTIMATE / CHARACTER ---
-  scores.trail_classic = 3 + (speed > 40 ? 1 : 0);
+  scores.trail_classic = 4 + (speed > 40 ? 1 : 0);
   scores.trail_tight = (speed > 50 && !thermalling) ? 5 : 1;
-  scores.side_profile = (!thermalling && speed > 25) ? 5 : 1;
+  scores.side_profile = (!thermalling && speed > 25) ? 6 : 1;
   scores.hero_low = (speed > 30 && agl < 500) ? 6 : 1;
   scores.over_shoulder = (turn > 10) ? 4 : 1;
   scores.lead_approach = (replayOn() && speed > 40) ? 5 : 2;
@@ -1381,6 +1412,16 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   if (curFamily && curFamily !== 'landing') {
     for (const id of CINE_SHOT_IDS) {
       if (id !== cineShot && CINE_SHOTS[id]?.family === curFamily) scores[id] = (scores[id] || 0) - 1.5;
+    }
+  }
+  // Viewing-direction contrast: penalize candidates at a similar elevation to
+  // the current shot so the director alternates top-down and air-to-air
+  // framings instead of chaining establishing shots.
+  const curPitch = Number(CINE_SHOTS[cineShot]?.pitch);
+  if (Number.isFinite(curPitch)) {
+    for (const id of CINE_SHOT_IDS) {
+      if (id === cineShot) continue;
+      scores[id] = (scores[id] || 0) + cinePitchDiversityPenalty(curPitch, CINE_SHOTS[id]?.pitch);
     }
   }
 
@@ -2119,6 +2160,7 @@ export function cineButtonState() {
   return {
     shot: cineShot, auto: cineAuto, label: def.label || cineShot,
     family: def.family || '',
+    pitch: Number(def.pitch) || 0,
     progress: cineShotSinceMs ? Math.max(0, Math.min(1, (cinePacedMs - cineShotSinceMs) / minMs)) : 0
   };
 }
@@ -2129,8 +2171,9 @@ export function cineKeyCommand(key) {
   if (key === '0') { cineAuto = true; cineManualUntilMs = 0; cineNextScoreMs = 0; return true; }
   if (key === '[' || key === ']') {
     cineAuto = false;
-    const idx = Math.max(0, CINE_SHOT_IDS.indexOf(cineShot));
-    cineShot = CINE_SHOT_IDS[(idx + (key === ']' ? 1 : CINE_SHOT_IDS.length - 1)) % CINE_SHOT_IDS.length];
+    // Cycle in the elevation-interleaved order, not declaration order.
+    const idx = Math.max(0, CINE_CYCLE_IDS.indexOf(cineShot));
+    cineShot = CINE_CYCLE_IDS[(idx + (key === ']' ? 1 : CINE_CYCLE_IDS.length - 1)) % CINE_CYCLE_IDS.length];
     cineShotSinceMs = 0;
     cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false;
     armManualShotHold();

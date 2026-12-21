@@ -51,7 +51,8 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced, cineNoteSubjectLoss,
   setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs,
-  cineSunPosition, cineLightBucket, cineAxialFormationAxis, cineLatchZoomTarget, cineCurrentPace
+  cineSunPosition, cineLightBucket, cineAxialFormationAxis, cineLatchZoomTarget, cineCurrentPace,
+  cinePitchDiversityPenalty
 } = await import('file://' + resolve(repo, 'js', 'cine.js'));
 
 // Pin a shot by cycling with ']' (auto director off).
@@ -216,6 +217,36 @@ assert.equal(cineButtonState().auto, false, 'manual switch turns auto off');
 assert.equal(cineKeyCommand('0'), true);
 assert.equal(cineButtonState().auto, true, '0 returns to auto');
 assert.equal(cineKeyCommand('x'), false, 'unrelated keys are not consumed');
+
+// --- [ / ] cycles through alternating camera elevations -------------------
+// Declaration order grouped the whole establishing block (all top-down) at
+// the start of the cycle, so a few taps read as one long map view. The cycle
+// is elevation-interleaved: no two consecutive entries are both top-down.
+{
+  cineResetDirector();
+  const ring = [cineButtonState()];
+  for (let i = 0; i < 100; i++) {
+    cineKeyCommand(']');
+    const st = cineButtonState();
+    if (st.shot === ring[0].shot) break;
+    ring.push(st);
+  }
+  assert.equal(new Set(ring.map(s => s.shot)).size, ring.length, 'the cycle visits every shot exactly once');
+  assert.ok(ring.length > 20, `the cycle covers the whole shot library (${ring.length})`);
+  for (let i = 0; i < ring.length; i++) {
+    const a = ring[i], b = ring[(i + 1) % ring.length];
+    assert.ok(!(a.pitch < 45 && b.pitch < 45),
+      `cycle alternates elevation (${a.shot} ${a.pitch}deg -> ${b.shot} ${b.pitch}deg)`);
+  }
+  cineKeyCommand('0');
+}
+
+// --- elevation-diversity penalty: near elevations cost, real changes free -
+assert.equal(cinePitchDiversityPenalty(28, 32), -3, 'near elevations are penalized');
+assert.equal(cinePitchDiversityPenalty(28, 60), 0, 'a real elevation change is free');
+assert.equal(cinePitchDiversityPenalty(78, 76), -3, 'two air-to-air shots count as the same direction');
+assert.equal(cinePitchDiversityPenalty(NaN, 60), 0, 'unknown pitch never penalizes');
+assert.equal(cinePitchDiversityPenalty(20, 40), 0, 'exactly the band edge is free');
 
 // --- a manual shot is a one-shot override, not a pin -----------------------
 {
@@ -788,6 +819,30 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   assert.equal(cineCurrentPace(), 1, 'an action shot keeps full pace');
   assert.ok(pinShot('touchdown'), 'touchdown is pinnable');
   assert.equal(cineCurrentPace(), 1, 'the landing flare keeps full pace');
+}
+
+// --- elevation diversity: a top-down shot hands over to an air-to-air one --
+// From wide_establishing (28 deg) in cruise, valley_sweep (38) used to tie
+// side_profile (78) and win by declaration order; the pitch penalty pushes
+// near-elevation candidates down so the camera actually changes direction.
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  const inp = { lat: 30, lon: 77.6, altM: 1400, speedKmh: 55, climbMps: 0.5, course: 90, baseZoom: 14 };
+  // Warm: leave the opening phase (AGL > 500) so wide_establishing is not
+  // riding its opening bonus.
+  for (let i = 0; i < 24; i++) cineUpdate({ ...inp });
+  assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable');
+  cineKeyCommand('0');
+  let next = cineButtonState();
+  for (let i = 0; i < 1200 && next.shot === 'wide_establishing'; i++) {
+    cineUpdate({ ...inp });
+    next = cineButtonState();
+  }
+  assert.notEqual(next.shot, 'wide_establishing', 'the director leaves the holding top-down shot');
+  assert.ok(next.pitch >= 45, `the handover changes elevation (${next.shot} ${next.pitch} deg)`);
+  setCineFramePaced(false);
+  cineResetDirector();
 }
 
 console.log('unit-cine: OK');
