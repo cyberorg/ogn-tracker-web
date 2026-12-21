@@ -782,6 +782,27 @@ if ('serviceWorker' in navigator) {
         });
       });
     };
+    // Dead-boot diagnostics (phones have no console): remember the first
+    // errors and show them in the fallback box, so a blank map can be reported
+    // with its cause instead of "it's broken".
+    const bootErrors = [];
+    const noteBootError = (text) => {
+      if (window.__OGN_APP_BOOTED || bootErrors.length >= 4) return;
+      const t = String(text || 'unknown error').slice(0, 400);
+      if (!bootErrors.includes(t)) bootErrors.push(t);
+    };
+    window.addEventListener('error', (e) => {
+      // Resource errors (a module 404) have the element as target.
+      if (e.target && e.target !== window && (e.target.src || e.target.href)) {
+        noteBootError('failed to load ' + String(e.target.src || e.target.href).split('/').slice(-2).join('/'));
+      } else {
+        noteBootError((e.message || 'script error') +
+          (e.filename ? ' (' + String(e.filename).split('/').pop() + ':' + (e.lineno || 0) + ')' : ''));
+      }
+    }, true);
+    window.addEventListener('unhandledrejection', (e) => {
+      noteBootError('promise: ' + (e.reason?.message || e.reason || 'rejected'));
+    });
     // Dead-boot fallback: the module never bound the UI (header renders, map
     // blank, buttons dead). Without a waiting worker there is nothing to
     // activate, so offer the user a way out instead of a silent dead screen.
@@ -821,6 +842,13 @@ if ('serviceWorker' in navigator) {
       row.style.cssText = 'display:flex;gap:8px;flex:0 0 auto';
       row.append(retry, clear);
       box.append(msg, row);
+      if (bootErrors.length) {
+        // The captured cause, readable on a phone and copyable for a report.
+        const detail = document.createElement('pre');
+        detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
+        detail.textContent = bootErrors.join('\n');
+        box.append(detail);
+      }
       document.body.appendChild(box);
       // If the app finishes booting late, get out of its way.
       const iv = setInterval(() => {
