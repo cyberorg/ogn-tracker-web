@@ -421,10 +421,97 @@ export function invalidateTerrainSamples() {
 
 export function initS3dMap(c) { ctx = c; }
 
+// The z<=3 imagery base is a masking layer for zoom-out holes: visible only
+// while the map is moving (or until the first idle after a style swap), so
+// idle frames on weak GPUs pay no extra draped-raster draw.
+function s3dSetLowBaseVisible(show) {
+  const m = ctx.map3d;
+  if (!m || !m.getLayer?.('esri-low')) return;
+  const want = show ? 'visible' : 'none';
+  let cur = 'none';
+  try { cur = m.getLayoutProperty('esri-low', 'visibility') || 'none'; } catch (err) {}
+  if (cur === want) return;
+  try { m.setLayoutProperty('esri-low', 'visibility', want); } catch (err) {}
+}
+
+// Parent-level prefetch: zoom-out holes happen because the coarser level's
+// tiles were never requested while zoomed in (MapLibre only retains loaded
+// descendants within maxOverzooming levels and only complete sets; the
+// satellite raster source gets no parent preload, unlike terrain DEM).
+// Warming the next level into the HTTP cache costs no GPU memory and makes
+// the next zoom-out paint immediately. Runs only after a zoom-out settles,
+// capped, deduped, and aborted by the next zoom gesture.
+const S3D_PREFETCH_MAX_TILES = 48;
+const S3D_PREFETCH_CONCURRENCY = 4;
+const s3dPrefetched = new Set();
+let s3dPrefetchAbort = null;
+let s3dPrefetchPrevZoom = null;
+let s3dPrefetchTimer = null;
+
+function s3dCancelPrefetch() {
+  if (s3dPrefetchTimer) { clearTimeout(s3dPrefetchTimer); s3dPrefetchTimer = null; }
+  if (s3dPrefetchAbort) { s3dPrefetchAbort.abort(); s3dPrefetchAbort = null; }
+}
+
+function s3dPrefetchCoarserLevel() {
+  const m = ctx.map3d;
+  if (!m) return;
+  if (!ctx.map3dActive() || ctx.map3dPaused()) return;
+  if (navigator.connection?.saveData) return;
+  const zoom = m.getZoom();
+  if (!Number.isFinite(zoom) || zoom < 2) return;
+  const level = Math.max(0, Math.floor(zoom) - 1);
+  if (level > 12) return; // nothing new beyond the DEM native maxzoom
+  const sources = (m.getStyle?.() || {}).sources || {};
+  // The 3D Esri source is rewritten to the esrisat:// protocol, which plain
+  // fetch() cannot resolve: warm the real https template instead.
+  const imagery = sources.esri ? ctx.ESRI_SAT_TEMPLATE() : null;
+  const dem = level <= 5 ? ctx.MAP3D_DEM_URL() : null;
+  if (!imagery && !dem) return;
+  const n = 2 ** level;
+  const b = m.getBounds();
+  const lonToX = lon => Math.min(n - 1, Math.max(0, Math.floor((lon + 180) / 360 * n)));
+  const latToY = lat => {
+    const clamped = Math.max(-85.05112878, Math.min(85.05112878, lat));
+    const rad = clamped * Math.PI / 180;
+    const y = (1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n;
+    return Math.min(n - 1, Math.max(0, Math.floor(y)));
+  };
+  const x0 = lonToX(b.getWest()), x1 = lonToX(b.getEast());
+  const y0 = latToY(b.getNorth()), y1 = latToY(b.getSouth());
+  const jobs = [];
+  for (let x = x0; x <= x1 && jobs.length < S3D_PREFETCH_MAX_TILES; x++) {
+    for (let y = y0; y <= y1 && jobs.length < S3D_PREFETCH_MAX_TILES; y++) {
+      const key = `${level}/${x}/${y}`;
+      if (s3dPrefetched.has(key)) continue;
+      s3dPrefetched.add(key);
+      // Imagery loads as an <img> in MapLibre: no-cors matches that and an
+      // opaque response still populates the HTTP cache. DEM is fetched with
+      // CORS by MapLibre, so warm it the same way.
+      if (imagery) jobs.push({ url: imagery.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode: 'no-cors' });
+      if (dem) jobs.push({ url: dem.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode: 'cors' });
+    }
+  }
+  if (s3dPrefetched.size > 4000) s3dPrefetched.clear();
+  if (!jobs.length) return;
+  const ctl = new AbortController();
+  s3dPrefetchAbort = ctl;
+  let idx = 0;
+  const worker = async () => {
+    while (idx < jobs.length && !ctl.signal.aborted) {
+      const job = jobs[idx++];
+      try { await fetch(job.url, { signal: ctl.signal, mode: job.mode }); } catch (err) {}
+    }
+  };
+  Promise.allSettled(Array.from({ length: Math.min(S3D_PREFETCH_CONCURRENCY, jobs.length) }, worker))
+    .then(() => { if (s3dPrefetchAbort === ctl) s3dPrefetchAbort = null; });
+}
+
 function setup3DLayers() {
   // The initial load handler and a base-style swap can both finish after the
   // first 3D activation; add the custom sources only once per style.
   ctx.apply3DProjectionAndSky();
+  s3dSetLowBaseVisible(true);
   ctx.s3dInvalidateTerrainCaches();
   cancelTerrainRetry();
   if (ctx.map3d.getSource(ctx.S3D_DEM())) return;
@@ -742,7 +829,15 @@ async function ensure3DMap() {
       // Native-resolution rendering so the focused 3D model stays sharp when
       // zoomed in close (see s3dDesiredPixelRatio / S3D_PANEL_LINE_MAX_PX).
       pixelRatio: ctx.s3dDesiredPixelRatio(),
-      maxCanvasSize: [8192, 8192]
+      maxCanvasSize: [8192, 8192],
+      // Tile URLs are effectively immutable (versioned paths): don't burn
+      // requests re-fetching them just because HTTP headers say they expired.
+      refreshExpiredTiles: false,
+      // High-spec devices get extra in-view cache headroom so a zoom-out can
+      // keep the finer fallback tiles longer (the dynamic cache is viewport
+      // tiles x this count). Weak devices must stay on the default 5 - the
+      // same GPU-memory constraint documented on the DEM tileSize below.
+      ...(ctx.windFlowHighSpec() ? { maxTileCacheZoomLevels: 7 } : {})
     });
   } catch (err) {
     console.warn('3D map init failed:', err);
@@ -827,6 +922,20 @@ async function ensure3DMap() {
     if (ctx.consume3DCameraStop()) return;
     if (ctx.map3dPaused() || !ctx.map3dActive()) return;
     ctx.syncLeafletFrom3D();
+  });
+  // Mask zoom-out holes with the low-zoom imagery base while moving; idle
+  // hides it again (see s3dSetLowBaseVisible).
+  ctx.map3d.on('zoomstart', () => { s3dSetLowBaseVisible(true); s3dCancelPrefetch(); });
+  ctx.map3d.on('idle', () => s3dSetLowBaseVisible(false));
+  // After a zoom-out settles, warm the next coarser level into the HTTP cache
+  // (see s3dPrefetchCoarserLevel). Debounced so a wheel storm issues one batch.
+  ctx.map3d.on('zoomend', () => {
+    const z = ctx.map3d.getZoom();
+    const prev = s3dPrefetchPrevZoom;
+    s3dPrefetchPrevZoom = z;
+    if (prev == null || !(z < prev - 0.05)) return;
+    s3dCancelPrefetch();
+    s3dPrefetchTimer = setTimeout(() => { s3dPrefetchTimer = null; s3dPrefetchCoarserLevel(); }, 350);
   });
   ctx.map3d.on('zoomend', () => {
     // Crossing the bulk threshold swaps task geometry for bulk spots (and
@@ -2284,7 +2393,7 @@ function buildSatelliteVectorStyle() {
         viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);
         viewCtx.s3dSatVectorStyleBuilt = true;
         viewCtx.s3dSatVectorStatus = 'built';
-        return {
+        return viewCtx.decorateSatelliteStyle({
           version: 8,
           glyphs: dark.glyphs,
           ...(dark.sprite ? { sprite: dark.sprite } : {}),
@@ -2296,7 +2405,7 @@ function buildSatelliteVectorStyle() {
             { id: 'esri-sat', type: 'raster', source: 'esri' },
             ...labelLayers
           ]
-        };
+        });
       } finally { clearTimeout(timer); }
     })().catch(err => { viewCtx.s3dSatVectorStylePromise = null; viewCtx.s3dSatVectorStatus = 'failed'; viewCtx.s3dSatVectorFailedAtMs = Date.now(); throw err; });
   }

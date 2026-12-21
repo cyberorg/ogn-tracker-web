@@ -13,6 +13,10 @@ export const terrainLayer = L.tileLayer('https://{s}.tile.opentopomap.org/{z}/{x
   attribution: 'Map data: &copy; <a href="https://www.openstreetmap.org/copyright">OSM</a> | Map style: &copy; <a href="https://opentopomap.org">OpenTopoMap</a>'
 });
 const ESRI_SAT_TILE_URL = (z, x, y) => `https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/${z}/${y}/${x}`;
+// Template form for MapLibre sources / HTTP-cache warming (same service as
+// ESRI_SAT_TILE_URL; the 3D source is rewritten to the esrisat:// protocol at
+// runtime, so prefetch code must use this real https template).
+export const ESRI_SAT_TEMPLATE = 'https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}';
 const esriSatTileCache = new Map();       // 'z/x/y' -> Promise<{buf, crop}>
 const esriSatCroppedCache = new Map();    // 'z/x/y' -> encoded cropped JPEG (ArrayBuffer)
 const esriSatFailUntil = new Map();       // 'z/x/y' -> epoch ms before a retry is allowed
@@ -217,14 +221,65 @@ export const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/
   maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
 });
 
+// Shared decoration for the 3D satellite base style. Both the inline fallback
+// style and the OpenFreeMap vector upgrade go through it, so the extras exist
+// whichever one is active:
+// - a background tone under everything (the satellite style had none: holes
+//   showed the raw canvas/space colour);
+// - a z<=3 imagery base under the main Esri source, shown only while the map
+//   is moving (see s3dSetLowBaseVisible) - one overzoomed low-zoom level masks
+//   the untextured blocks of a zoom-out until the parent tiles land;
+// - raster-fade-duration 0 so newly arrived imagery paints immediately instead
+//   of fading in from transparent.
+export const SATELLITE_LOW_BASE_MAX_ZOOM = 3;
+export function decorateSatelliteStyle(style) {
+  if (!style || !Array.isArray(style.layers)) return style;
+  style.sources = style.sources || {};
+  if (!style.sources.esriLow) {
+    style.sources.esriLow = {
+      type: 'raster',
+      tiles: [ESRI_SAT_TEMPLATE],
+      tileSize: 256,
+      maxzoom: SATELLITE_LOW_BASE_MAX_ZOOM,
+      attribution: 'Tiles &copy; Esri'
+    };
+  }
+  if (!style.layers.some(l => l.type === 'background')) {
+    style.layers.unshift({
+      id: 'ogn-sat-background',
+      type: 'background',
+      paint: {
+        // Space colour at globe zooms, muted slate where imagery sits.
+        'background-color': ['interpolate', ['linear'], ['zoom'], 0, '#101923', 3, '#101923', 6, '#1f262a']
+      }
+    });
+  }
+  if (!style.layers.some(l => l.id === 'esri-low')) {
+    const satIdx = style.layers.findIndex(l => l.id === 'esri-sat');
+    const low = {
+      id: 'esri-low', type: 'raster', source: 'esriLow',
+      layout: { visibility: 'none' },
+      paint: { 'raster-fade-duration': 0 }
+    };
+    if (satIdx >= 0) style.layers.splice(satIdx, 0, low);
+    else style.layers.push(low);
+  }
+  for (const l of style.layers) {
+    if (l.type === 'raster' && (l.id === 'esri-sat' || l.id === 'esri-labels' || l.id === 'esri-low')) {
+      l.paint = { ...(l.paint || {}), 'raster-fade-duration': 0 };
+    }
+  }
+  return style;
+}
+
 export const MAP3D_BASE_STYLES = {
   liberty: 'https://tiles.openfreemap.org/styles/liberty',
-  satellite: {
+  satellite: decorateSatelliteStyle({
     version: 8,
     sources: {
       esri: {
         type: 'raster',
-        tiles: ['https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}'],
+        tiles: [ESRI_SAT_TEMPLATE],
         tileSize: 256,
         maxzoom: 18,
         attribution: 'Tiles &copy; Esri'
@@ -241,7 +296,7 @@ export const MAP3D_BASE_STYLES = {
       { id: 'esri-sat', type: 'raster', source: 'esri' },
       { id: 'esri-labels', type: 'raster', source: 'esriLabels', layout: { visibility: 'none' } }
     ]
-  },
+  }),
   topo: {
     version: 8,
     sources: {

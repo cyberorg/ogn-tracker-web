@@ -12,7 +12,7 @@ import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFo
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
 import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from './utils.js';
 import { initWindFlow, syncWindFlow } from './wind-flow.js';
-import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, registerEsriSatProtocol } from './basemaps.js';
+import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, decorateSatelliteStyle, ESRI_SAT_TEMPLATE, registerEsriSatProtocol } from './basemaps.js';
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 import { initMapControls, mapFullscreenControl, mapIsFullscreen, exitMapFullscreen, toggleMapFullscreen, syncFullscreenControlsButton, toggleFullscreenControls, syncMapFullscreenUi, LocateControl, ResetCameraControl, FullscreenControl, FULLSCREEN_ICON, RESTORE_FULLSCREEN_ICON, FS_CONTROLS_ICON } from './map-controls.js';
 import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSavedLocation, updateSavedLocationCycleButton, bookmarks, savedLocationCycleIndex, BOOKMARKS_STORAGE_KEY } from './bookmarks.js';
@@ -1411,6 +1411,9 @@ initS3dMap({
   fpvLookEnd,
   S3D_DEM: () => S3D_DEM,
   MAP3D_DEM_URL: () => MAP3D_DEM_URL,
+  decorateSatelliteStyle: () => decorateSatelliteStyle,
+  ESRI_SAT_TEMPLATE: () => ESRI_SAT_TEMPLATE,
+  windFlowHighSpec: () => windFlowHighSpec,
   S3D_MARKER_CLEARANCE_M: () => S3D_MARKER_CLEARANCE_M,
   S3D_ARROW_PX: () => S3D_ARROW_PX,
   get s3dArrowLayer() { return s3dArrowLayer; },
