@@ -3,9 +3,464 @@
 // first slice of s3d-markers.js. initS3dMarkers(ctx) receives getters for the
 // live state; the helpers are exported back for the rest of the app.
 
-import { s3dProjectMercatorWithMatrix, s3dViewportSize } from './s3d-map.js';
+import { s3dProjectMercatorWithMatrix, s3dViewportSize, s3dProjectGroundPoint, s3dProject3DPoint, s3dQueryTerrainElevation, s3dTerrainMaxM, s3dGlobePointOnFront } from './s3d-map.js';
+import { measureMode, addMeasurePoint } from './measure.js';
 
 let ctx = null;
+const $ = id => document.getElementById(id);
+
+function s3dUpdateMarkerStateClasses(item) {
+  if (!item?.el) return;
+  // Replay markers (rpts:/rfocus:) have no live staleness. Their popupData
+  // spreads the live record, whose receivedAtMs is usually hours old during a
+  // replay — the stale/landed dim used to hit the wrap, and with the WebGL
+  // model shown the wrap's only visible 3D content is the name chip and the
+  // HUD line, so exactly those muted. Replay's own no-data state is the
+  // deliberate no-replay-fix dim, handled separately.
+  const s3dKey = String(item.el.dataset.s3dKey || '');
+  if (s3dKey.startsWith('rpts:') || s3dKey.startsWith('rfocus:')) {
+    item.el.classList.remove('stale', 'landed');
+    return;
+  }
+  const a = item.popupData || {};
+  const type = ctx.getResolvedType(a);
+  const seenMs = ctx.displaySeenMs(a);
+  const age = seenMs > 0 ? ctx.serverNow() - seenMs : NaN;
+  const stale = Number.isFinite(age) && age > ctx.liveSeenDotFreshMs(a);
+  const speed = Number(a.speed);
+  const landed = !stale && type !== 15 && Number.isFinite(speed) && speed < 5;
+  item.el.classList.toggle('stale', stale);
+  item.el.classList.toggle('landed', landed);
+}
+
+function s3dUpdateMarkerFx(item, px, py, pos = null) {
+  if (!item?.el) return;
+  const line = item.el.querySelector('.s3d-alt-line');
+  if (!line) return;
+  if (item.onScreen === false) {
+    line.style.display = 'none';
+    return;
+  }
+  const priority = item.el.classList.contains('selected') ||
+    item.el.classList.contains('focused') ||
+    item.el.classList.contains('starred') ||
+    ctx.isEmergency(item.popupData || {});
+  if (!(priority && ctx.s3dAltitudeLine())) {
+    line.style.display = 'none';
+    return;
+  }
+  // Ground anchor must belong to the same position the marker is drawn at, or
+  // the altitude line skews while the followed aircraft is dead-reckoned.
+  const fxLat = Number.isFinite(pos?.lat) ? pos.lat : item.lat;
+  const fxLon = Number.isFinite(pos?.lon) ? pos.lon : item.lon;
+  const ground = s3dProjectGroundPoint(fxLon, fxLat) ||
+    (ctx.map3d()?.project ? ctx.map3d().project([fxLon, fxLat]) : null);
+  if (!ground || !Number.isFinite(ground.x) || !Number.isFinite(ground.y)) {
+    line.style.display = 'none';
+    return;
+  }
+  const dx = ground.x - px;
+  const dy = ground.y - py;
+  line.style.display = 'block';
+  line.style.height = `${Math.hypot(dx, dy)}px`;
+  line.style.transform = `rotate(${Math.atan2(dx, dy)}rad)`;
+}
+
+function s3dUpdateDomMarkerPosition(item) {
+  if (!item || !item.el || !ctx.map3d()) return;
+  // Globe view shows only the native bulk cluster layer: hide every full DOM
+  // marker (SVG icon + name + halo), including priority/selected aircraft.
+  // (The WebGL marker layer does not render in globe projection anyway.)
+  if (ctx.autoGlobeActive()) {
+    item.onScreen = false;
+    if (item.s3dLastDisplay !== 'none') { item.el.style.display = 'none'; item.s3dLastDisplay = 'none'; }
+    return;
+  }
+  // Clustered bulk hides ordinary full markers, but priority aircraft
+  // (selected/followed/pinned/emergency) keep their real 3D marker.
+  if (ctx.s3dBulkZoomActive() && !ctx.s3dIsBulkPriority(item.popupData || {})) {
+    item.onScreen = false;
+    if (item.s3dLastDisplay !== 'none') { item.el.style.display = 'none'; item.s3dLastDisplay = 'none'; }
+    return;
+  }
+  let px, py;
+  const pos = s3dEffectiveMarkerPos(item);
+  // Ground pictograms (car/walker) stick to the terrain surface: never
+  // float at the reported altitude or the terrain-clearance lift. The
+  // WebGL-layer cached projection is altitude-based, so bypass it here.
+  const groundStick = !!(item._isCarMarker || item._isWalkingMarker);
+  if (!groundStick && item.s3dProjFrame === ctx.s3dProjectionFrame() &&
+      Number.isFinite(item.s3dProjX) && Number.isFinite(item.s3dProjY)) {
+    // Same render frame: the WebGL layer already projected it.
+    px = item.s3dProjX;
+    py = item.s3dProjY;
+  } else {
+    const qGround = groundStick ? s3dQueryTerrainElevation(pos.lon, pos.lat) : null;
+    const tGround = groundStick ? s3dTerrainMaxM(pos.lon, pos.lat) : null;
+    // 0 means "tile not loaded yet" here, not sea level: fall back to the
+    // reported altitude (normal clearance path) until DEM data arrives.
+    const groundAlt = groundStick
+      ? ((qGround != null && qGround !== 0) ? qGround : (tGround != null && tGround !== 0 ? tGround : null))
+      : null;
+    const pt = ctx.autoGlobeActive()
+      ? ctx.map3d().project?.([pos.lon, pos.lat])
+      : s3dProject3DPoint(pos.lon, pos.lat, groundAlt != null ? groundAlt : pos.alt,
+          groundAlt != null ? 0 : s3dMarkerClearanceForItem(item), ctx.s3dFpvLiftSkip(item));
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      item.onScreen = false;
+      if (item.s3dLastDisplay !== 'none') {
+        item.el.style.display = 'none';
+        item.s3dLastDisplay = 'none';
+      }
+      return;
+    }
+    if (ctx.autoGlobeActive() && !s3dGlobePointOnFront(pos.lon, pos.lat, pt)) {
+      item.onScreen = false;
+      if (item.s3dLastDisplay !== 'none') {
+        item.el.style.display = 'none';
+        item.s3dLastDisplay = 'none';
+      }
+      return;
+    }
+    px = pt.x;
+    py = pt.y;
+  }
+  if (item._carSpiderOffset) { px += item._carSpiderOffset.dx; py += item._carSpiderOffset.dy; }
+  // Leaflet culls outside markers in 2D. The 3D custom layer positions DOM and
+  // WebGL markers itself, so cull them by projected screen position here too.
+  // The margin covers the marker plus its name/HUD before hiding it.
+  const { width, height } = s3dViewportSize();
+  const margin = ctx.S3D_MARKER_CULL_MARGIN_PX();
+  item.onScreen = !width || !height ||
+    (px >= -margin && px <= width + margin && py >= -margin && py <= height + margin);
+  const fpvHide = (ctx.replayActive() && ctx.replayFpvActive() && item.key === 'rfocus:active') ||
+    (!ctx.replayActive() && ctx.followFpvActive() && ctx.followedAddress() && item.key === `live:${ctx.followedAddress()}`);
+  const display = (item.onScreen && !fpvHide) ? '' : 'none';
+  if (item.s3dLastDisplay !== display) {
+    item.el.style.display = display;
+    item.s3dLastDisplay = display;
+  }
+  // The arrowhead itself is rotated in WebGL. Keep the DOM hit target and its
+  // name screen-aligned so the label always reads below the marker, whatever
+  // the map bearing or pitch.
+  const css = `translate(-50%, -50%) translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
+  if (item.s3dLastTransform !== css) {
+    item.el.style.transform = css;
+    item.s3dLastTransform = css;
+  }
+  // Ground pictograms (car/walker DOM markers) point along their travel
+  // direction on screen: bearing-compensate every frame (this runs per
+  // render, incl. rotation gestures). Label/HUD are siblings of the svg
+  // inside the wrap and stay screen-aligned untouched.
+  if (item._isCarMarker || item._isWalkingMarker) {
+    const gt = ctx.groundPictogramTransform(item.popupData || {}, ctx.map3d().getBearing?.() || 0);
+    if (gt) {
+      const svgEl = (item._s3dIconSvgEl && item._s3dIconSvgEl.isConnected)
+        ? item._s3dIconSvgEl
+        : (item._s3dIconSvgEl = item.el.querySelector('.glider-wrap svg'));
+      if (svgEl) {
+        if (item._s3dSvgRot !== gt) { item._s3dSvgRot = gt; svgEl.style.transform = gt; }
+      }
+    }
+  }
+  s3dUpdateMarkerFx(item, px, py, pos);
+}
+
+function s3dUpdateDomMarkerPositions() {
+  if (!ctx.map3dActive() || !ctx.map3dDomMarkers().size) return;
+  for (const item of ctx.map3dDomMarkers().values()) s3dUpdateDomMarkerPosition(item);
+}
+
+function s3dMarkerColor(item) {
+  // The inline marker colour (set by markerColorStyle on the glider-wrap) wins
+  // when present: replay markers carry their assigned track-dot colour there.
+  // Live markers inline the same type colour, so live models are unaffected;
+  // the per-track colour stays reserved for halo rings and selected overrides.
+  const inline = item?.el?.querySelector('.glider-wrap')?.style.getPropertyValue('--marker-color');
+  const typeColor = item?.popupData ? ctx.typeStripeColor(item.popupData) : null;
+  return ctx.s3dResolveColor(inline, ctx.s3dResolveColor(typeColor, ctx.THEME.accent));
+}
+
+function s3dMarkerPxForType(type) {
+  if (type === ctx.S3D_STATION_TYPE()) return ctx.S3D_STATION_PX();
+  if (type === 7 || type === 20) return ctx.S3D_PARAGLIDER_PX(); // Bircom are paragliders
+  if (type === 1) return ctx.S3D_GLIDER_PX();
+  if (type === 6) return ctx.S3D_HANG_GLIDER_PX();
+  if (type === 3) return ctx.S3D_HELICOPTER_PX();
+  if (type === 9) return ctx.S3D_JET_PX();
+  if (type === 2 || type === 5 || type === 8) return ctx.S3D_POWERED_PX();
+  if (type === 13) return ctx.S3D_DRONE_PX();
+  return ctx.S3D_ARROW_PX();
+}
+
+// Maximum bank per type for the coordinated-turn attitude. The caps are
+// visual as much as physical: at marker scale a fully edge-on wing is
+// unreadable, so fast types stop short of the 90° the formula allows.
+function s3dBankCapRad(type) {
+  const deg = (d) => d * Math.PI / 180;
+  if (type === 6 || type === 7 || type === 20) return deg(50); // paraglider/hang glider/Bircom
+  if (type === 1) return deg(40);                               // sailplane
+  if (type === 9) return deg(45);                               // jet
+  if (type === 2 || type === 5 || type === 8) return deg(45);   // powered/tow/drop
+  if (type === 3 || type === 13) return deg(35);                // helicopter/drone
+  return deg(35);                                              // dart/default
+}
+
+function s3dRefreshMarkerStyle(item) {
+  if (!item) return;
+  const prevStyleColor = item.s3dColor, prevStyleType = item.s3dType;
+  // popupData is the type source for live/replay markers. Markers without it
+  // (the alert:last pin) keep the type their upsert passed via opts.s3dType.
+  const type = item.popupData
+    ? ctx.getResolvedType(item.popupData)
+    : (Number(item.s3dType) > 0 ? item.s3dType : 0);
+  const color = ctx.s3dResolveColor(s3dMarkerColor(item), ctx.THEME.accent);
+  item.s3dType = type;
+  item.s3dColor = color;
+  item.ctx.s3dTemplateKey = ctx.s3dTemplateKey(type, color);
+  if (item.s3dColor !== prevStyleColor || item.s3dType !== prevStyleType) ctx.s3dMarkerGeometryDirty = true;
+  const markerPx = s3dMarkerPxForType(type);
+  item.s3dMarkerPx = markerPx;
+  item.el?.style?.setProperty('--marker-px', markerPx + 'px');
+}
+
+function s3dMarkerGeometry() {
+  const features = [];
+  if (!ctx.map3d() || !ctx.map3dActive()) return ctx.s3dFeatureCollection(features);
+  // Ground shadow (ogn-3d-marker-ground) must be visible. Do NOT clear it when
+  // clustered bulk is active. Clear only the separate extra dot, which is
+  // ogn-3d-bulk-points on S3D_BULK, not this ctx.S3D_MARKERS() ground shadow.
+  if (!ctx.map3dDomMarkers().size) return ctx.s3dFeatureCollection(features);
+  // Only a small ground shadow is native MapLibre geometry. The aircraft model
+  // itself is drawn in the three.js custom layer at its true 3D altitude.
+  for (const [key, item] of ctx.map3dDomMarkers().entries()) {
+    if (!Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
+    if (item.onScreen === false) continue;
+    // Ground spot must sit under the drawn model, including dead reckoning.
+    const spot = s3dEffectiveMarkerPos(item);
+    const ground = s3dQueryTerrainElevation(spot.lon, spot.lat) ?? 0;
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [spot.lon, spot.lat, ground] },
+      properties: {
+        id: key,
+        color: ctx.s3dResolveColor(s3dMarkerColor(item), ctx.THEME.accent),
+        label: item.el?.querySelector('.glider-label')?.textContent || '',
+        role: 'ground'
+      }
+    });
+  }
+  return ctx.s3dFeatureCollection(features);
+}
+
+function s3dSyncMarkerGeometry() {
+  if (!ctx.map3dReady() || !ctx.map3dActive()) return;
+  const source = ctx.map3d().getSource(ctx.S3D_MARKERS());
+  if (!source) return;
+  // Clean + already synced: glide-only coordinate drift (smooth loop) does
+  // not rebuild the ground-shadow source — shadows refresh on the next
+  // dirty sync (poll upserts change labels/colours or snap positions).
+  if (!ctx.s3dMarkerGeometryDirty && ctx.s3dMarkerGeoJsonSig) return;
+  // Ground shadow (ogn-3d-marker-ground) must be visible. Only clear it when
+  // there are no full markers; never clear it because clustered bulk is active.
+  if (!ctx.map3dDomMarkers().size) {
+    if (ctx.s3dMarkerGeoJsonSig !== 'empty') {
+      ctx.s3dMarkerGeoJsonSig = 'empty';
+      source.setData(ctx.S3D_EMPTY_FC());
+    }
+    ctx.s3dMarkerGeometryDirty = false;
+    return;
+  }
+  const data = s3dMarkerGeometry();
+  const sig = JSON.stringify(data.features.map(f => [f.geometry.type, f.geometry.coordinates, f.properties]));
+  if (sig === ctx.s3dMarkerGeoJsonSig) { ctx.s3dMarkerGeometryDirty = false; return; }
+  ctx.s3dMarkerGeoJsonSig = sig;
+  source.setData(data);
+  ctx.s3dMarkerGeometryDirty = false;
+}
+
+// Coalesce repaint requests: a live poll upserts hundreds of markers and each
+// upsert used to call triggerRepaint(). MapLibre merges them, but only one call
+// per frame is needed.
+let s3dRepaintQueued = false;
+function s3dRequestRepaint() {
+  if (s3dRepaintQueued) return;
+  s3dRepaintQueued = true;
+  requestAnimationFrame(() => {
+    s3dRepaintQueued = false;
+    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+  });
+}
+
+function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) {
+  if (!ctx.map3d() || !Number.isFinite(lat) || !Number.isFinite(lon)) return;
+  let item = ctx.map3dDomMarkers().get(key);
+  if (!item) {
+    const el = document.createElement('div');
+    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.starred ? ' starred' : ''}`;
+    el.dataset.s3dKey = key;
+    el.innerHTML = iconHtml;
+    el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
+    // Positioned directly from MapLibre's 3D projection each render. Using a
+    // normal MapLibre Marker would clamp the icon to the terrain surface, not
+    // to the aircraft's MSL altitude in the pitched 3D view. The element must
+    // live inside MapLibre's canvas container: its gesture manager ignores
+    // touches whose target is outside that container, which made two-finger
+    // zoom fail when fingers landed on the dense marker layer.
+    (ctx.map3d().getCanvasContainer?.() || $('ctx.map3d()') || ctx.map3d().getContainer()).appendChild(el);
+    el.addEventListener('click', ev => {
+      // 3D marker owns the tap: don't let it fall through to the map/ground
+      // handler (ogn-3d-marker-ground), which would open popup on the ground spot.
+      ev.preventDefault();
+      ev.stopPropagation();
+      const currentLat = item && Number.isFinite(item.lat) ? item.lat : lat;
+      const currentLon = item && Number.isFinite(item.lon) ? item.lon : lon;
+      const isReplayMarker = typeof key === 'string' &&
+        (key.startsWith('rpts:') || key.startsWith('rfocus:'));
+      if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
+        // Tapping another aircraft in replay changes the replay focus; it must
+        // never open a live popup on top of the replay HUD.
+        if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
+        return;
+      }
+      if (measureMode) {
+        addMeasurePoint(currentLat, currentLon);
+        return;
+      }
+      if (item?.onClick) item.onClick();
+      if (item?._suppressNextPopup) { delete item._suppressNextPopup; return; }
+      const currentPopup = item?.popupData || popupData;
+      if (currentPopup) {
+        const popupAddress = ctx.canonicalAddress(currentPopup.address);
+        if (popupAddress && !ctx.selectedTracks().has(popupAddress)) {
+          ctx.toggleSelection(popupAddress, false);
+        }
+        ctx.s3dOpenPopupForKey(key, currentPopup);
+      }
+    });
+    item = {
+      el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
+      popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false, _isCarMarker: !!opts.isCarMarker, _isWalkingMarker: !!opts.isWalkingMarker,
+      replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
+      haloed: !!(opts.selected || opts.focused || opts.starred), _haloScale: 1
+    };
+
+    el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
+    el.classList.toggle('s3d-walking-marker', !!opts.isWalkingMarker);
+    ctx.map3dDomMarkers().set(key, item);
+    ctx.s3dMarkerGeometryDirty = true;
+    ctx.s3dTriggerJustSelectedFx(item);
+  } else {
+    item.key = key;
+    item.popupData = popupData;
+    if (opts.s3dType != null) item.s3dType = opts.s3dType;
+    if (opts.replaySig != null) item.replaySig = opts.replaySig;
+    // The callback captures the address/payload from the upsert that created the
+    // marker. Refresh it on every update so a reused key cannot act on stale data.
+    item.onClick = opts.onClick;
+    if (opts.isCarMarker != null) {
+      item._isCarMarker = !!opts.isCarMarker;
+      item.el?.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
+    }
+    if (opts.isWalkingMarker != null) {
+      item._isWalkingMarker = !!opts.isWalkingMarker;
+      item.el?.classList.toggle('s3d-walking-marker', !!opts.isWalkingMarker);
+    }
+    if ('carSpiderOffset' in opts) item._carSpiderOffset = opts.carSpiderOffset || null;
+    if (opts.iconSig != null) {
+      // Live sync passes a signature so we can skip markerIcon() and innerHTML
+      // entirely when only position/popup data changed.
+      if (item._iconSig !== opts.iconSig) {
+        item._iconSig = opts.iconSig;
+        item.html = iconHtml || '';
+        if (item.html) item.el.innerHTML = item.html;
+        ctx.ensureS3dMarkerFx(item);
+        ctx.s3dMarkerGeometryDirty = true; // label/colour may have changed
+
+      }
+    } else if (iconHtml && item.html !== iconHtml) {
+      item.html = iconHtml;
+      item.el.innerHTML = iconHtml;
+      ctx.ensureS3dMarkerFx(item);
+      ctx.s3dMarkerGeometryDirty = true;
+    }
+    if (opts.focused != null) item.el.classList.toggle('focused', !!opts.focused);
+    if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
+    if (opts.starred != null) item.el.classList.toggle('starred', !!opts.starred);
+    item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused') || item.el.classList.contains('starred');
+    ctx.s3dTriggerJustSelectedFx(item);
+  }
+  const isLive = typeof key === 'string' && key.startsWith('live:');
+  const isReplay = typeof key === 'string' && (key.startsWith('rpts:') || key.startsWith('rfocus:'));
+  let targetLat = lat, targetLon = lon, targetAlt = alt;
+  let posChanged = item.lat !== targetLat || item.lon !== targetLon || item.alt !== targetAlt;
+  if (isLive && !ctx.replayActive() && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
+    let dLon = targetLon - item.lon;
+    if (dLon > 180) dLon -= 360; if (dLon < -180) dLon += 360;
+    const dist = Math.hypot(targetLat - item.lat, dLon * Math.cos(item.lat * Math.PI / 180));
+    // Smooth small/normal moves; snap teleports/bad jumps.
+    if (Number.isFinite(dist) && dist > 0.00001 && dist <= 0.05) {
+      item._s3dTargetLat = targetLat;
+      item._s3dTargetLon = item.lon + dLon;
+      item._s3dTargetAlt = targetAlt;
+      item._s3dSmoothStart = item._s3dSmoothStart || performance.now();
+      ctx.s3dSeedLiveExtrapolation(item, targetLat, targetLon, targetAlt);
+      posChanged = false; // will be animated
+      ctx.ensureMarkerSmoothRaf();
+    } else {
+      item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+      item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+      ctx.s3dMarkerGeometryDirty = true; // snapped position: shadow must jump too
+      ctx.s3dSeedLiveExtrapolation(item, targetLat, targetLon, targetAlt, true);
+      item.el.classList.remove('s3d-extrapolated');
+      posChanged = item.s3dProjFrame !== -1;
+    }
+  } else {
+    item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+    item.lat = targetLat; item.lon = targetLon; item.alt = targetAlt;
+    ctx.s3dMarkerGeometryDirty = true;
+    item._liveExtrap = null;
+    item.el.classList.remove('s3d-extrapolated');
+  }
+  if (posChanged) {
+    item.s3dProjFrame = -1;
+    item.s3dProjX = undefined;
+    item.s3dProjY = undefined;
+  }
+  s3dRefreshMarkerStyle(item);
+  ctx.ensureS3dMarkerFx(item);
+  s3dUpdateMarkerStateClasses(item);
+  s3dUpdateDomMarkerPosition(item);
+  // Live ticks usually produce identical popup HTML; ctx.refresh3DPopup() skips
+  // the DOM rebuild when the signature is unchanged.
+  ctx.refresh3DPopup(key, popupData);
+  // Always request a frame: icon/selection changes (not just position changes)
+  // must re-run the custom layer so a previously culled/hidden DOM marker is
+  // shown immediately. Without this, selecting an aircraft in 3D left only the
+  // halo until the next camera/zoom move forced a render.
+  if (ctx.map3dActive() && !ctx.map3dPaused()) {
+    s3dRequestRepaint();
+  }
+}
+
+function s3dClearDomMarkers(prefix = '') {
+  ctx.s3dMarkerGeometryDirty = true;
+  for (const [key, item] of [...ctx.map3dDomMarkers().entries()]) {
+    if (!prefix || key.startsWith(prefix)) {
+      item.el.remove();
+      ctx.map3dDomMarkers().delete(key);
+    }
+  }
+}
+
+// Remove a single 3D DOM marker without touching the rest of its family.
+function s3dRemoveDomMarker(key) {
+  const item = ctx.map3dDomMarkers().get(key);
+  if (!item) return;
+  item.el.remove();
+  ctx.map3dDomMarkers().delete(key);
+  ctx.s3dMarkerGeometryDirty = true;
+}
 
 let s3dInspectAddr = '';
 let s3dInspectAt = 0;
@@ -222,4 +677,4 @@ function s3dUpdateHaloScale(item, centerPt, elevation, matrix, mx, my, mz, meter
 
 export function initS3dMarkers(c) { ctx = c; }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider };
+export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker };
