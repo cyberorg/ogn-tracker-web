@@ -42,6 +42,7 @@ const SHELL = [
   './js/follow-camera.js',
   './js/live-markers.js',
   './js/profile-chart.js',
+  './js/activity.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',

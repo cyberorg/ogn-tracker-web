@@ -21,7 +21,7 @@ import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureL
 import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
-import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
+import { initS3dMap, aglStationaryFromPoints, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
 import { initAirspace, AIRSPACE_CLASS_GROUPS, AIRSPACE_DEFAULT_PREFS, AIRSPACE_GROUP_BY_CLASS, AIRSPACE_PREFS_STORAGE_KEY, AIRSPACE_STORAGE_KEY, SAVED_AIRSPACES_STORAGE_KEY, airspaceFilteredGeoJSON, airspacePopupHtml, airspaceFeatureColor, airspaceClassRaw, airspaceFeaturesAtLatLng, airspaceAltMeters, airspaceFeatureVisible, parseAirspaceAltToken, savedAirspaces, airspacePrefs, airspaceLayer, parseOpenAirToGeoJson, normalizeAirspaceGeoJson, deriveAirspaceName, renderAirspaceLayer, renderSavedAirspaces, syncAirspaceSettingsUI, renderAirspaceClassList, refreshAirspaceDisplay, initAirspaceSettingsUI, syncClearAirspaceButton, airspaceGroupId, airspaceGroupColor, airspaceClassEnabled, airspaceStyleFeature, airspaceVisibleFeatureCollection, getLoadedAirspaceClasses, saveSavedAirspaces, loadAirspacePrefs, saveAirspacePrefs } from './airspace.js';
 import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults } from './prefs.js';
 import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnbindPopupDetails, s3dBind2DPopupHandlers, s3dPositionPopup, s3dRepositionOpenPopups, refresh3DPopup, refresh3DPopupForAddress, s3dOpenPopupForKey, s3dCloseOffscreenPopups, forgetPopupForMarker, popupSourceStillAlive, showMessagePopup, showHashLookupMessage, raisePopupPane, syncRaisedPopupPane, popupSafeBottom, panPopupInView, centerPopupInView, centerFocusedPopupInView, keepOpenPopupAboveBar, popupRow, popupRowHtml, popup, refreshMarkerPopup, refreshOpenPopupForAddress } from './popups.js';
@@ -37,6 +37,7 @@ import { initS3dArrowLayer, s3dCreateArrowLayer } from './s3d-arrow-layer.js';
 import { initFollowCamera, followFramingRadiusM, followFramingZoom2D, followFramingZoom3D, activeFollowAddress, followChasePitchTarget, syncChaseTerrainPitch, smoothCameraAltitude, pointOutsideFollowBand, pauseFollowCentering, stop3DFollowAlign, align3DFollowedMarker, start3DFollowAlign, unclusterFollowedMarker, ensureFollowTrackSelected, focusFollowedOnMap, liveFollowExtrapMaxAgeMs, liveFollowTurnRateCap, resetLiveFollowSmooth, stepLiveFollowSmooth, liveFollowDisplayPos, ensureLiveFollowSmoothRaf, stopLiveFollowSmoothRaf, chaseCourseForMode, chaseLeadCameraCenter, centerOnFollowed, isFollowedMapMarker } from './follow-camera.js';
 import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './live-markers.js';
 import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile } from './profile-chart.js';
+import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, rawAglFor, aglActivityFromLiveHistory, aglActivityFromSelectedTrack, inferActivityFor, aircraftIsStationary, stationaryFreezeCandidate, stationaryDisplayPosFor, collapseStationaryRunsForDisplay } from './activity.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -2547,284 +2548,61 @@ function s3dResolveColor(value, fallback) {
 // 2π·6371008.8·cos(lat) metres (MapLibre uses the sphere radius 6371008.8,
 // NOT the WGS84 6378137).
 
-function aglEnsureStationary(a) {
-  if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  if (isBircomAddress(a.address)) return false;
-  const speed = a.speed;
-  if (Number.isFinite(speed) && speed > AGL_STATIONARY_MAX_SPEED_KMH) return false;
-  // Device AGL present (Flymaster/OGN mAGL packets): live-sample evidence in
-  // rebuild already classified it — fetching the track only adds load bursts.
-  if (a.agl != null && Number.isFinite(Number(a.agl))) return a.__aglStationaryLive === true;
-  const now = serverNow();
-  const cached = aglStationaryCache.get(a.address);
-  if (cached && now - cached.at < AGL_STATIONARY_CACHE_TTL_MS) {
-    if (cached.promise) return cached.stationary === true;
-    return cached.stationary === true;
-  }
-  if (cached?.promise) return cached.stationary === true;
+initActivity({
+  isBircomAddress: (...a) => isBircomAddress(...a),
+  AGL_STATIONARY_MAX_SPEED_KMH: () => AGL_STATIONARY_MAX_SPEED_KMH,
+  serverNow: (...a) => serverNow(...a),
+  aglStationaryCache: () => aglStationaryCache,
+  AGL_STATIONARY_CACHE_TTL_MS: () => AGL_STATIONARY_CACHE_TTL_MS,
+  AGL_STATIONARY_WINDOW_S: () => AGL_STATIONARY_WINDOW_S,
+  readTrackPayload: (...a) => readTrackPayload(...a),
+  selectedTracks: () => selectedTracks,
+  refreshAglPopupsForAddress: (...a) => refreshAglPopupsForAddress(...a),
+  scheduleRender: (...a) => scheduleRender(...a),
+  AGL_STATIONARY_MIN_POINTS: () => AGL_STATIONARY_MIN_POINTS,
+  distMeters: (...a) => distMeters(...a),
+  AGL_DRIVE_PEAK_MIN_SPEED_KMH: () => AGL_DRIVE_PEAK_MIN_SPEED_KMH,
+  AGL_WALK_MAX_SPEED_KMH: () => AGL_WALK_MAX_SPEED_KMH,
+  AGL_WALK_MAX_AGL_M: () => AGL_WALK_MAX_AGL_M,
+  AGL_WALK_MAX_CLIMB_MPS: () => AGL_WALK_MAX_CLIMB_MPS,
+  AGL_WALK_ALT_SPREAD_M: () => AGL_WALK_ALT_SPREAD_M,
+  AGL_STATIONARY_MIN_SPAN_S: () => AGL_STATIONARY_MIN_SPAN_S,
+  AGL_STATIONARY_JITTER_M: () => AGL_STATIONARY_JITTER_M,
+  AGL_DRIVE_MIN_STRAIGHTNESS: () => AGL_DRIVE_MIN_STRAIGHTNESS,
+  AGL_DRIVE_STOP_HOLD_S: () => AGL_DRIVE_STOP_HOLD_S,
+  AGL_AIRBORNE_MIN_SPEED_KMH: () => AGL_AIRBORNE_MIN_SPEED_KMH,
+  AGL_AIRBORNE_MIN_AGL_M: () => AGL_AIRBORNE_MIN_AGL_M,
+  AGL_AIRBORNE_MIN_CLIMB_MPS: () => AGL_AIRBORNE_MIN_CLIMB_MPS,
+  AGL_AIRBORNE_MIN_ALT_SPREAD_M: () => AGL_AIRBORNE_MIN_ALT_SPREAD_M,
+  aglGroundElevation: (...a) => aglGroundElevation(...a),
+  lastAglPosCache: () => lastAglPosCache,
+  getResolvedType: (...a) => getResolvedType(...a),
+  DISPLAY_FREEZE_MIN_SAMPLES: () => DISPLAY_FREEZE_MIN_SAMPLES,
+  DISPLAY_FREEZE_WINDOW_MS: () => DISPLAY_FREEZE_WINDOW_MS,
+  DISPLAY_FREEZE_MAX_SPEED_KMH: () => DISPLAY_FREEZE_MAX_SPEED_KMH,
+  DISPLAY_FREEZE_MIN_SPAN_MS: () => DISPLAY_FREEZE_MIN_SPAN_MS,
+  DISPLAY_FREEZE_BOX_RADIUS_M: () => DISPLAY_FREEZE_BOX_RADIUS_M,
+  displayFreezeAnchor: () => displayFreezeAnchor,
+  DISPLAY_FREEZE_EXIT_RADIUS_M: () => DISPLAY_FREEZE_EXIT_RADIUS_M,
+  displayFreezeSamples: () => displayFreezeSamples,
+});
 
-  const entry = { stationary: false, at: now, promise: null };
-  aglStationaryCache.set(a.address, entry);
-  const url = `ogn-proxy.php?track=1&id=${encodeURIComponent(a.address)}&window=${AGL_STATIONARY_WINDOW_S}`;
-  entry.promise = readTrackPayload(url, { cache: 'no-store' })
-    .then(data => {
-      const points = Array.isArray(data?.points) ? data.points : [];
-      const selectedPoints = selectedTracks.get(a.address)?.points;
-      const knownPoints = Array.isArray(selectedPoints) && selectedPoints.length ? selectedPoints : points;
-      entry.stationary = aglStationaryFromPoints(knownPoints);
-      entry.at = serverNow();
-      entry.promise = null;
-      refreshAglPopupsForAddress(a.address);
-      scheduleRender();
-      return entry.stationary;
-    })
-    .catch(() => {
-      entry.promise = null;
-      entry.at = serverNow();
-      return false;
-    });
-  return false;
-}
 
-function aglMedian(values) {
-  const nums = values.filter(v => Number.isFinite(v)).slice().sort((a, b) => a - b);
-  if (!nums.length) return null;
-  const mid = Math.floor(nums.length / 2);
-  return nums.length % 2 ? nums[mid] : (nums[mid - 1] + nums[mid]) / 2;
-}
 
-function aglActivityFromSamples(samples, groundM, nowMs = serverNow()) {
-  if (!Array.isArray(samples)) return '';
-  const valid = samples
-    .filter(s => s && Number.isFinite(s.lat) && Number.isFinite(s.lon) && Number.isFinite(s.atMs))
-    .slice()
-    .sort((a, b) => a.atMs - b.atMs);
-  if (valid.length < 2) return '';
-  const newestSeen = valid[valid.length - 1];
-  if (nowMs - newestSeen.atMs > AGL_STATIONARY_WINDOW_S * 1000) return '';
-  const recentSeen = valid.filter(s => newestSeen.atMs - s.atMs <= AGL_STATIONARY_WINDOW_S * 1000);
-  if (recentSeen.length < 2) return '';
 
-  // A live poll can revisit the same APRS fix. Collapse repeat polls so they
-  // do not count as independent history or skew the speed median.
-  const recent = [];
-  const seenSources = new Map();
-  for (const s of recentSeen) {
-    const key = Number.isFinite(s.sourceTs) ? `src:${s.sourceTs}` : `pos:${s.lat},${s.lon},${s.atMs}`;
-    const prev = seenSources.get(key);
-    if (prev) {
-      const idx = recent.indexOf(prev);
-      if (idx >= 0) recent.splice(idx, 1);
-    }
-    seenSources.set(key, s);
-    recent.push(s);
-  }
-  if (recent.length < AGL_STATIONARY_MIN_POINTS) {
-    // Driving fast path: two distinct reported-speed fixes are enough when
-    // they already read as a vehicle — saves a full fix cycle (~15-35 s on
-    // Airtribune) before the van marker appears on fresh loads. All other
-    // labels keep the 3-point gate.
-    const fastSpeeds = recent.map(s => s.speed).filter(Number.isFinite);
-    if (fastSpeeds.length >= 2) {
-      const fastMedian = aglMedian(fastSpeeds);
-      const fastClimb = aglMedian(recent.map(s => s.climb));
-      const fastAlts = recent.map(s => s.alt).filter(Number.isFinite);
-      const fastSpread = fastAlts.length > 1 ? Math.max(...fastAlts) - Math.min(...fastAlts) : null;
-      const newestFast = recent[recent.length - 1];
-      const fastAgl = newestFast.agl != null && Number.isFinite(Number(newestFast.agl)) ? Math.max(0, Number(newestFast.agl)) : groundM;
-      const segM = distMeters(recent[0].lat, recent[0].lon, newestFast.lat, newestFast.lon);
-      if (fastMedian != null && fastMedian >= 18 && Math.max(...fastSpeeds) >= AGL_DRIVE_PEAK_MIN_SPEED_KMH &&
-          Math.min(...fastSpeeds) >= AGL_WALK_MAX_SPEED_KMH &&
-          Number.isFinite(fastAgl) && fastAgl < AGL_WALK_MAX_AGL_M &&
-          (fastClimb == null || Math.abs(fastClimb) <= AGL_WALK_MAX_CLIMB_MPS) &&
-          (fastSpread == null || fastSpread <= AGL_WALK_ALT_SPREAD_M) &&
-          segM >= 100) return 'Driving';
-    }
-    return '';
-  }
 
-  const newest = recent[recent.length - 1];
-  const hasLongSpan = newest.atMs - recent[0].atMs >= AGL_STATIONARY_MIN_SPAN_S * 1000;
-  // Prefer the newest fix's own reported AGL; fall back to the caller's DEM
-  // estimate for track-derived samples that carry no device AGL. (Live
-  // samples store agl:null when absent — Number(null) is 0, which would
-  // silently pass every ground-level guard below.)
-  const reportedAgl = newest.agl != null ? Number(newest.agl) : NaN;
-  const currentAgl = Number.isFinite(reportedAgl) ? Math.max(0, reportedAgl) : groundM;
-  const reportedSpeeds = recent.map(s => s.speed).filter(v => Number.isFinite(v));
-  // Two distinct fixes with a reported speed are enough to infer activity.
-  // Requiring a full 60s of polling made unselected aircraft stay blank while
-  // selecting one loaded historical track points and filled the label at once.
-  const hasReportedSpeedEvidence = reportedSpeeds.length >= 2;
-  if (!hasLongSpan && !hasReportedSpeedEvidence) return '';
 
-  let maxOffsetM = 0;
-  for (const s of recent) maxOffsetM = Math.max(maxOffsetM, distMeters(s.lat, s.lon, newest.lat, newest.lon));
-  if (hasLongSpan && maxOffsetM <= AGL_STATIONARY_JITTER_M) return 'Stationary';
 
-  const segmentSpeedPoints = [];
-  let segVecX = 0, segVecY = 0, segVecN = 0;
-  for (let i = 1; i < recent.length; i++) {
-    const prev = recent[i - 1], cur = recent[i];
-    const dt = (cur.atMs - prev.atMs) / 1000;
-    if (!(dt > 0) || dt > AGL_STATIONARY_WINDOW_S) continue;
-    const meters = distMeters(prev.lat, prev.lon, cur.lat, cur.lon);
-    if (Number.isFinite(meters)) {
-      segmentSpeedPoints.push({ atMs: cur.atMs, kmh: meters / dt * 3.6 });
-      if (meters >= 30) {
-        const eastM = (cur.lon - prev.lon) * 111320 * Math.cos(cur.lat * Math.PI / 180);
-        const northM = (cur.lat - prev.lat) * 111320;
-        segVecX += eastM / meters; segVecY += northM / meters; segVecN++;
-      }
-    }
-  }
-  const straightR = segVecN ? Math.hypot(segVecX / segVecN, segVecY / segVecN) : 1;
-  // Timestamped speed points drive both the median (as before) and the
-  // Driving latch below: the median alone drops a crawling/stopped
-  // driver into the Walking/Stationary bands.
-  const speedPoints = hasReportedSpeedEvidence
-    ? recent.filter(s => Number.isFinite(s.speed)).map(s => ({ atMs: s.atMs, kmh: s.speed }))
-    : segmentSpeedPoints;
-  const speedKmh = aglMedian(speedPoints.map(p => p.kmh));
-  const climbMps = aglMedian(recent.map(s => s.climb));
-  const alts = recent.map(s => s.alt).filter(v => Number.isFinite(v));
-  const altSpreadM = alts.length ? Math.max(...alts) - Math.min(...alts) : null;
-
-  const groundCalm = Number.isFinite(currentAgl) && currentAgl < AGL_WALK_MAX_AGL_M &&
-    (climbMps == null || Math.abs(climbMps) <= AGL_WALK_MAX_CLIMB_MPS) &&
-    (altSpreadM == null || altSpreadM <= AGL_WALK_ALT_SPREAD_M);
-  // Driving latch: a fix at driving speed (>= peak min) still inside the
-  // recent window keeps the label through a crawl or a stop shorter than
-  // the stop hold (traffic light / jam); a longer stop is parked, and a
-  // carrier that never drove (no such fix) is unaffected. The trailing
-  // stop is measured from the last moving speed point to the newest fix.
-  let lastMovingAtMs = null, lastDriveAtMs = null;
-  for (const p of speedPoints) {
-    if (p.kmh > AGL_STATIONARY_MAX_SPEED_KMH) lastMovingAtMs = p.atMs;
-    if (p.kmh >= AGL_DRIVE_PEAK_MIN_SPEED_KMH) lastDriveAtMs = p.atMs;
-  }
-  const stopDurationS = lastMovingAtMs == null ? Infinity : (newest.atMs - lastMovingAtMs) / 1000;
-  // Driving-specific calm: like groundCalm but altitude spread is tolerated
-  // on a straight course (hill roads climb/descend with median climb ~0,
-  // while a sledding pilot's spread comes with a steady sink that the
-  // climb guard already rejects).
-  const drivingCalm = Number.isFinite(currentAgl) && currentAgl < AGL_WALK_MAX_AGL_M &&
-    (climbMps == null || Math.abs(climbMps) <= AGL_WALK_MAX_CLIMB_MPS) &&
-    (altSpreadM == null || altSpreadM <= AGL_WALK_ALT_SPREAD_M || straightR >= AGL_DRIVE_MIN_STRAIGHTNESS);
-  if (drivingCalm && stopDurationS < AGL_DRIVE_STOP_HOLD_S && (segVecN < 3 || straightR >= AGL_DRIVE_MIN_STRAIGHTNESS)) {
-    // Median above the walking band at ground level is driving now; the
-    // latch covers the median having fallen into the walking/stopped
-    // bands while a driving-speed fix is still recent.
-    if (speedKmh != null && speedKmh > AGL_WALK_MAX_SPEED_KMH) return 'Driving';
-    if (lastDriveAtMs != null && newest.atMs - lastDriveAtMs <= AGL_STATIONARY_WINDOW_S * 1000) return 'Driving';
-  }
-
-  if (speedKmh != null && speedKmh > AGL_STATIONARY_MAX_SPEED_KMH &&
-      speedKmh <= AGL_WALK_MAX_SPEED_KMH && groundCalm) return 'Walking';
-
-  const airborneBySpeed = speedKmh != null && speedKmh >= AGL_AIRBORNE_MIN_SPEED_KMH;
-  const airborneByAltitude = Number.isFinite(currentAgl) && currentAgl > AGL_AIRBORNE_MIN_AGL_M &&
-    ((climbMps != null && Math.abs(climbMps) >= AGL_AIRBORNE_MIN_CLIMB_MPS) ||
-      (altSpreadM != null && altSpreadM >= AGL_AIRBORNE_MIN_ALT_SPREAD_M));
-  return airborneBySpeed || airborneByAltitude ? 'Airborne' : '';
-}
-
-function rawAglFor(a) {
-  if (!a) return null;
-  const reported = Number(a.agl);
-  if (a.agl != null && Number.isFinite(reported)) return Math.max(0, reported);
-  if (!Number.isFinite(a.altitude) || !Number.isFinite(a.lon) || !Number.isFinite(a.lat)) return null;
-  const ground = aglGroundElevation(a.lon, a.lat);
-  return Number.isFinite(ground) ? Math.max(0, a.altitude - ground) : null;
-}
-
-function aglActivityFromLiveHistory(a) {
-  if (!a?.address) return '';
-  return aglActivityFromSamples(lastAglPosCache.get(a.address), rawAglFor(a), serverNow());
-}
-
-function aglActivityFromSelectedTrack(a) {
-  const points = selectedTracks.get(a?.address)?.points;
-  if (!Array.isArray(points) || !points.length) return '';
-  const samples = points.map(p => ({
-    lat: p[0], lon: p[1],
-    alt: Number.isFinite(p[2]) ? p[2] : null,
-    speed: null, climb: null,
-    atMs: Number.isFinite(p[3]) ? p[3] * 1000 : null,
-    sourceTs: Number.isFinite(p[3]) ? p[3] * 1000 : null
-  }));
-  return aglActivityFromSamples(samples, rawAglFor(a), serverNow());
-}
-
-function inferActivityFor(a) {
-  if (!a || getResolvedType(a) === 15) return '';
-  // A latched Driving label (driver crawling or stopped at a light, with a
-  // driving-speed fix still in the window) wins over the stationary
-  // shortcut, whose speed<=1 + jitter test fires on the first stopped fix.
-  const liveActivity = aglActivityFromLiveHistory(a);
-  if (liveActivity === 'Driving') return 'Driving';
-  if (aircraftIsStationary(a)) {
-    const trackActivity = aglActivityFromSelectedTrack(a);
-    return trackActivity === 'Driving' ? 'Driving' : 'Stationary';
-  }
-  if (liveActivity && liveActivity !== 'Stationary') return liveActivity;
-  const trackActivity = aglActivityFromSelectedTrack(a);
-  return trackActivity && trackActivity !== 'Stationary' ? trackActivity : '';
-}
-
-function aircraftIsStationary(a) {
-  if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  const speed = a.speed;
-  if (Number.isFinite(speed) && speed > AGL_STATIONARY_MAX_SPEED_KMH) return false;
-  if (a.__aglStationaryLive === true) return true;
-  return aglEnsureStationary(a) === true;
-}
 
 // Trailing slow run from the freeze samples: newest fixes backwards while
 // the reported speed stays <= DISPLAY_FREEZE_MAX_SPEED_KMH (a null speed
 // breaks the run — parking must be evidenced, not assumed). Returns the
 // run's median fix when it also spans >=5 min inside the entry box.
-function stationaryFreezeCandidate(samples) {
-  if (!Array.isArray(samples) || samples.length < DISPLAY_FREEZE_MIN_SAMPLES) return null;
-  const latestAt = samples[samples.length - 1].atMs;
-  let start = samples.length;
-  while (start > 0) {
-    const s = samples[start - 1];
-    if (!Number.isFinite(s.atMs) || latestAt - s.atMs > DISPLAY_FREEZE_WINDOW_MS) break;
-    if (!Number.isFinite(s.speed) || s.speed > DISPLAY_FREEZE_MAX_SPEED_KMH) break;
-    start--;
-  }
-  const run = samples.slice(start);
-  if (run.length < DISPLAY_FREEZE_MIN_SAMPLES) return null;
-  if (run[run.length - 1].atMs - run[0].atMs < DISPLAY_FREEZE_MIN_SPAN_MS) return null;
-  const medLat = aglMedian(run.map(s => s.lat));
-  const medLon = aglMedian(run.map(s => s.lon));
-  if (!Number.isFinite(medLat) || !Number.isFinite(medLon)) return null;
-  for (const s of run) {
-    if (distMeters(s.lat, s.lon, medLat, medLon) > DISPLAY_FREEZE_BOX_RADIUS_M) return null;
-  }
-  return { lat: medLat, lon: medLon };
-}
 
 // Display position for a live aircraft: the freeze anchor while frozen
 // (refreshed to the trailing run's median as it qualifies), else null
 // (callers fall back to the raw fix). Exit is distance-based only, so a
 // brief speed blip inside the box does not thaw the marker.
-function stationaryDisplayPosFor(a) {
-  if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return null;
-  const addr = a.address;
-  let anchor = displayFreezeAnchor.get(addr) || null;
-  if (anchor && distMeters(a.lat, a.lon, anchor.lat, anchor.lon) > DISPLAY_FREEZE_EXIT_RADIUS_M) {
-    displayFreezeAnchor.delete(addr);
-    anchor = null;
-  }
-  const candidate = stationaryFreezeCandidate(displayFreezeSamples.get(addr) || []);
-  if (candidate) {
-    displayFreezeAnchor.set(addr, candidate);
-    return candidate;
-  }
-  return anchor;
-}
 
 // Collapse stationary runs in drawn track points ([lat, lon, alt, tsSec])
 // to a single median point. A run is anchored on its first point: points
@@ -2835,47 +2613,6 @@ function stationaryDisplayPosFor(a) {
 // take-off rolls, while sparse parked fixes (minutes apart, metres of
 // wander) fold away. Returns the original array when nothing collapses
 // (keeps 3D signature guards stable).
-function collapseStationaryRunsForDisplay(points) {
-  if (!Array.isArray(points) || points.length < DISPLAY_FREEZE_MIN_SAMPLES) return points;
-  const tsMs = p => {
-    const t = Number(p?.[3]);
-    if (!Number.isFinite(t) || t <= 0) return null;
-    return t > 1e11 ? t : t * 1000;
-  };
-  const out = [];
-  let collapsed = false;
-  let i = 0;
-  while (i < points.length) {
-    const anchorPt = points[i];
-    let j = i + 1;
-    while (j < points.length && Number.isFinite(points[j][0]) && Number.isFinite(points[j][1]) &&
-           Number.isFinite(anchorPt[0]) && Number.isFinite(anchorPt[1]) &&
-           distMeters(anchorPt[0], anchorPt[1], points[j][0], points[j][1]) <= DISPLAY_FREEZE_EXIT_RADIUS_M) j++;
-    const t0 = tsMs(anchorPt), t1 = tsMs(points[j - 1]);
-    if (j - i >= DISPLAY_FREEZE_MIN_SAMPLES && t0 != null && t1 != null && t1 - t0 >= 120000) {
-      const run = points.slice(i, j);
-      const segSpeeds = [];
-      for (let k = 1; k < run.length; k++) {
-        const ta = tsMs(run[k - 1]), tb = tsMs(run[k]);
-        if (ta == null || tb == null || !(tb > ta)) continue;
-        segSpeeds.push(distMeters(run[k - 1][0], run[k - 1][1], run[k][0], run[k][1]) / ((tb - ta) / 1000) * 3.6);
-      }
-      const medSegSpeed = aglMedian(segSpeeds);
-      const medLat = aglMedian(run.map(p => p[0]));
-      const medLon = aglMedian(run.map(p => p[1]));
-      const last = points[j - 1];
-      if (Number.isFinite(medLat) && Number.isFinite(medLon) && Number.isFinite(medSegSpeed) && medSegSpeed <= 8) {
-        out.push([medLat, medLon, last[2] ?? null, last[3] ?? null]);
-        collapsed = true;
-        i = j;
-        continue;
-      }
-    }
-    for (let k = i; k < j; k++) out.push(points[k]);
-    i = j;
-  }
-  return collapsed ? out : points;
-}
 
 function approximateAglFor(a) {
   if (!a || getResolvedType(a) === 15) return null;
@@ -4545,6 +4282,7 @@ const windAloftTerrainCache = new Map();
 let windAloftLastPointRadius = 10;
 initAirspace({
   $: (...a) => $(...a),
+  aglStationaryFromPoints: (...a) => aglStationaryFromPoints(...a),
   cleanName: (...a) => cleanName(...a),
   esc: (...a) => esc(...a),
   showToast: (...a) => showToast(...a),
