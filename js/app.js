@@ -41,6 +41,7 @@ import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, r
 import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
 import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from './export.js';
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
+import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -4539,263 +4540,20 @@ function s3dApplyLiveCorrection(s, dtMs) {
 // frozen snapshot made the pose close for a few seconds and then jump when the
 // next packet re-predicted it. Uses the aircraft's own smoothed motion (never
 // the corrected pose state) and lets the turn feed decay over a gap.
-function advanceExtrapTarget(s, dt, ageMs, maxAgeMs) {
-  if (!s || !(ageMs < maxAgeMs)) return;
-  const speed = Number.isFinite(s.pktSpeedMps) ? s.pktSpeedMps
-    : (Number.isFinite(s.speedMps) ? s.speedMps : null);
-  if (!(speed > 0.5)) return;
-  if (!Number.isFinite(s.targetCourseDeg)) {
-    s.targetCourseDeg = Number.isFinite(s.pktCourseDeg) ? s.pktCourseDeg
-      : (Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
-  }
-  if (!Number.isFinite(s.targetCourseDeg)) return;
-  const trad = s.targetCourseDeg * Math.PI / 180;
-  const adv = speed * dt;
-  s.targetLat += (adv / 111320) * Math.cos(trad);
-  s.targetLon = s3dWrapLon(s.targetLon + (adv / (111320 * Math.max(0.2, Math.cos(s.targetLat * Math.PI / 180)))) * Math.sin(trad));
-  const feed = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
-  const turnScale = Math.exp(-Math.max(0, ageMs - (s.pktAgeMs || 0)) / 6000);
-  s.targetCourseDeg = s3dWrapLon(s.targetCourseDeg + feed * turnScale * dt);
-}
+initExtrapolation({
+  s3dWrapLon: (...a) => s3dWrapLon(...a),
+  replayActive: () => replayActive,
+  serverNow: (...a) => serverNow(...a),
+  getResolvedType: () => getResolvedType,
+  S3D_LIVE_EXTRAP_MAX_AGE_MS: () => S3D_LIVE_EXTRAP_MAX_AGE_MS,
+  smoothPacketAlt: (...a) => smoothPacketAlt(...a),
+  distMeters: (...a) => distMeters(...a),
+  altCorrectionM: (...a) => altCorrectionM(...a),
+  LIVE_ALT_CORRECTION_TAU_MS: () => LIVE_ALT_CORRECTION_TAU_MS,
+  LIVE_CORRECTION_TAU_MS: () => LIVE_CORRECTION_TAU_MS,
+});
 
-function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
-  if (!item || replayActive || typeof item.key !== 'string' || !item.key.startsWith('live:')) return;
-  const p = item.popupData || {};
-  const pktMs = Number.isFinite(p.receivedAtMs) ? p.receivedAtMs : serverNow();
-  const course = Number.isFinite(p.course) ? ((p.course % 360) + 360) % 360 : null;
-  const speedMps = Number.isFinite(p.speed) ? Math.max(0, p.speed / 3.6) : 0;
-  const climbMps = Number.isFinite(p.climb) ? p.climb : 0;
-  const prev = reset ? null : item._liveExtrap;
-  // Receipt freshness must only advance on a genuinely new packet: the 3D
-  // path re-seeds here on every sync whenever the glided pose differs from
-  // the last fix, and an unconditional restamp kept recvAge ~0 forever
-  // (indefinite glide + snap-back cycles; delayed feeds are unaffected
-  // because their packet timestamps do advance every poll).
-  const isNewPacket = !prev || !Number.isFinite(prev.lastPacketMs) || pktMs > prev.lastPacketMs;
-  const dtPktMs = (prev && isNewPacket) ? (pktMs - prev.lastPacketMs) : 0;
-  const pktIntervalMs = (isNewPacket && dtPktMs > 0 && dtPktMs < 300000)
-    ? (Number.isFinite(prev?.pktIntervalMs) && prev.pktIntervalMs > 0 ? prev.pktIntervalMs * 0.7 + dtPktMs * 0.3 : dtPktMs)
-    : (prev?.pktIntervalMs || 0);
-  let turnRateDps = 0;
-  if (prev && isNewPacket) {
-    const dtPkt = dtPktMs / 1000;
-    if (dtPkt > 0 && dtPkt < 120 && Number.isFinite(prev.lastPacketCourse) && course != null && speedMps > 0.5) {
-      const dCourse = ((course - prev.lastPacketCourse + 540) % 360) - 180;
-      const type = getResolvedType?.(p);
-      const cap = (type === 6 || type === 7 || type === 20) ? 35 : 25;
-      turnRateDps = Math.max(-cap, Math.min(cap, dCourse / dtPkt));
-    }
-  }
-  // After a data gap the old pose is no longer trustworthy: re-anchor to this
-  // packet's predicted-now in one honest jump rather than gliding back to it.
-  const gapSec = prev ? Math.max(0, (pktMs - (prev.lastPacketMs || pktMs)) / 1000) : Infinity;
-  // Adaptive extrapolation budget: the fixed 8 s budget freezes markers
-  // between fixes on delayed/sparse feeds (Airtribune ~34 s cadence with a
-  // ~200 s event trail, Flymaster play_delay, Naviter ~60 s) — the target
-  // stops advancing and motion dies at 32 s, so markers sit static then
-  // jump. Scale the budget to the observed packet interval (cap 60 s) for
-  // delayed (event age >30 s) or sparse (>12 s interval) feeds; the
-  // next-fix one-sided correction bounds any overshoot.
-  const pktAgeMsSeed = Math.max(0, serverNow() - pktMs);
-  let extrapMaxAgeMs = S3D_LIVE_EXTRAP_MAX_AGE_MS;
-  if (pktAgeMsSeed > 30000 || pktIntervalMs > 12000) {
-    extrapMaxAgeMs = Math.max(extrapMaxAgeMs, Math.min(60000, Math.round(1.3 * (pktIntervalMs || prev?.pktIntervalMs || 30000))));
-  }
-  // The step loop consumes this budget (stored below as maxAgeMs); reseeds of
-  // the same packet must not shrink it mid-interval, so only a genuinely new
-  // packet re-derives it.
-  if (!isNewPacket && Number.isFinite(prev?.maxAgeMs) && prev.maxAgeMs > 0) extrapMaxAgeMs = prev.maxAgeMs;
-  const reAnchor = gapSec > extrapMaxAgeMs / 1000;
-  // Predict where this packet's fix would be now using the *smoothed display*
-  // velocity/heading, not the raw packet fields (which jump each update and
-  // made the target — and therefore the marker — jump forward/back).
-  const ageSec = Math.max(0, (serverNow() - pktMs) / 1000);
-  const useSpeed = (prev && !reAnchor && Number.isFinite(prev.speedMps)) ? prev.speedMps : speedMps;
-  const useCourse = (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course;
-  const useClimb = (prev && !reAnchor && Number.isFinite(prev.climbMps)) ? prev.climbMps : climbMps;
-  const altTarget = smoothPacketAlt(prev?.pktAltSmooth, prev?.lastPacketAlt, alt);
-  let targetLat = lat, targetLon = lon;
-  const targetAlt = altTarget.targetAlt;
-  if (ageSec < 15 && useSpeed > 0.5 && Number.isFinite(useCourse)) {
-    const dist = useSpeed * ageSec;
-    const rad = useCourse * Math.PI / 180;
-    targetLat = lat + (dist / 111320) * Math.cos(rad);
-    targetLon = s3dWrapLon(lon + (dist / (111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180)))) * Math.sin(rad));
-    // Altitude is NOT extrapolated over packet age: receivedAtMs is arrival
-    // time and undercounts the true fix age by the feed lag, so climb × age
-    // injected a fresh too-high target every poll (the vertical bobble).
-    // Climb is integrated per frame instead, and the packet altitude is the
-    // only correction target.
-  }
-  let poseLat = targetLat, poseLon = targetLon, poseAlt = targetAlt;
-  let corrAlongM = 0, corrLateralM = 0, corrAltM = 0;
-  // Keep the old pose across gaps and catch up smoothly; only a real teleport
-  // (or a huge stale offset) re-anchors. The hard re-anchor was a visible snap
-  // plus a course jump every time packets paused.
-  const poseGapM = (prev && Number.isFinite(prev.lat) && Number.isFinite(prev.lon))
-    ? distMeters(prev.lat, prev.lon, targetLat, targetLon) : Infinity;
-  const keepPose = !!(prev && Number.isFinite(prev.lat) && Number.isFinite(prev.lon) && poseGapM < 1500);
-  if (keepPose) {
-    poseLat = prev.lat; poseLon = prev.lon;
-    const latM = 111320;
-    const lonM = 111320 * Math.max(0.2, Math.cos(prev.lat * Math.PI / 180));
-    const rad = (Number.isFinite(useCourse) ? useCourse : 0) * Math.PI / 180;
-    const north = (targetLat - prev.lat) * latM;
-    const east = s3dWrapLon(targetLon - prev.lon) * lonM;
-    // Signed: a pose ahead of the target must slow down, not just stop speeding up.
-    corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
-    corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
-    poseAlt = prev.alt;
-    if (prev.alt != null && targetAlt != null) corrAltM = altCorrectionM(prev.alt, targetAlt);
-    // A pose seeded before any altitude was known (altitude-less packet at
-    // creation) would keep corrAltM at 0 forever and render at the ground;
-    // snap it to the first finite packet altitude instead.
-    else if (prev.alt == null && targetAlt != null) poseAlt = targetAlt;
-  }
-  item._liveExtrap = {
-    lat: poseLat,
-    lon: poseLon,
-    alt: poseAlt,
-    lastPacketMs: pktMs,
-    recvWallMs: isNewPacket ? serverNow() : (Number.isFinite(prev?.recvWallMs) ? prev.recvWallMs : serverNow()),
-    lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
-    pktAltSmooth: altTarget.smoothed,
-    lastPacketCourse: course,
-    pktAgeMs: ageSec * 1000,
-    pktIntervalMs, maxAgeMs: extrapMaxAgeMs,
-    pktSpeedMps: speedMps, pktCourseDeg: course,
-    targetCourseDeg: Number.isFinite(course) ? course : (prev?.targetCourseDeg ?? null),
-    // Ease the dead-reckoning velocity toward raw packet values: assigning the
-    // packet speed directly made the aircraft jump-start every update.
-    speedMps: keepPose ? prev.speedMps : speedMps,
-    climbMps: keepPose ? prev.climbMps : climbMps,
-    // Keep the dead-reckoned course continuous across gaps: a snap to the
-    // packet bearing was a visible heading step. The step loop turns toward
-    // the target at a bounded rate.
-    courseDeg: (keepPose && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course,
-    tSpeedMps: speedMps, tClimbMps: climbMps, tCourseDeg: course,
-    turnRateDps: keepPose ? prev.turnRateDps : turnRateDps,
-    tFeedTurnDps: turnRateDps, tTurnRateDps: turnRateDps,
-    corrAlongM, corrLateralM, corrAltM,
-    speedFactor: keepPose && Number.isFinite(prev.speedFactor) ? prev.speedFactor : 1,
-    targetLat, targetLon,
-    confidence: keepPose ? (prev.confidence ?? 1) : 1,
-    lastStepMs: performance.now(),
-    packetCount: (prev?.packetCount || 0) + 1
-  };
-  item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
-  item._s3dSmoothStart = null;
-}
 
-function s3dStepLiveExtrapolation(item, nowMs) {
-  const s = item?._liveExtrap;
-  if (!s || replayActive) return null;
-  const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
-  s.lastStepMs = nowMs;
-  if (s.alt == null && Number.isFinite(s.lastPacketAlt)) s.alt = s.lastPacketAlt;
-  if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
-    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_ALT_CORRECTION_TAU_MS);
-    if (s.alt == null) s.alt = s.lastPacketAlt;
-    if (s.alt != null) { s.alt += s.corrAltM * k; s.corrAltM *= (1 - k); }
-  }
-  // Ease velocity toward the raw packet values instead of stepping to them.
-  const vAlpha = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / LIVE_CORRECTION_TAU_MS);
-  if (Number.isFinite(s.tSpeedMps)) s.speedMps += (s.tSpeedMps - s.speedMps) * vAlpha;
-  if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
-  if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
-
-  const eventAgeMs = Math.max(0, serverNow() - (s.lastPacketMs || serverNow()));
-  // Delayed feeds (Flymaster play_delay) carry a constant ~240 s event age
-  // while packets keep arriving: freshness is the receipt cadence since the
-  // last seed, not the event age — else every pose freezes (motionScale 0).
-  const recvAgeMs = Number.isFinite(s.recvWallMs) ? Math.max(0, serverNow() - s.recvWallMs) : eventAgeMs;
-  const ageMs = Math.min(eventAgeMs, recvAgeMs);
-  // Stay at full confidence until close to the stale limit, then fade — a
-  // fresh packet used to restore confidence from ~0.3 to 1 in one frame. The
-  // limit is this marker's adaptive budget from the seed (sparse/delayed
-  // feeds get a longer one); legacy states without it keep the fixed budget.
-  const maxAgeMs = Number.isFinite(s.maxAgeMs) && s.maxAgeMs > 0 ? s.maxAgeMs : S3D_LIVE_EXTRAP_MAX_AGE_MS;
-  const fadeMs = Math.min(1500, maxAgeMs / 2);
-  const targetConfidence = ageMs <= maxAgeMs - fadeMs
-    ? 1 : Math.max(0, (maxAgeMs - ageMs) / fadeMs);
-  // Ease confidence as well: a fresh packet whose timestamp is already old
-  // must not restore full speed in one frame.
-  s.confidence = Number.isFinite(s.confidence)
-    ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
-  const confidence = s.confidence;
-  // Keep the target moving with the aircraft and re-measure the along error
-  // live; a frozen target plus a one-sided seed was the stop-start weave.
-  advanceExtrapTarget(s, dt, ageMs, maxAgeMs);
-  {
-    const latM = 111320;
-    const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
-    const rad = s.courseDeg * Math.PI / 180;
-    const north = (s.targetLat - s.lat) * latM;
-    const east = s3dWrapLon(s.targetLon - s.lon) * lonM;
-    if (Number.isFinite(north) && Number.isFinite(east)) {
-      s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
-    }
-  }
-  // Motion keeps a floor while the extrapolation budget fades, then stops once
-  // the data is truly gone. The cutoff scales with the observed fix interval
-  // (at least the old fixed 32 s) so sparse feeds glide between fixes instead
-  // of freezing in the tail of every interval, but a dead feed still stops
-  // within ~2 missed fixes.
-  const motionCutoffMs = Math.max(S3D_LIVE_EXTRAP_MAX_AGE_MS * 4,
-    Math.min(180000, Math.max(2 * (Number.isFinite(s.pktIntervalMs) ? s.pktIntervalMs : 0), maxAgeMs)));
-  const motionScale = ageMs > motionCutoffMs ? 0 : 0.4 + 0.6 * confidence;
-  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
-  if (moving && motionScale > 0 && dt > 0) {
-    // Heading: bounded first-order follower toward the bearing to the target.
-    // The old feed+pursuit integration was a double integrator (packet course
-    // steps plus steering switching on/off around the target), which wove the
-    // marker side to side. A first-order follower cannot overshoot.
-    const latM = 111320;
-    const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
-    const tN = (s.targetLat - s.lat) * latM;
-    const tE = s3dWrapLon(s.targetLon - s.lon) * lonM;
-    const tDist = Math.hypot(tN, tE);
-    const rad0 = s.courseDeg * Math.PI / 180;
-    const tAlong = tN * Math.cos(rad0) + tE * Math.sin(rad0);
-    // Only steer toward a target that is ahead (turning to one behind spins the
-    // marker around); otherwise ease back to the aircraft's own course.
-    const targetCrs = (Number.isFinite(tDist) && tDist > 30 && tAlong > 0)
-      ? Math.atan2(tE, tN) * 180 / Math.PI
-      : (Number.isFinite(s.tCourseDeg) ? s.tCourseDeg : s.courseDeg);
-    const err = ((targetCrs - s.courseDeg + 540) % 360) - 180;
-    // Same deadband as the follow path: a bearing error of a degree or two is
-    // packet noise, and steering on it made the marker's ground spot chatter.
-    const errDead = Math.abs(err) <= 2 ? 0 : err - Math.sign(err) * 2;
-    const maxStep = 15 * dt;
-    const step = Math.max(-maxStep, Math.min(maxStep, errDead * (1 - Math.exp(-dt / 0.8))));
-    s.courseDeg = s3dWrapLon(s.courseDeg + step * confidence);
-    s.turnRateDps = step / dt; // effective rate, telemetry only
-    s.tTurnRateDps = s.turnRateDps;
-    // Along-track error becomes a bounded speed change, never a positional
-    // jump: behind speeds up, ahead slows down, never backwards.
-    const alongErr = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
-    // Same deadband as the follow path: match the aircraft's speed on track.
-    const excess = Math.max(0, Math.abs(alongErr) - 100);
-    const targetFactor = 1 + Math.sign(alongErr) * Math.min(1, excess / 300) * 0.5;
-    const kFactor = 1 - Math.exp(-dt / 1.0);
-    s.speedFactor = Number.isFinite(s.speedFactor)
-      ? s.speedFactor + (targetFactor - s.speedFactor) * kFactor : targetFactor;
-    const dist = s.speedMps * s.speedFactor * dt * motionScale;
-    const rad = s.courseDeg * Math.PI / 180;
-    s.lat += (dist / 111320) * Math.cos(rad);
-    s.lon = s3dWrapLon(s.lon + (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad));
-    // Do not integrate climb into the display pose: packet altitude already
-    // arrives delayed by the feed, so adding climb every frame lifted the
-    // marker above it and the next packet yanked it back down. Altitude eases
-    // only toward the newest packet via corrAltM.
-  } else {
-    // Not moving, or the extrapolation budget expired: FREEZE the last pose.
-    // Easing back to the raw fix looked like the aircraft flying backwards.
-    // The next packet re-anchors (gap check in s3dSeedLiveExtrapolation).
-    s.turnRateDps *= Math.exp(-dt / 1.5);
-  }
-  return { lat: s.lat, lon: s.lon, alt: s.alt, interpolated: moving && confidence > 0 && dt > 0 };
-}
 
 // findAircraftByAddress's memo cache, declared with the live state BEFORE
 // initCompetitions: comp.js compAddr() resolves through it during the
