@@ -38,6 +38,7 @@ import { initFollowCamera, followFramingRadiusM, followFramingZoom2D, followFram
 import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './live-markers.js';
 import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile } from './profile-chart.js';
 import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, rawAglFor, aglActivityFromLiveHistory, aglActivityFromSelectedTrack, inferActivityFor, aircraftIsStationary, stationaryFreezeCandidate, stationaryDisplayPosFor, collapseStationaryRunsForDisplay } from './activity.js';
+import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -1159,40 +1160,73 @@ function syncUnselectAllButton() {
   if (sidebarBtn) sidebarBtn.hidden = selectedTracks.size === 0;
 }
 
-function syncClearTracksButton() {
-  const button = mapFullscreenControl?._clearTracksButton;
-  if (button) {
-    button.hidden = false;
-    button.classList.toggle('off', !tracksVisible);
-    button.innerHTML = tracksVisible ? SHOW_TRACKS_ICON : HIDE_TRACKS_ICON;
-    const label = tracksVisible ? 'Hide tracks' : 'Show tracks';
-    button.setAttribute('aria-label', label);
-    button.setAttribute('aria-pressed', String(tracksVisible));
-    button.title = label;
-  }
-  syncUnselectAllButton();
-  syncFollowModeButton();
-}
+initTracks({
+  mapFullscreenControl: () => mapFullscreenControl,
+  get tracksVisible() { return tracksVisible; },
+  set tracksVisible(v) { tracksVisible = v; },
+  SHOW_TRACKS_ICON: () => SHOW_TRACKS_ICON,
+  HIDE_TRACKS_ICON: () => HIDE_TRACKS_ICON,
+  syncUnselectAllButton: (...a) => syncUnselectAllButton(...a),
+  syncFollowModeButton: (...a) => syncFollowModeButton(...a),
+  replayActive: () => replayActive,
+  replayFollowAddress: () => replayFollowAddress,
+  map: () => map,
+  get savedTracksVisible() { return savedTracksVisible; },
+  set savedTracksVisible(v) { savedTracksVisible = v; },
+  saveMenuPrefs: (...a) => saveMenuPrefs(...a),
+  syncTrackLayersOnMap: (...a) => syncTrackLayersOnMap(...a),
+  sync3DTracks: (...a) => sync3DTracks(...a),
+  updateReplayTrackLine: (...a) => updateReplayTrackLine(...a),
+  syncVarioLegend: (...a) => syncVarioLegend(...a),
+  syncTrackModeButtons: (...a) => syncTrackModeButtons(...a),
+  selectedTracks: () => selectedTracks,
+  TRACK_COLORS: () => TRACK_COLORS,
+  THEME: () => THEME,
+  S3D_TRACK_CORNER_TRIM_PX: () => S3D_TRACK_CORNER_TRIM_PX,
+  trackCornerTrimMeters: (...a) => trackCornerTrimMeters(...a),
+  collapseStationaryRunsForDisplay: (...a) => collapseStationaryRunsForDisplay(...a),
+  trackPaneName: (...a) => trackPaneName(...a),
+  varioTrackMode: () => varioTrackMode,
+  replayTrackBaseGroup: () => replayTrackBaseGroup,
+  replayProgressGroup: () => replayProgressGroup,
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  trackHeadLines: () => trackHeadLines,
+  s3dWrapLon: (...a) => s3dWrapLon(...a),
+  syncHudSoundButton: (...a) => syncHudSoundButton(...a),
+  lastKnownAlert3DData: () => lastKnownAlert3DData,
+  clearLastKnownAlertVisuals: (...a) => clearLastKnownAlertVisuals(...a),
+  followedAddress: () => followedAddress,
+  disableFollowCameraMode: (...a) => disableFollowCameraMode(...a),
+  toggleFollow: (...a) => toggleFollow(...a),
+  get activeTrackAddress() { return activeTrackAddress; },
+  set activeTrackAddress(v) { activeTrackAddress = v; },
+  updateUrlHash: (...a) => updateUrlHash(...a),
+  updateListHint: (...a) => updateListHint(...a),
+  syncStationRangeLayer: (...a) => syncStationRangeLayer(...a),
+  sync3DReplayPoints: (...a) => sync3DReplayPoints(...a),
+  autoSelectedTracks: () => autoSelectedTracks,
+  distMeters: (...a) => distMeters(...a),
+  bircomNodeIdFromAddress: (...a) => bircomNodeIdFromAddress(...a),
+  proxyFetch: (...a) => proxyFetch(...a),
+  PROXY_TIMEOUT_MS: () => PROXY_TIMEOUT_MS,
+  serverNow: (...a) => serverNow(...a),
+  $: (...a) => $(...a),
+  compTrackSinceSec: (...a) => compTrackSinceSec(...a),
+  decodeTrackTransport: (...a) => decodeTrackTransport(...a),
+  get trackReqSeq() { return trackReqSeq; },
+  set trackReqSeq(v) { trackReqSeq = v; },
+  isBircomAddress: (...a) => isBircomAddress(...a),
+  refreshMarkerPopup: (...a) => refreshMarkerPopup(...a),
+  refresh3DPopupForAddress: (...a) => refresh3DPopupForAddress(...a),
+  buddies: () => buddies,
+  saveBuddies: (...a) => saveBuddies(...a),
+  render: (...a) => render(...a),
+  customAircraftColors: () => customAircraftColors,
+  saveCustomAircraftColors: (...a) => saveCustomAircraftColors(...a),
+});
 
-function addTrackLayerIfVisible(address, entry) {
-  // Only the replay aircraft's live track is cleared in replay; other selected
-  // tracks keep their normal visibility.
-  const hideForReplay = replayActive && address === replayFollowAddress;
-  if (entry?.layer && !hideForReplay && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
-}
 
 
-function setTracksVisible(on) {
-  tracksVisible = on;
-  savedTracksVisible = on;
-  saveMenuPrefs();
-  syncTrackLayersOnMap();
-  syncClearTracksButton();
-  sync3DTracks();
-  if (replayActive) updateReplayTrackLine();
-  syncVarioLegend();
-  syncTrackModeButtons();
-}
 
 
 
@@ -5889,27 +5923,7 @@ function buildSarText(a) {
   ].filter(Boolean).join('\n');
 }
 
-function pickTrackColor() {
-  const used = new Set();
-  for (const entry of selectedTracks.values()) used.add(entry.color);
-  // Random pick from the curated palette, preferring colours that are not
-  // already in use so a fresh selection set stays distinguishable. Fully
-  // random hues were avoided: they can land muddy or low-contrast on the dark
-  // map, and two aircraft can end up nearly identical.
-  const free = TRACK_COLORS.filter(c => !used.has(c));
-  const pool = free.length ? free : TRACK_COLORS;
-  return pool[Math.floor(Math.random() * pool.length)];
-}
 
-function varioColor(climb) {
-  if (climb == null) return THEME.accent;
-  if (climb >= 2.5) return '#ef4444';
-  if (climb >= 1.0) return '#f97316';
-  if (climb >= 0.2) return '#eab308';
-  if (climb >= -0.5) return '#22c55e';
-  if (climb >= -2.0) return '#38bdf8';
-  return '#3b82f6';
-}
 
 // Keep every track line in its own pane below Leaflet's markerPane (600).
 // This is independent of add order, so redraws or replay layers can never
@@ -5935,139 +5949,17 @@ function stationRangePaneName() {
   return name;
 }
 
-function varioSegmentColor(p0, p1) {
-  const dt = p1[3] - p0[3];
-  const climb = (p0[2] != null && p1[2] != null && dt > 0 && dt < 300) ? (p1[2] - p0[2]) / dt : null;
-  return varioColor(climb);
-}
 
 // Round 2D Leaflet track corners with the same bounded fillet recipe used for
 // 3D. The trim is chosen in screen pixels, then converted to metres at the
 // current zoom, so the curve is visible without cutting across long legs.
-function roundedTrackPoints(points, trimPx = S3D_TRACK_CORNER_TRIM_PX) {
-  if (!Array.isArray(points) || points.length < 3) return points || [];
-  const lat = Number.isFinite(points[0][0]) ? points[0][0] : 0;
-  const zoom = typeof map !== 'undefined' && map && typeof map.getZoom === 'function' ? map.getZoom() : 12;
-  const trimM = trackCornerTrimMeters(lat, zoom, trimPx);
-  const mPerLat = 111320;
-  const mPerLon = 111320 * Math.cos(lat * Math.PI / 180);
-  if (!(mPerLon > 0)) return points;
-  const xy = p => [
-    (Number.isFinite(p[1]) ? p[1] : 0) * mPerLon,
-    (Number.isFinite(p[0]) ? p[0] : 0) * mPerLat
-  ];
-  const mix = (a, b, f) => [
-    a[0] + (b[0] - a[0]) * f,
-    a[1] + (b[1] - a[1]) * f,
-    Number.isFinite(a[2]) && Number.isFinite(b[2]) ? a[2] + (b[2] - a[2]) * f :
-      (Number.isFinite(b[2]) ? b[2] : (Number.isFinite(a[2]) ? a[2] : null)),
-    Number.isFinite(a[3]) && Number.isFinite(b[3]) ? a[3] + (b[3] - a[3]) * f :
-      (Number.isFinite(b[3]) ? b[3] : (Number.isFinite(a[3]) ? a[3] : null))
-  ];
-  const out = [points[0].slice()];
-  let roundedCorners = 0;
-  for (let i = 1; i < points.length - 1; i++) {
-    const prev = xy(points[i - 1]), cur = xy(points[i]), next = xy(points[i + 1]);
-    const inV = [cur[0] - prev[0], cur[1] - prev[1]];
-    const outV = [next[0] - cur[0], next[1] - cur[1]];
-    const inLen = Math.hypot(inV[0], inV[1]);
-    const outLen = Math.hypot(outV[0], outV[1]);
-    if (!(inLen > 0) || !(outLen > 0)) { out.push(points[i].slice()); continue; }
-    const inDir = [inV[0] / inLen, inV[1] / inLen];
-    const outDir = [outV[0] / outLen, outV[1] / outLen];
-    const theta = Math.acos(Math.max(-1, Math.min(1,
-      inDir[0] * outDir[0] + inDir[1] * outDir[1])));
-    if (theta < 0.12 || theta > 2.4) { out.push(points[i].slice()); continue; }
-    const trim = Math.min(trimM, inLen * 0.25, outLen * 0.25);
-    if (!(trim > 0)) { out.push(points[i].slice()); continue; }
-    const p0 = mix(points[i - 1], points[i], 1 - trim / inLen);
-    const p2 = mix(points[i], points[i + 1], trim / outLen);
-    const p0xy = [cur[0] - inDir[0] * trim, cur[1] - inDir[1] * trim];
-    const steps = Math.max(2, Math.min(4, Math.ceil(theta / (Math.PI / 12))));
-    for (let s = 0; s <= steps; s++) {
-      if (s === 0) { out.push(p0.slice()); continue; }
-      const t = s / steps, u = 1 - t;
-      const p = mix(p0, p2, t);
-      // xy is [easting, northing] in metres; Leaflet points are [lat, lon],
-      // so northing maps back to index 0 and easting to index 1.
-      p[0] = (u * u * p0xy[1] + 2 * u * t * cur[1] +
-        t * t * (cur[1] + outDir[1] * trim)) / mPerLat;
-      p[1] = (u * u * p0xy[0] + 2 * u * t * cur[0] +
-        t * t * (cur[0] + outDir[0] * trim)) / mPerLon;
-      out.push(p);
-    }
-    roundedCorners++;
-  }
-  if (!roundedCorners) return points;
-  out.push(points[points.length - 1].slice());
-  out.roundedCorners = roundedCorners;
-  return out;
-}
 
 // Consecutive segments with the same Vario color become a single polyline.
 // Runs share their boundary point, so the drawn path is unchanged while the
 // number of Leaflet SVG paths drops substantially on long tracks.
-function varioPolylineRuns(points, style) {
-  const layers = [];
-  for (const segment of splitTrackSegments(points)) {
-    let runColor = null;
-    let runCoords = null;
-    for (let i = 1; i < segment.length; i++) {
-      const color = varioSegmentColor(segment[i - 1], segment[i]);
-      if (runCoords && color === runColor) {
-        runCoords.push([segment[i][0], segment[i][1]]);
-        continue;
-      }
-      if (runCoords) layers.push(L.polyline(runCoords, { ...style, color: runColor }));
-      runColor = color;
-      runCoords = [[segment[i - 1][0], segment[i - 1][1]], [segment[i][0], segment[i][1]]];
-    }
-    if (runCoords) layers.push(L.polyline(runCoords, { ...style, color: runColor }));
-  }
-  return layers;
-}
 
-function buildTrackLayer(points, flatColor) {
-  if (!points || points.length < 2) return null;
-  // Fold parked/ground GPS jitter runs to their centroid for drawing only.
-  const smooth = roundedTrackPoints(collapseStationaryRunsForDisplay(points));
-  const pane = trackPaneName();
-  const segments = splitTrackSegments(smooth);
-  const polylineOpts = { pane, color: flatColor, weight: 2, opacity: 0.9, interactive: false };
-  if (!varioTrackMode) {
-    if (segments.length <= 1) {
-      return L.polyline(smooth.map(p => [p[0], p[1]]), polylineOpts);
-    }
-    const grp = L.layerGroup();
-    for (const segment of segments) {
-      L.polyline(segment.map(p => [p[0], p[1]]), polylineOpts).addTo(grp);
-    }
-    return grp;
-  }
-  const grp = L.layerGroup();
-  for (const layer of varioPolylineRuns(smooth, { ...polylineOpts, weight: 2.5, opacity: 0.92 })) layer.addTo(grp);
-  return grp;
-}
 
-function redrawAllTracks() {
-  for (const [addr, entry] of selectedTracks.entries()) {
-    if (entry.layer) map.removeLayer(entry.layer);
-    entry.layer = buildTrackLayer(entry.points, entry.color);
-    addTrackLayerIfVisible(addr, entry);
-  }
-  updateReplayTrackLine();
-  sync3DTracks();
-  syncVarioLegend();
-}
 
-function isTrackVisible() {
-  if (!tracksVisible) return false;
-  if (replayActive && (replayTrackBaseGroup.getLayers().length || replayProgressGroup.getLayers().length)) return true;
-  for (const entry of selectedTracks.values()) {
-    if (entry.layer) return true;
-  }
-  return false;
-}
 
 
 
@@ -6608,49 +6500,12 @@ let follow3DAlignSteps = 0;
 
 
 
-function removeTrackHeadLine(address) {
-  const addr = address ? canonicalAddress(address) : '';
-  const line = trackHeadLines.get(addr);
-  if (line) {
-    map.removeLayer(line);
-    trackHeadLines.delete(addr);
-  }
-}
 
 // A live marker glides ahead of its last raw fix on dead reckoning. Extend the
 // drawn track to the current smoothed pose with a cheap 2-point head polyline
 // for EVERY selected aircraft (not just the followed one), so its line stays
 // attached to its marker. The full track is never rebuilt and no synthetic
 // fixes enter its point data.
-function syncTrackHeadLine(address, pose) {
-  const addr = address ? canonicalAddress(address) : '';
-  const entry = addr ? selectedTracks.get(addr) : null;
-  const pts = entry?.points;
-  const last = Array.isArray(pts) && pts.length ? pts[pts.length - 1] : null;
-  let show = false;
-  if (addr && !replayActive && pose && last && !varioTrackMode && entry.layer && map.hasLayer(entry.layer) &&
-      Number.isFinite(pose.lat) && Number.isFinite(pose.lon) &&
-      Number.isFinite(last[0]) && Number.isFinite(last[1])) {
-    const dN = (pose.lat - last[0]) * 111320;
-    const dE = s3dWrapLon(pose.lon - last[1]) * 111320 * Math.max(0.2, Math.cos(last[0] * Math.PI / 180));
-    // Draw the head wherever the marker actually is: the point is to keep the
-    // line attached to it, including after a one-sided correction holds the
-    // marker ahead of a lagging packet. Only skip a zero-length head.
-    show = Math.hypot(dN, dE) > 2;
-  }
-  if (!show) {
-    removeTrackHeadLine(addr);
-    return;
-  }
-  let line = trackHeadLines.get(addr);
-  if (!line) {
-    line = L.polyline([], { pane: trackPaneName(), weight: 2, opacity: 0.9, interactive: false });
-    line.addTo(map);
-    trackHeadLines.set(addr, line);
-  }
-  line.setStyle({ color: entry.color });
-  line.setLatLngs([[last[0], last[1]], [pose.lat, pose.lon]]);
-}
 
 
 
@@ -6723,9 +6578,6 @@ function setS3dHaloEnabled(on) {
 }
 
 
-function syncVarioSoundState() {
-  syncHudSoundButton();
-}
 
 G.updateVarioAudio = updateVarioAudio;
 G.stopVarioAudio = stopVarioAudio;
@@ -6794,55 +6646,7 @@ map.getContainer().addEventListener('pointermove', e => {
   }
 });
 
-function removeTrack(address) {
-  const entry = selectedTracks.get(address);
-  if (entry) {
-    if (entry.layer) map.removeLayer(entry.layer);
-    selectedTracks.delete(address);
-  }
-  removeTrackHeadLine(address);
-  // Unselecting the alert aircraft dismisses its last-known pin + popup.
-  if (lastKnownAlert3DData && canonicalAddress(lastKnownAlert3DData.address || '') === address) {
-    clearLastKnownAlertVisuals();
-  }
-  if (!replayActive && followedAddress === address) {
-    disableFollowCameraMode({ noCamera: true });
-    toggleFollow(address, { noFocus: true });
-  }
-  if (activeTrackAddress === address) {
-    activeTrackAddress = [...selectedTracks.keys()].pop() || null;
-    updateUrlHash();
-  }
-  updateListHint();
-  syncClearTracksButton();
-  syncStationRangeLayer();
-  sync3DTracks();
-  if (replayActive) sync3DReplayPoints();
-  syncVarioLegend();
-}
 
-function clearAllTracks() {
-  if (!replayActive && followedAddress) {
-    disableFollowCameraMode({ noCamera: true });
-    toggleFollow(followedAddress, { noFocus: true });
-  }
-  for (const entry of selectedTracks.values()) {
-    if (entry.layer) map.removeLayer(entry.layer);
-  }
-  for (const addr of [...trackHeadLines.keys()]) removeTrackHeadLine(addr);
-  selectedTracks.clear();
-  autoSelectedTracks.clear();
-  // Unselect-all dismisses the last-known alert pin + popup with the rest.
-  if (lastKnownAlert3DData) clearLastKnownAlertVisuals();
-  activeTrackAddress = null;
-  updateListHint();
-  updateUrlHash();
-  syncClearTracksButton();
-  syncStationRangeLayer();
-  sync3DTracks();
-  if (replayActive) sync3DReplayPoints();
-  syncVarioLegend();
-}
 
 // Competition members always show their track from the task's start gate,
 // regardless of the Track window selector.
@@ -6871,229 +6675,15 @@ function bircomNodeIdFromAddress(address) {
   return String(address || '').replace(/^bircom:/i, '').trim();
 }
 
-function normalizeBircomTrackPoints(rawPoints) {
-  if (!Array.isArray(rawPoints)) return [];
-  const pts = [];
-  let lastTs = -Infinity;
-  for (const p of rawPoints) {
-    if (!p || typeof p !== 'object') continue;
-    let lat = Number(p.latitude);
-    let lon = Number(p.longitude);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-    // Meshtastic positions are scaled by 1e7.
-    if (Math.abs(lat) > 90 || Math.abs(lon) > 180) {
-      lat /= 1e7;
-      lon /= 1e7;
-    }
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) continue;
-    if (Math.abs(lat) < 0.0001 && Math.abs(lon) < 0.0001) continue;
-    const tsRaw = p.time ?? p.createdAt ?? p.timestamp ?? p.ts;
-    let tsSec = NaN;
-    if (typeof tsRaw === 'number') tsSec = tsRaw > 1e12 ? tsRaw / 1000 : (tsRaw > 1e10 ? tsRaw / 1000 : tsRaw);
-    else if (typeof tsRaw === 'string') {
-      const parsed = Date.parse(tsRaw);
-      if (Number.isFinite(parsed)) tsSec = parsed / 1000;
-    }
-    tsSec = Math.floor(Number(tsSec));
-    if (!Number.isFinite(tsSec) || tsSec <= 0) continue;
-    const alt = Number.isFinite(Number(p.altitude)) ? Number(p.altitude) : null;
-    pts.push([lat, lon, alt, tsSec]);
-  }
-  pts.sort((a, b) => a[3] - b[3]);
-  // Dedupe identical timestamps and drop obvious teleport outliers.
-  const out = [];
-  for (const p of pts) {
-    if (p[3] === lastTs) continue;
-    const prev = out[out.length - 1];
-    if (prev) {
-      const dt = p[3] - prev[3];
-      if (dt > 0) {
-        const meters = distMeters(prev[0], prev[1], p[0], p[1]);
-        const speed = meters / dt;
-        if (Number.isFinite(speed) && speed > 120) continue; // >432 km/h, likely bad fix
-      }
-    }
-    out.push(p);
-    lastTs = p[3];
-  }
-  return out;
-}
 
-async function fetchBircomTrackPoints(address, { sinceSec = null, windowSec = null, full = false } = {}) {
-  const nodeId = bircomNodeIdFromAddress(address);
-  if (!nodeId) return [];
-  const params = new URLSearchParams({ bircom_track: '1', id: nodeId });
-  if (Number.isFinite(sinceSec) && sinceSec > 0) params.set('since', new Date(sinceSec * 1000).toISOString());
-  const res = await proxyFetch(`ogn-proxy.php?${params.toString()}`, { cache: 'no-store', timeoutMs: full ? PROXY_TIMEOUT_MS.fullTrack : PROXY_TIMEOUT_MS.default });
-  if (!res.ok) return [];
-  const data = await res.json();
-  let pts = normalizeBircomTrackPoints(data.points);
-  if (!full) {
-    const nowSec = Math.floor(serverNow() / 1000);
-    const win = Number.isFinite(windowSec) ? Number(windowSec) : Number($('trackWindow')?.value || 86400);
-    const cutoff = nowSec - (Number.isFinite(win) ? win : 86400);
-    pts = pts.filter(p => Number(p[3]) >= cutoff);
-  }
-  return pts;
-}
 
-function buildTrackQuery(address) {
-  const sinceSec = compTrackSinceSec(address);
-  if (sinceSec) return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&since=${sinceSec}`;
-  // A manual selection in replay should show the full recorded track, not the
-  // short live Track window (the replay range can be anywhere in the 24 h).
-  if (replayActive) {
-    const dayAgoSec = Math.floor(serverNow() / 1000) - 86400;
-    return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&since=${dayAgoSec}&full=1`;
-  }
-  const val = $('trackWindow').value;
-  return `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=${encodeURIComponent(val)}`;
-}
 
 // Extend an existing flat selected-track polyline with one live fix. Returns
 // false when the renderer must rebuild (vario colors, gaps, unsupported layer).
-function appendLiveTrackTail(entry, point) {
-  if (!entry?.layer || varioTrackMode) return false;
-  const pts = entry.points;
-  if (!Array.isArray(pts) || pts.length < 2 || !Array.isArray(point)) return false;
-  const prev = pts[pts.length - 2];
-  const dt = Number(point[3]) - Number(prev?.[3]);
-  if (!Number.isFinite(dt) || dt <= 0 || dt > 600) return false;
-  const latlng = [point[0], point[1]];
-  if (entry.layer instanceof L.Polyline && !(entry.layer instanceof L.Polygon)) {
-    entry.layer.addLatLng(latlng);
-    return true;
-  }
-  if (typeof entry.layer.eachLayer === 'function') {
-    let lastPoly = null;
-    entry.layer.eachLayer(l => {
-      if (l instanceof L.Polyline && !(l instanceof L.Polygon)) lastPoly = l;
-    });
-    if (lastPoly) { lastPoly.addLatLng(latlng); return true; }
-  }
-  return false;
-}
 
 // Single-pilot track: binary first, JSON fallback for an older proxy. Returns
 // the same {points,...} shape the track consumers already expect.
-async function readTrackPayload(url, opts = {}) {
-  const u = new URL(url, location.href);
-  const binaryParams = new URLSearchParams(u.searchParams);
-  binaryParams.delete('track');
-  binaryParams.delete('track_bin');
-  binaryParams.set('track_bin', '1');
-  const fetchOne = async (params, binary) => {
-    const res = await proxyFetch(`ogn-proxy.php?${params}`, opts);
-    if (!res.ok) { const err = new Error(`HTTP ${res.status}`); err.status = res.status; throw err; }
-    if (!binary) return res.json();
-    const decoded = decodeTrackTransport(await res.arrayBuffer());
-    const points = decoded.values().next().value || [];
-    return { points };
-  };
-  try {
-    return await fetchOne(binaryParams, true);
-  } catch (e) {
-    // Server-busy failures (LiteSpeed 503 under saturation, 429/502/504,
-    // proxy timeouts, supersede aborts) must not fall through to an instant
-    // JSON retry of the same request — that doubles load exactly when the
-    // server is shedding it. The fallback exists for unsupported/decode
-    // failures (old hosts); callers already handle a thrown error.
-    const busyStatus = [429, 502, 503, 504].includes(e?.status);
-    if (busyStatus || e?.name === 'AbortError' || /timed out/i.test(String(e?.message || ''))) throw e;
-    return fetchOne(u.searchParams, false);
-  }
-}
 
-async function loadTrack(address) {
-  const entry = selectedTracks.get(address);
-  if (!entry) return false;
-  const prevPoints = Array.isArray(entry.points) ? entry.points : [];
-  const prevLayer = entry.layer || null;
-  const reqId = ++trackReqSeq;
-  entry.reqId = reqId;
-
-  try {
-    let points = [];
-    if (isBircomAddress(address)) {
-      const win = Number($('trackWindow')?.value || 86400);
-      points = await fetchBircomTrackPoints(address, { windowSec: Number.isFinite(win) ? win : 86400 });
-    } else {
-      const data = await readTrackPayload(buildTrackQuery(address), { timeoutMs: PROXY_TIMEOUT_MS.fullTrack });
-      points = Array.isArray(data.points) ? data.points : [];
-    }
-    const current = selectedTracks.get(address);
-    if (!current || current.reqId !== reqId) return false;
-
-    // Append-only fast path for live flat tracks: when new data only extends
-    // the tail (no window trim/gap rewrite/vario/segment rebuild), append new
-    // points to existing polyline instead of full redraw.
-    let appended = false;
-    if (!varioTrackMode && prevLayer && prevPoints.length >= 2 && points.length >= prevPoints.length) {
-      const oldLast = prevPoints[prevPoints.length - 1];
-      const oldLastTs = Number(oldLast?.[3]);
-      const samePrefix = Number(prevPoints[0]?.[3]) === Number(points[0]?.[3])
-        && prevPoints.length <= points.length;
-      const tailOnly = samePrefix && Number.isFinite(oldLastTs) && Number(points[points.length - 1]?.[3]) >= oldLastTs;
-      if (tailOnly) {
-        // find index of old last ts in new points
-        let idx = -1;
-        for (let i = points.length - 1; i >= 0; i--) {
-          if (Number(points[i]?.[3]) === oldLastTs) { idx = i; break; }
-        }
-        const canAppendTail = idx >= 0 && idx >= prevPoints.length - 5; // small overlap tolerance
-        if (canAppendTail) {
-          const newTail = points.slice(idx + 1).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
-          if (newTail.length === 0) {
-            current.points = points;
-            return true; // nothing new
-          }
-          const isSinglePolyline = prevLayer instanceof L.Polyline && !(prevLayer instanceof L.Polygon);
-          if (isSinglePolyline) {
-            const latlngs = newTail.map(p => [p[0], p[1]]);
-            if (typeof prevLayer.addLatLng === 'function') {
-              for (const ll of latlngs) prevLayer.addLatLng(ll);
-            } else {
-              prevLayer.setLatLngs(prevLayer.getLatLngs().concat(latlngs));
-            }
-            current.points = points;
-            appended = true;
-          } else if (prevLayer && typeof prevLayer.eachLayer === 'function') {
-            // LayerGroup (segmented flat track): append to last polyline only if no new gap.
-            let lastPoly = null;
-            prevLayer.eachLayer(l => { if (l instanceof L.Polyline && !(l instanceof L.Polygon)) lastPoly = l; });
-            const gapSec = 600;
-            const crossedGap = newTail.some(p => Number(p[3]) - oldLastTs > gapSec);
-            if (lastPoly && !crossedGap) {
-              const latlngs = newTail.map(p => [p[0], p[1]]);
-              for (const ll of latlngs) lastPoly.addLatLng(ll);
-              current.points = points;
-              appended = true;
-            }
-          }
-        }
-      }
-    }
-
-    if (!appended) {
-      if (current.layer) { map.removeLayer(current.layer); current.layer = null; }
-      current.points = points;
-      current.layer = buildTrackLayer(current.points, current.color);
-      addTrackLayerIfVisible(address, current);
-      syncVarioLegend();
-    } else {
-      current.points = points;
-    }
-    sync3DTracks();
-    if (!appended) syncVarioLegend();
-    refreshMarkerPopup(address);
-    refresh3DPopupForAddress(address);
-    return true;
-  } catch (err) {
-    console.warn('Track fetch failed:', err);
-    return false;
-  }
-}
 
 const IGC_CRC32_TABLE = (() => {
   const table = new Uint32Array(256);
@@ -7122,22 +6712,6 @@ function downloadBlob(blob, filename) {
   setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
-function splitTrackSegments(points, gapSec = 600) {
-  const segments = [];
-  let current = [];
-  for (const point of points) {
-    if (!Array.isArray(point) || point.length < 4) continue;
-    const ts = Number(point[3]);
-    if (!Number.isFinite(ts)) continue;
-    if (current.length && ts - Number(current[current.length - 1][3]) > gapSec) {
-      if (current.length >= 2) segments.push(current);
-      current = [];
-    }
-    current.push(point);
-  }
-  if (current.length >= 2) segments.push(current);
-  return segments;
-}
 
 function buildIgcText(points, name) {
   const d0 = new Date(Number(points[0][3]) * 1000);
@@ -7166,16 +6740,6 @@ function buildIgcText(points, name) {
   return lines.join('\r\n') + '\r\n';
 }
 
-async function fetchFullTrackPoints(address) {
-  if (isBircomAddress(address)) {
-    return fetchBircomTrackPoints(address, { windowSec: 86400, full: false });
-  }
-  const data = await readTrackPayload(
-    `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=86400&full=1`,
-    { cache: 'no-store', timeoutMs: PROXY_TIMEOUT_MS.fullTrack }
-  );
-  return Array.isArray(data.points) ? data.points : [];
-}
 
 function buildIgcZip(files) {
   const enc = new TextEncoder();
@@ -9340,40 +8904,6 @@ $('compLiveSummary')?.addEventListener('click', onAircraftRowClick);
 
 // Colour pickers: the row's track dot sets the aircraft + solid-track colour,
 // the Competition title dot sets the shared fleet colour.
-function recolorTrack(address) {
-  const entry = selectedTracks.get(address);
-  if (!entry) return;
-  if (entry.layer) { map.removeLayer(entry.layer); entry.layer = null; }
-  if (Array.isArray(entry.points) && entry.points.length >= 2) {
-    entry.layer = buildTrackLayer(entry.points, entry.color);
-    addTrackLayerIfVisible(address, entry);
-  }
-  syncVarioLegend();
-  sync3DTracks();
-}
-function onTrackColorChange(e) {
-  const input = e.target.closest?.('[data-track-color]');
-  if (!input) return;
-  const addr = canonicalAddress(input.dataset.trackColor);
-  const color = String(input.value || '').toLowerCase();
-  if (!/^#[0-9a-f]{6}$/.test(color)) return;
-  const entry = selectedTracks.get(addr);
-  if (!entry) {
-    // Starred-only row: the dot edits the star's saved colour, not a track.
-    const buddy = buddies.get(addr);
-    if (!buddy) return;
-    buddy.color = color;
-    saveBuddies();
-    render();
-    return;
-  }
-  entry.color = color;
-  autoSelectedTracks.delete(addr); // a chosen colour is a manual selection
-  customAircraftColors.set(addr, color);
-  saveCustomAircraftColors();
-  recolorTrack(addr);
-  render();
-}
 function onCompStripeChange(e) {
   const input = e.target.closest?.('#compStripePicker');
   if (!input) return;
