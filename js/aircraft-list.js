@@ -1,0 +1,401 @@
+// Aircraft list: rendering the sidebar rows, building row HTML and the row
+// click/keyboard handlers. Extracted from app.js Dec 21 2026. Live state stays
+// in app.js and is reached through ctx accessors.
+
+let ctx = null;
+
+function aircraftRowFacts(a) {
+  let f = ctx.rowFactsCache().get(a);
+  if (f && f.epoch === ctx.rowFactsEpoch) return f;
+  const status = ctx.getDisplayStatus(a);
+  f = {
+    epoch: ctx.rowFactsEpoch,
+    name: ctx.displayName(a),
+    registration: ctx.displayRegistration(a),
+    model: ctx.displayModel(a),
+    emergency: ctx.isEmergency(a),
+    status,
+    inferred: ctx.getInferredStatus(a),
+    statusColor: ctx.statusColor(a, status),
+  };
+  ctx.rowFactsCache().set(a, f);
+  return f;
+}
+function rowSignature(a) {
+  const track = ctx.selectedTracks().get(a.address);
+  const f = aircraftRowFacts(a);
+  const rType = ctx.getResolvedType(a);
+  const rxStats = rType === 15 ? ctx.getStationReceptionStats(a) : null;
+  return [
+    a.address, f.name, f.registration, f.model, ctx.typeName(a),
+    rType, f.emergency ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
+    f.status, f.statusColor, f.inferred,
+    track ? track.color : '', ctx.pinnedAircraft().has(a.address) ? 1 : 0,
+    ctx.buddies().has(a.address) ? 1 : 0,
+    ctx.compPilotIsInList(a.address) ? 1 : 0,
+    ctx.compIsRetrieve(a.address) ? 1 : 0,
+    (!!ctx.activeTask() && ctx.aircraftInActiveTaskArea(a)) ? 1 : 0,
+    ctx.followedAddress() === a.address ? 1 : 0,
+    ctx.isLiveHudActive(a.address) ? 1 : 0,
+    rxStats ? rxStats.count : '',
+    a.weather ? JSON.stringify(a.weather) : '',
+    a.receivedAtMs,
+    a.receiptAtMs || '',
+  ].join('\u0001');
+}
+function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts = {}) {
+  const { compactAge = false, afterAgeHtml = '' } = rowOpts || {};
+  const seenMs = ctx.displaySeenMs(a) || a.receivedAtMs;
+  const ageSec = Math.max(0, Math.floor((now - seenMs) / 1000));
+  const f = aircraftRowFacts(a);
+  const trackEntryKey = ctx.selectedTracks().has(a.address) ? a.address
+    : (a.liveLabel && ctx.selectedTracks().has(ctx.canonicalAddress(a.liveLabel)) ? ctx.canonicalAddress(a.liveLabel) : a.address);
+  const trackEntry = ctx.selectedTracks().get(trackEntryKey);
+  // The row dot also surfaces a starred aircraft's colour when it has no
+  // selected track: starring is independent of selection (no track, no HUD).
+  const buddyEntry = ctx.buddies().get(a.address);
+  const dotEntry = trackEntry || buddyEntry;
+  const dotKey = trackEntry ? trackEntryKey : a.address;
+  const isSelected = trackEntry ? ' selected' : '';
+  const focusedClass = ctx.isLiveHudActive(a.address) ? ' focused' : '';
+  const isPinned = ctx.pinnedAircraft().has(a.address);
+  const pinnedClass = isPinned ? ' pinned' : '';
+  const isBuddy = ctx.buddies().has(a.address);
+  const buddyClass = isBuddy ? ' active' : '';
+  const emergClass = f.emergency ? ' emergency' : '';
+  const rType = ctx.getResolvedType(a);
+  const statusText = f.status;
+  const inferredText = f.inferred;
+  const statusColorValue = f.statusColor;
+  const stripeColor = ctx.typeStripeColor(a);
+  const nameText = ctx.esc(f.name);
+  const ageText = compactAge ? ctx.fmtAge(ageSec).replace(' ago', '') : ctx.fmtAge(ageSec);
+  const ageAttrs = compactAge ? ' data-compact-age="1"' : '';
+
+  const wxCompactHtml = a.weather ? ctx.formatWeatherHtml(a.weather, true) : '';
+  const metrics = rType === 15
+    ? []
+    : [a.speed != null ? ctx.fmtWindSpeed(a.speed) : '', a.climb != null ? ctx.fmtClimb(a.climb) : ''].filter(Boolean);
+  const wxListHtml = wxCompactHtml ? `<span class="wx-line">💨 ${wxCompactHtml}</span>` : '';
+  const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
+  const statusHtml = statusText ? ` · <span style="color:${statusColorValue};font-weight:600">${ctx.esc(statusText)}</span>` : '';
+  const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${ctx.esc(inferredText)}</span>` : '';
+  const trackDotHtml = dotEntry
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotEntry.color)}" title="Change ${trackEntry ? 'aircraft and track' : 'starred marker'} colour" aria-label="Change colour for ${nameText}">`
+    : '';
+  const inCompArea = !!ctx.activeTask() && ctx.aircraftInActiveTaskArea(a);
+  const inCompList = ctx.compPilotIsInList(a.address);
+  // Members keep an active flag wherever they are; non-members only get the
+  // "add" affordance while inside the task area.
+  const showCompBtn = (inCompList || inCompArea) && rType !== 15;
+  const compBtnHtml = showCompBtn ? `<button type="button" class="buddy-btn${inCompList ? ' active' : ''}" data-comp-add="${ctx.esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
+  // Retrieval vehicle toggle next to the flag for anything inside the task area.
+  const isRetrieve = ctx.compIsRetrieve(a.address);
+  const retrieveBtnHtml = inCompArea && rType !== 15
+    ? `<button type="button" class="buddy-btn comp-retrieve-btn${isRetrieve ? ' active' : ''}" data-comp-retrieve="${ctx.esc(a.address)}" title="${isRetrieve ? 'Remove retrieve vehicle' : 'Mark as retrieve vehicle'}" aria-label="${isRetrieve ? 'Unmark' : 'Mark'} ${nameText} ${isRetrieve ? 'as' : 'for'} retrieve" aria-pressed="${isRetrieve}">🚐</button>`
+    : '';
+  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${ctx.esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}${retrieveBtnHtml}`;
+
+  let rightColHtml = `${ctx.fmtAlt(a.altitude)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
+  let altClass = 'alt';
+  if (rType === 15) {
+    altClass = 'alt station-alt';
+    const rxStats = ctx.getStationReceptionStats(a);
+    const heardCount = rxStats ? rxStats.count : 0;
+    rightColHtml = `${ctx.esc(`24h · ${heardCount}`)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
+  }
+  // No per-card Follow button (removed Dec 16 2026): following is started
+  // from the popup/HUD controls; the alt column is altitude + age only.
+
+  const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
+  return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${ctx.esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${ctx.esc(label)}">
+    <div class="stripe" style="background:${stripeColor}" title="${ctx.esc(ctx.typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${ctx.esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
+    <div class="meta">${ctx.esc([f.registration, f.model, ctx.typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${inferredHtml}${metricsHtml}${wxListHtml}${extraMetaHtml || ''}</div></div>
+    <div class="${altClass}">${rightColHtml}</div>
+  </div>`;
+}
+function renderAircraftList(listVisible, now) {
+  ctx.$('listCount').textContent = listVisible.length;
+  ctx.rowFactsEpoch++;
+  const byName = (a, b) =>
+    ctx.NAME_COLLATOR().compare(aircraftRowFacts(a).name, aircraftRowFacts(b).name);
+  const byLatest = (x, y) =>
+    (Number(y.receivedAtMs) || 0) - (Number(x.receivedAtMs) || 0);
+  const statusSortCache = new WeakMap();
+  const statusSortInfo = x => {
+    const cached = statusSortCache.get(x);
+    if (cached) return cached;
+    const fanet = aircraftRowFacts(x).status;
+    let info;
+    if (fanet) {
+      info = { rank: 0, text: fanet };
+    } else {
+      const inferred = aircraftRowFacts(x).inferred;
+      // Stationary is not a useful activity label here; treat it like no
+      // status so those rows order by last seen with the other blank rows.
+      info = inferred && inferred !== 'Stationary'
+        ? { rank: 1, text: inferred }
+        : { rank: 2, text: '' };
+    }
+    statusSortCache.set(x, info);
+    return info;
+  };
+  const sorted = listVisible.slice().sort((a, b) => {
+    // Emergency rows stay first. The followed aircraft comes next, followed by
+    // every aircraft with an active track; pinned rows and the selected sort
+    // only order the remaining rows (and rows within each group).
+    const ea = aircraftRowFacts(a).emergency ? 1 : 0, eb = aircraftRowFacts(b).emergency ? 1 : 0;
+    if (ea !== eb) return eb - ea;
+    const fa = ctx.followedAddress() === a.address ? 1 : 0, fb = ctx.followedAddress() === b.address ? 1 : 0;
+    if (fa !== fb) return fb - fa;
+    const ta = ctx.selectedTracks().has(a.address) ? 1 : 0, tb = ctx.selectedTracks().has(b.address) ? 1 : 0;
+    if (ta !== tb) return tb - ta;
+    const pa = ctx.pinnedAircraft().has(a.address) ? 1 : 0, pb = ctx.pinnedAircraft().has(b.address) ? 1 : 0;
+    if (pa !== pb) return pb - pa;
+    if (ctx.listSort() === 'type') {
+      const typeCmp = ctx.NAME_COLLATOR().compare(ctx.typeName(a), ctx.typeName(b));
+      if (typeCmp) return typeCmp;
+      return byName(a, b);
+    }
+    if (ctx.listSort() === 'climb') {
+      const climbValue = x => {
+        if (x.climb == null) return null;
+        const v = Number(x.climb);
+        return Number.isFinite(v) ? v : null;
+      };
+      const ca = climbValue(a), cb = climbValue(b);
+      if (ca === null && cb !== null) return 1;
+      if (cb === null && ca !== null) return -1;
+      if (ca !== null && cb !== null && ca !== cb) return cb - ca;
+      return byName(a, b);
+    }
+    if (ctx.listSort() === 'speed') {
+      const speedValue = x => {
+        if (x.speed == null) return null;
+        const v = Number(x.speed);
+        return Number.isFinite(v) ? v : null;
+      };
+      const sa = speedValue(a), sb = speedValue(b);
+      if (sa === null && sb !== null) return 1;
+      if (sb === null && sa !== null) return -1;
+      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
+      return byName(a, b);
+    }
+    if (ctx.listSort() === 'status') {
+      const sa = statusSortInfo(a), sb = statusSortInfo(b);
+      if (sa.rank !== sb.rank) return sa.rank - sb.rank;
+      // Status-bearing rows stay alphabetical within their FANET/inferred
+      // group. Rows with no status at all fall back to newest position first.
+      if (sa.rank === 2) return byLatest(a, b) || byName(a, b);
+      const statusCmp = ctx.NAME_COLLATOR().compare(sa.text, sb.text);
+      if (statusCmp) return statusCmp;
+      return byName(a, b);
+    }
+    if (ctx.listSort() === 'latest') {
+      return byLatest(a, b) || byName(a, b);
+    }
+    return byName(a, b);
+  });
+
+  const listEl = ctx.$('aircraftList');
+  const prevScroll = listEl.scrollTop;
+  const activeKey = (document.activeElement && listEl.contains(document.activeElement))
+    ? (document.activeElement.closest('.aircraft')?.dataset.key || null)
+    : null;
+
+  if (!sorted.length) {
+    const q = ctx.$('search').value.trim();
+    const selectedTypes = ctx.getSelectedTypes();
+    let title = 'No aircraft or stations in current map view.';
+    let detail = 'Try panning/zooming, increasing the Active window, or changing filters.';
+    let actions = `<button type="button" data-empty-act="reset">Reset filters</button>`;
+    if (ctx.collectorPaused()) {
+      title = 'Collector paused (>2m old).';
+      detail = 'No fresh positions are available. Check collector cron/process and data freshness.';
+      actions = `<button type="button" data-empty-act="refresh">Refresh now</button>`;
+    } else if (q || selectedTypes) {
+      title = 'No matches for current filters/search.';
+      detail = 'Clear search, show all types, or reset filters to see aircraft in the current map view.';
+      actions =
+        (q ? `<button type="button" data-empty-act="clear-search">Clear search</button>` : '') +
+        (selectedTypes ? `<button type="button" data-empty-act="show-all">Show all types</button>` : '') +
+        `<button type="button" data-empty-act="reset">Reset filters</button>`;
+    } else if (ctx.aircraft().length === 0) {
+      title = ctx.lastFetchOkAtMs() ? 'No live traffic in this area right now.' : 'Waiting for live data…';
+      detail = ctx.lastFetchOkAtMs() ? 'Data source is connected, but nothing is in the current view/window.' : 'Connecting to the live feed. This may take a few seconds.';
+      actions = `<button type="button" data-empty-act="refresh">Refresh now</button><button type="button" data-empty-act="reset">Reset filters</button>`;
+    }
+    listEl.innerHTML = `<div class="empty"><b>${ctx.esc(title)}</b><div>${ctx.esc(detail)}</div><div class="empty-actions">${actions}</div></div>`;
+  } else {
+    const existingRows = [...listEl.querySelectorAll('.aircraft[data-key]')];
+    const existingMap = new Map(existingRows.map(r => [r.dataset.key, r]));
+    // Cap rendered rows (zoomed-out views can hold thousands of aircraft;
+    // building/keeping every row DOM node makes pan/zoom and polls jank).
+    const cappedSorted = sorted.length > 500 ? sorted.slice(0, 500) : sorted;
+    const truncated = cappedSorted.length < sorted.length;
+    // Decide the structure BEFORE moving any node: rows appended to a fragment
+    // are detached from the list, so checking children.length afterwards always
+    // looked "changed" and every poll re-inserted every row (the fast path was
+    // dead). Same key order + same truncation note means nothing structural.
+    let changedStructure = existingRows.length !== cappedSorted.length
+      || existingRows.some((r, i) => r.dataset.key !== cappedSorted[i].address)
+      || truncated !== !!listEl.querySelector('.airspace-empty');
+    const updates = [];
+    cappedSorted.forEach(a => {
+      const key = a.address;
+      const sig = rowSignature(a);
+      let row = existingMap.get(key);
+      if (row) {
+        // Age is refreshed in place by the 1s ticker, so an unchanged signature
+        // means we can skip both HTML serialization and DOM replacement here.
+        if (row.dataset.rowSig !== sig) {
+          const tmp = document.createElement('div');
+          tmp.innerHTML = buildRowHtml(a, now);
+          const fresh = tmp.firstElementChild;
+          fresh.dataset.rowSig = sig;
+          row.replaceWith(fresh);
+          row = fresh;
+        }
+        existingMap.delete(key);
+      } else {
+        const tmp = document.createElement('div');
+        tmp.innerHTML = buildRowHtml(a, now);
+        row = tmp.firstElementChild;
+        row.dataset.rowSig = sig;
+        changedStructure = true;
+      }
+      updates.push(row);
+    });
+
+    if (existingMap.size > 0) changedStructure = true;
+    if (changedStructure) {
+      const frag = document.createDocumentFragment();
+      for (const row of updates) frag.appendChild(row);
+      if (truncated) {
+        const note = document.createElement('div');
+        note.className = 'airspace-empty';
+        note.textContent = `Showing ${cappedSorted.length} of ${sorted.length} aircraft — zoom in or search to narrow.`;
+        frag.appendChild(note);
+      }
+      listEl.replaceChildren(frag);
+    }
+
+    // Restore focus/scroll to avoid disruption during periodic refresh.
+    if (Math.abs(listEl.scrollTop - prevScroll) > 2) listEl.scrollTop = prevScroll;
+    if (activeKey && !ctx.isUserInteractingWithList()) {
+      const focusRow = listEl.querySelector(`.aircraft[data-key="${CSS.escape(activeKey)}"]`);
+      if (focusRow && document.activeElement !== focusRow) focusRow.focus({ preventScroll: true });
+    }
+  }
+}
+function onAircraftRowClick(e) {
+  const emptyAct = e.target.closest('[data-empty-act]');
+  if (emptyAct) {
+    const act = emptyAct.dataset.emptyAct;
+    if (act === 'reset') ctx.resetFilters();
+    else if (act === 'clear-search') { ctx.$('search').value = ''; ctx.updateSearchUi(); ctx.clearSearch24h(); ctx.render(); }
+    else if (act === 'show-all') ctx.showAllTypes();
+    else if (act === 'fit') ctx.fitToResults();
+    else if (act === 'refresh') ctx.fetchLive(true);
+    return;
+  }
+  const pinBtn = e.target.closest('.pin-btn');
+  if (pinBtn) {
+    e.stopPropagation();
+    ctx.togglePin(pinBtn.dataset.pin);
+    return;
+  }
+  const followBtn = e.target.closest('.follow-btn');
+  if (followBtn) {
+    e.stopPropagation();
+    ctx.toggleFollowFromList(followBtn.dataset.follow);
+    return;
+  }
+  const compAddBtn = e.target.closest('[data-comp-add]');
+  if (compAddBtn) {
+    e.stopPropagation();
+    ctx.toggleCompetitionPilot(compAddBtn.dataset.compAdd, e.target.closest('.aircraft')?.__compTaskId || undefined);
+    return;
+  }
+  const retrieveBtn = e.target.closest('[data-comp-retrieve]');
+  if (retrieveBtn) {
+    e.stopPropagation();
+    ctx.toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, e.target.closest('.aircraft')?.__compTaskId || undefined);
+    return;
+  }
+  const buddyBtn = e.target.closest('.buddy-btn');
+  if (buddyBtn) {
+    e.stopPropagation();
+    ctx.toggleBuddy(buddyBtn.dataset.buddy);
+    return;
+  }
+  const row = e.target.closest('.aircraft');
+  if (row) ctx.selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
+}
+function onAircraftRowKeydown(e) {
+  const listEl = e.currentTarget;
+  const row = e.target.closest('.aircraft');
+  if (!row) return;
+  if (e.key === 'Enter' || e.key === ' ') {
+    const pinBtn = e.target.closest('.pin-btn');
+    if (pinBtn) {
+      e.preventDefault();
+      ctx.togglePin(pinBtn.dataset.pin);
+      return;
+    }
+    const followBtn = e.target.closest('.follow-btn');
+    if (followBtn) {
+      e.preventDefault();
+      ctx.toggleFollowFromList(followBtn.dataset.follow);
+      return;
+    }
+    const compAddBtn = e.target.closest('[data-comp-add]');
+    if (compAddBtn) {
+      e.preventDefault();
+      ctx.toggleCompetitionPilot(compAddBtn.dataset.compAdd, row.__compTaskId || undefined);
+      return;
+    }
+    const retrieveBtn = e.target.closest('[data-comp-retrieve]');
+    if (retrieveBtn) {
+      e.preventDefault();
+      ctx.toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, row.__compTaskId || undefined);
+      return;
+    }
+    const buddyBtn = e.target.closest('.buddy-btn');
+    if (buddyBtn) {
+      e.preventDefault();
+      ctx.toggleBuddy(buddyBtn.dataset.buddy);
+      return;
+    }
+    e.preventDefault();
+    ctx.selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
+  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+    e.preventDefault();
+    const rows = [...listEl.querySelectorAll('.aircraft[data-key]')];
+    const idx = rows.indexOf(row);
+    if (idx === -1) return;
+    const next = rows[e.key === 'ArrowDown' ? idx + 1 : idx - 1];
+    if (next) next.focus();
+  } else if (row.contains(e.target) && (e.key === 'f' || e.key === 'F')) {
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.toggleFollowFromList(row.dataset.key);
+  } else if (row.contains(e.target) && (e.key === 'b' || e.key === 'B')) {
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.toggleBuddy(row.dataset.key);
+  } else if (row.contains(e.target) && (e.key === 'c' || e.key === 'C')) {
+    e.preventDefault();
+    e.stopPropagation();
+    const a = ctx.findAircraftByAddress(row.dataset.key);
+    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
+    if (e.shiftKey) ctx.copySarInfo(a);
+    else ctx.copyTextToClipboard(`${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`, 'Coordinates copied');
+  }
+}
+
+export function initAircraftList(c) {
+  ctx = c;
+}
+
+export { aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown };

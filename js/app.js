@@ -31,6 +31,7 @@ import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebu
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-aloft.js';
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold } from './replay-ui.js';
 import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './replay-camera.js';
+import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown } from './aircraft-list.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -11280,121 +11281,69 @@ function ensureSearchResultMarker(a) {
 // one rebuild (live objects are recreated on each data tick anyway).
 let rowFactsEpoch = 0;
 const rowFactsCache = new WeakMap();
-function aircraftRowFacts(a) {
-  let f = rowFactsCache.get(a);
-  if (f && f.epoch === rowFactsEpoch) return f;
-  const status = getDisplayStatus(a);
-  f = {
-    epoch: rowFactsEpoch,
-    name: displayName(a),
-    registration: displayRegistration(a),
-    model: displayModel(a),
-    emergency: isEmergency(a),
-    status,
-    inferred: getInferredStatus(a),
-    statusColor: statusColor(a, status),
-  };
-  rowFactsCache.set(a, f);
-  return f;
-}
+initAircraftList({
+  rowFactsCache: () => rowFactsCache,
+  get rowFactsEpoch() { return rowFactsEpoch; },
+  set rowFactsEpoch(v) { rowFactsEpoch = v; },
+  getDisplayStatus: (...a) => getDisplayStatus(...a),
+  displayName: (...a) => displayName(...a),
+  displayRegistration: (...a) => displayRegistration(...a),
+  displayModel: (...a) => displayModel(...a),
+  isEmergency: (...a) => isEmergency(...a),
+  getInferredStatus: (...a) => getInferredStatus(...a),
+  statusColor: (...a) => statusColor(...a),
+  selectedTracks: () => selectedTracks,
+  getResolvedType: (...a) => getResolvedType(...a),
+  getStationReceptionStats: (...a) => getStationReceptionStats(...a),
+  typeName: (...a) => typeName(...a),
+  pinnedAircraft: () => pinnedAircraft,
+  buddies: () => buddies,
+  compPilotIsInList: (...a) => compPilotIsInList(...a),
+  compIsRetrieve: (...a) => compIsRetrieve(...a),
+  activeTask: (...a) => activeTask(...a),
+  aircraftInActiveTaskArea: (...a) => aircraftInActiveTaskArea(...a),
+  followedAddress: () => followedAddress,
+  isLiveHudActive: (...a) => isLiveHudActive(...a),
+  displaySeenMs: (...a) => displaySeenMs(...a),
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  typeStripeColor: (...a) => typeStripeColor(...a),
+  esc: (...a) => esc(...a),
+  fmtAge: (...a) => fmtAge(...a),
+  formatWeatherHtml: (...a) => formatWeatherHtml(...a),
+  fmtWindSpeed: (...a) => fmtWindSpeed(...a),
+  fmtClimb: (...a) => fmtClimb(...a),
+  fmtAlt: (...a) => fmtAlt(...a),
+  signalBarsHtml: (...a) => signalBarsHtml(...a),
+  $: (...a) => $(...a),
+  NAME_COLLATOR: () => NAME_COLLATOR,
+  listSort: () => listSort,
+  getSelectedTypes: (...a) => getSelectedTypes(...a),
+  collectorPaused: () => collectorPaused,
+  aircraft: () => aircraft,
+  lastFetchOkAtMs: () => lastFetchOkAtMs,
+  isUserInteractingWithList: (...a) => isUserInteractingWithList(...a),
+  resetFilters: (...a) => resetFilters(...a),
+  updateSearchUi: (...a) => updateSearchUi(...a),
+  clearSearch24h: (...a) => clearSearch24h(...a),
+  render: (...a) => render(...a),
+  showAllTypes: (...a) => showAllTypes(...a),
+  fitToResults: (...a) => fitToResults(...a),
+  fetchLive: (...a) => fetchLive(...a),
+  togglePin: (...a) => togglePin(...a),
+  toggleFollowFromList: (...a) => toggleFollowFromList(...a),
+  toggleCompetitionPilot: (...a) => toggleCompetitionPilot(...a),
+  toggleCompetitionRetrieve: (...a) => toggleCompetitionRetrieve(...a),
+  toggleBuddy: (...a) => toggleBuddy(...a),
+  selectAircraftFromList: (...a) => selectAircraftFromList(...a),
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  copySarInfo: (...a) => copySarInfo(...a),
+  copyTextToClipboard: (...a) => copyTextToClipboard(...a),
+});
 
 // Age text is refreshed by the 1s ticker, so it is deliberately not part of
 // this signature. Including wall-clock age would rebuild every row on each
 // render even when the underlying aircraft data has not changed.
-function rowSignature(a) {
-  const track = selectedTracks.get(a.address);
-  const f = aircraftRowFacts(a);
-  const rType = getResolvedType(a);
-  const rxStats = rType === 15 ? getStationReceptionStats(a) : null;
-  return [
-    a.address, f.name, f.registration, f.model, typeName(a),
-    rType, f.emergency ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
-    f.status, f.statusColor, f.inferred,
-    track ? track.color : '', pinnedAircraft.has(a.address) ? 1 : 0,
-    buddies.has(a.address) ? 1 : 0,
-    compPilotIsInList(a.address) ? 1 : 0,
-    compIsRetrieve(a.address) ? 1 : 0,
-    (!!activeTask() && aircraftInActiveTaskArea(a)) ? 1 : 0,
-    followedAddress === a.address ? 1 : 0,
-    isLiveHudActive(a.address) ? 1 : 0,
-    rxStats ? rxStats.count : '',
-    a.weather ? JSON.stringify(a.weather) : '',
-    a.receivedAtMs,
-    a.receiptAtMs || '',
-  ].join('\u0001');
-}
 
-function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts = {}) {
-  const { compactAge = false, afterAgeHtml = '' } = rowOpts || {};
-  const seenMs = displaySeenMs(a) || a.receivedAtMs;
-  const ageSec = Math.max(0, Math.floor((now - seenMs) / 1000));
-  const f = aircraftRowFacts(a);
-  const trackEntryKey = selectedTracks.has(a.address) ? a.address
-    : (a.liveLabel && selectedTracks.has(canonicalAddress(a.liveLabel)) ? canonicalAddress(a.liveLabel) : a.address);
-  const trackEntry = selectedTracks.get(trackEntryKey);
-  // The row dot also surfaces a starred aircraft's colour when it has no
-  // selected track: starring is independent of selection (no track, no HUD).
-  const buddyEntry = buddies.get(a.address);
-  const dotEntry = trackEntry || buddyEntry;
-  const dotKey = trackEntry ? trackEntryKey : a.address;
-  const isSelected = trackEntry ? ' selected' : '';
-  const focusedClass = isLiveHudActive(a.address) ? ' focused' : '';
-  const isPinned = pinnedAircraft.has(a.address);
-  const pinnedClass = isPinned ? ' pinned' : '';
-  const isBuddy = buddies.has(a.address);
-  const buddyClass = isBuddy ? ' active' : '';
-  const emergClass = f.emergency ? ' emergency' : '';
-  const rType = getResolvedType(a);
-  const statusText = f.status;
-  const inferredText = f.inferred;
-  const statusColorValue = f.statusColor;
-  const stripeColor = typeStripeColor(a);
-  const nameText = esc(f.name);
-  const ageText = compactAge ? fmtAge(ageSec).replace(' ago', '') : fmtAge(ageSec);
-  const ageAttrs = compactAge ? ' data-compact-age="1"' : '';
-
-  const wxCompactHtml = a.weather ? formatWeatherHtml(a.weather, true) : '';
-  const metrics = rType === 15
-    ? []
-    : [a.speed != null ? fmtWindSpeed(a.speed) : '', a.climb != null ? fmtClimb(a.climb) : ''].filter(Boolean);
-  const wxListHtml = wxCompactHtml ? `<span class="wx-line">💨 ${wxCompactHtml}</span>` : '';
-  const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
-  const statusHtml = statusText ? ` · <span style="color:${statusColorValue};font-weight:600">${esc(statusText)}</span>` : '';
-  const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${esc(inferredText)}</span>` : '';
-  const trackDotHtml = dotEntry
-    ? `<input type="color" class="track-dot track-color-input" data-track-color="${esc(dotKey)}" value="${esc(dotEntry.color)}" title="Change ${trackEntry ? 'aircraft and track' : 'starred marker'} colour" aria-label="Change colour for ${nameText}">`
-    : '';
-  const inCompArea = !!activeTask() && aircraftInActiveTaskArea(a);
-  const inCompList = compPilotIsInList(a.address);
-  // Members keep an active flag wherever they are; non-members only get the
-  // "add" affordance while inside the task area.
-  const showCompBtn = (inCompList || inCompArea) && rType !== 15;
-  const compBtnHtml = showCompBtn ? `<button type="button" class="buddy-btn${inCompList ? ' active' : ''}" data-comp-add="${esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
-  // Retrieval vehicle toggle next to the flag for anything inside the task area.
-  const isRetrieve = compIsRetrieve(a.address);
-  const retrieveBtnHtml = inCompArea && rType !== 15
-    ? `<button type="button" class="buddy-btn comp-retrieve-btn${isRetrieve ? ' active' : ''}" data-comp-retrieve="${esc(a.address)}" title="${isRetrieve ? 'Remove retrieve vehicle' : 'Mark as retrieve vehicle'}" aria-label="${isRetrieve ? 'Unmark' : 'Mark'} ${nameText} ${isRetrieve ? 'as' : 'for'} retrieve" aria-pressed="${isRetrieve}">🚐</button>`
-    : '';
-  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}${retrieveBtnHtml}`;
-
-  let rightColHtml = `${fmtAlt(a.altitude)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
-  let altClass = 'alt';
-  if (rType === 15) {
-    altClass = 'alt station-alt';
-    const rxStats = getStationReceptionStats(a);
-    const heardCount = rxStats ? rxStats.count : 0;
-    rightColHtml = `${esc(`24h · ${heardCount}`)}<div class="age-row">${signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
-  }
-  // No per-card Follow button (removed Dec 16 2026): following is started
-  // from the popup/HUD controls; the alt column is altitude + age only.
-
-  const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
-  return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${esc(label)}">
-    <div class="stripe" style="background:${stripeColor}" title="${esc(typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
-    <div class="meta">${esc([f.registration, f.model, typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${inferredHtml}${metricsHtml}${wxListHtml}${extraMetaHtml || ''}</div></div>
-    <div class="${altClass}">${rightColHtml}</div>
-  </div>`;
-}
 
 let renderScheduled = false;
 function scheduleRender() {
@@ -11718,180 +11667,6 @@ function syncLiveMarkers(visible, keep, now) {
   return tracksChanged;
 }
 
-function renderAircraftList(listVisible, now) {
-  $('listCount').textContent = listVisible.length;
-  rowFactsEpoch++;
-  const byName = (a, b) =>
-    NAME_COLLATOR.compare(aircraftRowFacts(a).name, aircraftRowFacts(b).name);
-  const byLatest = (x, y) =>
-    (Number(y.receivedAtMs) || 0) - (Number(x.receivedAtMs) || 0);
-  const statusSortCache = new WeakMap();
-  const statusSortInfo = x => {
-    const cached = statusSortCache.get(x);
-    if (cached) return cached;
-    const fanet = aircraftRowFacts(x).status;
-    let info;
-    if (fanet) {
-      info = { rank: 0, text: fanet };
-    } else {
-      const inferred = aircraftRowFacts(x).inferred;
-      // Stationary is not a useful activity label here; treat it like no
-      // status so those rows order by last seen with the other blank rows.
-      info = inferred && inferred !== 'Stationary'
-        ? { rank: 1, text: inferred }
-        : { rank: 2, text: '' };
-    }
-    statusSortCache.set(x, info);
-    return info;
-  };
-  const sorted = listVisible.slice().sort((a, b) => {
-    // Emergency rows stay first. The followed aircraft comes next, followed by
-    // every aircraft with an active track; pinned rows and the selected sort
-    // only order the remaining rows (and rows within each group).
-    const ea = aircraftRowFacts(a).emergency ? 1 : 0, eb = aircraftRowFacts(b).emergency ? 1 : 0;
-    if (ea !== eb) return eb - ea;
-    const fa = followedAddress === a.address ? 1 : 0, fb = followedAddress === b.address ? 1 : 0;
-    if (fa !== fb) return fb - fa;
-    const ta = selectedTracks.has(a.address) ? 1 : 0, tb = selectedTracks.has(b.address) ? 1 : 0;
-    if (ta !== tb) return tb - ta;
-    const pa = pinnedAircraft.has(a.address) ? 1 : 0, pb = pinnedAircraft.has(b.address) ? 1 : 0;
-    if (pa !== pb) return pb - pa;
-    if (listSort === 'type') {
-      const typeCmp = NAME_COLLATOR.compare(typeName(a), typeName(b));
-      if (typeCmp) return typeCmp;
-      return byName(a, b);
-    }
-    if (listSort === 'climb') {
-      const climbValue = x => {
-        if (x.climb == null) return null;
-        const v = Number(x.climb);
-        return Number.isFinite(v) ? v : null;
-      };
-      const ca = climbValue(a), cb = climbValue(b);
-      if (ca === null && cb !== null) return 1;
-      if (cb === null && ca !== null) return -1;
-      if (ca !== null && cb !== null && ca !== cb) return cb - ca;
-      return byName(a, b);
-    }
-    if (listSort === 'speed') {
-      const speedValue = x => {
-        if (x.speed == null) return null;
-        const v = Number(x.speed);
-        return Number.isFinite(v) ? v : null;
-      };
-      const sa = speedValue(a), sb = speedValue(b);
-      if (sa === null && sb !== null) return 1;
-      if (sb === null && sa !== null) return -1;
-      if (sa !== null && sb !== null && sa !== sb) return sb - sa;
-      return byName(a, b);
-    }
-    if (listSort === 'status') {
-      const sa = statusSortInfo(a), sb = statusSortInfo(b);
-      if (sa.rank !== sb.rank) return sa.rank - sb.rank;
-      // Status-bearing rows stay alphabetical within their FANET/inferred
-      // group. Rows with no status at all fall back to newest position first.
-      if (sa.rank === 2) return byLatest(a, b) || byName(a, b);
-      const statusCmp = NAME_COLLATOR.compare(sa.text, sb.text);
-      if (statusCmp) return statusCmp;
-      return byName(a, b);
-    }
-    if (listSort === 'latest') {
-      return byLatest(a, b) || byName(a, b);
-    }
-    return byName(a, b);
-  });
-
-  const listEl = $('aircraftList');
-  const prevScroll = listEl.scrollTop;
-  const activeKey = (document.activeElement && listEl.contains(document.activeElement))
-    ? (document.activeElement.closest('.aircraft')?.dataset.key || null)
-    : null;
-
-  if (!sorted.length) {
-    const q = $('search').value.trim();
-    const selectedTypes = getSelectedTypes();
-    let title = 'No aircraft or stations in current map view.';
-    let detail = 'Try panning/zooming, increasing the Active window, or changing filters.';
-    let actions = `<button type="button" data-empty-act="reset">Reset filters</button>`;
-    if (collectorPaused) {
-      title = 'Collector paused (>2m old).';
-      detail = 'No fresh positions are available. Check collector cron/process and data freshness.';
-      actions = `<button type="button" data-empty-act="refresh">Refresh now</button>`;
-    } else if (q || selectedTypes) {
-      title = 'No matches for current filters/search.';
-      detail = 'Clear search, show all types, or reset filters to see aircraft in the current map view.';
-      actions =
-        (q ? `<button type="button" data-empty-act="clear-search">Clear search</button>` : '') +
-        (selectedTypes ? `<button type="button" data-empty-act="show-all">Show all types</button>` : '') +
-        `<button type="button" data-empty-act="reset">Reset filters</button>`;
-    } else if (aircraft.length === 0) {
-      title = lastFetchOkAtMs ? 'No live traffic in this area right now.' : 'Waiting for live data…';
-      detail = lastFetchOkAtMs ? 'Data source is connected, but nothing is in the current view/window.' : 'Connecting to the live feed. This may take a few seconds.';
-      actions = `<button type="button" data-empty-act="refresh">Refresh now</button><button type="button" data-empty-act="reset">Reset filters</button>`;
-    }
-    listEl.innerHTML = `<div class="empty"><b>${esc(title)}</b><div>${esc(detail)}</div><div class="empty-actions">${actions}</div></div>`;
-  } else {
-    const existingRows = [...listEl.querySelectorAll('.aircraft[data-key]')];
-    const existingMap = new Map(existingRows.map(r => [r.dataset.key, r]));
-    // Cap rendered rows (zoomed-out views can hold thousands of aircraft;
-    // building/keeping every row DOM node makes pan/zoom and polls jank).
-    const cappedSorted = sorted.length > 500 ? sorted.slice(0, 500) : sorted;
-    const truncated = cappedSorted.length < sorted.length;
-    // Decide the structure BEFORE moving any node: rows appended to a fragment
-    // are detached from the list, so checking children.length afterwards always
-    // looked "changed" and every poll re-inserted every row (the fast path was
-    // dead). Same key order + same truncation note means nothing structural.
-    let changedStructure = existingRows.length !== cappedSorted.length
-      || existingRows.some((r, i) => r.dataset.key !== cappedSorted[i].address)
-      || truncated !== !!listEl.querySelector('.airspace-empty');
-    const updates = [];
-    cappedSorted.forEach(a => {
-      const key = a.address;
-      const sig = rowSignature(a);
-      let row = existingMap.get(key);
-      if (row) {
-        // Age is refreshed in place by the 1s ticker, so an unchanged signature
-        // means we can skip both HTML serialization and DOM replacement here.
-        if (row.dataset.rowSig !== sig) {
-          const tmp = document.createElement('div');
-          tmp.innerHTML = buildRowHtml(a, now);
-          const fresh = tmp.firstElementChild;
-          fresh.dataset.rowSig = sig;
-          row.replaceWith(fresh);
-          row = fresh;
-        }
-        existingMap.delete(key);
-      } else {
-        const tmp = document.createElement('div');
-        tmp.innerHTML = buildRowHtml(a, now);
-        row = tmp.firstElementChild;
-        row.dataset.rowSig = sig;
-        changedStructure = true;
-      }
-      updates.push(row);
-    });
-
-    if (existingMap.size > 0) changedStructure = true;
-    if (changedStructure) {
-      const frag = document.createDocumentFragment();
-      for (const row of updates) frag.appendChild(row);
-      if (truncated) {
-        const note = document.createElement('div');
-        note.className = 'airspace-empty';
-        note.textContent = `Showing ${cappedSorted.length} of ${sorted.length} aircraft — zoom in or search to narrow.`;
-        frag.appendChild(note);
-      }
-      listEl.replaceChildren(frag);
-    }
-
-    // Restore focus/scroll to avoid disruption during periodic refresh.
-    if (Math.abs(listEl.scrollTop - prevScroll) > 2) listEl.scrollTop = prevScroll;
-    if (activeKey && !isUserInteractingWithList()) {
-      const focusRow = listEl.querySelector(`.aircraft[data-key="${CSS.escape(activeKey)}"]`);
-      if (focusRow && document.activeElement !== focusRow) focusRow.focus({ preventScroll: true });
-    }
-  }
-}
 
 function finishMarkerBookkeeping(consumedSearchBypass) {
   for (const [addr, m] of searchResultMarkers) {
@@ -12071,50 +11846,6 @@ function selectAircraftFromList(address, forceVisible = false, fallbackAircraft 
   toggleSelection(address, true, fallbackAircraft);
 }
 
-function onAircraftRowClick(e) {
-  const emptyAct = e.target.closest('[data-empty-act]');
-  if (emptyAct) {
-    const act = emptyAct.dataset.emptyAct;
-    if (act === 'reset') resetFilters();
-    else if (act === 'clear-search') { $('search').value = ''; updateSearchUi(); clearSearch24h(); render(); }
-    else if (act === 'show-all') showAllTypes();
-    else if (act === 'fit') fitToResults();
-    else if (act === 'refresh') fetchLive(true);
-    return;
-  }
-  const pinBtn = e.target.closest('.pin-btn');
-  if (pinBtn) {
-    e.stopPropagation();
-    togglePin(pinBtn.dataset.pin);
-    return;
-  }
-  const followBtn = e.target.closest('.follow-btn');
-  if (followBtn) {
-    e.stopPropagation();
-    toggleFollowFromList(followBtn.dataset.follow);
-    return;
-  }
-  const compAddBtn = e.target.closest('[data-comp-add]');
-  if (compAddBtn) {
-    e.stopPropagation();
-    toggleCompetitionPilot(compAddBtn.dataset.compAdd, e.target.closest('.aircraft')?.__compTaskId || undefined);
-    return;
-  }
-  const retrieveBtn = e.target.closest('[data-comp-retrieve]');
-  if (retrieveBtn) {
-    e.stopPropagation();
-    toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, e.target.closest('.aircraft')?.__compTaskId || undefined);
-    return;
-  }
-  const buddyBtn = e.target.closest('.buddy-btn');
-  if (buddyBtn) {
-    e.stopPropagation();
-    toggleBuddy(buddyBtn.dataset.buddy);
-    return;
-  }
-  const row = e.target.closest('.aircraft');
-  if (row) selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
-}
 $('aircraftList').addEventListener('click', onAircraftRowClick);
 // The sidebar Competition section renders the same unmodified aircraft cards,
 // so the same delegated handler drives its buttons and row selection.
@@ -12177,67 +11908,6 @@ if (compStripePicker) {
   compStripePicker.addEventListener('change', onCompStripeChange);
 }
 
-function onAircraftRowKeydown(e) {
-  const listEl = e.currentTarget;
-  const row = e.target.closest('.aircraft');
-  if (!row) return;
-  if (e.key === 'Enter' || e.key === ' ') {
-    const pinBtn = e.target.closest('.pin-btn');
-    if (pinBtn) {
-      e.preventDefault();
-      togglePin(pinBtn.dataset.pin);
-      return;
-    }
-    const followBtn = e.target.closest('.follow-btn');
-    if (followBtn) {
-      e.preventDefault();
-      toggleFollowFromList(followBtn.dataset.follow);
-      return;
-    }
-    const compAddBtn = e.target.closest('[data-comp-add]');
-    if (compAddBtn) {
-      e.preventDefault();
-      toggleCompetitionPilot(compAddBtn.dataset.compAdd, row.__compTaskId || undefined);
-      return;
-    }
-    const retrieveBtn = e.target.closest('[data-comp-retrieve]');
-    if (retrieveBtn) {
-      e.preventDefault();
-      toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, row.__compTaskId || undefined);
-      return;
-    }
-    const buddyBtn = e.target.closest('.buddy-btn');
-    if (buddyBtn) {
-      e.preventDefault();
-      toggleBuddy(buddyBtn.dataset.buddy);
-      return;
-    }
-    e.preventDefault();
-    selectAircraftFromList(row.dataset.key, false, row.__compAircraft || null);
-  } else if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
-    e.preventDefault();
-    const rows = [...listEl.querySelectorAll('.aircraft[data-key]')];
-    const idx = rows.indexOf(row);
-    if (idx === -1) return;
-    const next = rows[e.key === 'ArrowDown' ? idx + 1 : idx - 1];
-    if (next) next.focus();
-  } else if (row.contains(e.target) && (e.key === 'f' || e.key === 'F')) {
-    e.preventDefault();
-    e.stopPropagation();
-    toggleFollowFromList(row.dataset.key);
-  } else if (row.contains(e.target) && (e.key === 'b' || e.key === 'B')) {
-    e.preventDefault();
-    e.stopPropagation();
-    toggleBuddy(row.dataset.key);
-  } else if (row.contains(e.target) && (e.key === 'c' || e.key === 'C')) {
-    e.preventDefault();
-    e.stopPropagation();
-    const a = findAircraftByAddress(row.dataset.key);
-    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
-    if (e.shiftKey) copySarInfo(a);
-    else copyTextToClipboard(`${a.lat.toFixed(6)}, ${a.lon.toFixed(6)}`, 'Coordinates copied');
-  }
-}
 $('aircraftList').addEventListener('keydown', onAircraftRowKeydown);
 $('compLiveSummary')?.addEventListener('keydown', onAircraftRowKeydown);
 

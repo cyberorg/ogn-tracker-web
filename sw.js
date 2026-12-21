@@ -36,6 +36,7 @@ const SHELL = [
   './js/wind-aloft.js',
   './js/replay-ui.js',
   './js/replay-camera.js',
+  './js/aircraft-list.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',
