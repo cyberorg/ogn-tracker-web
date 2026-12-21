@@ -764,6 +764,8 @@ const showBootFailure = () => {
       'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
       'modules: ' + names.length + ' loaded',
       'mods: ' + names.join(' '),
+      'entry: ' + (document.querySelector('script[type=module][src*="app.js"]')?.src || 'none'),
+      'ogn globals: ' + (Object.keys(window).filter(k => k.startsWith('__OGN')).map(k => k + '=' + typeof window[k]).join(' ') || 'none'),
       'ua: ' + String(navigator.userAgent || '').slice(0, 140),
       ...bootErrors
     ].join('\n');

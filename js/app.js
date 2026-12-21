@@ -58,7 +58,9 @@ Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, comput
 const __appModuleUrl = new URL(import.meta.url);
 const __compModuleUrl = new URL('./comp.js', __appModuleUrl);
 if (__appModuleUrl.search) __compModuleUrl.search = __appModuleUrl.search;
+window.__OGN_STAGE = 'app:comp-import';
 const __compModule = await import(__compModuleUrl.href);
+window.__OGN_STAGE = 'app:comp-loaded';
 const {
   initCompetitions, refreshCompetitionOnReconnect, getTaskLayer, activeTask, activeTaskBounds, aircraftInActiveTaskArea, competitionTopAddresses, competitionTourAddresses, competitionRankedAddresses, competitionPilotLanded,
   compIsRetrieve, compPilotIsInList, compTaskMode3d, evaluateCompetitionStarts, toggleCompetitionRetrieve,
