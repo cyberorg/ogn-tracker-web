@@ -27,6 +27,7 @@ import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, sav
 import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnbindPopupDetails, s3dBind2DPopupHandlers, s3dPositionPopup, s3dRepositionOpenPopups, refresh3DPopup, refresh3DPopupForAddress, s3dOpenPopupForKey, s3dCloseOffscreenPopups, forgetPopupForMarker, popupSourceStillAlive, showMessagePopup, showHashLookupMessage, raisePopupPane, syncRaisedPopupPane, popupSafeBottom, panPopupInView, centerPopupInView, centerFocusedPopupInView, keepOpenPopupAboveBar, popupRow, popupRowHtml, popup, refreshMarkerPopup, refreshOpenPopupForAddress } from './popups.js';
 import { initAlerts, save24hAlerts, jumpToAlertAddress, describeAlertOutcome, record24hAlerts, buildAlertRowHtml, render24hAlertsSummary, checkPinnedNotifications, renderEmergencyBanner, ensureNotifyPermission } from './alerts.js';
 import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './weather.js';
+import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -10832,22 +10833,116 @@ function readCachedWeather(keys, nowMs, ttlMs) {
   return combined;
 }
 
-function applyCachedAircraftMeta(a) {
-  // nameCache is keyed by payload id (e.g. fly7197_746823X); rebuild has
-  // already canonicalized a.address/a.ddbId to the device hex, so fall back
-  // to the original liveLabel or Flymaster marker labels stay synthetic.
-  for (const k of [a.address, a.ddbId, a.liveLabel, a.liveLabel?.toLowerCase(), a.id]) {
-    if (k && nameCache.has(k)) { a.streamName = nameCache.get(k); break; }
-  }
-
-  const details = ddbCache.get(a.ddbId);
-  if (details) {
-    if (details.callsign) a.callsign = details.callsign;
-    if (details.registration) a.registration = details.registration;
-    if (details.model) a.model = details.model;
-    if (details.ddbAircraftType !== '') a.ddbAircraftType = details.ddbAircraftType;
-  }
-}
+initLiveData({
+  nameCache: () => nameCache,
+  ddbCache: () => ddbCache,
+  parseEmergencyStatus: (...a) => parseEmergencyStatus(...a),
+  bumpSearchTextEpoch: (...a) => bumpSearchTextEpoch(...a),
+  serverNow: (...a) => serverNow(...a),
+  $: (...a) => $(...a),
+  compPilotIsInList: (...a) => compPilotIsInList(...a),
+  refreshCompetitionOnReconnect: (...a) => refreshCompetitionOnReconnect(...a),
+  evaluateCompetitionStarts: (...a) => evaluateCompetitionStarts(...a),
+  fmtAge: (...a) => fmtAge(...a),
+  WX_CACHE_TTL_MS: () => WX_CACHE_TTL_MS,
+  get aircraft() { return aircraft; },
+  set aircraft(v) { aircraft = v; },
+  aprsCache: () => aprsCache,
+  parseAprsLineCached: (...a) => parseAprsLineCached(...a),
+  aircraftHexId: (...a) => aircraftHexId(...a),
+  LAST_KNOWN_TTL_MS: () => LAST_KNOWN_TTL_MS,
+  lastAltCache: () => lastAltCache,
+  distMeters: (...a) => distMeters(...a),
+  lastClimbCache: () => lastClimbCache,
+  lastAglPosCache: () => lastAglPosCache,
+  AGL_STATIONARY_MAX_SPEED_KMH: () => AGL_STATIONARY_MAX_SPEED_KMH,
+  AGL_STATIONARY_JITTER_M: () => AGL_STATIONARY_JITTER_M,
+  AGL_STATIONARY_WINDOW_S: () => AGL_STATIONARY_WINDOW_S,
+  displayFreezeSamples: () => displayFreezeSamples,
+  DISPLAY_FREEZE_MAX_SAMPLES: () => DISPLAY_FREEZE_MAX_SAMPLES,
+  DISPLAY_FREEZE_WINDOW_MS: () => DISPLAY_FREEZE_WINDOW_MS,
+  displayFreezeAnchor: () => displayFreezeAnchor,
+  deviceGroupKey: (...a) => deviceGroupKey(...a),
+  getResolvedType: (...a) => getResolvedType(...a),
+  displayName: (...a) => displayName(...a),
+  mergeWeather: (...a) => mergeWeather(...a),
+  lastKnownCache: () => lastKnownCache,
+  aglStationaryCache: () => aglStationaryCache,
+  telemetryCache: () => telemetryCache,
+  getStationKeys: (...a) => getStationKeys(...a),
+  updateWeatherCache: (...a) => updateWeatherCache(...a),
+  haversineKm: (...a) => haversineKm(...a),
+  readCachedWeather: (...a) => readCachedWeather(...a),
+  sanitizeWeather: (...a) => sanitizeWeather(...a),
+  bircomNodes: () => bircomNodes,
+  stationaryDisplayPosFor: (...a) => stationaryDisplayPosFor(...a),
+  record24hAlerts: (...a) => record24hAlerts(...a),
+  checkPinnedNotifications: (...a) => checkPinnedNotifications(...a),
+  get fetching() { return fetching; },
+  set fetching(v) { fetching = v; },
+  get nextLivePollAtMs() { return nextLivePollAtMs; },
+  set nextLivePollAtMs(v) { nextLivePollAtMs = v; },
+  livePollIntervalMs: (...a) => livePollIntervalMs(...a),
+  currentViewArea: (...a) => currentViewArea(...a),
+  get lastFetchAttemptAtMs() { return lastFetchAttemptAtMs; },
+  set lastFetchAttemptAtMs(v) { lastFetchAttemptAtMs = v; },
+  liveFetchBounds: (...a) => liveFetchBounds(...a),
+  get needMeta() { return needMeta; },
+  set needMeta(v) { needMeta = v; },
+  boundsMovedSignificantly: (...a) => boundsMovedSignificantly(...a),
+  get lastNameUpdated() { return lastNameUpdated; },
+  set lastNameUpdated(v) { lastNameUpdated = v; },
+  readLivePayload: (...a) => readLivePayload(...a),
+  get wasDisconnected() { return wasDisconnected; },
+  set wasDisconnected(v) { wasDisconnected = v; },
+  applySavedMenuPrefs: (...a) => applySavedMenuPrefs(...a),
+  syncUnitButtons: (...a) => syncUnitButtons(...a),
+  get serverClockOffsetMs() { return serverClockOffsetMs; },
+  set serverClockOffsetMs(v) { serverClockOffsetMs = v; },
+  syncClientsConnected: (...a) => syncClientsConnected(...a),
+  setDdbCacheEntry: (...a) => setDdbCacheEntry(...a),
+  stationStatsCache: () => stationStatsCache,
+  alerts24hHistory: () => alerts24hHistory,
+  cleanAlertStatus: (...a) => cleanAlertStatus(...a),
+  save24hAlerts: (...a) => save24hAlerts(...a),
+  followedAddress: () => followedAddress,
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  selectedTracks: () => selectedTracks,
+  buddies: () => buddies,
+  pinnedAircraft: () => pinnedAircraft,
+  knownIds: () => knownIds,
+  extractStreamName: (...a) => extractStreamName(...a),
+  HMS_FORMAT: () => HMS_FORMAT,
+  cleanName: (...a) => cleanName(...a),
+  saveNameCache: (...a) => saveNameCache(...a),
+  saveDdbCache: (...a) => saveDdbCache(...a),
+  get lastMetaBounds() { return lastMetaBounds; },
+  set lastMetaBounds(v) { lastMetaBounds = v; },
+  get feedDataUpdatedMs() { return feedDataUpdatedMs; },
+  set feedDataUpdatedMs(v) { feedDataUpdatedMs = v; },
+  get collectorPaused() { return collectorPaused; },
+  set collectorPaused(v) { collectorPaused = v; },
+  get feedPausedConfirmPolls() { return feedPausedConfirmPolls; },
+  set feedPausedConfirmPolls(v) { feedPausedConfirmPolls = v; },
+  get feedSlowConfirmPolls() { return feedSlowConfirmPolls; },
+  set feedSlowConfirmPolls(v) { feedSlowConfirmPolls = v; },
+  get lastFetchOkAtMs() { return lastFetchOkAtMs; },
+  set lastFetchOkAtMs(v) { lastFetchOkAtMs = v; },
+  get liveFailures() { return liveFailures; },
+  set liveFailures(v) { liveFailures = v; },
+  get feedResumePending() { return feedResumePending; },
+  set feedResumePending(v) { feedResumePending = v; },
+  replayActive: () => replayActive,
+  cameraMovingNow: (...a) => cameraMovingNow(...a),
+  scheduleDeferredLiveRender: (...a) => scheduleDeferredLiveRender(...a),
+  render: (...a) => render(...a),
+  setStatus: (...a) => setStatus(...a),
+  hashLookupMessageUntilMs: () => hashLookupMessageUntilMs,
+  get lastLiveFetchError() { return lastLiveFetchError; },
+  set lastLiveFetchError(v) { lastLiveFetchError = v; },
+  WIDE_VIEW_AREA: () => WIDE_VIEW_AREA,
+  updateStatusUpdated: (...a) => updateStatusUpdated(...a),
+});
 
 let bircomNodes = [];
 let bircomLastFetchAt = 0;
@@ -10907,277 +11002,7 @@ async function fetchBircomNodes(force = false) {
 // Two relay packets for one device (FLR/FNT/OGN share the same 24-bit hex) can
 // be cached under different callsigns. Keep metadata that only the older relay
 // carried, but let the fresher packet own the position/telemetry.
-function mergeDuplicateAircraftMeta(newer, older) {
-  for (const k of ['streamName', 'callsign', 'registration', 'model', 'ddbAircraftType']) {
-    if (!newer[k] && older[k]) newer[k] = older[k];
-  }
-  if (!newer.weather && older.weather) newer.weather = older.weather;
-  // An emergency squawk from an older relay must not vanish just because the
-  // newer packet (often from a different relay) carries no status token.
-  if (!parseEmergencyStatus(newer.aprsPacket) && parseEmergencyStatus(older.aprsPacket)) {
-    newer.aprsPacket = older.aprsPacket;
-  }
-  return newer;
-}
 
-function rebuildAircraftArray() {
-  bumpSearchTextEpoch();
-  const now = serverNow();
-  const maxAgeMs = (Number($('markerWindow').value) || 900) * 1000;
-  const wxTtlMs = Math.max(maxAgeMs, WX_CACHE_TTL_MS);
-  aircraft = [];
-  const telemetryOnly = [];
-  const seenStations = new Map();
-  const activeCacheIds = new Set();
-  const activeDeviceKeys = new Set();
-
-  for (const [id, cached] of aprsCache.entries()) {
-    // Competition pilots stay in live data even when their last packet is
-    // older than the Active window, so their cards/standings do not vanish.
-    // Cap at the last-known TTL so stale cache entries cannot live forever.
-    const ageMs = now - cached.timestamp;
-    let compKeep = false;
-    if (ageMs > maxAgeMs) {
-      // Alias-keyed packets may carry the device hex only inside the raw line.
-      const parsed = parseAprsLineCached(cached.raw, cached.timestamp);
-      const compHex = aircraftHexId(cached.hex_id) || aircraftHexId(cached.hexId) || aircraftHexId(id)
-        || aircraftHexId(parsed?.ddbId) || aircraftHexId(parsed?.address);
-      compKeep = !!compHex && compPilotIsInList(compHex) && ageMs <= LAST_KNOWN_TTL_MS;
-    }
-    if (ageMs > maxAgeMs && !compKeep) { aprsCache.delete(id); continue; }
-    const a = parseAprsLineCached(cached.raw, cached.timestamp);
-    if (!a) continue;
-    if (a.__telemetryOnly) {
-      telemetryOnly.push(a);
-      continue;
-    }
-    a.aprsPacket = cached.raw;
-    a.aprsReceivedAt = cached.received_at;
-    a.receiptAtMs = Number(cached.receipt) > 0 ? Number(cached.receipt) : a.receivedAtMs;
-    // One device can arrive under several relay callsigns. Use the 24-bit hex
-    // as its address so tracks, selection, Starred and share links stay stable.
-    const hexId = aircraftHexId(cached.hex_id) || aircraftHexId(a.ddbId) || aircraftHexId(a.address);
-    if (hexId) {
-      a.hexId = hexId;
-      a.ddbId = hexId;
-      a.address = hexId;
-      a.id = hexId;
-    }
-    activeCacheIds.add(a.address);
-
-    if (a.altitude != null) lastAltCache.set(a.address, { lat: a.lat, lon: a.lon, alt: a.altitude });
-    else {
-      const lastAlt = lastAltCache.get(a.address);
-      // Degree prefilter: 20 m is ~0.0002° lat — skip the haversine unless close.
-      if (lastAlt && Math.abs(a.lat - lastAlt.lat) < 0.0003 && Math.abs(a.lon - lastAlt.lon) < 0.0005) {
-        const d = distMeters(lastAlt.lat, lastAlt.lon, a.lat, a.lon);
-        if (d <= 20) a.altitude = lastAlt.alt;
-      }
-    }
-
-    if (a.climb != null) lastClimbCache.set(a.address, a.climb);
-    else if (lastClimbCache.has(a.address)) a.climb = lastClimbCache.get(a.address);
-
-    if (Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
-      const aglSamples = lastAglPosCache.get(a.address) || [];
-      const prevAglPos = aglSamples.length ? aglSamples[aglSamples.length - 1] : null;
-      // Degree prefilter for the jitter check (30 m ≈ 0.0003° lat).
-      const movedAglM = !prevAglPos ? null
-        : (Math.abs(a.lat - prevAglPos.lat) > 0.0005 || Math.abs(a.lon - prevAglPos.lon) > 0.0008)
-          ? Number.POSITIVE_INFINITY
-          : distMeters(prevAglPos.lat, prevAglPos.lon, a.lat, a.lon);
-      a.__aglStationaryLive = Number.isFinite(a.speed) &&
-        a.speed <= AGL_STATIONARY_MAX_SPEED_KMH &&
-        movedAglM != null && movedAglM <= AGL_STATIONARY_JITTER_M;
-      // Incremental: rebuilds run every poll over unchanged packets too —
-      // only record a sample when this fix is new for this aircraft.
-      if (!prevAglPos || prevAglPos.sourceTs !== a.receivedAtMs) {
-        aglSamples.push({
-          lat: a.lat, lon: a.lon,
-          alt: Number.isFinite(a.altitude) ? a.altitude : null,
-          agl: (a.agl != null && Number.isFinite(Number(a.agl))) ? Math.max(0, Number(a.agl)) : null,
-          speed: Number.isFinite(a.speed) ? a.speed : null,
-          climb: Number.isFinite(a.climb) ? a.climb : null,
-          atMs: now,
-          sourceTs: a.receivedAtMs
-        });
-        while (aglSamples.length > 2 && now - aglSamples[0].atMs > AGL_STATIONARY_WINDOW_S * 1000) aglSamples.shift();
-        if (aglSamples.length > 24) aglSamples.shift();
-        lastAglPosCache.set(a.address, aglSamples);
-        // Freeze history (raw fix, event time): the 15-min AGL window above
-        // is too short to prove a sparse PAW parked for hours.
-        const freezeSamples = displayFreezeSamples.get(a.address) || [];
-        freezeSamples.push({
-          lat: a.lat, lon: a.lon,
-          speed: Number.isFinite(a.speed) ? a.speed : null,
-          atMs: Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : now,
-          sourceTs: a.receivedAtMs
-        });
-        while (freezeSamples.length > DISPLAY_FREEZE_MAX_SAMPLES) freezeSamples.shift();
-        displayFreezeSamples.set(a.address, freezeSamples);
-        if (displayFreezeSamples.size > 1024) {
-          for (const [addr, arr] of displayFreezeSamples) {
-            const lastAt = arr.length ? arr[arr.length - 1].atMs : NaN;
-            if (!(now - lastAt <= DISPLAY_FREEZE_WINDOW_MS)) {
-              displayFreezeSamples.delete(addr);
-              displayFreezeAnchor.delete(addr);
-            }
-          }
-        }
-      }
-    }
-
-    applyCachedAircraftMeta(a);
-    activeDeviceKeys.add(deviceGroupKey(a));
-
-    if (getResolvedType(a) === 15) {
-      const dispName = displayName(a), coordKey = a.lat.toFixed(4) + '_' + a.lon.toFixed(4);
-      if (seenStations.has(dispName) || seenStations.has(coordKey)) {
-        const existing = seenStations.get(dispName) || seenStations.get(coordKey);
-        if (/^[0-9a-f]{6}$/.test(a.ddbId) && !/^[0-9a-f]{6}$/.test(existing.ddbId)) {
-          a.weather = mergeWeather(existing.weather, a.weather);
-          const idx = aircraft.indexOf(existing);
-          if (idx > -1) aircraft[idx] = a;
-          seenStations.set(dispName, a); seenStations.set(coordKey, a);
-        } else {
-          existing.weather = mergeWeather(existing.weather, a.weather);
-        }
-        continue;
-      }
-      seenStations.set(dispName, a); seenStations.set(coordKey, a);
-    }
-    aircraft.push(a);
-  }
-
-  for (const [id, cached] of lastKnownCache.entries()) {
-    if (now - cached.timestamp > LAST_KNOWN_TTL_MS) { lastKnownCache.delete(id); continue; }
-    const a = parseAprsLineCached(cached.raw, cached.timestamp);
-    if (!a) continue;
-    // Last-known entries are keyed by canonical hex, but older links may still
-    // use a relay alias. Normalise before deciding whether live data supersedes it.
-    const hexId = aircraftHexId(cached.hex_id) || aircraftHexId(id) || aircraftHexId(a.ddbId);
-    if (hexId) {
-      a.hexId = hexId;
-      a.ddbId = hexId;
-      a.id = hexId;
-      a.address = hexId;
-    } else {
-      a.id = id;
-      a.address = id;
-    }
-    // Once live data for this device arrives, the live packet supersedes it.
-    if (aprsCache.has(a.address) || activeCacheIds.has(a.address) || activeDeviceKeys.has(deviceGroupKey(a))) continue;
-    activeCacheIds.add(a.address);
-    activeDeviceKeys.add(deviceGroupKey(a));
-    a.aprsPacket = cached.raw;
-    a.aprsReceivedAt = cached.received_at;
-    a.receiptAtMs = Number(cached.receipt) > 0 ? Number(cached.receipt) : a.receivedAtMs;
-    a.__lastKnown = true;
-    applyCachedAircraftMeta(a);
-    aircraft.push(a);
-  }
-
-  for (const cache of [lastAltCache, lastClimbCache, lastAglPosCache, aglStationaryCache]) {
-    for (const id of cache.keys()) {
-      if (!activeCacheIds.has(id)) cache.delete(id);
-    }
-  }
-
-  for (const [id, cached] of telemetryCache.entries()) {
-    if (now - cached.timestamp > wxTtlMs) { telemetryCache.delete(id); continue; }
-    const tel = parseAprsLineCached(cached.raw, cached.timestamp);
-    if (tel && tel.__telemetryOnly) telemetryOnly.push(tel);
-  }
-
-  const stationKeyToAircraft = new Map();
-  for (const a of aircraft) {
-    for (const k of getStationKeys(a)) {
-      if (!stationKeyToAircraft.has(k)) stationKeyToAircraft.set(k, a);
-    }
-  }
-
-  for (const tel of telemetryOnly) {
-    if (tel.weather) {
-      updateWeatherCache([tel.id, tel.address, tel.liveLabel], tel.weather, tel.receivedAtMs);
-    }
-    const target = stationKeyToAircraft.get(tel.address);
-    if (target) {
-      target.weather = mergeWeather(target.weather, tel.weather);
-      updateWeatherCache(getStationKeys(target), target.weather, tel.receivedAtMs);
-    }
-  }
-
-  const stations = aircraft.filter(a => getResolvedType(a) === 15);
-  for (let i = 0; i < stations.length; i++) {
-    for (let j = i + 1; j < stations.length; j++) {
-      const s1 = stations[i], s2 = stations[j];
-      // Degree prefilter: pairs beyond ~0.2 km cannot pass the haversine test.
-      if ((s1.weather || s2.weather)
-        && Math.abs(s1.lat - s2.lat) < 0.002 && Math.abs(s1.lon - s2.lon) < 0.004
-        && haversineKm(s1.lat, s1.lon, s2.lat, s2.lon) < 0.2) {
-        const combined = mergeWeather(s1.weather, s2.weather);
-        s1.weather = combined ? { ...combined } : null;
-        s2.weather = combined ? { ...combined } : null;
-        if (combined) {
-          updateWeatherCache(getStationKeys(s1), combined, Math.max(s1.receivedAtMs, s2.receivedAtMs));
-          updateWeatherCache(getStationKeys(s2), combined, Math.max(s1.receivedAtMs, s2.receivedAtMs));
-        }
-      }
-    }
-  }
-
-  for (const a of aircraft) {
-    const keys = getStationKeys(a);
-    if (a.weather) {
-      updateWeatherCache(keys, a.weather, a.receivedAtMs);
-    }
-    const cachedWx = readCachedWeather(keys, now, wxTtlMs);
-    if (cachedWx) {
-      a.weather = mergeWeather(cachedWx, a.weather);
-    } else {
-      a.weather = sanitizeWeather(a.weather);
-    }
-  }
-
-  // Merge Bircom Meshtastic nodes as a separate source.
-  for (const a of bircomNodes) {
-    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
-    if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
-    activeCacheIds.add(a.address);
-    activeDeviceKeys.add(deviceGroupKey(a));
-    aircraft.push(a);
-  }
-
-  // aprsCache is keyed by relay callsign, and competition members keep their
-  // stale alias packets past the active window. Collapse entries belonging to
-  // the same device so one aircraft never yields two cards/markers. Stations
-  // keep the separate name/coordinate dedup in the loop above.
-  const byDevice = new Map();
-  const dedupedAircraft = [];
-  for (const a of aircraft) {
-    const key = deviceGroupKey(a);
-    const idx = byDevice.get(key);
-    if (idx === undefined || getResolvedType(a) === 15 || getResolvedType(dedupedAircraft[idx]) === 15) {
-      byDevice.set(key, dedupedAircraft.length);
-      dedupedAircraft.push(a);
-      continue;
-    }
-    const prev = dedupedAircraft[idx];
-    const aIsFresh = (Number(a.receivedAtMs) || 0) >= (Number(prev.receivedAtMs) || 0);
-    dedupedAircraft[idx] = mergeDuplicateAircraftMeta(aIsFresh ? a : prev, aIsFresh ? prev : a);
-  }
-  aircraft = dedupedAircraft;
-
-  // Stationary display freeze: pin displayLat/displayLon to the freeze
-  // anchor for parked devices (consumers fall back to raw lat/lon).
-  for (const a of aircraft) {
-    const frozen = stationaryDisplayPosFor(a);
-    if (frozen) { a.displayLat = frozen.lat; a.displayLon = frozen.lon; }
-  }
-
-  record24hAlerts(aircraft, now);
-  checkPinnedNotifications();
-}
 
 function getStationReceptionStats(station) {
   const keys = getStationKeys(station);
@@ -13843,309 +13668,6 @@ function scheduleDeferredLiveRender() {
   }, 200);
 }
 
-async function fetchLive(force = false) {
-  // Keep polling live data during replay: the Competition sidebar must show
-  // realtime standings while replay scoring only drives the Top-10 panel.
-  if (fetching || (document.hidden && !force)) return;
-  const nowAttemptMs = Date.now();
-  if (!force && nowAttemptMs < nextLivePollAtMs) return;
-  nextLivePollAtMs = nowAttemptMs + livePollIntervalMs(currentViewArea());
-  lastFetchAttemptAtMs = nowAttemptMs;
-  fetching = true;
-  try {
-    const b = liveFetchBounds();
-    if (!b) throw new Error('No view bounds available');
-    const shouldFetchMeta = needMeta || boundsMovedSignificantly(b);
-    const params = new URLSearchParams({
-      south: (Math.floor(b.getSouth() * 10) / 10).toFixed(1),
-      north: (Math.ceil(b.getNorth() * 10) / 10).toFixed(1),
-      west: (Math.floor(b.getWest() * 10) / 10).toFixed(1),
-      east: (Math.ceil(b.getEast() * 10) / 10).toFixed(1),
-      window: $('markerWindow').value,
-      meta: shouldFetchMeta ? '1' : '0'
-    });
-    // Use the server's name version as the cache key instead of a timestamp.
-    // The proxy cache key already changes with names_updated, so browsers can
-    // reuse the short public cache without holding stale names across updates.
-    if (shouldFetchMeta && lastNameUpdated > 0) params.set('nv', String(lastNameUpdated));
-
-    let payload = null;
-    try {
-      payload = await readLivePayload(params, true);
-    } catch (e) {
-      // Host without ?live_bin=1 (or a corrupt payload): same request in JSON.
-      payload = await readLivePayload(params, false);
-    }
-
-    let serverNamesChanged = false;
-    const namesUpdated = Number(payload.names_updated) || 0;
-    if (namesUpdated && namesUpdated !== lastNameUpdated) {
-      lastNameUpdated = namesUpdated;
-      serverNamesChanged = true;
-    }
-
-    if (wasDisconnected) {
-      wasDisconnected = false;
-      applySavedMenuPrefs();
-      syncUnitButtons();
-      needMeta = true;
-      // Shared standings may have advanced server-side while we were offline.
-      refreshCompetitionOnReconnect();
-    }
-
-    if (payload.server_time) serverClockOffsetMs = (Number(payload.server_time) * 1000) - Date.now();
-    syncClientsConnected(payload.clients_connected);
-    const nowTick = serverNow();
-
-    let nameChanged = false;
-    let ddbChanged = false;
-    const serverNames = payload.names && typeof payload.names === 'object' ? payload.names : null;
-    if (payload.ddb && typeof payload.ddb === 'object') {
-      for (const [id, info] of Object.entries(payload.ddb)) {
-        if (setDdbCacheEntry(id, info)) ddbChanged = true;
-      }
-    }
-    if (payload.station_stats && typeof payload.station_stats === 'object') {
-      stationStatsCache.clear();
-      for (const [id, st] of Object.entries(payload.station_stats)) stationStatsCache.set(id.toLowerCase(), st);
-    }
-    if (Array.isArray(payload.alerts_24h)) {
-      alerts24hHistory.clear();
-      for (const al of payload.alerts_24h) {
-        if (al && al.address && al.status && al.ts && !/^need a ride/i.test(String(al.status))) {
-          const addrKey = String(al.address).toLowerCase();
-          const latVal = Number.isFinite(Number(al.lat)) ? Number(al.lat) : null;
-          const lonVal = Number.isFinite(Number(al.lon)) ? Number(al.lon) : null;
-          alerts24hHistory.set(addrKey, {
-            address: addrKey,
-            name: String(al.name || al.address).toUpperCase(),
-            status: cleanAlertStatus(al.status),
-            lastStatus: cleanAlertStatus(al.last_status || al.status),
-            lat: latVal,
-            lon: lonVal,
-            alt: Number.isFinite(Number(al.alt)) ? Number(al.alt) : null,
-            raw: String(al.raw || ''),
-            tsMs: Number(al.ts) * 1000,
-            firstTsMs: Number.isFinite(Number(al.first_ts)) && Number(al.first_ts) > 0
-              ? Number(al.first_ts) * 1000 : Number(al.ts) * 1000,
-            latestTsMs: Number.isFinite(Number(al.latest_ts)) ? Number(al.latest_ts) * 1000 : Number(al.ts) * 1000,
-            normalAfter: Boolean(al.normal_after),
-            alertStillOn: Boolean(al.alert_still_on)
-          });
-        }
-      }
-      save24hAlerts(nowTick);
-    }
-
-    const incoming = payload.packets && typeof payload.packets === 'object' ? payload.packets : {};
-    const incomingIds = new Set(Object.keys(incoming));
-    const rawNamedIds = new Set();
-    let sawUnknown = false;
-    const followedKey = followedAddress ? canonicalAddress(followedAddress) : null;
-    let pruneIdx = 0;
-    for (const existingId of aprsCache.keys()) {
-      // Yield periodically so a Europe-scale payload (thousands of entries)
-      // does not block input/camera handling in one long task.
-      if ((++pruneIdx & 511) === 0) await new Promise(r => setTimeout(r, 0));
-      if (incomingIds.has(existingId)) continue;
-      const cached = aprsCache.get(existingId);
-      const parsed = parseAprsLineCached(cached?.raw, cached?.timestamp);
-      const hex = aircraftHexId(cached?.hex_id) || aircraftHexId(existingId)
-        || aircraftHexId(parsed?.ddbId) || aircraftHexId(parsed?.address);
-      // Keep tracked aircraft in the cache even when the live bbox no longer
-      // covers them, so a selected/followed glider does not disappear (and fall
-      // back to a generic marker) when the user zooms in.
-      const keep = !!hex && (selectedTracks.has(hex) ||
-        buddies.has(hex) || pinnedAircraft.has(hex) || followedKey === hex || compPilotIsInList(hex));
-      if (!keep) aprsCache.delete(existingId);
-    }
-    // Index cached packets by device hex: a relay alias switch (FNT -> FLR)
-    // otherwise leaves a second packet for the same aircraft alive forever for
-    // competition members, producing a stale duplicate card.
-    const cacheKeysByHex = new Map();
-    for (const [cacheId, cached] of aprsCache) {
-      const directHex = aircraftHexId(cached?.hex_id) || aircraftHexId(cacheId);
-      const parsed = directHex ? null : parseAprsLineCached(cached?.raw, cached?.timestamp);
-      const hex = directHex || aircraftHexId(parsed?.ddbId) || aircraftHexId(parsed?.address);
-      if (!hex) continue;
-      if (!cacheKeysByHex.has(hex)) cacheKeysByHex.set(hex, []);
-      cacheKeysByHex.get(hex).push(cacheId);
-    }
-    let incomingIdx = 0;
-    for (const [id, pkt] of Object.entries(incoming)) {
-      if ((++incomingIdx & 511) === 0) await new Promise(r => setTimeout(r, 0));
-      if (!knownIds.has(id)) sawUnknown = true;
-      knownIds.set(id, nowAttemptMs);
-      const tsMs = (Number(pkt.timestamp) || Math.floor(Date.now() / 1000)) * 1000;
-      const prev = aprsCache.get(id);
-      const raw = pkt.raw || '';
-      const deviceId = String(pkt.hex_id || pkt.device_id || '');
-      const incomingHex = aircraftHexId(deviceId) || aircraftHexId(id);
-      if (incomingHex) {
-        for (const otherId of cacheKeysByHex.get(incomingHex) || []) {
-          if (otherId === id) continue;
-          const other = aprsCache.get(otherId);
-          if (other && tsMs > (Number(other.timestamp) || 0)) aprsCache.delete(otherId);
-        }
-      }
-      const streamName = extractStreamName(raw);
-      if (streamName) rawNamedIds.add(id);
-      if (streamName && nameCache.get(id) !== streamName) {
-        nameCache.set(id, streamName);
-        nameChanged = true;
-      }
-      // Alias switches must not lose an over-the-air name: keep it under the
-      // stable device hex as well as the raw callsign.
-      if (streamName && deviceId && nameCache.get(deviceId) !== streamName) {
-        nameCache.set(deviceId, streamName);
-        nameChanged = true;
-      }
-      // Receipt time (display ages only): when the server first stored this
-      // fix. Falls back to the event timestamp on older payloads/OGN.
-      const receiptMs = Number(pkt.received) > 0 ? Number(pkt.received) * 1000 : tsMs;
-      if (!prev || prev.timestamp !== tsMs || prev.raw !== raw || prev.receipt !== receiptMs) {
-        aprsCache.set(id, {
-          raw,
-          hex_id: deviceId,
-          received_at: HMS_FORMAT.format(receiptMs),
-          timestamp: tsMs,
-          receipt: receiptMs
-        });
-      }
-    }
-
-    const incomingTel = payload.telemetry && typeof payload.telemetry === 'object' ? payload.telemetry : {};
-    const incomingTelIds = new Set(Object.keys(incomingTel));
-    for (const existingTelId of telemetryCache.keys()) {
-      if (!incomingTelIds.has(existingTelId)) telemetryCache.delete(existingTelId);
-    }
-    for (const [id, pkt] of Object.entries(incomingTel)) {
-      const tsMs = (Number(pkt.timestamp) || Math.floor(Date.now() / 1000)) * 1000;
-      const raw = pkt.raw || '';
-      const streamName = extractStreamName(raw);
-      if (streamName) rawNamedIds.add(id);
-      if (streamName && nameCache.get(id) !== streamName) {
-        nameCache.set(id, streamName);
-        nameChanged = true;
-      }
-      const prev = telemetryCache.get(id);
-      if (!prev || prev.timestamp !== tsMs || prev.raw !== raw) {
-        telemetryCache.set(id, { raw, timestamp: tsMs });
-      }
-    }
-
-    for (const [id, seenMs] of knownIds) {
-      if (nowAttemptMs - seenMs > LAST_KNOWN_TTL_MS) knownIds.delete(id);
-    }
-
-    // Server names are applied only when this payload did not carry a fresher
-    // over-the-air Name for the same ID (which may be newer than the proxy cache).
-    if (serverNames) {
-      for (const [id, name] of Object.entries(serverNames)) {
-        if (rawNamedIds.has(id)) continue;
-        const clean = cleanName(name);
-        if (clean && String(nameCache.get(id) || '').toLowerCase() !== clean.toLowerCase()) {
-          nameCache.set(id, clean);
-          nameChanged = true;
-        }
-      }
-    }
-
-    const incomingWx = payload.station_weather && typeof payload.station_weather === 'object' ? payload.station_weather : {};
-    for (const [id, entry] of Object.entries(incomingWx)) {
-      if (entry && entry.wx && typeof entry.wx === 'object') {
-        const tsMs = (Number(entry.timestamp) || Math.floor(Date.now() / 1000)) * 1000;
-        // The server snapshot includes null fields too; treat every key it
-        // carries as authoritative so local stale values are cleared.
-        updateWeatherCache([id], entry.wx, tsMs, Object.keys(entry.wx));
-      }
-    }
-
-    if (nameChanged) saveNameCache();
-    if (ddbChanged) saveDdbCache();
-
-    // Ask for full metadata only when the server's name version changed (or a
-    // new device appeared). An over-the-air Name already updates nameCache here.
-    needMeta = sawUnknown || serverNamesChanged;
-    if (shouldFetchMeta) {
-      const c = b.getCenter();
-      lastMetaBounds = { lat: c.lat, lng: c.lng, spanLat: b.getNorth() - b.getSouth() };
-    }
-
-    const updatedMs = (Number(payload.updated) || 0) * 1000;
-    feedDataUpdatedMs = updatedMs || 0;
-    collectorPaused = !updatedMs || (nowTick - updatedMs) > 120000;
-    // Require two consecutive successful polls with stale collector data
-    // before raising the red "Collector looks paused" banner; a single stale
-    // poll (e.g. a delayed hourly collector restart) only shows the yellow
-    // "Feed running slow" state.
-    feedPausedConfirmPolls = (!updatedMs || (nowTick - updatedMs) > 120000)
-      ? feedPausedConfirmPolls + 1 : 0;
-    feedSlowConfirmPolls = updatedMs && (nowTick - updatedMs) > 60000
-      ? feedSlowConfirmPolls + 1 : 0;
-
-    // The payload is already cached here. A rendering failure must not be
-    // reported as a live-data disconnect.
-    lastFetchOkAtMs = Date.now();
-    liveFailures = 0;
-    feedResumePending = false;
-
-    try {
-      rebuildAircraftArray();
-      if (replayActive) {
-        // Replay owns the map/markers/clock; only the live competition
-        // standings (sidebar/Pilots) update from the fresh live packets.
-        evaluateCompetitionStarts(aircraft, nowTick);
-      } else if (!force && cameraMovingNow()) scheduleDeferredLiveRender();
-      else render();
-    } catch (err) {
-      console.error('ogn-tracker render error', err);
-      setStatus('warning', 'Live data received · display refresh issue');
-      return;
-    }
-
-    // Keep a shared-link lookup message visible briefly even if live data lands.
-    if (Date.now() < hashLookupMessageUntilMs) return;
-
-    const updatedSecAgo = updatedMs ? Math.max(0, Math.floor((nowTick - updatedMs) / 1000)) : null;
-    if (collectorPaused && feedPausedConfirmPolls >= 2) {
-      setStatus('error', updatedSecAgo != null ? `Collector paused (${fmtAge(updatedSecAgo).replace(' ago', '')} old)` : 'Collector paused (>2m old)');
-    } else if (!collectorPaused) {
-      const identified = aircraft.filter(a => a.callsign || a.registration || a.streamName || !/([0-9A-F]{6})$/i.test(a.liveLabel)).length;
-      setStatus('live', `${aircraft.length} tracking · ${identified} identified`);
-    }
-  } catch (err) {
-    console.warn('ogn-tracker live fetch failed', err);
-    feedResumePending = false;
-    lastLiveFetchError = { msg: String(err?.message || err), at: Date.now() };
-    wasDisconnected = true;
-    liveFailures++;
-    const viewArea = currentViewArea();
-    const staleAgeMs = lastFetchOkAtMs ? Date.now() - lastFetchOkAtMs : Infinity;
-    const reconnectAfterMs = Math.max(60000, livePollIntervalMs(viewArea) * 4);
-    const stale = Number.isFinite(staleAgeMs)
-      ? ` · last update ${fmtAge(Math.max(0, Math.floor(staleAgeMs / 1000)))}` : '';
-    const wideHint = viewArea >= WIDE_VIEW_AREA
-      ? ' · wide view: zoom in for faster updates' : '';
-
-    let kind = 'error';
-    let label;
-    if (!Number.isFinite(staleAgeMs)) {
-      label = 'Waiting for live data';
-    } else if (staleAgeMs <= reconnectAfterMs) {
-      kind = 'warning';
-      label = 'Live data delayed';
-    } else {
-      label = 'Reconnecting to live data';
-    }
-    // Before the first successful fetch, a single failed attempt keeps the
-    // initial Connecting… text instead of flashing Waiting/Unavailable.
-    if (lastFetchOkAtMs || liveFailures >= 2) setStatus(kind, `${label}${stale}${wideHint}`);
-  } finally {
-    fetching = false;
-    updateStatusUpdated();
-  }
-}
 
 function replaySpeed() {
   return Math.max(1, Math.min(50, Math.round(replaySpeedValue)));
