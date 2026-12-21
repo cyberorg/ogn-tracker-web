@@ -1226,4 +1226,117 @@ function s3dBulkUpdateLabels() {
   ctx.s3dBulkLabelEls().length = clusters.length;
 }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels };
+function s3dUpdateDomLabelsCollision() {
+  if (!ctx.map3dActive() || !ctx.map3dDomMarkers().size) return;
+  const mapRect = $('map3d')?.getBoundingClientRect();
+  if (!mapRect) return;
+  const candidates = [];
+  // Read all rects before writing any show-name class. Visibility/opacity do
+  // not affect layout, so the old clear-everything pass was only forcing style
+  // recalculation; here classes change only when the desired state changes.
+  for (const [key, item] of ctx.map3dDomMarkers().entries()) {
+    const el = item.el;
+    if (!el) continue;
+    const iconRect = el.getBoundingClientRect();
+    if (iconRect.width <= 0 || iconRect.height <= 0) continue;
+    const label = el.querySelector('.glider-label');
+    if (!label) continue;
+    const labelRect = label.getBoundingClientRect();
+    if (labelRect.width <= 0 || labelRect.height <= 0) continue;
+    if (labelRect.left < mapRect.left + 2 || labelRect.right > mapRect.right - 2 ||
+        labelRect.top < mapRect.top + 2 || labelRect.bottom > mapRect.bottom - 2) continue;
+    const isTracked = ctx.selectedTracks().has(key.replace(/^live:/, ''));
+    const isFocus = el.classList.contains('focused') || key.startsWith('rfocus:');
+    const priority = (isFocus ? 5 : 0) + (isTracked ? 2 : 0);
+    candidates.push({ el, iconRect, labelRect, priority });
+  }
+  candidates.sort((a, b) => b.priority - a.priority ||
+    a.labelRect.left - b.labelRect.left || a.labelRect.top - b.labelRect.top);
+
+  const showEls = new Set();
+  // Aircraft labels pref = All: skip overlap declutter entirely (the
+  // viewport-edge guard above still applies).
+  if (ctx.labelsMode() === 'all') {
+    for (const c of candidates) showEls.add(c.el);
+  } else {
+  const iconGrid = new Map();
+  const shownGrid = new Map();
+  for (const c of candidates) ctx.s3dGridAdd(iconGrid, c.iconRect, c, 2);
+  for (const c of candidates) {
+    const stamp = ++ctx.s3dCollisionStamp;
+    let blocked = false;
+    for (const other of ctx.s3dGridQuery(iconGrid, c.labelRect, 2, stamp)) {
+      if (other !== c && ctx.markerRectsOverlap(c.labelRect, other.iconRect, 2)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    for (const rect of ctx.s3dGridQuery(shownGrid, c.labelRect, 3, stamp)) {
+      if (ctx.markerRectsOverlap(c.labelRect, rect, 3)) {
+        blocked = true;
+        break;
+      }
+    }
+    if (blocked) continue;
+    showEls.add(c.el);
+    ctx.s3dGridAdd(shownGrid, c.labelRect, c.labelRect, 3);
+  }
+  }
+  for (const item of ctx.map3dDomMarkers().values()) {
+    const el = item.el;
+    if (!el) continue;
+    const desired = showEls.has(el);
+    if (!!item.s3dShowName !== desired) {
+      el.classList.toggle('show-name', desired);
+      item.s3dShowName = desired;
+    }
+  }
+}
+
+function s3dScheduleMarkerMotion() {
+  if (ctx.map3dPaused() || ctx.s3dDomMarkerSyncRaf !== null) return;
+  ctx.s3dDomMarkerSyncRaf = requestAnimationFrame(() => {
+    ctx.s3dDomMarkerSyncRaf = null;
+    s3dUpdateDomMarkerPositions();
+  });
+}
+
+function s3dRunDeferredLabelSync() {
+  if (ctx.s3dDeferredSyncTimer !== null) {
+    clearTimeout(ctx.s3dDeferredSyncTimer);
+    ctx.s3dDeferredSyncTimer = null;
+  }
+  if (ctx.map3dPaused() || !ctx.map3dActive()) return;
+  ctx.s3dCloseOffscreenPopups();
+  s3dSyncMarkerGeometry();
+  s3dUpdateDomLabelsCollision();
+  ctx.s3dUpdateTaskLabels();
+  ctx.s3dUpdateTaskBulkLabels?.();
+}
+
+function s3dScheduleDeferredLabelSync() {
+  if (ctx.map3dPaused() || !ctx.map3dActive() || ctx.s3dDeferredSyncTimer !== null) return;
+  ctx.s3dDeferredSyncTimer = setTimeout(() => {
+    ctx.s3dDeferredSyncTimer = null;
+    s3dRunDeferredLabelSync();
+  }, ctx.S3D_LABEL_DEFER_MS());
+}
+
+function s3dScheduleLabelUpdate() {
+  s3dScheduleMarkerMotion();
+  s3dScheduleDeferredLabelSync();
+}
+
+// Only promote DOM markers to their own compositing layers while the camera is
+// actually moving; static markers otherwise pay for hundreds of layers.
+function s3dSetCameraMoving(moving) {
+  const on = !!moving;
+  ctx.s3dCameraMoving = on;
+  const el = $('map3d');
+  if (!el) return;
+  if (el.classList.contains('ogn-3d-camera-moving') === on) return;
+  el.classList.toggle('ogn-3d-camera-moving', on);
+}
+
+export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving };

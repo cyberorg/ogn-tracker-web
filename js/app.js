@@ -19,7 +19,7 @@ import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
-import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels } from './s3d-markers.js';
+import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -1622,6 +1622,22 @@ initS3dMarkers({
   THEME,
   cleanName: (...a) => cleanName(...a),
   s3dWrapLon: (...a) => s3dWrapLon(...a),
+  labelsMode: () => labelsMode,
+  s3dGridAdd: (...a) => s3dGridAdd(...a),
+  get s3dCollisionStamp() { return s3dCollisionStamp; },
+  set s3dCollisionStamp(v) { s3dCollisionStamp = v; },
+  s3dGridQuery: (...a) => s3dGridQuery(...a),
+  markerRectsOverlap: (...a) => markerRectsOverlap(...a),
+  get s3dDomMarkerSyncRaf() { return s3dDomMarkerSyncRaf; },
+  set s3dDomMarkerSyncRaf(v) { s3dDomMarkerSyncRaf = v; },
+  get s3dDeferredSyncTimer() { return s3dDeferredSyncTimer; },
+  set s3dDeferredSyncTimer(v) { s3dDeferredSyncTimer = v; },
+  s3dCloseOffscreenPopups: (...a) => s3dCloseOffscreenPopups(...a),
+  S3D_LABEL_DEFER_MS: () => S3D_LABEL_DEFER_MS,
+  get s3dCameraMoving() { return s3dCameraMoving; },
+  set s3dCameraMoving(v) { s3dCameraMoving = v; },
+  s3dUpdateTaskLabels: (...a) => s3dUpdateTaskLabels(...a),
+  s3dUpdateTaskBulkLabels: (...a) => s3dUpdateTaskBulkLabels(...a),
 });
 // Stationary aircraft report 0 AGL. Live speed 0 plus no movement beyond GPS
 // jitter is enough; when speed is absent, recent track fixes supply the proof.
@@ -4824,73 +4840,6 @@ function s3dGridQuery(grid, rect, pad, stamp) {
   return found;
 }
 
-function s3dUpdateDomLabelsCollision() {
-  if (!map3dActive || !map3dDomMarkers.size) return;
-  const mapRect = $('map3d')?.getBoundingClientRect();
-  if (!mapRect) return;
-  const candidates = [];
-  // Read all rects before writing any show-name class. Visibility/opacity do
-  // not affect layout, so the old clear-everything pass was only forcing style
-  // recalculation; here classes change only when the desired state changes.
-  for (const [key, item] of map3dDomMarkers.entries()) {
-    const el = item.el;
-    if (!el) continue;
-    const iconRect = el.getBoundingClientRect();
-    if (iconRect.width <= 0 || iconRect.height <= 0) continue;
-    const label = el.querySelector('.glider-label');
-    if (!label) continue;
-    const labelRect = label.getBoundingClientRect();
-    if (labelRect.width <= 0 || labelRect.height <= 0) continue;
-    if (labelRect.left < mapRect.left + 2 || labelRect.right > mapRect.right - 2 ||
-        labelRect.top < mapRect.top + 2 || labelRect.bottom > mapRect.bottom - 2) continue;
-    const isTracked = selectedTracks.has(key.replace(/^live:/, ''));
-    const isFocus = el.classList.contains('focused') || key.startsWith('rfocus:');
-    const priority = (isFocus ? 5 : 0) + (isTracked ? 2 : 0);
-    candidates.push({ el, iconRect, labelRect, priority });
-  }
-  candidates.sort((a, b) => b.priority - a.priority ||
-    a.labelRect.left - b.labelRect.left || a.labelRect.top - b.labelRect.top);
-
-  const showEls = new Set();
-  // Aircraft labels pref = All: skip overlap declutter entirely (the
-  // viewport-edge guard above still applies).
-  if (labelsMode === 'all') {
-    for (const c of candidates) showEls.add(c.el);
-  } else {
-  const iconGrid = new Map();
-  const shownGrid = new Map();
-  for (const c of candidates) s3dGridAdd(iconGrid, c.iconRect, c, 2);
-  for (const c of candidates) {
-    const stamp = ++s3dCollisionStamp;
-    let blocked = false;
-    for (const other of s3dGridQuery(iconGrid, c.labelRect, 2, stamp)) {
-      if (other !== c && markerRectsOverlap(c.labelRect, other.iconRect, 2)) {
-        blocked = true;
-        break;
-      }
-    }
-    if (blocked) continue;
-    for (const rect of s3dGridQuery(shownGrid, c.labelRect, 3, stamp)) {
-      if (markerRectsOverlap(c.labelRect, rect, 3)) {
-        blocked = true;
-        break;
-      }
-    }
-    if (blocked) continue;
-    showEls.add(c.el);
-    s3dGridAdd(shownGrid, c.labelRect, c.labelRect, 3);
-  }
-  }
-  for (const item of map3dDomMarkers.values()) {
-    const el = item.el;
-    if (!el) continue;
-    const desired = showEls.has(el);
-    if (!!item.s3dShowName !== desired) {
-      el.classList.toggle('show-name', desired);
-      item.s3dShowName = desired;
-    }
-  }
-}
 
 function s3dCloseOffscreenPopups() {
   if (!map3dActive) return;
@@ -4915,50 +4864,6 @@ function s3dCloseOffscreenPopups() {
 
 // Motion frames only move markers. Collision detection, popup checks and GeoJSON
 // signature work are layout-heavy, so they run on a trailing timer / moveend.
-function s3dScheduleMarkerMotion() {
-  if (map3dPaused || s3dDomMarkerSyncRaf !== null) return;
-  s3dDomMarkerSyncRaf = requestAnimationFrame(() => {
-    s3dDomMarkerSyncRaf = null;
-    s3dUpdateDomMarkerPositions();
-  });
-}
-
-function s3dRunDeferredLabelSync() {
-  if (s3dDeferredSyncTimer !== null) {
-    clearTimeout(s3dDeferredSyncTimer);
-    s3dDeferredSyncTimer = null;
-  }
-  if (map3dPaused || !map3dActive) return;
-  s3dCloseOffscreenPopups();
-  s3dSyncMarkerGeometry();
-  s3dUpdateDomLabelsCollision();
-  s3dUpdateTaskLabels();
-  s3dUpdateTaskBulkLabels?.();
-}
-
-function s3dScheduleDeferredLabelSync() {
-  if (map3dPaused || !map3dActive || s3dDeferredSyncTimer !== null) return;
-  s3dDeferredSyncTimer = setTimeout(() => {
-    s3dDeferredSyncTimer = null;
-    s3dRunDeferredLabelSync();
-  }, S3D_LABEL_DEFER_MS);
-}
-
-function s3dScheduleLabelUpdate() {
-  s3dScheduleMarkerMotion();
-  s3dScheduleDeferredLabelSync();
-}
-
-// Only promote DOM markers to their own compositing layers while the camera is
-// actually moving; static markers otherwise pay for hundreds of layers.
-function s3dSetCameraMoving(moving) {
-  const on = !!moving;
-  s3dCameraMoving = on;
-  const el = $('map3d');
-  if (!el) return;
-  if (el.classList.contains('ogn-3d-camera-moving') === on) return;
-  el.classList.toggle('ogn-3d-camera-moving', on);
-}
 
 function apply3DProjectionAndSky() {
   if (!map3d) return;
