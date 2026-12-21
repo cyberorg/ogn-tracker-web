@@ -23,6 +23,7 @@ import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWa
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
 import { initAirspace, AIRSPACE_CLASS_GROUPS, AIRSPACE_DEFAULT_PREFS, AIRSPACE_GROUP_BY_CLASS, AIRSPACE_PREFS_STORAGE_KEY, AIRSPACE_STORAGE_KEY, SAVED_AIRSPACES_STORAGE_KEY, airspaceFilteredGeoJSON, airspacePopupHtml, airspaceFeatureColor, airspaceClassRaw, airspaceFeaturesAtLatLng, airspaceAltMeters, airspaceFeatureVisible, parseAirspaceAltToken, savedAirspaces, airspacePrefs, airspaceLayer, parseOpenAirToGeoJson, normalizeAirspaceGeoJson, deriveAirspaceName, renderAirspaceLayer, renderSavedAirspaces, syncAirspaceSettingsUI, renderAirspaceClassList, refreshAirspaceDisplay, initAirspaceSettingsUI, syncClearAirspaceButton, airspaceGroupId, airspaceGroupColor, airspaceClassEnabled, airspaceStyleFeature, airspaceVisibleFeatureCollection, getLoadedAirspaceClasses, saveSavedAirspaces, loadAirspacePrefs, saveAirspacePrefs } from './airspace.js';
+import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults } from './prefs.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -509,192 +510,126 @@ function getCurrentTypesArray() {
   return chosen.length > 0 ? chosen : ['all'];
 }
 
-function isDefaultPrefsState() {
-  // Type filters and search live outside the Preferences menu now, so they
-  // must not light the gear badge. Only in-menu preferences count.
-  return $('markerWindow').value === '900' &&
-    $('trackWindow').value === '43200' &&
-    !varioTrackMode &&
-    !baroEnabled &&
-    s3dHaloEnabled &&
-    s3dMarkerSize === 'L' &&
-    tracksVisible &&
-    labelsMode === 'declutter' &&
-    isMetricPreset();
-}
+initPrefs({
+  $: (...a) => $(...a),
+  get varioTrackMode() { return varioTrackMode; },
+  set varioTrackMode(v) { varioTrackMode = v; },
+  get baroEnabled() { return baroEnabled; },
+  set baroEnabled(v) { baroEnabled = v; },
+  get s3dHaloEnabled() { return s3dHaloEnabled; },
+  set s3dHaloEnabled(v) { s3dHaloEnabled = v; },
+  get s3dMarkerSize() { return s3dMarkerSize; },
+  set s3dMarkerSize(v) { s3dMarkerSize = v; },
+  get tracksVisible() { return tracksVisible; },
+  set tracksVisible(v) { tracksVisible = v; },
+  get labelsMode() { return labelsMode; },
+  set labelsMode(v) { labelsMode = v; },
+  get notifyPinnedEnabled() { return notifyPinnedEnabled; },
+  set notifyPinnedEnabled(v) { notifyPinnedEnabled = v; },
+  get notifyStarredEnabled() { return notifyStarredEnabled; },
+  set notifyStarredEnabled(v) { notifyStarredEnabled = v; },
+  get alertsEnabled() { return alertsEnabled; },
+  set alertsEnabled(v) { alertsEnabled = v; },
+  currentLayerSelection: (...a) => currentLayerSelection(...a),
+  get savedBaseLayer() { return savedBaseLayer; },
+  set savedBaseLayer(v) { savedBaseLayer = v; },
+  get savedOverlays() { return savedOverlays; },
+  set savedOverlays(v) { savedOverlays = v; },
+  get savedTypes() { return savedTypes; },
+  set savedTypes(v) { savedTypes = v; },
+  getCurrentTypesArray: (...a) => getCurrentTypesArray(...a),
+  get savedMarkerWindow() { return savedMarkerWindow; },
+  set savedMarkerWindow(v) { savedMarkerWindow = v; },
+  get savedTrackWindow() { return savedTrackWindow; },
+  set savedTrackWindow(v) { savedTrackWindow = v; },
+  get savedVarioTrackMode() { return savedVarioTrackMode; },
+  set savedVarioTrackMode(v) { savedVarioTrackMode = v; },
+  get savedBaroEnabled() { return savedBaroEnabled; },
+  set savedBaroEnabled(v) { savedBaroEnabled = v; },
+  MENU_PREFS_STORAGE_KEY: () => MENU_PREFS_STORAGE_KEY,
+  get altUnit() { return altUnit; },
+  set altUnit(v) { altUnit = v; },
+  get speedUnit() { return speedUnit; },
+  set speedUnit(v) { speedUnit = v; },
+  get tempUnit() { return tempUnit; },
+  set tempUnit(v) { tempUnit = v; },
+  get climbUnit() { return climbUnit; },
+  set climbUnit(v) { climbUnit = v; },
+  viewMode3D: () => viewMode3D,
+  map3dActive: () => map3dActive,
+  get listSort() { return listSort; },
+  set listSort(v) { listSort = v; },
+  get replayTimeMode() { return replayTimeMode; },
+  set replayTimeMode(v) { replayTimeMode = v; },
+  varioSoundOn: () => varioSoundOn,
+  cinematicMode: () => cinematicMode,
+  s3dAltitudeLine: () => s3dAltitudeLine,
+  s3dHighContrast: () => s3dHighContrast,
+  updateFilterBadge: (...a) => updateFilterBadge(...a),
+  get savedS3dHaloEnabled() { return savedS3dHaloEnabled; },
+  set savedS3dHaloEnabled(v) { savedS3dHaloEnabled = v; },
+  get savedS3dMarkerSize() { return savedS3dMarkerSize; },
+  set savedS3dMarkerSize(v) { savedS3dMarkerSize = v; },
+  get s3dTrueScaleEnabled() { return s3dTrueScaleEnabled; },
+  set s3dTrueScaleEnabled(v) { s3dTrueScaleEnabled = v; },
+  syncS3dMarkerPrefs: (...a) => syncS3dMarkerPrefs(...a),
+  get savedTracksVisible() { return savedTracksVisible; },
+  set savedTracksVisible(v) { savedTracksVisible = v; },
+  get savedLabelsMode() { return savedLabelsMode; },
+  set savedLabelsMode(v) { savedLabelsMode = v; },
+  get replayLabelsHidden() { return replayLabelsHidden; },
+  set replayLabelsHidden(v) { replayLabelsHidden = v; },
+  get savedReplayLabelsHidden() { return savedReplayLabelsHidden; },
+  set savedReplayLabelsHidden(v) { savedReplayLabelsHidden = v; },
+  syncReplayLabelsToggle: (...a) => syncReplayLabelsToggle(...a),
+  updateSearchUi: (...a) => updateSearchUi(...a),
+  get savedViewMode() { return savedViewMode; },
+  set savedViewMode(v) { savedViewMode = v; },
+  setViewMode: (...a) => setViewMode(...a),
+  clearSearch24h: (...a) => clearSearch24h(...a),
+  syncReplayTimeToggle: (...a) => syncReplayTimeToggle(...a),
+  redrawAllTracks: (...a) => redrawAllTracks(...a),
+  clearListHint: (...a) => clearListHint(...a),
+  get needMeta() { return needMeta; },
+  set needMeta(v) { needMeta = v; },
+  render: (...a) => render(...a),
+  fetchLive: (...a) => fetchLive(...a),
+  showToast: (...a) => showToast(...a),
+  selectedTracks: () => selectedTracks,
+  replayActive: () => replayActive,
+  replayFollowAddress: () => replayFollowAddress,
+  map: () => map,
+  replayTrackGroup: () => replayTrackGroup,
+  setTracksVisible: (...a) => setTracksVisible(...a),
+  syncScaleControl: (...a) => syncScaleControl(...a),
+  renderMeasure: (...a) => renderMeasure(...a),
+  get applyingSavedLayers() { return applyingSavedLayers; },
+  set applyingSavedLayers(v) { applyingSavedLayers = v; },
+  BASE_LAYER_KEYS: () => BASE_LAYER_KEYS,
+  OVERLAY_KEYS: () => OVERLAY_KEYS,
+  isTrackVisible: (...a) => isTrackVisible(...a),
+  markers: () => markers,
+  refreshMarkerPopup: (...a) => refreshMarkerPopup(...a),
+  map3dDomPopupState: () => map3dDomPopupState,
+  refresh3DPopup: (...a) => refresh3DPopup(...a),
+  get menuDefaultsApplied() { return menuDefaultsApplied; },
+  set menuDefaultsApplied(v) { menuDefaultsApplied = v; },
+  mapFilterPanel: () => mapFilterPanel,
+});
 
 function updateFilterBadge() {
   $('mapFilterToggle').classList.toggle('has-badge', !isDefaultPrefsState());
 }
 
 
-function syncNotifyButtons() {
-  ['Pinned', 'Starred'].forEach(name => {
-    const btn = $(`btnNotify${name}`);
-    if (!btn) return;
-    const enabled = name === 'Pinned' ? notifyPinnedEnabled : notifyStarredEnabled;
-    btn.classList.toggle('active', enabled);
-    btn.setAttribute('aria-pressed', String(enabled));
-  });
-}
-
-function syncNotifyState() {
-  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
-  syncNotifyButtons();
-  saveMenuPrefs();
-}
-
-function saveMenuPrefs() {
-  const layers = currentLayerSelection();
-  savedBaseLayer = layers.baseLayer;
-  savedOverlays = layers.overlays;
-  savedTypes = getCurrentTypesArray();
-  savedMarkerWindow = $('markerWindow').value;
-  savedTrackWindow = $('trackWindow').value;
-  savedVarioTrackMode = varioTrackMode;
-  savedBaroEnabled = baroEnabled;
-  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
-  try {
-    localStorage.setItem(MENU_PREFS_STORAGE_KEY, JSON.stringify({
-      altUnit,
-      speedUnit,
-      tempUnit,
-      climbUnit,
-      alertsEnabled,
-      notifyPinnedEnabled,
-      notifyStarredEnabled,
-      types: savedTypes,
-      markerWindow: savedMarkerWindow,
-      trackWindow: savedTrackWindow,
-      varioTrackMode,
-      baroEnabled,
-      tracksVisible,
-      replayLabelsHidden: labelsMode === 'none',
-      labelsMode,
-      viewMode: viewMode3D,
-      view3d: map3dActive,
-      baseLayer: savedBaseLayer,
-      overlays: savedOverlays,
-      satLabelsKnown: true,
-      listSort,
-      replayTimeMode,
-      varioSound: varioSoundOn,
-      cinematicMode,
-      s3dAltitudeLine,
-      s3dHighContrast,
-      s3dHaloEnabled,
-      s3dMarkerSize,
-      s3dTrueScaleEnabled: s3dMarkerSize === 'true'
-    }));
-  } catch (e) {}
-  updateFilterBadge();
-}
-
-function applySavedMenuPrefs() {
-  const boxes = [...$('type').querySelectorAll('input[type="checkbox"]')];
-  const validValues = new Set(boxes.map(b => b.value));
-  const targetTypes = savedTypes.filter(v => validValues.has(v));
-  const useAll = targetTypes.length === 0 || targetTypes.includes('all');
-  boxes.forEach(b => {
-    if (b.value === 'all') b.checked = useAll;
-    else b.checked = !useAll && targetTypes.includes(b.value);
-  });
-
-  if ([...$('markerWindow').options].some(o => o.value === savedMarkerWindow)) {
-    $('markerWindow').value = savedMarkerWindow;
-  }
-  if ([...$('trackWindow').options].some(o => o.value === savedTrackWindow)) {
-    $('trackWindow').value = savedTrackWindow;
-  }
-  if ($('listSort') && [...$('listSort').options].some(o => o.value === listSort)) {
-    $('listSort').value = listSort;
-  }
-
-  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
-  syncNotifyButtons();
-  varioTrackMode = savedVarioTrackMode;
-  syncTrackModeButtons();
-  baroEnabled = savedBaroEnabled;
-  syncBaroButton();
-  s3dHaloEnabled = savedS3dHaloEnabled;
-  s3dMarkerSize = savedS3dMarkerSize;
-  s3dTrueScaleEnabled = s3dMarkerSize === 'true';
-  syncS3dMarkerPrefs();
-  tracksVisible = savedTracksVisible;
-  syncTrackLayersOnMap();
-  syncTrackModeButtons();
-  labelsMode = savedLabelsMode ?? (replayLabelsHidden ? 'none' : 'declutter');
-  replayLabelsHidden = labelsMode === 'none';
-  savedReplayLabelsHidden = replayLabelsHidden;
-  syncReplayLabelsToggle();
-  updateSearchUi();
-  updateFilterBadge();
-  // Restore the view mode on load and on reconnect (feed recovery, tab focus,
-  // online event) so a 3D selection survives disconnects and reloads.
-  if (savedViewMode !== viewMode3D) setViewMode(savedViewMode);
-}
-
-function resetFilters(restoreDefaults = false) {
-  if (restoreDefaults) {
-    // The ⚙ "Defaults" action resets every persisted preference, not just
-    // the filters. Filters, windows, units and sort are reset below for both
-    // entry points; these are the remaining menu/session preferences.
-    alertsEnabled = false;
-    notifyPinnedEnabled = false;
-    notifyStarredEnabled = false;
-    savedViewMode = '2d';
-    savedBaseLayer = 'terrain';
-    savedOverlays = ['atmosphere'];
-    replayTimeMode = 'browser';
-  }
-  $('search').value = '';
-  clearSearch24h();
-  savedTypes = ['para', 'wx', 'bircom'];
-  savedMarkerWindow = '900';
-  savedTrackWindow = '43200';
-  listSort = 'name';
-  savedVarioTrackMode = false;
-  savedBaroEnabled = false;
-  baroEnabled = false;
-  savedS3dHaloEnabled = true;
-  s3dHaloEnabled = true;
-  savedS3dMarkerSize = 'L';
-  s3dMarkerSize = 'L';
-  s3dTrueScaleEnabled = false;
-  savedTracksVisible = true;
-  tracksVisible = true;
-  savedReplayLabelsHidden = false;
-  replayLabelsHidden = false;
-  savedLabelsMode = 'declutter';
-  labelsMode = 'declutter';
-  altUnit = 'm'; speedUnit = 'kmh'; tempUnit = 'c'; climbUnit = 'mps';
-  applySavedMenuPrefs();
-  if (restoreDefaults) {
-    applySavedLayers();
-    syncReplayTimeToggle();
-  }
-  redrawAllTracks();
-  saveMenuPrefs();
-  syncUnitButtons();
-  clearListHint();
-  needMeta = true;
-  render();
-  fetchLive(true);
-  showToast(restoreDefaults ? 'Defaults restored' : 'Filters reset');
-}
 
 
-function isMetricPreset() {
-  return altUnit === 'm' && speedUnit === 'kmh' && tempUnit === 'c' && climbUnit === 'mps';
-}
 
-function isAviationPreset() {
-  return altUnit === 'ft' && speedUnit === 'kt' && tempUnit === 'f' && climbUnit === 'fpm';
-}
 
-function isUsPreset() {
-  return altUnit === 'ft' && speedUnit === 'mph' && tempUnit === 'f' && climbUnit === 'fpm';
-}
+
+
+
+
 
 function useImperialDistanceUnits() {
   return isAviationPreset() || isUsPreset() || altUnit === 'ft' || speedUnit === 'kt' || speedUnit === 'mph';
@@ -1226,25 +1161,6 @@ function addTrackLayerIfVisible(address, entry) {
   if (entry?.layer && !hideForReplay && tracksVisible && !map.hasLayer(entry.layer)) entry.layer.addTo(map);
 }
 
-function syncTrackLayersOnMap() {
-  // While 3D is active the three.js tubes draw the tracks; keep the Leaflet
-  // layers off the map so their straight polylines cannot show through
-  // not-yet-loaded satellite tiles as angular chords.
-  const hideFor3d = !!map3dActive;
-  for (const [address, entry] of selectedTracks.entries()) {
-    if (!entry.layer) continue;
-    const hideForReplay = replayActive && address === replayFollowAddress;
-    if (!hideForReplay && !hideFor3d && tracksVisible) {
-      if (!map.hasLayer(entry.layer)) entry.layer.addTo(map);
-    } else if (map.hasLayer(entry.layer)) {
-      map.removeLayer(entry.layer);
-    }
-  }
-  if (replayActive) {
-    if (tracksVisible && !hideFor3d && !map.hasLayer(replayTrackGroup)) replayTrackGroup.addTo(map);
-    if ((!tracksVisible || hideFor3d) && map.hasLayer(replayTrackGroup)) map.removeLayer(replayTrackGroup);
-  }
-}
 
 function setTracksVisible(on) {
   tracksVisible = on;
@@ -1258,9 +1174,6 @@ function setTracksVisible(on) {
   syncTrackModeButtons();
 }
 
-function toggleTrackVisibility() {
-  setTracksVisible(!tracksVisible);
-}
 
 
 raisePopupPane();
@@ -5025,32 +4938,7 @@ function syncBottomBarOffset() {
   });
 }
 
-function syncUnitButtons() {
-  $('presetMetricBtn').classList.toggle('active', isMetricPreset());
-  $('presetAviationBtn').classList.toggle('active', isAviationPreset());
-  $('presetUsBtn').classList.toggle('active', isUsPreset());
-  $('unitAltBtn').textContent = `Alt: ${altUnit === 'ft' ? 'ft' : 'm'}`;
-  $('unitSpeedBtn').textContent = `Speed: ${speedUnit === 'kt' ? 'kt' : speedUnit === 'mph' ? 'mph' : 'km/h'}`;
-  $('unitTempBtn').textContent = `Temp: ${tempUnit === 'f' ? '°F' : '°C'}`;
-  $('unitClimbBtn').textContent = `Vario: ${climbUnit === 'fpm' ? 'fpm' : 'm/s'}`;
-  syncVarioLegend();
-  updateFilterBadge();
-  syncScaleControl();
-  renderMeasure();
-}
 
-function applyUnitPreset(mode) {
-  if (mode === 'aviation') {
-    altUnit = 'ft'; speedUnit = 'kt'; tempUnit = 'f'; climbUnit = 'fpm';
-  } else if (mode === 'us') {
-    altUnit = 'ft'; speedUnit = 'mph'; tempUnit = 'f'; climbUnit = 'fpm';
-  } else {
-    altUnit = 'm'; speedUnit = 'kmh'; tempUnit = 'c'; climbUnit = 'mps';
-  }
-  saveMenuPrefs();
-  syncUnitButtons();
-  render();
-}
 
 map.on('zoomend moveend resize', () => scheduleMarkerLabelUpdate(true));
 map.on('zoomend resize', () => keepPopupAboveBottomBar());
@@ -5393,32 +5281,6 @@ function currentLayerSelection() {
   return { baseLayer, overlays };
 }
 
-function applySavedLayers() {
-  applyingSavedLayers = true;
-  try {
-    const baseKey = BASE_LAYER_KEYS[savedBaseLayer] ? savedBaseLayer : 'terrain';
-    for (const [key, layer] of Object.entries(BASE_LAYER_KEYS)) {
-      if (key === baseKey) {
-        if (!map.hasLayer(layer)) map.addLayer(layer);
-      } else if (map.hasLayer(layer)) {
-        map.removeLayer(layer);
-      }
-    }
-
-    const wanted = new Set(savedOverlays);
-    // Thermal windows and clouds/radar are separate exclusive groups;
-    // saved state keeps one per group by priority.
-    if (wanted.has('thermals')) wanted.delete('thermals1h');
-    if (wanted.has('radar')) wanted.delete('clouds');
-    for (const [key, layer] of Object.entries(OVERLAY_KEYS)) {
-      const has = map.hasLayer(layer);
-      if (wanted.has(key) && !has) map.addLayer(layer);
-      else if (!wanted.has(key) && has) map.removeLayer(layer);
-    }
-  } finally {
-    applyingSavedLayers = false;
-  }
-}
 
 map.on('baselayerchange overlayadd overlayremove', e => {
   if (applyingSavedLayers) return;
@@ -7149,66 +7011,10 @@ function isTrackVisible() {
   return false;
 }
 
-function syncVarioLegend() {
-  const legend = $('varioLegend');
-  if (!legend) return;
-  const show = varioTrackMode && isTrackVisible();
-  legend.hidden = !show;
-  if (!show) return;
-  $('varioLegendLow').textContent = `↓ ${fmtClimb(-2)}`;
-  $('varioLegendHigh').textContent = `+${fmtClimb(2.5)} ↑`;
-  legend.setAttribute('aria-label', `Vario colour scale from ${fmtClimb(-2)} sink to +${fmtClimb(2.5)} climb`);
-}
 
-function syncTrackModeButtons() {
-  syncVarioLegend();
-  const visBtn = $('btnTrackVisible');
-  if (visBtn) {
-    visBtn.classList.toggle('active', tracksVisible);
-    visBtn.setAttribute('aria-pressed', String(tracksVisible));
-    visBtn.textContent = tracksVisible ? 'ON' : 'OFF';
-  }
-  const flatBtn = $('btnTrackFlat');
-  const varioBtn = $('btnTrackVario');
-  if (!flatBtn || !varioBtn) return;
-  flatBtn.classList.toggle('active', !varioTrackMode);
-  varioBtn.classList.toggle('active', varioTrackMode);
-  flatBtn.setAttribute('aria-pressed', String(!varioTrackMode));
-  varioBtn.setAttribute('aria-pressed', String(varioTrackMode));
-}
 
-function setTrackColorMode(vario) {
-  if (varioTrackMode === vario) return;
-  varioTrackMode = vario;
-  savedVarioTrackMode = vario;
-  // Persist immediately, before any redraw work that could be interrupted.
-  saveMenuPrefs();
-  syncTrackModeButtons();
-  redrawAllTracks();
-}
 
-function syncBaroButton() {
-  const btn = $('btnBaro');
-  if (!btn) return;
-  btn.classList.toggle('active', baroEnabled);
-  btn.setAttribute('aria-pressed', String(baroEnabled));
-  btn.textContent = baroEnabled ? 'ON' : 'OFF';
-}
 
-function setBaroEnabled(on) {
-  if (baroEnabled === on) return;
-  baroEnabled = on;
-  savedBaroEnabled = on;
-  // Persist immediately, before refreshing any open popup.
-  saveMenuPrefs();
-  syncBaroButton();
-  for (const [address, marker] of markers) {
-    if (marker.isPopupOpen()) refreshMarkerPopup(address);
-  }
-  for (const key of map3dDomPopupState.keys()) {
-    refresh3DPopup(key);
-  }
-}
 
 function toggleFollow(address, opts = {}) {
   address = canonicalAddress(address);
@@ -15733,11 +15539,6 @@ const mapFilterToggle = $('mapFilterToggle');
 const mapFilterPanel = $('mapFilterPanel');
 let menuDefaultsApplied = false;
 
-function applyMenuDefaults() {
-  if (menuDefaultsApplied) return;
-  menuDefaultsApplied = true;
-  for (const section of mapFilterPanel.querySelectorAll('.collapsible-section')) section.open = false;
-}
 
 if (typeof compactMenuQuery.addEventListener === 'function') {
   compactMenuQuery.addEventListener('change', event => {
