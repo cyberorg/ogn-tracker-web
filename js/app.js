@@ -19,7 +19,7 @@ import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
-import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus } from './s3d-markers.js';
+import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -1582,6 +1582,24 @@ initS3dMarkers({
   replayFocusLabel: (...a) => replayFocusLabel(...a),
   replayFocusMetricsText: (...a) => replayFocusMetricsText(...a),
   s3dScheduleLabelUpdate: (...a) => s3dScheduleLabelUpdate(...a),
+  get s3dBulkLastList() { return s3dBulkLastList; },
+  set s3dBulkLastList(v) { s3dBulkLastList = v; },
+  get s3dBulkModeActive() { return s3dBulkModeActive; },
+  set s3dBulkModeActive(v) { s3dBulkModeActive = v; },
+  get carGroupExpandedRep() { return carGroupExpandedRep; },
+  set carGroupExpandedRep(v) { carGroupExpandedRep = v; },
+  get carSpiderZoom() { return carSpiderZoom; },
+  set carSpiderZoom(v) { carSpiderZoom = v; },
+  allMarkerGroups: (...a) => allMarkerGroups(...a),
+  isLiveHudActive: (...a) => isLiveHudActive(...a),
+  liveMarkerIconSig: (...a) => liveMarkerIconSig(...a),
+  markerIcon: (...a) => markerIcon(...a),
+  carMarkerEligible: (...a) => carMarkerEligible(...a),
+  walkingMarkerEligible: (...a) => walkingMarkerEligible(...a),
+  syncAll3DData: (...a) => syncAll3DData(...a),
+  sync3DBulk: (...a) => sync3DBulk(...a),
+  buddies: () => buddies,
+  pinnedAircraft: () => pinnedAircraft,
 });
 // Stationary aircraft report 0 AGL. Live speed 0 plus no movement beyond GPS
 // jitter is enough; when speed is absent, recent track fixes supply the proof.
@@ -5349,126 +5367,6 @@ function syncLeafletFrom3D() {
   map.setView([c.lat, c.lng], zoom, { animate: false });
 }
 
-function sync3DLive(aircraftList) {
-  if (map3dPaused || !map3d || !map3dActive) return;
-  const list = aircraftList || [];
-  const srcList = list;
-  s3dBulkLastList = srcList;
-  const bulkMode = s3dBulkZoomActive();
-  s3dBulkModeActive = bulkMode;
-  // Attribute groups (car + pilot; full-marker mode only, bulk dots are
-  // unchanged): grouped members share the representative's DOM marker +
-  // count badge.
-  const carGroups = bulkMode ? { reps: new Map(), members: new Set() } : allMarkerGroups(srcList);
-  if (carGroupExpandedRep && !carGroups.reps.has(carGroupExpandedRep)) carGroupExpandedRep = null;
-  if (carGroupExpandedRep && carSpiderZoom != null && map3d?.getZoom?.() != null && Math.abs(map3d.getZoom() - carSpiderZoom) > 0.01) carGroupExpandedRep = null;
-  let spiderOffsets = null;
-  if (carGroupExpandedRep && carGroups.byRep?.has(carGroupExpandedRep)) {
-    const mem = carGroups.byRep.get(carGroupExpandedRep).filter(x => x !== carGroupExpandedRep);
-    const R = mem.length <= 2 ? 30 : mem.length <= 5 ? 40 : 48;
-    spiderOffsets = new Map();
-    mem.forEach((addr, i) => {
-      const ang = (-90 + i * (360 / Math.max(1, mem.length))) * Math.PI / 180;
-      spiderOffsets.set(addr, { dx: R * Math.cos(ang), dy: R * Math.sin(ang) });
-    });
-  }
-  const seen = new Set();
-  const upsertLiveAircraft = (a) => {
-    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-    const key = `live:${a.address}`;
-    // Below the LOD threshold only priority aircraft get an expensive DOM
-    // marker; the rest go into the clustered native source below.
-    const focused = isLiveHudActive(a.address);
-    const selected = selectedTracks.has(a.address);
-    // Starred keeps its own halo/colour class without counting as selected.
-    const starred = buddies.has(a.address);
-    const groupCount = carGroups.reps.get(a.address) || 1;
-    const iconSig = `${liveMarkerIconSig(a, focused)}_cargrp${groupCount}`;
-    const existing = map3dDomMarkers.get(key);
-    // markerIcon() serializes SVG + label + HUD. Only rebuild it when the
-    // signature changed; otherwise pass null and let the upsert update only
-    // position/popup data.
-    const iconHtml = existing && existing._iconSig === iconSig
-      ? null
-      : markerIcon(a, { count: groupCount }).options.html;
-    // Stationary-freeze display position (popupData stays raw).
-    s3dUpsertDomMarker(key,
-      Number.isFinite(a.displayLat) ? a.displayLat : a.lat,
-      Number.isFinite(a.displayLon) ? a.displayLon : a.lon,
-      a.altitude, iconHtml, a, {
-      focused,
-      selected,
-      starred,
-      iconSig,
-      // Car markers gate off the WebGL model in the arrow layer (see the
-      // isRetrieveMarker gate there) so the DOM car SVG is the 3D marker.
-      isCarMarker: carMarkerEligible(a),
-      // Walking markers gate off the model the same way (see above).
-      isWalkingMarker: walkingMarkerEligible(a),
-      carSpiderOffset: spiderOffsets?.get(a.address) || null,
-      onClick: () => {
-        if (groupCount > 1) {
-          if (carGroupExpandedRep === a.address) {
-            carGroupExpandedRep = null;
-            // fall through: select + popup for the representative itself
-          } else {
-            carGroupExpandedRep = a.address;
-            carSpiderZoom = map3d?.getZoom?.() ?? null;
-            const itNow = map3dDomMarkers.get(key);
-            if (itNow) itNow._suppressNextPopup = true;
-            syncAll3DData();
-            return;
-          }
-        }
-        if (!selectedTracks.has(a.address)) toggleSelection(a.address, false);
-      }
-    });
-    seen.add(key);
-    return true;
-  };
-  for (const a of srcList) {
-    if (bulkMode && !s3dIsBulkPriority(a)) continue;
-    if (carGroups.members.has(a.address) && !spiderOffsets?.has(a.address)) continue;
-    // One malformed aircraft must not abort the pass: an exception here used to
-    // strand every later aircraft without markers until the next zoom change
-    // rebuilt the set.
-    try { upsertLiveAircraft(a); }
-    catch (err) { console.warn('sync3DLive: marker upsert failed for', a?.address, err); }
-  }
-  // Safety net: priority aircraft (selected/followed/buddy/pinned) must always
-  // own a DOM marker, even when a caller passed a stale or filtered list —
-  // syncAll3DData and the bulk-transition handler feed sync3DLive filtered()
-  // lists that lack the "selected aircraft stay in the sync" guarantee render()
-  // applies. Without this, selecting from the list during a globe/bulk pass
-  // could leave the aircraft without a 3D marker until the next zoom change.
-  const priorityAddrs = new Set();
-  for (const addr of selectedTracks.keys()) priorityAddrs.add(addr);
-  if (followedAddress) priorityAddrs.add(canonicalAddress(followedAddress));
-  try { for (const addr of pinnedAircraft) priorityAddrs.add(addr); } catch (_) {}
-  try { for (const addr of buddies.keys?.() || []) priorityAddrs.add(addr); } catch (_) {}
-  for (const addr of priorityAddrs) {
-    const key = `live:${addr}`;
-    if (seen.has(key)) continue;
-    const a = findAircraftByAddress(addr);
-    if (a) {
-      try {
-        if (upsertLiveAircraft(a)) continue;
-      } catch (err) { console.warn('sync3DLive: priority marker upsert failed for', addr, err); }
-    }
-    // No live fix for this priority aircraft right now: keep an existing
-    // marker alive rather than letting the removal loop below delete it.
-    if (map3dDomMarkers.has(key)) seen.add(key);
-  }
-  for (const [key, item] of [...map3dDomMarkers.entries()]) {
-    if (key.startsWith('live:') && !seen.has(key)) {
-      item.el.remove();
-      map3dDomMarkers.delete(key);
-      s3dMarkerGeometryDirty = true;
-    }
-  }
-  sync3DBulk(srcList, bulkMode);
-  s3dScheduleLabelUpdate();
-}
 
 function sync3DTracks() {
   if (map3dPaused || !map3dReady) return;
