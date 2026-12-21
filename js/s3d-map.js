@@ -2640,3 +2640,112 @@ export function initViewMode(c) {
 }
 
 export { buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode };
+
+// 3D helpers: painting the procedural sky environment and the 3D popup
+// controller. Extracted from app.js Dec 21 2026. Live state stays in app.js and
+// is reached through skyCtx accessors.
+
+let skyCtx = null;
+
+function s3dPaintSkyEnv(layer, sunAz, sunEl, dayF) {
+  const { canvas, skyCtx } = layer._sky;
+  const W = canvas.width, H = canvas.height;
+  const img = skyCtx.createImageData(W, H);
+  const data = img.data;
+  const sunX = Math.cos(sunEl) * Math.sin(sunAz);
+  const sunY = -Math.cos(sunEl) * Math.cos(sunAz); // scene +y is south
+  const sunZ = Math.sin(sunEl);
+  const mix = (a, b, t) => a + (b - a) * t;
+  for (let py = 0; py < H; py++) {
+    const dirY = Math.sin(((py + 0.5) / H - 0.5) * Math.PI);
+    const cosP = Math.sqrt(Math.max(0, 1 - dirY * dirY));
+    for (let px = 0; px < W; px++) {
+      const long = ((px + 0.5) / W - 0.5) * Math.PI * 2;
+      // Three.js samples this texture with u = atan2(dir.z, dir.x), so the
+      // column angle maps to (dx, dz) = (cos long, sin long) - NOT the reverse.
+      // Getting this backwards mirrors the whole env in elevation: up-facing
+      // surfaces would sample the horizon band and the sun disc would reflect
+      // from the wrong sky position.
+      const dx = Math.cos(long) * cosP;
+      const dz = Math.sin(long) * cosP;
+      const elD = Math.asin(Math.max(-1, Math.min(1, dz))) / skyCtx.S3D_RAD();
+      let r, g, b;
+      if (elD >= 0) {
+        const k = Math.pow(Math.min(1, elD / 60), 0.65); // horizon -> zenith
+        r = mix(0xdc, 0x8f, k); g = mix(0xea, 0xc7, k); b = mix(0xf7, 0xff, k);
+      } else {
+        const k = Math.min(1, -elD / 20); // ground haze -> dark ground
+        r = mix(0x7b, 0x1a, k); g = mix(0x8b, 0x22, k); b = mix(0x99, 0x2a, k);
+      }
+      // Night falls toward dark navy.
+      r = mix(0x10, r, dayF); g = mix(0x16, g, dayF); b = mix(0x28, b, dayF);
+      // Sun disc + soft halo, matched to the directional light direction.
+      const cosSun = dx * sunX + dirY * sunY + dz * sunZ;
+      const sunAng = Math.acos(Math.max(-1, Math.min(1, cosSun)));
+      if (sunAng < 3.5 * skyCtx.S3D_RAD()) {
+        const core = Math.max(0, 1 - sunAng / (3.5 * skyCtx.S3D_RAD()));
+        r = mix(r, 255, core); g = mix(g, 250, core); b = mix(b, 230, core);
+      } else if (sunAng < 9 * skyCtx.S3D_RAD() && elD > -6) {
+        const halo = (1 - (sunAng - 3.5 * skyCtx.S3D_RAD()) / (5.5 * skyCtx.S3D_RAD())) * 0.5 * dayF;
+        r = mix(r, 255, halo); g = mix(g, 244, halo); b = mix(b, 214, halo);
+      }
+      const idx = (py * W + px) * 4;
+      data[idx] = r; data[idx + 1] = g; data[idx + 2] = b; data[idx + 3] = 255;
+    }
+  }
+  skyCtx.putImageData(img, 0, 0);
+}
+function s3dCreatePopupController(key) {
+  const el = document.createElement('div');
+  // Same markup as Leaflet's popup, so 2D and 3D share all .leaflet-popup styles.
+  el.className = 'leaflet-popup ogn-2d-in-3d-popup ogn-3d-leaflet-popup';
+  el.innerHTML = `
+    <a class="leaflet-popup-close-button" href="#close" aria-label="Close popup">&times;</a>
+    <div class="leaflet-popup-content-wrapper"><div class="leaflet-popup-content"></div></div>
+    <div class="leaflet-popup-tip-container"><div class="leaflet-popup-tip"></div></div>
+  `;
+  const contentEl = el.querySelector('.leaflet-popup-content');
+  el.querySelector('.leaflet-popup-close-button').addEventListener('click', ev => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    skyCtx.map3dDomPopupState().get(key)?.popup?.remove();
+  });
+  const controller = {
+    el,
+    htmlSig: null,
+    isOpen: () => el.isConnected,
+    getElement: () => el,
+    addTo: () => {
+      skyCtx.s3dPopupPane().appendChild(el);
+      skyCtx.s3dPositionPopup(el);
+      return controller;
+    },
+    // A matching signature skips the DOM teardown/rebuild. Callers without a
+    // signature (e.g. the Track action replacing the popup body) always write.
+    setHTML: (html, sig = null) => {
+      if (sig !== null && sig === controller.htmlSig && el.isConnected) return false;
+      const st = skyCtx.map3dDomPopupState().get(key);
+      const detailsEl = el.querySelector('[data-popup-details]');
+      if (detailsEl && st) st.detailsOpen = detailsEl.open;
+      if (st) skyCtx.s3dUnbindPopupDetails(st);
+      contentEl.innerHTML = html;
+      controller.htmlSig = sig;
+      skyCtx.s3dPositionPopup(el);
+      return true;
+    },
+    remove: () => {
+      const st = skyCtx.map3dDomPopupState().get(key);
+      const detailsEl = el.querySelector('[data-popup-details]');
+      if (detailsEl && st) st.detailsOpen = detailsEl.open;
+      if (st) skyCtx.s3dUnbindPopupDetails(st);
+      el.remove();
+    }
+  };
+  return controller;
+}
+
+export function initS3dExtra(c) {
+  skyCtx = c;
+}
+
+export { s3dPaintSkyEnv, s3dCreatePopupController };

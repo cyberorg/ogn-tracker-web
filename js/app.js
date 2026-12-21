@@ -46,6 +46,7 @@ import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
 import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } from './navigation.js';
 import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
+import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-map.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -2789,54 +2790,13 @@ function s3dSolarAzEl(latDeg, lonDeg, timeMs) {
 // (+x east, +y south, +z up): a canvas column maps to atan2(dir.z, dir.x) and
 // a row to asin(dir.y). Painting per pixel keeps the horizon at the real
 // horizon and the sun disc exactly where the directional light points.
-function s3dPaintSkyEnv(layer, sunAz, sunEl, dayF) {
-  const { canvas, ctx } = layer._sky;
-  const W = canvas.width, H = canvas.height;
-  const img = ctx.createImageData(W, H);
-  const data = img.data;
-  const sunX = Math.cos(sunEl) * Math.sin(sunAz);
-  const sunY = -Math.cos(sunEl) * Math.cos(sunAz); // scene +y is south
-  const sunZ = Math.sin(sunEl);
-  const mix = (a, b, t) => a + (b - a) * t;
-  for (let py = 0; py < H; py++) {
-    const dirY = Math.sin(((py + 0.5) / H - 0.5) * Math.PI);
-    const cosP = Math.sqrt(Math.max(0, 1 - dirY * dirY));
-    for (let px = 0; px < W; px++) {
-      const long = ((px + 0.5) / W - 0.5) * Math.PI * 2;
-      // Three.js samples this texture with u = atan2(dir.z, dir.x), so the
-      // column angle maps to (dx, dz) = (cos long, sin long) - NOT the reverse.
-      // Getting this backwards mirrors the whole env in elevation: up-facing
-      // surfaces would sample the horizon band and the sun disc would reflect
-      // from the wrong sky position.
-      const dx = Math.cos(long) * cosP;
-      const dz = Math.sin(long) * cosP;
-      const elD = Math.asin(Math.max(-1, Math.min(1, dz))) / S3D_RAD;
-      let r, g, b;
-      if (elD >= 0) {
-        const k = Math.pow(Math.min(1, elD / 60), 0.65); // horizon -> zenith
-        r = mix(0xdc, 0x8f, k); g = mix(0xea, 0xc7, k); b = mix(0xf7, 0xff, k);
-      } else {
-        const k = Math.min(1, -elD / 20); // ground haze -> dark ground
-        r = mix(0x7b, 0x1a, k); g = mix(0x8b, 0x22, k); b = mix(0x99, 0x2a, k);
-      }
-      // Night falls toward dark navy.
-      r = mix(0x10, r, dayF); g = mix(0x16, g, dayF); b = mix(0x28, b, dayF);
-      // Sun disc + soft halo, matched to the directional light direction.
-      const cosSun = dx * sunX + dirY * sunY + dz * sunZ;
-      const sunAng = Math.acos(Math.max(-1, Math.min(1, cosSun)));
-      if (sunAng < 3.5 * S3D_RAD) {
-        const core = Math.max(0, 1 - sunAng / (3.5 * S3D_RAD));
-        r = mix(r, 255, core); g = mix(g, 250, core); b = mix(b, 230, core);
-      } else if (sunAng < 9 * S3D_RAD && elD > -6) {
-        const halo = (1 - (sunAng - 3.5 * S3D_RAD) / (5.5 * S3D_RAD)) * 0.5 * dayF;
-        r = mix(r, 255, halo); g = mix(g, 244, halo); b = mix(b, 214, halo);
-      }
-      const idx = (py * W + px) * 4;
-      data[idx] = r; data[idx + 1] = g; data[idx + 2] = b; data[idx + 3] = 255;
-    }
-  }
-  ctx.putImageData(img, 0, 0);
-}
+initS3dExtra({
+  S3D_RAD: () => S3D_RAD,
+  map3dDomPopupState: () => map3dDomPopupState,
+  s3dPopupPane: (...a) => s3dPopupPane(...a),
+  s3dPositionPopup: (...a) => s3dPositionPopup(...a),
+  s3dUnbindPopupDetails: (...a) => s3dUnbindPopupDetails(...a),
+});
 
 // "Summer afternoon everywhere": the sun is pinned off the meridian —
 // southwest (northern hemisphere) or northwest (southern) — at a high
@@ -3112,54 +3072,6 @@ function s3dPopupPane() {
 
 
 
-function s3dCreatePopupController(key) {
-  const el = document.createElement('div');
-  // Same markup as Leaflet's popup, so 2D and 3D share all .leaflet-popup styles.
-  el.className = 'leaflet-popup ogn-2d-in-3d-popup ogn-3d-leaflet-popup';
-  el.innerHTML = `
-    <a class="leaflet-popup-close-button" href="#close" aria-label="Close popup">&times;</a>
-    <div class="leaflet-popup-content-wrapper"><div class="leaflet-popup-content"></div></div>
-    <div class="leaflet-popup-tip-container"><div class="leaflet-popup-tip"></div></div>
-  `;
-  const contentEl = el.querySelector('.leaflet-popup-content');
-  el.querySelector('.leaflet-popup-close-button').addEventListener('click', ev => {
-    ev.preventDefault();
-    ev.stopPropagation();
-    map3dDomPopupState.get(key)?.popup?.remove();
-  });
-  const controller = {
-    el,
-    htmlSig: null,
-    isOpen: () => el.isConnected,
-    getElement: () => el,
-    addTo: () => {
-      s3dPopupPane().appendChild(el);
-      s3dPositionPopup(el);
-      return controller;
-    },
-    // A matching signature skips the DOM teardown/rebuild. Callers without a
-    // signature (e.g. the Track action replacing the popup body) always write.
-    setHTML: (html, sig = null) => {
-      if (sig !== null && sig === controller.htmlSig && el.isConnected) return false;
-      const st = map3dDomPopupState.get(key);
-      const detailsEl = el.querySelector('[data-popup-details]');
-      if (detailsEl && st) st.detailsOpen = detailsEl.open;
-      if (st) s3dUnbindPopupDetails(st);
-      contentEl.innerHTML = html;
-      controller.htmlSig = sig;
-      s3dPositionPopup(el);
-      return true;
-    },
-    remove: () => {
-      const st = map3dDomPopupState.get(key);
-      const detailsEl = el.querySelector('[data-popup-details]');
-      if (detailsEl && st) st.detailsOpen = detailsEl.open;
-      if (st) s3dUnbindPopupDetails(st);
-      el.remove();
-    }
-  };
-  return controller;
-}
 
 // Refresh an already-open custom popup used in 3D mode. Unlike Leaflet
 // popups, these are not in `openPopups`, so track/bargo updates must call this
