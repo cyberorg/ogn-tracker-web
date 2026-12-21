@@ -20,6 +20,7 @@ const SHELL = [
   './js/bookmarks.js',
   './js/camera.js',
   './js/measure.js',
+  './js/export.js',
   './js/replay.js',
   './js/track-transport.js',
   './js/live-transport.js',
