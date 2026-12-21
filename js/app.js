@@ -544,6 +544,7 @@ function getCurrentTypesArray() {
 
 initPrefs({
   $: (...a) => $(...a),
+  fmtClimb: (...a) => fmtClimb(...a),
   get varioTrackMode() { return varioTrackMode; },
   set varioTrackMode(v) { varioTrackMode = v; },
   get baroEnabled() { return baroEnabled; },

@@ -256,9 +256,9 @@ function syncVarioLegend() {
   const show = ctx.varioTrackMode && ctx.isTrackVisible();
   legend.hidden = !show;
   if (!show) return;
-  ctx.$('varioLegendLow').textContent = `↓ ${fmtClimb(-2)}`;
-  ctx.$('varioLegendHigh').textContent = `+${fmtClimb(2.5)} ↑`;
-  legend.setAttribute('aria-label', `Vario colour scale from ${fmtClimb(-2)} sink to +${fmtClimb(2.5)} climb`);
+  ctx.$('varioLegendLow').textContent = `↓ ${ctx.fmtClimb(-2)}`;
+  ctx.$('varioLegendHigh').textContent = `+${ctx.fmtClimb(2.5)} ↑`;
+  legend.setAttribute('aria-label', `Vario colour scale from ${ctx.fmtClimb(-2)} sink to +${ctx.fmtClimb(2.5)} climb`);
 }
 function syncTrackModeButtons() {
   syncVarioLegend();
