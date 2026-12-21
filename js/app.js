@@ -6,7 +6,7 @@ import { profileTransect, profileProject, profileScreenEndpoints, profileExtents
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
 import { initS3dVolumes, bumpS3dAirspaceDataVersion, s3dClearAirspaceGroup, s3dVolumeTerrainM, s3dAirspaceTerrainFloor, s3dVolumeRingMaxPts, s3dDensifyVolumeRing, s3dVolumeBuildBegin, s3dVolumeBuildEnd, s3dVolumeCullBounds, s3dVolumeBoundsKey, s3dLonLatInBounds, s3dVolumeBaseTubeGeom, s3dBuildVolumeRingMeshes, s3dBuildAirspaceVolumes, s3dAirspaceFcSig, sync3DAirspace } from './s3d-volumes.js';
-import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures } from './s3d-tracks.js';
+import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures, s3dConnectShadowToGround } from './s3d-tracks.js';
 import { initMarkers, markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
 import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace } from './cine.js';
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
@@ -428,6 +428,10 @@ let s3dAltitudeLine = false;
 let s3dHighContrast = false;
 let s3dHaloEnabled = true;
 let savedS3dHaloEnabled = true;
+// Ground shadow under 3D track lines (optional): a terrain-draped line child
+// of each track tube mesh.
+let s3dTrackShadow = true;
+let savedS3dTrackShadow = true;
 let s3dMarkerSize = 'L'; // 'S' | 'M' | 'L' | 'true'
 let savedS3dMarkerSize = 'L';
 let s3dTrueScaleEnabled = false; // derived: s3dMarkerSize === 'true'
@@ -488,6 +492,10 @@ try {
   if (typeof prefs.s3dHaloEnabled === 'boolean') {
     savedS3dHaloEnabled = prefs.s3dHaloEnabled;
     s3dHaloEnabled = prefs.s3dHaloEnabled;
+  }
+  if (typeof prefs.s3dTrackShadow === 'boolean') {
+    savedS3dTrackShadow = prefs.s3dTrackShadow;
+    s3dTrackShadow = prefs.s3dTrackShadow;
   }
   if (['S', 'M', 'L', 'true'].includes(prefs.s3dMarkerSize)) {
     savedS3dMarkerSize = prefs.s3dMarkerSize;
@@ -553,6 +561,11 @@ initPrefs({
   set baroEnabled(v) { baroEnabled = v; },
   get s3dHaloEnabled() { return s3dHaloEnabled; },
   set s3dHaloEnabled(v) { s3dHaloEnabled = v; },
+  get s3dTrackShadow() { return s3dTrackShadow; },
+  set s3dTrackShadow(v) { s3dTrackShadow = v; },
+  get savedS3dTrackShadow() { return savedS3dTrackShadow; },
+  set savedS3dTrackShadow(v) { savedS3dTrackShadow = v; },
+  syncTrackShadowButton: (...a) => syncTrackShadowButton(...a),
   get s3dMarkerSize() { return s3dMarkerSize; },
   set s3dMarkerSize(v) { s3dMarkerSize = v; },
   get tracksVisible() { return tracksVisible; },
@@ -1337,6 +1350,8 @@ initS3dTracks({
   S3D_TRACK_PX: () => S3D_TRACK_PX,
   S3D_TRACK_SPLINE_MAX_DEVIATION_M: () => S3D_TRACK_SPLINE_MAX_DEVIATION_M,
   s3dRenderAltitude: (...a) => s3dRenderAltitude(...a),
+  s3dTrackShadow: () => s3dTrackShadow,
+  s3dQueryTerrainElevation: (...a) => s3dQueryTerrainElevation(...a),
   varioTrackMode: () => varioTrackMode,
   varioColor: (...a) => varioColor(...a),
   s3dVarioRgbCache: () => s3dVarioRgbCache,
@@ -1611,6 +1626,9 @@ initS3dMarkers({
   s3dResolveColor: (...a) => s3dResolveColor(...a),
 
   s3dThree: (...a) => s3dThree(...a),
+  s3dArrowLayer: () => s3dArrowLayer,
+  s3dQueryTerrainElevation: (...a) => s3dQueryTerrainElevation(...a),
+  s3dConnectShadowToGround: (...a) => s3dConnectShadowToGround(...a),
   s3dFeatureCollection: (...a) => s3dFeatureCollection(...a),
   S3D_EMPTY_FC: () => S3D_EMPTY_FC,
   S3D_MARKERS: () => S3D_MARKERS,
@@ -5774,6 +5792,25 @@ function setS3dHaloEnabled(on) {
   syncS3dMarkerPrefs();
 }
 
+function syncTrackShadowButton() {
+  const btn = $('btnTrackShadow');
+  if (!btn) return;
+  btn.classList.toggle('active', s3dTrackShadow);
+  btn.setAttribute('aria-pressed', String(s3dTrackShadow));
+  btn.textContent = s3dTrackShadow ? 'ON' : 'OFF';
+}
+
+function setS3dTrackShadow(on) {
+  if (s3dTrackShadow === on) return;
+  s3dTrackShadow = on;
+  savedS3dTrackShadow = on;
+  saveMenuPrefs();
+  syncTrackShadowButton();
+  // The shadow is a child of each tube, so rebuild the track line set.
+  s3dSyncThreeLines();
+  try { map3d?.triggerRepaint?.(); } catch (_) {}
+}
+
 
 
 G.updateVarioAudio = updateVarioAudio;
@@ -8807,6 +8844,7 @@ $('btnTrackFlat').addEventListener('click', () => setTrackColorMode(false));
 $('btnTrackVario').addEventListener('click', () => setTrackColorMode(true));
 $('btnBaro').addEventListener('click', () => setBaroEnabled(!baroEnabled));
 $('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled));
+$('btnTrackShadow')?.addEventListener('click', () => setS3dTrackShadow(!s3dTrackShadow));
 document.querySelectorAll('.s3d-size-btn').forEach(btn => {
   btn.addEventListener('click', () => setS3dMarkerSize(btn.dataset.s3dSize));
 });
@@ -9958,6 +9996,7 @@ syncReplayChaseButton(); syncFollowChaseButton();
 syncReplayCollapseButton();
 syncVarioSoundState();
 syncS3dMarkerPrefs();
+syncTrackShadowButton();
 $('s3dAltitudeLine')?.addEventListener('click', () => setS3dAltitudeLine(!s3dAltitudeLine));
 $('s3dHighContrast')?.addEventListener('click', () => setS3dHighContrast(!s3dHighContrast));
 document.addEventListener('pointerdown', () => {

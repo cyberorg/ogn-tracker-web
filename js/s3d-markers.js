@@ -167,8 +167,132 @@ function s3dUpdateDomMarkerPosition(item) {
 }
 
 function s3dUpdateDomMarkerPositions() {
-  if (!ctx.map3dActive() || !ctx.map3dDomMarkers().size) return;
-  for (const item of ctx.map3dDomMarkers().values()) s3dUpdateDomMarkerPosition(item);
+  if (!ctx.map3dActive()) return;
+  if (ctx.map3dDomMarkers().size) {
+    for (const item of ctx.map3dDomMarkers().values()) s3dUpdateDomMarkerPosition(item);
+  }
+  s3dUpdateMarkerGroundSpots();
+}
+
+// ---------------------------------------------------------------------------
+// Ground spots: a small dot under each 3D marker, drawn as one dynamic
+// THREE.Points cloud in the WebGL layer so it glides with the marker every
+// frame. The native MapLibre circle (`ogn-3d-marker-ground`) remains only as
+// the no-WebGL fallback: a GeoJSON source can only move by setData(), and a
+// per-frame setData -> render -> sync loop is exactly what pinned the
+// renderer once, so the smooth loop deliberately never touches it.
+const S3D_GROUND_SPOT_PX = 7;
+// Same lift as the track ground shadow (S3D_SHADOW_LIFT_M in s3d-tracks.js)
+// so the shadow's head meets the dot exactly.
+const S3D_GROUND_SPOT_LIFT_M = 6;
+const S3D_GROUND_SPOT_ELEV_MAX_AGE_MS = 1000;
+const S3D_GROUND_SPOT_ELEV_MAX_MOVE_M = 300;
+
+let s3dGroundSpotTex = null;
+
+function s3dGroundSpotTexture(THREE) {
+  if (s3dGroundSpotTex) return s3dGroundSpotTex;
+  const canvas = document.createElement('canvas');
+  canvas.width = canvas.height = 32;
+  const g = canvas.getContext('2d');
+  g.beginPath();
+  g.arc(16, 16, 13, 0, Math.PI * 2);
+  g.fillStyle = '#fff';
+  g.fill();
+  s3dGroundSpotTex = new THREE.CanvasTexture(canvas);
+  return s3dGroundSpotTex;
+}
+
+function s3dGroundSpotGeometry(THREE, cap) {
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  geom.setAttribute('color', new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
+  geom.setDrawRange(0, 0);
+  return geom;
+}
+
+function ensureMarkerGroundSpots() {
+  const layer = ctx.s3dArrowLayer();
+  const THREE = ctx.s3dThree();
+  if (!layer?.lines?.tracks || !THREE) return null;
+  if (layer.markerGround) return layer.markerGround;
+  const cap = 256;
+  const mat = new THREE.PointsMaterial({
+    size: S3D_GROUND_SPOT_PX * (ctx.map3d()?.getPixelRatio?.() || 1),
+    sizeAttenuation: false,
+    vertexColors: true,
+    map: s3dGroundSpotTexture(THREE),
+    transparent: true,
+    opacity: 0.8,
+    alphaTest: 0.05,
+    depthWrite: false
+  });
+  const pts = new THREE.Points(s3dGroundSpotGeometry(THREE, cap), mat);
+  pts.frustumCulled = false;
+  // Under every marker model and track tube.
+  pts.renderOrder = -4;
+  pts.userData.capacity = cap;
+  layer.lines.tracks.add(pts);
+  layer.markerGround = pts;
+  // The native circle fallback must stop drawing now.
+  ctx.s3dMarkerGeometryDirty = true;
+  s3dScheduleDeferredLabelSync();
+  return pts;
+}
+
+function s3dUpdateMarkerGroundSpots() {
+  const items = ctx.map3dDomMarkers();
+  const pts = items.size ? ensureMarkerGroundSpots() : ctx.s3dArrowLayer()?.markerGround;
+  if (!pts) return;
+  const THREE = ctx.s3dThree();
+  let need = 0;
+  for (const item of items.values()) if (item.onScreen !== false) need++;
+  if (need > pts.userData.capacity) {
+    const cap = Math.max(need, pts.userData.capacity * 2);
+    pts.geometry.dispose();
+    pts.geometry = s3dGroundSpotGeometry(THREE, cap);
+    pts.userData.capacity = cap;
+  }
+  const posAttr = pts.geometry.getAttribute('position');
+  const colAttr = pts.geometry.getAttribute('color');
+  const now = performance.now();
+  let i = 0;
+  for (const [key, item] of items.entries()) {
+    if (item.onScreen === false || !Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
+    const spot = s3dEffectiveMarkerPos(item);
+    // Elevation is re-sampled at most once a second (or after a 300 m move):
+    // the horizontal position glides every frame, the height does not need to.
+    let ge = item._groundElev;
+    const movedM = ge
+      ? Math.hypot((spot.lat - ge.lat) * 111320, (spot.lon - ge.lon) * 111320 * Math.cos(spot.lat * Math.PI / 180))
+      : Infinity;
+    if (!ge || now - ge.atMs > S3D_GROUND_SPOT_ELEV_MAX_AGE_MS || movedM > S3D_GROUND_SPOT_ELEV_MAX_MOVE_M) {
+      const elev = ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
+      ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: Number.isFinite(elev) ? elev : (ge?.value ?? 0) };
+      item._groundElev = ge;
+    }
+    const elevation = ge.value + S3D_GROUND_SPOT_LIFT_M;
+    const mc = window.maplibregl?.MercatorCoordinate?.fromLngLat([spot.lon, spot.lat], elevation);
+    if (!mc) continue;
+    posAttr.array[i * 3] = mc.x;
+    posAttr.array[i * 3 + 1] = mc.y;
+    posAttr.array[i * 3 + 2] = mc.z;
+    let rgb = item._groundRgb;
+    if (!rgb || item._groundRgbSrc !== item.s3dColor) {
+      const c = new THREE.Color(ctx.s3dResolveColor(item.s3dColor, ctx.THEME.accent));
+      rgb = item._groundRgb = [c.r, c.g, c.b];
+      item._groundRgbSrc = item.s3dColor;
+    }
+    colAttr.array[i * 3] = rgb[0];
+    colAttr.array[i * 3 + 1] = rgb[1];
+    colAttr.array[i * 3 + 2] = rgb[2];
+    // Keep the track shadow's head joined to the moving ground spot.
+    if (key.startsWith('live:')) ctx.s3dConnectShadowToGround?.(key.slice(5), spot.lon, spot.lat, elevation);
+    i++;
+  }
+  pts.geometry.setDrawRange(0, i);
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
 }
 
 function s3dMarkerColor(item) {
@@ -231,6 +355,9 @@ function s3dMarkerGeometry() {
   // clustered bulk is active. Clear only the separate extra dot, which is
   // ogn-3d-bulk-points on S3D_BULK, not this ctx.S3D_MARKERS() ground shadow.
   if (!ctx.map3dDomMarkers().size) return ctx.s3dFeatureCollection(features);
+  // The WebGL layer draws the ground spots itself (gliding every frame) once
+  // it exists; the native circles are only the no-WebGL fallback.
+  if (ctx.s3dArrowLayer()?.markerGround) return ctx.s3dFeatureCollection(features);
   // Only a small ground shadow is native MapLibre geometry. The aircraft model
   // itself is drawn in the three.js custom layer at its true 3D altitude.
   for (const [key, item] of ctx.map3dDomMarkers().entries()) {

@@ -184,6 +184,7 @@ function s3dClearTrackHeads() {
     ctx.s3dDisposeObject(head.mesh);
   }
   ctx.s3dTrackHeads().clear();
+  for (const address of [...s3dShadowBridges.keys()]) s3dRemoveShadowBridge(address, group);
 }
 
 function s3dUpdateTrackHeads() {
@@ -200,7 +201,12 @@ function s3dUpdateTrackHeads() {
   let changed = false;
   for (const [address, entry] of ctx.selectedTracks().entries()) {
     const anchor = ctx.s3dTrackEndAnchor().get(address);
-    const seg = s3dTrackHeadSegment(anchor, s3dLiveHeadPose(address), s3dTrackGapPxFor(address));
+    const pose = s3dLiveHeadPose(address);
+    const seg = s3dTrackHeadSegment(anchor, pose, s3dTrackGapPxFor(address));
+    // The ground shadow follows the gliding head all the way to the ground
+    // spot under the marker (not just to the gap-trimmed tube end).
+    if (seg) s3dSyncShadowBridge(address, group, THREE, anchor, pose);
+    else s3dRemoveShadowBridge(address, group);
     if (!seg) continue;
     seen.add(address);
     const color = entry.color || ctx.THEME.accent;
@@ -513,12 +519,171 @@ function s3dThreeSegmentSignature(seg) {
   // every DEM burst during zoom/rotate dispose+rebuild every tube, so tracks
   // flickered/vanished while tiles streamed at the new angle. DEM lift
   // refreshes on the next points/style rebuild (live appends rebuild often).
-  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${ctx.varioTrackMode() ? 1 : 0}|${ctx.s3dTerrainZoomBucket()}|${ctx.s3dMarkerSizeFactor()}|${ctx.s3dTrueScaleEnabled() ? 1 : 0}`;
+  // Shadow toggle is part of the style key so flipping it rebuilds the tubes
+  // (the ground shadow is a child of each tube mesh).
+  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${ctx.varioTrackMode() ? 1 : 0}|${ctx.s3dTerrainZoomBucket()}|${ctx.s3dMarkerSizeFactor()}|${ctx.s3dTrueScaleEnabled() ? 1 : 0}|${ctx.s3dTrackShadow() ? 1 : 0}`;
   for (let i = 0; i < styleKey.length; i++) {
     hash = Math.imul(hash ^ styleKey.charCodeAt(i), 16777619) >>> 0;
   }
   hash = Math.imul(hash ^ ctx.s3dHashTrackPoints(points), 16777619) >>> 0;
   return hash.toString(36);
+}
+
+// Ground shadow under a 3D track: the same path clamped onto the terrain and
+// drawn as a cheap unlit line (flyxc's trick - it draws its track a second time
+// on an on-the-ground layer). Terrain comes from the shared cached
+// s3dQueryTerrainElevation; the path is densified so long simplified legs
+// follow ridges/valleys instead of cutting straight through them.
+const S3D_SHADOW_SPACING_M = 120;
+const S3D_SHADOW_MAX_POINTS = 1500;
+// Sit slightly above the terrain mesh to avoid z-fighting with it.
+const S3D_SHADOW_LIFT_M = 6;
+const S3D_SHADOW_COLOR = 0x18222c;
+const S3D_SHADOW_OPACITY = 0.55;
+
+function s3dShadowLonDelta(lon0, lon1) {
+  let d = lon1 - lon0;
+  if (d > 180) d -= 360;
+  else if (d < -180) d += 360;
+  return d;
+}
+
+function s3dShadowLegMeters(a, b) {
+  const cosLat = Math.cos(((a[0] + b[0]) / 2) * Math.PI / 180);
+  return Math.hypot(s3dShadowLonDelta(a[1], b[1]) * cosLat * 111320, (b[0] - a[0]) * 111320);
+}
+
+// points: [lat, lon, …] fixes. Returns [lon, lat, terrainElevation] samples.
+function s3dGroundShadowPoints(points) {
+  const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  if (valid.length < 2) return [];
+  let totalM = 0;
+  for (let i = 1; i < valid.length; i++) totalM += s3dShadowLegMeters(valid[i - 1], valid[i]);
+  if (!(totalM > 0)) return [];
+  const spacing = Math.max(S3D_SHADOW_SPACING_M, totalM / S3D_SHADOW_MAX_POINTS);
+  const elevAt = (lat, lon) => {
+    const e = ctx.s3dQueryTerrainElevation(lon, lat);
+    return (Number.isFinite(e) ? e : 0) + S3D_SHADOW_LIFT_M;
+  };
+  const out = [[valid[0][1], valid[0][0], elevAt(valid[0][0], valid[0][1])]];
+  for (let i = 1; i < valid.length; i++) {
+    const a = valid[i - 1], b = valid[i];
+    const steps = Math.max(1, Math.ceil(s3dShadowLegMeters(a, b) / spacing));
+    const dLon = s3dShadowLonDelta(a[1], b[1]);
+    for (let s = 1; s <= steps; s++) {
+      const t = s / steps;
+      const lat = a[0] + (b[0] - a[0]) * t;
+      const lon = a[1] + dLon * t;
+      out.push([lon, lat, elevAt(lat, lon)]);
+    }
+  }
+  return out;
+}
+
+function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
+  if (!window.maplibregl?.MercatorCoordinate) return null;
+  const pts = s3dGroundShadowPoints(curve?.__validPoints);
+  if (pts.length < 2) return null;
+  const positions = new Float32Array(pts.length * 3);
+  for (let i = 0; i < pts.length; i++) {
+    const mc = maplibregl.MercatorCoordinate.fromLngLat([pts[i][0], pts[i][1]], pts[i][2]);
+    positions[i * 3] = mc.x;
+    positions[i * 3 + 1] = mc.y;
+    positions[i * 3 + 2] = mc.z;
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  const mat = new THREE.LineBasicMaterial({
+    color: S3D_SHADOW_COLOR,
+    transparent: true,
+    opacity: Math.max(0.08, S3D_SHADOW_OPACITY * Math.max(0, Math.min(1, opacity))),
+    depthWrite: false
+  });
+  const line = new THREE.Line(geom, mat);
+  line.renderOrder = renderOrder;
+  line.frustumCulled = false;
+  return line;
+}
+
+// Only the real track lines get a ground shadow - not the progress ribbon
+// (it retraces the same path and would double the shadow) and not the
+// station-range decoration.
+function s3dTrackShadowGroup(group) {
+  const lines = ctx.s3dArrowLayer()?.lines;
+  return !!lines && (group === lines.tracks || group === lines.replay);
+}
+
+// Shadow head: joins the last tube shadow point to the gliding ground spot of
+// the marker. Path samples are refreshed with the head (~5 Hz); only the final
+// vertex is re-joined to the ground spot every frame so the shadow stays
+// connected to the dot between refreshes.
+const s3dShadowBridges = new Map(); // address -> { line, positions, endIdx, capacity }
+
+function s3dRemoveShadowBridge(address, group) {
+  const bridge = s3dShadowBridges.get(address);
+  if (!bridge) return;
+  group?.remove(bridge.line);
+  ctx.s3dDisposeObject(bridge.line);
+  s3dShadowBridges.delete(address);
+}
+
+function s3dSyncShadowBridge(address, group, THREE, anchor, pose) {
+  if (!ctx.s3dTrackShadow() || !anchor || !pose || !window.maplibregl?.MercatorCoordinate) {
+    s3dRemoveShadowBridge(address, group);
+    return;
+  }
+  const pts = s3dGroundShadowPoints([anchor, [pose.lat, pose.lon]]);
+  if (pts.length < 2) {
+    s3dRemoveShadowBridge(address, group);
+    return;
+  }
+  let bridge = s3dShadowBridges.get(address);
+  if (!bridge || bridge.capacity < pts.length) {
+    if (bridge) {
+      group.remove(bridge.line);
+      ctx.s3dDisposeObject(bridge.line);
+      s3dShadowBridges.delete(address);
+    }
+    const cap = Math.max(pts.length, 32);
+    const geom = new THREE.BufferGeometry();
+    geom.setAttribute('position',
+      new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
+    const mat = new THREE.LineBasicMaterial({
+      color: S3D_SHADOW_COLOR,
+      transparent: true,
+      opacity: S3D_SHADOW_OPACITY * 0.8,
+      depthWrite: false
+    });
+    const line = new THREE.Line(geom, mat);
+    line.renderOrder = -4;
+    line.frustumCulled = false;
+    group.add(line);
+    bridge = { line, positions: geom.getAttribute('position').array, endIdx: 0, capacity: cap };
+    s3dShadowBridges.set(address, bridge);
+  }
+  for (let i = 0; i < pts.length; i++) {
+    const mc = maplibregl.MercatorCoordinate.fromLngLat([pts[i][0], pts[i][1]], pts[i][2]);
+    bridge.positions[i * 3] = mc.x;
+    bridge.positions[i * 3 + 1] = mc.y;
+    bridge.positions[i * 3 + 2] = mc.z;
+  }
+  bridge.endIdx = pts.length - 1;
+  bridge.line.geometry.setDrawRange(0, pts.length);
+  bridge.line.geometry.getAttribute('position').needsUpdate = true;
+}
+
+// Called per frame by the marker loop: move the bridge's last vertex onto the
+// gliding ground spot (address keys of the head/anchor maps and of `live:`
+// markers are both canonical, so they match directly).
+function s3dConnectShadowToGround(address, lon, lat, elevation) {
+  const bridge = s3dShadowBridges.get(address);
+  if (!bridge || !window.maplibregl?.MercatorCoordinate) return;
+  const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], elevation);
+  const i = bridge.endIdx * 3;
+  bridge.positions[i] = mc.x;
+  bridge.positions[i + 1] = mc.y;
+  bridge.positions[i + 2] = mc.z;
+  bridge.line.geometry.getAttribute('position').needsUpdate = true;
 }
 
 function s3dReplaceThreeLines(group, segments) {
@@ -587,6 +752,10 @@ function s3dReplaceThreeLines(group, segments) {
     };
     tube.userData.tubeSig = sig;
     tube.frustumCulled = false;
+    if (ctx.s3dTrackShadow() && s3dTrackShadowGroup(group)) {
+      const shadow = s3dCreateTrackShadow(curve, THREE, lineOrder - 1, opacity);
+      if (shadow) tube.add(shadow);
+    }
     group.add(tube);
     cache.set(sig, tube);
   }
@@ -786,4 +955,4 @@ function s3dTrackLineFeatures(points, color, trimEnd = true, gapPx = undefined) 
   return features;
 }
 
-export { s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures };
+export { s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures, s3dConnectShadowToGround };

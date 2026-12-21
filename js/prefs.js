@@ -13,6 +13,7 @@ function isDefaultPrefsState() {
     !ctx.varioTrackMode &&
     !ctx.baroEnabled &&
     ctx.s3dHaloEnabled &&
+    ctx.s3dTrackShadow &&
     ctx.s3dMarkerSize === 'L' &&
     ctx.tracksVisible &&
     ctx.labelsMode === 'declutter' &&
@@ -71,6 +72,7 @@ function saveMenuPrefs() {
       ['s3dAltitudeLine']: ctx.s3dAltitudeLine(),
       ['s3dHighContrast']: ctx.s3dHighContrast(),
       ['s3dHaloEnabled']: ctx.s3dHaloEnabled,
+      ['s3dTrackShadow']: ctx.s3dTrackShadow,
       ['s3dMarkerSize']: ctx.s3dMarkerSize,
       s3dTrueScaleEnabled: ctx.s3dMarkerSize === 'true'
     }));
@@ -104,6 +106,8 @@ function applySavedMenuPrefs() {
   ctx.baroEnabled = ctx.savedBaroEnabled;
   syncBaroButton();
   ctx.s3dHaloEnabled = ctx.savedS3dHaloEnabled;
+  ctx.s3dTrackShadow = ctx.savedS3dTrackShadow;
+  ctx.syncTrackShadowButton();
   ctx.s3dMarkerSize = ctx.savedS3dMarkerSize;
   ctx.s3dTrueScaleEnabled = ctx.s3dMarkerSize === 'true';
   ctx.syncS3dMarkerPrefs();
@@ -144,6 +148,8 @@ function resetFilters(restoreDefaults = false) {
   ctx.baroEnabled = false;
   ctx.savedS3dHaloEnabled = true;
   ctx.s3dHaloEnabled = true;
+  ctx.savedS3dTrackShadow = true;
+  ctx.s3dTrackShadow = true;
   ctx.savedS3dMarkerSize = 'L';
   ctx.s3dMarkerSize = 'L';
   ctx.s3dTrueScaleEnabled = false;
