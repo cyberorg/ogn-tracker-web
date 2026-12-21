@@ -36,6 +36,7 @@ import { initWebglRecovery, bindWebglContextRecovery, s3dContextIsLost, s3dSched
 import { initS3dArrowLayer, s3dCreateArrowLayer } from './s3d-arrow-layer.js';
 import { initFollowCamera, followFramingRadiusM, followFramingZoom2D, followFramingZoom3D, activeFollowAddress, followChasePitchTarget, syncChaseTerrainPitch, smoothCameraAltitude, pointOutsideFollowBand, pauseFollowCentering, stop3DFollowAlign, align3DFollowedMarker, start3DFollowAlign, unclusterFollowedMarker, ensureFollowTrackSelected, focusFollowedOnMap, liveFollowExtrapMaxAgeMs, liveFollowTurnRateCap, resetLiveFollowSmooth, stepLiveFollowSmooth, liveFollowDisplayPos, ensureLiveFollowSmoothRaf, stopLiveFollowSmoothRaf, chaseCourseForMode, chaseLeadCameraCenter, centerOnFollowed, isFollowedMapMarker } from './follow-camera.js';
 import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './live-markers.js';
+import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile } from './profile-chart.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -4640,10 +4641,77 @@ const ProfileLauncherControl = L.Control.extend({
   }
 });
 const profileLauncherControl = new ProfileLauncherControl().addTo(map);
-function syncProfileLauncher(show) {
-  const c = profileLauncherControl?.getContainer?.();
-  if (c) c.hidden = !show;
-}
+initProfileChart({
+  profileLauncherControl: () => profileLauncherControl,
+  selectedTracks: () => selectedTracks,
+  soundingContextForAircraft: (...a) => soundingContextForAircraft(...a),
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  markers: () => markers,
+  searchResultMarkers: () => searchResultMarkers,
+  THEME: () => THEME,
+  esc: (...a) => esc(...a),
+  fmtAlt: (...a) => fmtAlt(...a),
+  HMS_FORMAT: () => HMS_FORMAT,
+  $: (...a) => $(...a),
+  profilePos: () => profilePos,
+  get profileOn() { return profileOn; },
+  set profileOn(v) { profileOn = v; },
+  autoGlobeActive: () => autoGlobeActive,
+  currentBounds: (...a) => currentBounds(...a),
+  profileCollapsed: () => profileCollapsed,
+  get profileSig() { return profileSig; },
+  set profileSig(v) { profileSig = v; },
+  PANEL_CHEVRON_ICON: () => PANEL_CHEVRON_ICON,
+  haversineKm: (...a) => haversineKm(...a),
+  map3dActive: () => map3dActive,
+  map3d: () => map3d,
+  profileScreenEndpoints: (...a) => profileScreenEndpoints(...a),
+  profileTransect: (...a) => profileTransect(...a),
+  PROFILE_SAMPLES: () => PROFILE_SAMPLES,
+  PROFILE_CORRIDOR_KM: () => PROFILE_CORRIDOR_KM,
+  aglGroundElevation: (...a) => aglGroundElevation(...a),
+  replayActive: () => replayActive,
+  replayPoints: () => replayPoints,
+  replaySource: () => replaySource,
+  igcTracks: () => igcTracks,
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  aircraftColorOverride: (...a) => aircraftColorOverride(...a),
+  replayColorFor: (...a) => replayColorFor(...a),
+  aircraft: () => aircraft,
+  profileProject: (...a) => profileProject(...a),
+  typeStripeColor: (...a) => typeStripeColor(...a),
+  profileExtents: (...a) => profileExtents(...a),
+  get profileAltLineM() { return profileAltLineM; },
+  set profileAltLineM(v) { profileAltLineM = v; },
+  profileClampAltLine: (...a) => profileClampAltLine(...a),
+  get profileDatumKm() { return profileDatumKm; },
+  set profileDatumKm(v) { profileDatumKm = v; },
+  profileClampDatumKm: (...a) => profileClampDatumKm(...a),
+  get profileGeom() { return profileGeom; },
+  set profileGeom(v) { profileGeom = v; },
+  profileYAtAlt: (...a) => profileYAtAlt(...a),
+  fmtAltCompact: (...a) => fmtAltCompact(...a),
+  s3dResolveColor: (...a) => s3dResolveColor(...a),
+  displayName: (...a) => displayName(...a),
+  fmtAltNoCommas: (...a) => fmtAltNoCommas(...a),
+  profileTerrainAt: (...a) => profileTerrainAt(...a),
+  profileDatumReadoutPos: (...a) => profileDatumReadoutPos(...a),
+  get profileDatumSeen() { return profileDatumSeen; },
+  set profileDatumSeen(v) { profileDatumSeen = v; },
+  fmtDistanceKm: (...a) => fmtDistanceKm(...a),
+  useImperialDistanceUnits: (...a) => useImperialDistanceUnits(...a),
+  get profileReadoutMeasureCtx() { return profileReadoutMeasureCtx; },
+  set profileReadoutMeasureCtx(v) { profileReadoutMeasureCtx = v; },
+  get profileDatumHideTimer() { return profileDatumHideTimer; },
+  set profileDatumHideTimer(v) { profileDatumHideTimer = v; },
+  profileDatumVDrag: () => profileDatumVDrag,
+  profileAltLineDrag: () => profileAltLineDrag,
+  PROFILE_DATUM_IDLE_HIDE_MS: () => PROFILE_DATUM_IDLE_HIDE_MS,
+  map: () => map,
+  get profileLayerSyncing() { return profileLayerSyncing; },
+  set profileLayerSyncing(v) { profileLayerSyncing = v; },
+  profileLayer: () => profileLayer,
+});
 
 // The watch HUD (instrument sync, airspace warning, vario beeper, restore
 // control) lives in hud.js. State is exposed as getters so the module always
@@ -6970,98 +7038,10 @@ initCamera({
 });
 
 // Shared altitude-profile renderer for the popup barograph.
-function barogramChart(address, scrubIdx = null) {
-  const entry = selectedTracks.get(address);
-  if (!entry || !entry.points) return null;
-  const pts = entry.points.filter(p => p[2] != null);
-  if (pts.length < 2) return null;
 
-  const minAlt = Math.min(...pts.map(p => p[2]));
-  const maxAlt = Math.max(...pts.map(p => p[2]));
-  const spanAlt = Math.max(10, maxAlt - minAlt);
-  const t0 = pts[0][3], t1 = pts[pts.length - 1][3], spanT = Math.max(1, t1 - t0);
-
-  const sounding = soundingContextForAircraft(
-    findAircraftByAddress(address) || markers.get(address)?._data || searchResultMarkers.get(address)?._data
-  );
-  const refs = [];
-  if (sounding?.cloud != null) refs.push({ alt: sounding.cloud, label: 'Cloud base', color: THEME.accent, dash: '3 4' });
-  if (sounding?.ceiling != null) refs.push({ alt: sounding.ceiling, label: 'Thermal top', color: THEME.yellow, dash: '6 3' });
-
-  const coords = pts.map(p => {
-    const x = ((p[3] - t0) / spanT) * 460;
-    const y = 65 - (((p[2] - minAlt) / spanAlt) * 58);
-    return `${x.toFixed(1)},${y.toFixed(1)}`;
-  }).join(' ');
-
-  const refItems = [];
-  for (const ref of refs) {
-    if (!Number.isFinite(ref.alt) || ref.alt < minAlt || ref.alt > maxAlt) continue;
-    refItems.push({ ...ref, y: 65 - (((ref.alt - minAlt) / spanAlt) * 58) });
-  }
-  refItems.sort((a, b) => a.y - b.y);
-  let refSvg = '';
-  let refSuffix = '';
-  refItems.forEach((ref, i) => {
-    const labelY = Math.max(9, Math.min(65, ref.y + (refItems.length > 1 && i === 0 ? -3 : 8)));
-    refSvg += `<line x1="0" y1="${ref.y.toFixed(1)}" x2="460" y2="${ref.y.toFixed(1)}" stroke="${ref.color}" stroke-width="1" stroke-dasharray="${ref.dash}" opacity="0.55" />` +
-      `<text x="456" y="${labelY.toFixed(1)}" fill="${ref.color}" font-size="8" text-anchor="end" stroke="${THEME.bg}" stroke-width="3" paint-order="stroke">${esc(ref.label)} ≈ ${esc(fmtAlt(ref.alt))}</text>`;
-    refSuffix += ` · ${ref.label} ≈ ${fmtAlt(ref.alt)}`;
-  });
-
-  let scrubSvg = '';
-  let scrubSuffix = '';
-  if (scrubIdx != null && scrubIdx >= 0 && scrubIdx < pts.length) {
-    const sp = pts[scrubIdx];
-    const sx = (((sp[3] - t0) / spanT) * 460).toFixed(1);
-    const sy = (65 - (((sp[2] - minAlt) / spanAlt) * 58)).toFixed(1);
-    const timeStr = HMS_FORMAT.format(sp[3] * 1000);
-    scrubSvg = `
-      <line x1="${sx}" y1="4" x2="${sx}" y2="68" stroke="${THEME.text}" stroke-width="1" stroke-dasharray="2 2" opacity="0.75" />
-      <circle cx="${sx}" cy="${sy}" r="3.5" fill="${entry.color}" stroke="${THEME.bg}" stroke-width="1.5" />
-    `;
-    scrubSuffix = ` · ${fmtAlt(sp[2])} @ ${timeStr}`;
-  }
-
-  const title = `Min ${fmtAlt(minAlt)} / Max ${fmtAlt(maxAlt)}${refSuffix}${scrubSuffix}`;
-  const svg = `
-    <polyline fill="none" stroke="${entry.color}" stroke-width="2" points="${coords}" />
-    ${refSvg}
-    ${scrubSvg}
-    <text x="4" y="12" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(maxAlt))}</text>
-    <text x="4" y="66" fill="${THEME.muted}" font-size="10">${esc(fmtAlt(minAlt))}</text>
-  `;
-  return { title, svg };
-}
-
-function barogramScrubIndex(svgEl, clientX, address) {
-  const entry = selectedTracks.get(address);
-  if (!entry || !entry.points) return null;
-  const pts = entry.points.filter(p => p[2] != null);
-  if (pts.length < 2) return null;
-  const rect = svgEl.getBoundingClientRect();
-  if (rect.width <= 0) return null;
-  const ratio = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
-  const t0 = pts[0][3], t1 = pts[pts.length - 1][3];
-  const targetTs = t0 + ratio * Math.max(1, t1 - t0);
-  let bestIdx = 0, bestDiff = Math.abs(pts[0][3] - targetTs);
-  for (let i = 1; i < pts.length; i++) {
-    const diff = Math.abs(pts[i][3] - targetTs);
-    if (diff < bestDiff) { bestDiff = diff; bestIdx = i; }
-  }
-  return bestIdx;
-}
 
 // The popup barograph supports scrubbing via delegation
 // because popup contents are rebuilt as live data arrives.
-function updatePopupBarogram(svg, idx = null) {
-  const chart = barogramChart(svg.dataset.addr, idx);
-  if (!chart) return;
-  svg.innerHTML = chart.svg;
-  svg.setAttribute('aria-label', `Altitude profile: ${chart.title}`);
-  const label = svg.parentElement?.querySelector('.baro-head strong');
-  if (label) label.textContent = chart.title;
-}
 let hoveredPopupBaro = null;
 map.getContainer().addEventListener('pointermove', e => {
   const svg = e.target.closest?.('.popup-baro-svg');
@@ -7925,267 +7905,25 @@ initMeasure({
   searchResultMarkers: () => searchResultMarkers,
 });
 
-function applyProfilePosition() {
-  const panel = $('profilePanel');
-  const wrap = $('mapWrap');
-  if (!panel || !wrap || !profilePos) return;
-  const maxTop = Math.max(4, wrap.clientHeight - panel.offsetHeight - 4);
-  profilePos.top = Math.min(maxTop, Math.max(4, Number(profilePos.top) || 4));
-  panel.style.top = `${profilePos.top}px`;
-  panel.style.bottom = 'auto';
-}
 
 // Live topographic profile: a terrain transect across the current viewport
 // through its centre, perpendicular to the viewing direction so chart-left is
 // always screen-left (west→east in 2D/north-up; rotated by the 3D camera
 // bearing otherwise), with every in-view aircraft plotted at its raw (MSL)
 // altitude. Dem heights come from the cached Terrarium tiles.
-function renderProfile(force = false) {
-  const panel = $('profilePanel');
-  if (!panel) return;
-  const enabled = profileOn && !autoGlobeActive && !!currentBounds();
-  syncProfileLauncher(enabled && profileCollapsed);
-  if (!enabled || profileCollapsed) { panel.hidden = true; profileSig = ''; return; }
-  panel.hidden = false;
-  const body = $('profileBody');
-  const caret = $('profileToggle');
-  if (caret) {
-    if (!caret.innerHTML.trim()) caret.innerHTML = PANEL_CHEVRON_ICON;
-    caret.setAttribute('aria-expanded', 'true');
-  }
-  $('profilePanel')?.classList.remove('collapsed');
-  if (profilePos) applyProfilePosition();
-  body.hidden = false;
-
-  const b = currentBounds();
-  const center = b.getCenter();
-  const centerLat = center.lat, centerLon = center.lng;
-  const widthKm = haversineKm(centerLat, b.getWest(), centerLat, b.getEast());
-  // 2D is north-up (bearing 0 → west→east, unchanged). In 3D the Leaflet
-  // mirror centre/zoom track the MapLibre centre, so rotating the same-width
-  // transect by the camera bearing puts its ends on the screen-left/right
-  // ground line through the centre (e.g. looking east: north on the left).
-  let bearingDeg = 0;
-  if (map3dActive && map3d) {
-    try { bearingDeg = (((Number(map3d.getBearing?.()) || 0) % 360) + 360) % 360; } catch (_) {}
-  }
-  const profileEnds = profileScreenEndpoints(centerLat, centerLon, widthKm, bearingDeg);
-  const transect = profileEnds.length === 2
-    ? profileTransect(profileEnds[0], profileEnds[1], PROFILE_SAMPLES)
-    : [];
-  if (transect.length < 2) { panel.hidden = true; return; }
-  // Corridor pre-filter box for the (possibly rotated) transect; the lateral
-  // corridor check below is the real gate. Longitude check is skipped when
-  // the box wraps the antimeridian.
-  const corrLatDeg = PROFILE_CORRIDOR_KM / 110.574;
-  const corrLonDeg = PROFILE_CORRIDOR_KM / (111.320 * Math.max(0.01, Math.cos(centerLat * Math.PI / 180)));
-  const tFirst = transect[0], tLast = transect[transect.length - 1];
-  const boxMinLat = Math.min(tFirst.lat, tLast.lat) - corrLatDeg;
-  const boxMaxLat = Math.max(tFirst.lat, tLast.lat) + corrLatDeg;
-  const boxMinLon = Math.min(tFirst.lon, tLast.lon) - corrLonDeg;
-  const boxMaxLon = Math.max(tFirst.lon, tLast.lon) + corrLonDeg;
-  const boxLonWraps = (boxMaxLon - boxMinLon) > 180;
-  const terrain = transect.map(p => aglGroundElevation(p.lon, p.lat));
-  const terrainReady = terrain.filter(v => Number.isFinite(v)).length >= 2;
-
-  const plotted = [];
-  // Replay plots the field at the current replay moment (G.replayPoints is
-  // interpolated every frame); live plots the aircraft array.
-  const source = replayActive
-    ? (replayPoints || []).map(p => {
-        const igcTrack = (replaySource === 'igc') ? igcTracks.get(p.id) : null;
-        const selAddr = canonicalAddress(String(p.id).toLowerCase());
-        const color = igcTrack ? igcTrack.color : (aircraftColorOverride(selAddr) || selectedTracks.get(selAddr)?.color || replayColorFor(p.id));
-        return {
-          address: p.id,
-          liveLabel: p.label || p.id,
-          streamName: p.label || undefined,
-          lat: p.lat,
-          lon: p.lon,
-          altitude: Number.isFinite(p.alt) ? p.alt : null,
-          type: Number(p.type) || 0,
-          color
-        };
-      })
-    : aircraft;
-  for (const a of source) {
-    if (!a || a.type === 15 || !Number.isFinite(a.lat) || !Number.isFinite(a.lon) || !Number.isFinite(a.altitude)) continue;
-    if (a.lat < boxMinLat || a.lat > boxMaxLat) continue;
-    if (!boxLonWraps && (a.lon < boxMinLon || a.lon > boxMaxLon)) continue;
-    const pr = profileProject(a.lat, a.lon, transect);
-    if (!pr || pr.lateralKm > PROFILE_CORRIDOR_KM) continue;
-    const ground = aglGroundElevation(a.lon, a.lat);
-    plotted.push({ a, f: pr.f, alt: a.altitude, agl: Number.isFinite(ground) ? a.altitude - ground : null, color: replayActive ? (a.color || typeStripeColor(a)) : typeStripeColor(a) });
-  }
-
-  // Draw in real pixel units: a fixed 600-unit viewBox stretched to 100%
-  // width on wide screens turned dots into ellipses and flattened the line.
-  const cs = getComputedStyle(body);
-  const innerW = body.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
-  const W = Math.max(320, Math.round(Number.isFinite(innerW) ? innerW : 600));
-  const H = Math.max(60, Math.round(body.querySelector?.('svg.profile-svg')?.getBoundingClientRect?.().height ||
-    (window.matchMedia?.('(max-width:800px)').matches ? 84 : 110)));
-  const top = 10, bottom = 14;
-
-  const altitudes = plotted.map(p => p.alt);
-  const { min, max, span } = profileExtents(terrain, altitudes);
-  const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
-  const xOf = f => f * W;
-  // Commit the clamped datum altitude only once real extents exist (terrain
-  // loaded or aircraft plotted); pre-DEM renders use the provisional default
-  // extents (0..1000) whose midpoint must not poison the session state.
-  const haveRealExtents = terrainReady || altitudes.length > 0;
-  if (haveRealExtents) profileAltLineM = profileClampAltLine(profileAltLineM, { min, max, span });
-  const altLineAlt = haveRealExtents ? profileAltLineM : (Number.isFinite(profileAltLineM) ? profileAltLineM : min + span / 2);
-  const totalKmAll = transect[transect.length - 1].km || 0;
-  profileDatumKm = profileClampDatumKm(profileDatumKm, totalKmAll);
-  profileGeom = { min, max, span, top, bottom, H, W, totalKm: totalKmAll, terrain, transect };
-  const altLineY = profileYAtAlt(altLineAlt, profileGeom, top, bottom, H);
-
-  // Signature: rebuild only when the view, size, plotted set or datum line changes.
-  const sig = [W, H, tFirst.lat.toFixed(3), tFirst.lon.toFixed(3), tLast.lat.toFixed(3), tLast.lon.toFixed(3), bearingDeg.toFixed(1), terrainReady, Math.round(altLineAlt), Math.round(profileDatumKm * 100),
-    plotted.map(p => {
-      const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
-      return `${p.a.address}:${p.alt.toFixed(0)}:${p.color || ''}:${track?.color || ''}`;
-    }).join('|')].join('~');
-  if (!force && sig === profileSig) return;
-  profileSig = sig;
-
-  let terrainPath = '';
-  if (terrainReady) {
-    const pts = [];
-    for (let i = 0; i < transect.length; i++) {
-      if (!Number.isFinite(terrain[i])) continue;
-      pts.push(`${xOf(transect[i].km / (transect[transect.length - 1].km || 1)).toFixed(1)},${yOf(terrain[i]).toFixed(1)}`);
-    }
-    if (pts.length >= 2) terrainPath = `<polygon points="0,${H - bottom} ${pts.join(' ')} ${W},${H - bottom}" fill="${THEME.line}" opacity="0.35"/><polyline points="${pts.join(' ')}" fill="none" stroke="${THEME.muted}" stroke-width="1.5"/>`;
-  }
-
-  let dots = '';
-  const dotObstacles = [];
-  for (const p of plotted) {
-    const color = p.color || typeStripeColor(p.a);
-    const xx = xOf(p.f).toFixed(1), yy = yOf(p.alt).toFixed(1);
-    const agl = p.agl != null ? ` AGL ${fmtAltCompact(p.agl)}` : '';
-    const track = selectedTracks.get(p.a.address) || selectedTracks.get(canonicalAddress(String(p.a.address).toLowerCase()));
-    const selected = !!track;
-    dotObstacles.push({ x: Number(xx), y: Number(yy), r: selected ? 10 : 7 });
-    const haloColor = selected ? s3dResolveColor(track.color || color, color) : color;
-    dots += `<g class="profile-dot${selected ? ' selected' : ''}" data-addr="${esc(p.a.address)}" tabindex="0" role="button" ` +
-      `title="${esc(displayName(p.a) || p.a.address)} · ${esc(fmtAlt(p.alt))}${esc(agl)}">` +
-      (selected ? `<circle class="profile-halo" cx="${xx}" cy="${yy}" r="9" fill="none" stroke="${esc(haloColor)}" stroke-width="2" opacity="0.85"/>` : '') +
-      `<circle cx="${xx}" cy="${yy}" r="5" fill="${color}" stroke="${THEME.bg}" stroke-width="1.5"/>` +
-      `<circle cx="${xx}" cy="${yy}" r="11" fill="transparent"/></g>`;
-  }
-
-  if (profileGeom) profileGeom.dots = dotObstacles;
-
-  // Draggable datum line at profileAltLineM: dashed accent across the plot,
-  // end handles, ticks where the terrain polyline crosses it. (Its altitude
-  // readout lives in the single combined pill on the vertical datum below,
-  // auto-placed clear of the aircraft dots.) Dragging updates this group's
-  // transform directly (see handlers after renderProfile); sig rebuilds
-  // redraw it.
-  let altTicks = '';
-  if (terrainReady && altLineY != null) {
-    const totalKmT = transect[transect.length - 1].km || 1;
-    for (let i = 0; i < transect.length - 1; i++) {
-      const a0 = terrain[i], a1 = terrain[i + 1];
-      if (!Number.isFinite(a0) || !Number.isFinite(a1)) continue;
-      if (altLineAlt < Math.min(a0, a1) || altLineAlt > Math.max(a0, a1)) continue;
-      const fr = a1 === a0 ? 0 : (altLineAlt - a0) / (a1 - a0);
-      const km = transect[i].km + (transect[i + 1].km - transect[i].km) * fr;
-      altTicks += `<circle cx="${xOf(km / totalKmT).toFixed(1)}" cy="0" r="2.6" fill="${THEME.accent}" stroke="${THEME.bg}" stroke-width="1" pointer-events="none"/>`;
-    }
-  }
-  const altLineLabel = fmtAltNoCommas(altLineAlt);
-  const altLineHtml = altLineY == null ? '' :
-    `<g class="profile-altline" data-altline transform="translate(0 ${altLineY.toFixed(1)})" tabindex="0" role="slider" aria-label="Altitude line" aria-valuemin="${Math.round(min)}" aria-valuemax="${Math.round(max)}" aria-valuenow="${Math.round(altLineAlt)}" aria-valuetext="${esc(altLineLabel)}">`
-    + `<line class="profile-altline-hit" x1="0" x2="${W}" y1="0" y2="0" stroke="transparent" stroke-width="18"/>`
-    + `<line x1="0" x2="${W}" y1="0" y2="0" stroke="${THEME.accent}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85" pointer-events="none"/>`
-    + altTicks
-    + `<circle cx="4" cy="0" r="3.5" fill="${THEME.accent}" pointer-events="none"/><circle cx="${W - 4}" cy="0" r="3.5" fill="${THEME.accent}" pointer-events="none"/>`
-    + `</g>`;
-
-  // Vertical datum line: from the datum altitude down/up to the terrain at
-  // profileDatumKm (signed km from the transect centre). One combined
-  // readout pill ("ALT, AGL: X, DIST", no thousands commas) auto-placed in
-  // the nearest spot clear of aircraft dots (profileDatumReadoutPos;
-  // top-left fallback). Rendered after the horizontal line so it wins grabs
-  // at the crossing; dragging updates transforms/labels directly.
-  let datumVHtml = '';
-  const terrAtDatum = profileTerrainAt(transect, terrain, profileDatumKm);
-  if (terrainReady && altLineY != null && terrAtDatum != null && totalKmAll > 0) {
-    const datumX = xOf(0.5 + profileDatumKm / totalKmAll);
-    const terrY = yOf(terrAtDatum);
-    const distLabel = fmtDatumDistKm(profileDatumKm);
-    const segTop = Math.min(altLineY, terrY).toFixed(1), segBot = Math.max(altLineY, terrY).toFixed(1);
-    const readoutText = `${fmtAltNoCommas(altLineAlt)}, AGL: ${fmtAltNoCommas(altLineAlt - terrAtDatum)}, ${distLabel}`;
-    const readoutW = Math.ceil(profileReadoutTextWidth(readoutText)) + 12;
-    const rPos = profileDatumReadoutPos(readoutW, 13, datumX, altLineY, (altLineY + terrY) / 2, W, H, top, dotObstacles);
-    datumVHtml = `<g class="profile-datumv" data-datumv transform="translate(${datumX.toFixed(1)} 0)" tabindex="0" role="slider" aria-label="Distance from profile centre" aria-valuemin="${Math.round(-totalKmAll / 2 * 100)}" aria-valuemax="${Math.round(totalKmAll / 2 * 100)}" aria-valuenow="${Math.round(profileDatumKm * 100)}" aria-valuetext="${esc(distLabel)}, ${esc(fmtAltNoCommas(altLineAlt - terrAtDatum))} AGL">`
-      + `<line class="profile-datumv-hit" x1="0" x2="0" y1="${segTop}" y2="${segBot}" stroke="transparent" stroke-width="16"/>`
-      + `<line class="profile-datumv-seg" x1="0" x2="0" y1="${altLineY.toFixed(1)}" y2="${terrY.toFixed(1)}" stroke="${THEME.accent}" stroke-width="1.5" stroke-dasharray="5 4" opacity="0.85" pointer-events="none"/>`
-      + `<circle cx="0" cy="${altLineY.toFixed(1)}" r="4" fill="${THEME.bg}" stroke="${THEME.accent}" stroke-width="2" pointer-events="none"/>`
-      + `</g>`
-      + `<g class="profile-datumv-readout" transform="translate(${rPos.x.toFixed(1)} ${rPos.y.toFixed(1)})" pointer-events="none"><rect class="profile-datumv-readoutbg" x="0" y="0" width="${readoutW}" height="13" rx="6.5" fill="${THEME.bg}" fill-opacity="0.88" stroke="${THEME.accent}" stroke-width="1"/><text class="profile-datumv-readoutval" x="6" y="10" fill="${THEME.accent}" font-size="10" font-weight="700">${esc(readoutText)}</text></g>`;
-  }
-  // First appearance since the panel opened (terrain can load after the
-  // idle timer would already have hidden it): show it and start the timer.
-  if (datumVHtml && !profileDatumSeen) { profileDatumSeen = true; noteProfileDatumInteraction(); }
-
-  const labels = `<text x="4" y="${top + 8}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(max))}</text>` +
-    `<text x="4" y="${H - 3}" fill="${THEME.muted}" font-size="10">${esc(fmtAltNoCommas(min))}</text>` +
-    // Centre notch (the vertical datum's zero): a tall accent tick through
-    // the bottom axis with a matching top tick and a "0" label, so the
-    // transect centre is unmistakable at a glance (was a 4px muted tick).
-    `<line x1="${W / 2}" x2="${W / 2}" y1="1" y2="8" stroke="${THEME.accent}" stroke-width="2.5" opacity="0.95"/>` +
-    `<line x1="${W / 2}" x2="${W / 2}" y1="${H - 14}" y2="${H - 1}" stroke="${THEME.accent}" stroke-width="2.5" opacity="0.95"/>` +
-    `<text x="${W / 2}" y="${H - 17}" fill="${THEME.accent}" font-size="10" font-weight="700" text-anchor="middle" stroke="${THEME.bg}" stroke-width="3" paint-order="stroke">0</text>` +
-    `<text x="${W - 4}" y="${H - 3}" fill="${THEME.muted}" font-size="9" text-anchor="end">${esc(fmtDistanceKm(transect[transect.length - 1].km || 0))}</text>`;
-  const html = terrainReady
-    ? `<svg class="profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" aria-label="Terrain profile with aircraft altitudes" role="img">${terrainPath}${altLineHtml}${datumVHtml}${dots}${labels}</svg>`
-    : `<div class="profile-loading">Loading terrain…</div>`;
-  if (body.innerHTML !== html) body.innerHTML = html;
-}
 
 function fmtAltNoCommas(v) {
   return fmtAlt(v).replace(/,/g, '');
-}
-function fmtDatumDistKm(km) {
-  // Free-moving datum: distance resolves to 0.01 km (10 m) so any dragged
-  // position is readable, unlike the 1-decimal km used for axis totals.
-  const sign = km > 0.004 ? '+' : km < -0.004 ? '−' : '';
-  if (useImperialDistanceUnits()) return `${sign}${(Math.abs(km) * 0.621371).toFixed(2)} mi`;
-  return `${sign}${Math.abs(km).toFixed(2)} km`;
 }
 // Exact width of the datum readout text, so the pill hugs its content (the
 // old 6.4px-per-char estimate left a visible tail on most strings). Same font
 // as the SVG text: 10px, weight 700.
 let profileReadoutMeasureCtx = null;
-function profileReadoutTextWidth(text) {
-  try {
-    profileReadoutMeasureCtx = profileReadoutMeasureCtx || document.createElement('canvas').getContext('2d');
-    profileReadoutMeasureCtx.font = '700 10px system-ui, sans-serif';
-    return profileReadoutMeasureCtx.measureText(text).width;
-  } catch (_) { return text.length * 6.4; }
-}
 // The profile measuring aids (vertical datum line + its readout, horizontal
 // altitude line) appear on interaction and clear out of the way after
 // PROFILE_DATUM_IDLE_HIDE_MS of inactivity so the chart stays clean. A class
 // on the panel hides them without a re-render; any interaction brings them
 // back (a click on the plot also re-places both).
-function noteProfileDatumInteraction() {
-  const panel = $('profilePanel');
-  if (panel) panel.classList.remove('datum-idle');
-  if (profileDatumHideTimer) clearTimeout(profileDatumHideTimer);
-  profileDatumHideTimer = setTimeout(() => {
-    profileDatumHideTimer = null;
-    // A held (stationary) pointer refreshes nothing, so never hide mid-drag.
-    if (profileDatumVDrag || profileAltLineDrag) { noteProfileDatumInteraction(); return; }
-    $('profilePanel')?.classList.add('datum-idle');
-  }, PROFILE_DATUM_IDLE_HIDE_MS);
-}
 // Datum-line interaction: delegated on #profileBody (survives SVG rebuilds).
 // During a drag only the group's transform/label move (no re-render); the
 // commit on pointerup/keyboard re-renders once via the signature.
@@ -8361,38 +8099,6 @@ function noteProfileDatumInteraction() {
   });
 }
 
-function setProfile(on) {
-  profileOn = !!on;
-  // Leaflet calls onRemove before dropping the layer from _layers, so
-  // hasLayer() is still true inside that callback. A plain hasLayer guard
-  // therefore recurses forever; this explicit flag breaks the cycle.
-  if (map && !profileLayerSyncing) {
-    const has = map.hasLayer(profileLayer);
-    profileLayerSyncing = true;
-    try {
-      if (profileOn && !has) map.addLayer(profileLayer);
-      else if (!profileOn && has) map.removeLayer(profileLayer);
-    } finally {
-      profileLayerSyncing = false;
-    }
-  }
-  try { localStorage.setItem('ogn_profile_on', profileOn ? '1' : '0'); } catch (_) {}
-  const panel = $('profilePanel');
-  if (panel) panel.hidden = !profileOn;
-  syncProfileLauncher(profileOn && profileCollapsed);
-  if (profileOn) {
-    // Fresh open: the datum readout is shown and starts its idle timer.
-    profileDatumSeen = false;
-    noteProfileDatumInteraction();
-    renderProfile(true);
-  } else {
-    profileDatumSeen = false;
-    if (profileDatumHideTimer) {
-      clearTimeout(profileDatumHideTimer);
-      profileDatumHideTimer = null;
-    }
-  }
-}
 
 
 map.on('click', e => {
