@@ -30,6 +30,7 @@ import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-aloft.js';
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold } from './replay-ui.js';
+import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './replay-camera.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -3855,47 +3856,77 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
 // with the animation and the view shakes. Cache the altitude-to-ground offset
 // while the camera orientation is stable, then apply it to the smoothly
 // interpolated replay position instead.
-function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOverride = null) {
-  const ground = L.latLng(lat, lng);
-  if (!map3dReady || !map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return ground;
-  // Camera positioning uses the reported altitude as-is; the marker/line
-  // clearance rule (ground + 12 m) must not lift the camera.
-  const renderAlt = Number.isFinite(altMSL)
-    ? Number(altMSL)
-    : (s3dTerrainMaxM(lng, lat) ?? 0);
-  if (!(renderAlt > 0)) return s3dCameraCenterForPoint(lng, lat, altMSL, bearingOverride, pitchOverride) || ground;
-  const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(map3d.getPitch?.()) || 0);
-  const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(map3d.getBearing?.()) || 0);
-  const sig = [
-    replayFollowAddress || '',
-    map3d.getZoom?.(),
-    pitchDeg,
-    bearingDeg
-  ].map(v => typeof v === 'string' ? v : Math.round((Number(v) || 0) * 100)).join(':');
-  if (s3dReplayCenterSig !== sig || !s3dReplayCenterRatio) {
-    const corrected = s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg);
-    if (!corrected || !Number.isFinite(corrected.lat) || !Number.isFinite(corrected.lng)) return ground;
-    const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
-    s3dReplayCenterRatio = {
-      northPerM: (corrected.lat - lat) * 111320 / renderAlt,
-      eastPerM: (corrected.lng - lng) * metersPerLng / renderAlt
-    };
-    s3dReplayCenterSig = sig;
-  }
-  // A DEM tile can finish loading mid-replay and change the rendered altitude
-  // by tens of metres. Ease the correction instead of snapping the camera.
-  if (s3dReplaySmoothSig !== sig || s3dReplaySmoothAlt == null) {
-    s3dReplaySmoothAlt = renderAlt;
-    s3dReplaySmoothSig = sig;
-  } else {
-    s3dReplaySmoothAlt += (renderAlt - s3dReplaySmoothAlt) * 0.25;
-  }
-  const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
-  return L.latLng(
-    lat + s3dReplayCenterRatio.northPerM * s3dReplaySmoothAlt / 111320,
-    s3dWrapLon(lng + s3dReplayCenterRatio.eastPerM * s3dReplaySmoothAlt / metersPerLng)
-  );
-}
+initReplayCamera({
+  map3dReady: () => map3dReady,
+  map3d: () => map3d,
+  s3dTerrainMaxM: (...a) => s3dTerrainMaxM(...a),
+  s3dCameraCenterForPoint: (...a) => s3dCameraCenterForPoint(...a),
+  replayFollowAddress: () => replayFollowAddress,
+  get s3dReplayCenterSig() { return s3dReplayCenterSig; },
+  set s3dReplayCenterSig(v) { s3dReplayCenterSig = v; },
+  get s3dReplayCenterRatio() { return s3dReplayCenterRatio; },
+  set s3dReplayCenterRatio(v) { s3dReplayCenterRatio = v; },
+  get s3dReplaySmoothSig() { return s3dReplaySmoothSig; },
+  set s3dReplaySmoothSig(v) { s3dReplaySmoothSig = v; },
+  get s3dReplaySmoothAlt() { return s3dReplaySmoothAlt; },
+  set s3dReplaySmoothAlt(v) { s3dReplaySmoothAlt = v; },
+  s3dWrapLon: (...a) => s3dWrapLon(...a),
+  map3dActive: () => map3dActive,
+  map3dPaused: () => map3dPaused,
+  map: () => map,
+  get replayPanEndTimer() { return replayPanEndTimer; },
+  set replayPanEndTimer(v) { replayPanEndTimer = v; },
+  get replayPanGestureActive() { return replayPanGestureActive; },
+  set replayPanGestureActive(v) { replayPanGestureActive = v; },
+  get replayPanStartTarget() { return replayPanStartTarget; },
+  set replayPanStartTarget(v) { replayPanStartTarget = v; },
+  get replayPanStartPitch() { return replayPanStartPitch; },
+  set replayPanStartPitch(v) { replayPanStartPitch = v; },
+  get replayPanStartZoom() { return replayPanStartZoom; },
+  set replayPanStartZoom(v) { replayPanStartZoom = v; },
+  get replayFollowOffset() { return replayFollowOffset; },
+  set replayFollowOffset(v) { replayFollowOffset = v; },
+  get chaseUserAdjusted() { return chaseUserAdjusted; },
+  set chaseUserAdjusted(v) { chaseUserAdjusted = v; },
+  get chaseUserZoom() { return chaseUserZoom; },
+  set chaseUserZoom(v) { chaseUserZoom = v; },
+  get chaseUserPitch() { return chaseUserPitch; },
+  set chaseUserPitch(v) { chaseUserPitch = v; },
+  get chaseUserPitchSet() { return chaseUserPitchSet; },
+  set chaseUserPitchSet(v) { chaseUserPitchSet = v; },
+  activeFollowAddress: (...a) => activeFollowAddress(...a),
+  get replayLeadCenter() { return replayLeadCenter; },
+  set replayLeadCenter(v) { replayLeadCenter = v; },
+  stop3DFollowAlign: (...a) => stop3DFollowAlign(...a),
+  syncRecenterButton: (...a) => syncRecenterButton(...a),
+  replayActive: () => replayActive,
+  replayChaseActive: () => replayChaseActive,
+  replayFpvActive: () => replayFpvActive,
+  followChaseActive: () => followChaseActive,
+  followFpvActive: () => followFpvActive,
+  followedAddress: () => followedAddress,
+  get replayChaseBasePitch() { return replayChaseBasePitch; },
+  set replayChaseBasePitch(v) { replayChaseBasePitch = v; },
+  get replayChaseOverTerrain() { return replayChaseOverTerrain; },
+  set replayChaseOverTerrain(v) { replayChaseOverTerrain = v; },
+  get followChaseBasePitch() { return followChaseBasePitch; },
+  set followChaseBasePitch(v) { followChaseBasePitch = v; },
+  get followChaseOverTerrain() { return followChaseOverTerrain; },
+  set followChaseOverTerrain(v) { followChaseOverTerrain = v; },
+  focusCourseRaw: (...a) => focusCourseRaw(...a),
+  REPLAY_LEAD_FRACTION: () => REPLAY_LEAD_FRACTION,
+  s3dViewportSize: (...a) => s3dViewportSize(...a),
+  stationRangePointKm: (...a) => stationRangePointKm(...a),
+  cameraTerrainObstructed: (...a) => cameraTerrainObstructed(...a),
+  REPLAY_CHASE_TERRAIN_SAMPLES: () => REPLAY_CHASE_TERRAIN_SAMPLES,
+  REPLAY_CHASE_TERRAIN_CLEARANCE_M: () => REPLAY_CHASE_TERRAIN_CLEARANCE_M,
+  REPLAY_CHASE_OVER_TERRAIN_PITCH: () => REPLAY_CHASE_OVER_TERRAIN_PITCH,
+  REPLAY_CHASE_PITCH: () => REPLAY_CHASE_PITCH,
+  syncChaseTerrainPitch: (...a) => syncChaseTerrainPitch(...a),
+  replayTsMs: () => replayTsMs,
+  interpolateReplayFocusPosition: (...a) => interpolateReplayFocusPosition(...a),
+  distMeters: (...a) => distMeters(...a),
+});
 
 function ensureS3dMarkerFx(item) {
   if (!item?.el) return;
@@ -7092,19 +7123,6 @@ let replayPanStartPitch = null;
 let replayPanStartZoom = null;
 let replayPanEndTimer = null;
 
-function replayCameraCenterNow() {
-  if (map3dReady && map3dActive && !map3dPaused) {
-    const c = map3d?.getCenter?.();
-    if (c) {
-      const lng = Array.isArray(c) ? c[0] : c.lng;
-      const lat = Array.isArray(c) ? c[1] : c.lat;
-      if (Number.isFinite(lng) && Number.isFinite(lat)) {
-        return L.latLng(lat, s3dWrapLon(lng));
-      }
-    }
-  }
-  return map.getCenter?.() || null;
-}
 
 /** True when the chase-drone (CC) camera is the active follow mode. */
 function ccCameraActive() {
@@ -7145,101 +7163,9 @@ function setCcManualZoom(zoom) {
   try { map3d.setZoom(chaseUserZoom); } catch (_) {}
 }
 
-function clearReplayFollowOffset() {
-  if (replayPanEndTimer !== null) {
-    clearTimeout(replayPanEndTimer);
-    replayPanEndTimer = null;
-  }
-  replayPanGestureActive = false;
-  replayPanStartTarget = null;
-  replayPanStartPitch = null;
-  replayPanStartZoom = null;
-  replayFollowOffset = null;
-  // Manual CC zoom/pitch overrides are part of replay framing; clear them on
-  // recenter/mode transitions so the camera returns to default chase framing.
-  chaseUserAdjusted = false;
-  chaseUserZoom = null;
-  chaseUserPitch = null;
-  chaseUserPitchSet = false;
-}
 
-function beginReplayManualPan() {
-  if (!activeFollowAddress()) return false;
-  // A new pointer gesture supersedes a pending wheel timeout; otherwise the
-  // timer could commit the offset in the middle of a drag.
-  if (replayPanEndTimer !== null) {
-    clearTimeout(replayPanEndTimer);
-    replayPanEndTimer = null;
-  }
-  if (!replayPanGestureActive) {
-    replayPanStartTarget = replayLeadCenter || replayCameraCenterNow();
-    replayPanStartPitch = Number(map3d?.getPitch?.());
-    replayPanStartZoom = Number(map3d?.getZoom?.());
-    replayPanGestureActive = true;
-  }
-  stop3DFollowAlign();
-  syncRecenterButton();
-  return true;
-}
 
-function endReplayManualPan() {
-  if (!replayPanGestureActive) return false;
-  const actual = replayCameraCenterNow();
-  if (actual && replayPanStartTarget) {
-    const deltaLat = actual.lat - replayPanStartTarget.lat;
-    const deltaLng = s3dWrapLon(actual.lng - replayPanStartTarget.lng);
-    const prev = replayFollowOffset;
-    replayFollowOffset = L.latLng((prev?.lat || 0) + deltaLat, s3dWrapLon((prev?.lng || 0) + deltaLng));
-  }
-  replayPanGestureActive = false;
-  replayPanStartTarget = null;
-  if (replayPanEndTimer !== null) {
-    clearTimeout(replayPanEndTimer);
-    replayPanEndTimer = null;
-  }
-  // In CC mode, preserve user-changed pitch/zoom as the new chase baseline.
-  // Terrain safety may temporarily override pitch, but the base is restored
-  // once the sight line is clear. Only commit values the user actually moved so
-  // a plain tap does not freeze the geometry-driven default framing.
-  const ccActive = replayActive
-    ? (!!replayChaseActive && !replayFpvActive)
-    : (!!followChaseActive && !followFpvActive && !!followedAddress);
-  if (ccActive && map3d && map3dReady && map3dActive) {
-    const p = Number(map3d.getPitch?.());
-    const startP = Number(replayPanStartPitch);
-    if (Number.isFinite(p) && (!Number.isFinite(startP) || Math.abs(p - startP) > 0.5)) {
-      const clamped = Math.max(0, Math.min(85, p));
-      if (replayActive) {
-        replayChaseBasePitch = clamped;
-        replayChaseOverTerrain = false;
-      } else {
-        followChaseBasePitch = clamped;
-        followChaseOverTerrain = false;
-      }
-      chaseUserPitch = clamped;
-      chaseUserPitchSet = true;
-    }
-    const z = Number(map3d.getZoom?.());
-    const startZ = Number(replayPanStartZoom);
-    if (Number.isFinite(z) && (!Number.isFinite(startZ) || Math.abs(z - startZ) > 0.02)) {
-      chaseUserZoom = Math.max(1, Math.min(24, z));
-      chaseUserAdjusted = true;
-    }
-  }
-  replayPanStartPitch = null;
-  replayPanStartZoom = null;
-  syncRecenterButton();
-  return true;
-}
 
-function scheduleReplayPanEnd() {
-  if (!activeFollowAddress()) return;
-  if (replayPanEndTimer !== null) clearTimeout(replayPanEndTimer);
-  replayPanEndTimer = setTimeout(() => {
-    replayPanEndTimer = null;
-    endReplayManualPan();
-  }, 260);
-}
 
 function focusCourseRaw() {
   if (replayActive) {
@@ -7256,115 +7182,19 @@ function focusCourseRaw() {
   return ((course % 360) + 360) % 360;
 }
 
-function replayFocusCourse() {
-  if (replayActive) {
-    // Chase/FPV keep camera control; no lead framing.
-    if ((typeof replayChaseActive !== 'undefined' && replayChaseActive) || (typeof replayFpvActive !== 'undefined' && replayFpvActive)) return null;
-    return focusCourseRaw();
-  }
-  if ((typeof followChaseActive !== 'undefined' && followChaseActive) || (typeof followFpvActive !== 'undefined' && followFpvActive)) return null;
-  return focusCourseRaw();
-}
 
 
 /** Screen point where the aircraft should sit: behind centre along its course. */
-function replayLeadScreenTarget(course, width, height, bearing = 0) {
-  const cx = width / 2, cy = height / 2;
-  const target = { x: cx, y: cy, leadPx: 0 };
-  if (!Number.isFinite(course) || !width || !height) return target;
-  const delta = (course - bearing) * Math.PI / 180;
-  target.leadPx = Math.min(width, height) * REPLAY_LEAD_FRACTION;
-  target.x = cx - Math.sin(delta) * target.leadPx;
-  target.y = cy + Math.cos(delta) * target.leadPx;
-  return target;
-}
 
 /**
  * Shift an altitude-corrected camera centre forward along the replay course.
  * unproject() converts the screen lead into a ground offset in whichever map
  * is active, so this works at any zoom and in either 2D or 3D.
  */
-function replayLeadCameraCenter(base, course) {
-  if (!activeFollowAddress() || !base || !Number.isFinite(course)) return base;
-  if (!Number.isFinite(base.lat) || !Number.isFinite(base.lng)) return base;
-  const use3D = map3dReady && map3dActive && !map3dPaused;
-  const bearing = use3D ? (Number(map3d.getBearing?.()) || 0) : 0;
-  const size = use3D
-    ? s3dViewportSize()
-    : (map.getSize?.() || {});
-  const width = size.width || size.x || 0;
-  const height = size.height || size.y || 0;
-  const lead = replayLeadScreenTarget(course, width, height, bearing);
-  if (!lead.leadPx) return base;
-  const delta = (course - bearing) * Math.PI / 180;
-  const fx = Math.sin(delta), fy = -Math.cos(delta);
-  try {
-    if (use3D) {
-      const p0 = map3d.project?.([base.lng, base.lat]);
-      if (p0 && Number.isFinite(p0.x) && Number.isFinite(p0.y)) {
-        const ahead = map3d.unproject?.([p0.x + fx * lead.leadPx, p0.y + fy * lead.leadPx]);
-        if (ahead && Number.isFinite(ahead.lng) && Number.isFinite(ahead.lat)) {
-          return L.latLng(ahead.lat, s3dWrapLon(ahead.lng));
-        }
-      }
-    }
-    const cpx = map.latLngToContainerPoint(base);
-    const ahead = map.containerPointToLatLng([cpx.x + fx * lead.leadPx, cpx.y + fy * lead.leadPx]);
-    if (ahead && Number.isFinite(ahead.lat) && Number.isFinite(ahead.lng)) return ahead;
-  } catch (err) {}
-  return base;
-}
 
 /** Ease the lead centre itself so course changes never snap the camera. */
-function replaySmoothedLeadCenter(target) {
-  if (!target || !Number.isFinite(target.lat) || !Number.isFinite(target.lng)) {
-    replayLeadCenter = null;
-    return null;
-  }
-  if (!replayLeadCenter) {
-    replayLeadCenter = L.latLng(target.lat, target.lng);
-    return replayLeadCenter;
-  }
-  const lat = replayLeadCenter.lat + (target.lat - replayLeadCenter.lat) * 0.45;
-  const dLon = s3dWrapLon(target.lng - replayLeadCenter.lng) * 0.45;
-  replayLeadCenter = L.latLng(lat, s3dWrapLon(replayLeadCenter.lng + dLon));
-  return replayLeadCenter;
-}
 
 /** Approximate camera eye position/altitude from MapLibre v6 public APIs. */
-function replayChaseCameraPose(pitchOverrideDeg = null) {
-  if (!map3d) return null;
-  try {
-    const c = map3d.getCenter?.();
-    if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return null;
-    const pitchDeg = Number.isFinite(pitchOverrideDeg)
-      ? pitchOverrideDeg
-      : (Number(map3d.getPitch?.()) || 0);
-    const bearingDeg = Number(map3d.getBearing?.()) || 0;
-    const zoom = Number(map3d.getZoom?.()) || 0;
-    const canvas = map3d.getCanvas?.();
-    const heightPx = canvas?.clientHeight || canvas?.height || 0;
-    let targetElev = null;
-    if (typeof map3d.getCameraTargetElevation === 'function') targetElev = map3d.getCameraTargetElevation();
-    if (!Number.isFinite(targetElev)) targetElev = 0;
-    const halfFovTan = Math.tan(Math.atan(3 / 4));
-    const cameraToCenterDistancePx = (0.5 / halfFovTan) * heightPx;
-    const metersPerPixel = 40075016.686 * Math.max(0.01, Math.cos(c.lat * Math.PI / 180)) / (512 * Math.pow(2, zoom));
-    const cameraToCenterM = cameraToCenterDistancePx * metersPerPixel;
-    const pitchRad = pitchDeg * Math.PI / 180;
-    const alt = targetElev + Math.cos(pitchRad) * cameraToCenterM;
-    const shiftM = Math.sin(pitchRad) * cameraToCenterM;
-    let lat = c.lat, lng = s3dWrapLon(c.lng);
-    if (shiftM > 0 && typeof stationRangePointKm === 'function') {
-      const shifted = stationRangePointKm(c.lat, c.lng, (bearingDeg + 180) % 360, shiftM / 1000);
-      if (shifted && Number.isFinite(shifted[0]) && Number.isFinite(shifted[1])) {
-        lat = shifted[0]; lng = s3dWrapLon(shifted[1]);
-      }
-    }
-    if (!Number.isFinite(alt)) return null;
-    return { lat, lng, alt };
-  } catch (err) { return null; }
-}
 
 /**
  * True when terrain along camera->target sight line rises above it.
@@ -7399,17 +7229,7 @@ function cameraTerrainObstructed(camera, targetLat, targetLon, targetAltM, opts 
   return false;
 }
 
-function replayChaseTerrainObstructed(lat, lon, alt) {
-  if (!replayChaseActive || !map3dReady || !map3dActive || map3dPaused) return false;
-  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(alt)) return false;
-  const camera = replayChaseCameraPose();
-  if (!camera) return false;
-  return cameraTerrainObstructed(camera, lat, lon, alt, { samples: REPLAY_CHASE_TERRAIN_SAMPLES, clearanceM: REPLAY_CHASE_TERRAIN_CLEARANCE_M });
-}
 
-function replayChasePitchTarget() {
-  return replayChaseOverTerrain ? REPLAY_CHASE_OVER_TERRAIN_PITCH : (replayChaseBasePitch || REPLAY_CHASE_PITCH);
-}
 function followChasePitchTarget() {
   return followChaseOverTerrain ? REPLAY_CHASE_OVER_TERRAIN_PITCH : (followChaseBasePitch || REPLAY_CHASE_PITCH);
 }
@@ -7424,7 +7244,6 @@ function syncChaseTerrainPitch() {
     ? (replayChaseBasePitch || REPLAY_CHASE_PITCH)
     : (followChaseBasePitch || REPLAY_CHASE_PITCH);
 }
-function syncReplayChaseTerrainPitch(lat, lon, alt) { return syncChaseTerrainPitch(lat, lon, alt, 'replay'); }
 
 
 // Camera altitude follows the aircraft but ignores packet-to-packet jitter and
@@ -8111,22 +7930,6 @@ function stopLiveFollowSmoothRaf() {
 // one step per fix (very visible in a circling chase as 1 Hz camera jerks).
 // Sample the interpolated path on both sides of the playhead to get a heading
 // that varies continuously while turning.
-function replayCourseSmoothed(windowSec = 1.2) {
-  if (!replayActive || !Number.isFinite(replayTsMs)) return null;
-  const wMs = Math.max(150, windowSec * 1000);
-  const a = interpolateReplayFocusPosition(replayTsMs - wMs);
-  const b = interpolateReplayFocusPosition(replayTsMs + wMs);
-  if (a && b && Number.isFinite(a.lat) && Number.isFinite(a.lon) && Number.isFinite(b.lat) && Number.isFinite(b.lon)) {
-    const span = distMeters(a.lat, a.lon, b.lat, b.lon);
-    if (Number.isFinite(span) && span > 8) {
-      const heading = bearingDeg(a.lat, a.lon, b.lat, b.lon);
-      if (Number.isFinite(heading)) return ((heading % 360) + 360) % 360;
-    }
-  }
-  const mid = interpolateReplayFocusPosition(replayTsMs);
-  const c = Number(mid?.course);
-  return Number.isFinite(c) && !mid?.noFix ? ((c % 360) + 360) % 360 : null;
-}
 
 // Course used for chase orientation, independent of where the camera currently
 // looks (base logic duplicated in the camera update before this refactor).
