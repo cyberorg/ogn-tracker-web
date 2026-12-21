@@ -47,6 +47,7 @@ import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } fr
 import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
 import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-map.js';
+import { initMenuHover, bindDesktopMenuHover } from './prefs.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -9367,74 +9368,11 @@ syncInstallAppButton();
 const desktopMenuHover = window.matchMedia('(min-width: 801px) and (hover: hover)');
 const MENU_HOVER_OPEN_DELAY_MS = 150;
 const MENU_HOVER_CLOSE_DELAY_MS = 100;
-function bindDesktopMenuHover(control, open, close, options = null) {
-  if (!control) return;
-  const config = Array.isArray(options) ? { openTargets: options } : (options || {});
-  const targets = config.openTargets && config.openTargets.length ? config.openTargets : [control];
-  const openDelay = config.openDelay ?? MENU_HOVER_OPEN_DELAY_MS;
-  const closeDelay = config.closeDelay ?? MENU_HOVER_CLOSE_DELAY_MS;
-  let openTimer = null;
-  let closeTimer = null;
-  let suppressNextClick = false;
-  const cancelOpen = () => {
-    if (openTimer === null) return;
-    clearTimeout(openTimer);
-    openTimer = null;
-  };
-  const cancelClose = () => {
-    if (closeTimer === null) return;
-    clearTimeout(closeTimer);
-    closeTimer = null;
-  };
-
-  // Re-entering any part of the control cancels a pending close, but only the
-  // configured trigger targets start an open timer.
-  control.addEventListener('mouseenter', cancelClose);
-  for (const target of targets) {
-    target.addEventListener('mouseenter', () => {
-      if (!desktopMenuHover.matches) return;
-      cancelClose();
-      if (openTimer !== null) return;
-      openTimer = setTimeout(() => {
-        openTimer = null;
-        open();
-      }, openDelay);
-    });
-    // Keyboard focus opens immediately; suppress the Enter/Space click that
-    // would otherwise toggle the freshly opened panel closed again.
-    target.addEventListener('focusin', () => {
-      if (!desktopMenuHover.matches) return;
-      let focusVisible = true;
-      try { focusVisible = target.matches(':focus-visible'); } catch (e) {}
-      if (!focusVisible) return;
-      cancelOpen();
-      cancelClose();
-      suppressNextClick = true;
-      open();
-    });
-    target.addEventListener('click', event => {
-      if (!suppressNextClick) return;
-      suppressNextClick = false;
-      event.preventDefault();
-      event.stopImmediatePropagation();
-    }, true);
-  }
-  control.addEventListener('mouseleave', () => {
-    if (!desktopMenuHover.matches || control.contains(document.activeElement)) return;
-    cancelOpen();
-    if (closeTimer !== null) return;
-    closeTimer = setTimeout(() => {
-      closeTimer = null;
-      close(false);
-    }, closeDelay);
-  });
-  // Clicks remain immediate and must never be undone by a pending hover timer.
-  control.addEventListener('pointerdown', () => {
-    suppressNextClick = false;
-    cancelOpen();
-    cancelClose();
-  }, true);
-}
+initMenuHover({
+  MENU_HOVER_OPEN_DELAY_MS: () => MENU_HOVER_OPEN_DELAY_MS,
+  MENU_HOVER_CLOSE_DELAY_MS: () => MENU_HOVER_CLOSE_DELAY_MS,
+  desktopMenuHover: () => desktopMenuHover,
+});
 
 // The preference control also contains the saved-location cycle button.
 // Only the gear and the panel should open it; hovering the location button must not.

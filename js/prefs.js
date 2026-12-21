@@ -317,3 +317,84 @@ export function initPrefs(c) {
 }
 
 export { isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults };
+
+// bindDesktopMenuHover: hover-open behaviour for the desktop menu. Extracted
+// from app.js Dec 21 2026. Live state stays in app.js and is reached through hoverCtx
+// accessors.
+
+let hoverCtx = null;
+
+function bindDesktopMenuHover(control, open, close, options = null) {
+  if (!control) return;
+  const config = Array.isArray(options) ? { openTargets: options } : (options || {});
+  const targets = config.openTargets && config.openTargets.length ? config.openTargets : [control];
+  const openDelay = config.openDelay ?? hoverCtx.MENU_HOVER_OPEN_DELAY_MS();
+  const closeDelay = config.closeDelay ?? hoverCtx.MENU_HOVER_CLOSE_DELAY_MS();
+  let openTimer = null;
+  let closeTimer = null;
+  let suppressNextClick = false;
+  const cancelOpen = () => {
+    if (openTimer === null) return;
+    clearTimeout(openTimer);
+    openTimer = null;
+  };
+  const cancelClose = () => {
+    if (closeTimer === null) return;
+    clearTimeout(closeTimer);
+    closeTimer = null;
+  };
+
+  // Re-entering any part of the control cancels a pending close, but only the
+  // configured trigger targets start an open timer.
+  control.addEventListener('mouseenter', cancelClose);
+  for (const target of targets) {
+    target.addEventListener('mouseenter', () => {
+      if (!hoverCtx.desktopMenuHover().matches) return;
+      cancelClose();
+      if (openTimer !== null) return;
+      openTimer = setTimeout(() => {
+        openTimer = null;
+        open();
+      }, openDelay);
+    });
+    // Keyboard focus opens immediately; suppress the Enter/Space click that
+    // would otherwise toggle the freshly opened panel closed again.
+    target.addEventListener('focusin', () => {
+      if (!hoverCtx.desktopMenuHover().matches) return;
+      let focusVisible = true;
+      try { focusVisible = target.matches(':focus-visible'); } catch (e) {}
+      if (!focusVisible) return;
+      cancelOpen();
+      cancelClose();
+      suppressNextClick = true;
+      open();
+    });
+    target.addEventListener('click', event => {
+      if (!suppressNextClick) return;
+      suppressNextClick = false;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+    }, true);
+  }
+  control.addEventListener('mouseleave', () => {
+    if (!hoverCtx.desktopMenuHover().matches || control.contains(document.activeElement)) return;
+    cancelOpen();
+    if (closeTimer !== null) return;
+    closeTimer = setTimeout(() => {
+      closeTimer = null;
+      close(false);
+    }, closeDelay);
+  });
+  // Clicks remain immediate and must never be undone by a pending hover timer.
+  control.addEventListener('pointerdown', () => {
+    suppressNextClick = false;
+    cancelOpen();
+    cancelClose();
+  }, true);
+}
+
+export function initMenuHover(c) {
+  hoverCtx = c;
+}
+
+export { bindDesktopMenuHover };
