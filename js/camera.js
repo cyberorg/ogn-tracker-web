@@ -5,7 +5,7 @@
 // state lives here and is exported back for the rest of the app and the G
 // bridge.
 
-import { s3dWrapLon } from './geo.js';
+import { s3dWrapLon, bearingDeg } from './geo.js';
 
 export const FPV_ZOOM = 15.2;
 // Level-cruise pitch: the view sits 5° below the horizon (90 − 5).

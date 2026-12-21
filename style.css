@@ -935,8 +935,8 @@ html.list-mode .list-back-to-map{display:grid}
 .units-icon,.track-colours-icon{margin-right:2px}
 .halo-icon{display:inline-flex;align-items:center;margin-right:2px;color:var(--accent)}
 .halo-icon svg{display:block;width:13px;height:13px}
-.altitude-line-icon,.contrast-icon{display:inline-flex;align-items:center;margin-right:2px;color:var(--muted-light)}
-.altitude-line-icon svg,.contrast-icon svg{display:block;width:13px;height:13px}
+.altitude-line-icon,.contrast-icon,.track-shadow-icon{display:inline-flex;align-items:center;margin-right:2px;color:var(--muted-light)}
+.altitude-line-icon svg,.contrast-icon svg,.track-shadow-icon svg{display:block;width:13px;height:13px}
 .replay-labels-icon{display:inline-flex;align-items:center;margin-right:2px;color:var(--muted-light)}
 .replay-labels-icon svg{display:block;width:13px;height:13px}
 .label-with-icon{display:inline-flex;align-items:center}
