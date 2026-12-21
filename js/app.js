@@ -7,7 +7,7 @@ import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
 import { initS3dVolumes, s3dClearAirspaceGroup, s3dVolumeTerrainM, s3dAirspaceTerrainFloor, s3dVolumeRingMaxPts, s3dDensifyVolumeRing, s3dVolumeBuildBegin, s3dVolumeBuildEnd, s3dVolumeCullBounds, s3dVolumeBoundsKey, s3dLonLatInBounds, s3dVolumeBaseTubeGeom, s3dBuildVolumeRingMeshes, s3dBuildAirspaceVolumes, s3dAirspaceFcSig, sync3DAirspace } from './s3d-volumes.js';
 import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures } from './s3d-tracks.js';
-import { initMarkers, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
+import { initMarkers, markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
 import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace } from './cine.js';
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
 import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from './utils.js';
@@ -1414,6 +1414,30 @@ initMarkers({
   replayFocusMarker: () => replayFocusMarker,
   isEmergency: (...a) => isEmergency(...a),
   labelsMode: () => labelsMode,
+  $: (...a) => $(...a),
+  THEME: () => THEME,
+  BIRCOM_TYPE: () => BIRCOM_TYPE,
+  getResolvedType: (...a) => getResolvedType(...a),
+  getDisplayStatus: (...a) => getDisplayStatus(...a),
+  getInferredStatus: (...a) => getInferredStatus(...a),
+  displayName: (...a) => displayName(...a),
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  resolveCssColor: (...a) => resolveCssColor(...a),
+  typeStripeColor: (...a) => typeStripeColor(...a),
+  serverNow: (...a) => serverNow(...a),
+  distMeters: (...a) => distMeters(...a),
+  s3dIsBulkPriority: (...a) => s3dIsBulkPriority(...a),
+  shouldShowLiveHud: (...a) => shouldShowLiveHud(...a),
+  liveFocusHudText: (...a) => liveFocusHudText(...a),
+  bearingDeg: (...a) => bearingDeg(...a),
+  isLiveHudActive: (...a) => isLiveHudActive(...a),
+  esc: (...a) => esc(...a),
+  focusHudHtml: (...a) => focusHudHtml(...a),
+  compIsRetrieve: (...a) => compIsRetrieve(...a),
+  DRIVE_GROUP_RADIUS_M: () => DRIVE_GROUP_RADIUS_M,
+  DRIVE_GROUP_SPEED_TOLERANCE_KMH: () => DRIVE_GROUP_SPEED_TOLERANCE_KMH,
+  buddies: () => buddies,
+  ICONS: () => ICONS,
 });
 initS3dMap({
   get map3d() { return map3d; },
@@ -12324,282 +12348,6 @@ function resolveCssColor(value, fallback = THEME.accent) {
 
 // The marker body follows the aircraft type stripe. The focus/selected halo
 // still follows the track colour so it matches the list dot and track line.
-function markerColorStyle(color, haloColor = color) {
-  const hex = /^#[0-9a-f]{6}$/i.test(String(color)) ? String(color) : THEME.accent;
-  const haloHex = /^#[0-9a-f]{6}$/i.test(String(haloColor)) ? String(haloColor) : hex;
-  return `--marker-color:${hex};--halo-ring:${haloHex}55;--halo-glow:${haloHex}aa`;
-}
-
-// Displayed "last seen" uses receipt time (when our system first stored this
-// fix) when known: delayed feeders (Airtribune ~200 s trail, Flymaster
-// play_delay) then read fresh while fixes keep arriving. receivedAtMs stays
-// the event time for scoring, tracks and extrapolation.
-function displaySeenMs(a) {
-  const r = Number(a?.receiptAtMs);
-  if (Number.isFinite(r) && r > 0) return r;
-  const e = Number(a?.receivedAtMs);
-  return Number.isFinite(e) && e > 0 ? e : 0;
-}
-// Live label freshness: aircraft are green under 3 minutes; stations get a
-// longer 10-minute window because their beacons are naturally more sporadic.
-const LIVE_SEEN_FRESH_MS = 180000;
-const STATION_SEEN_FRESH_MS = 600000;
-function liveSeenDotFreshMs(a) {
-  const t = getResolvedType(a);
-  return (t === 15 || t === BIRCOM_TYPE) ? STATION_SEEN_FRESH_MS : LIVE_SEEN_FRESH_MS;
-}
-function liveSeenDotClass(a) {
-  const ts = displaySeenMs(a);
-  if (!Number.isFinite(ts) || ts <= 0) return 'stale';
-  return Math.max(0, serverNow() - ts) < liveSeenDotFreshMs(a) ? 'fresh' : 'stale';
-}
-
-function liveSeenDotHtml(a) {
-  const cls = liveSeenDotClass(a);
-  const minutes = liveSeenDotFreshMs(a) / 60000;
-  const title = cls === 'fresh'
-    ? `Last seen under ${minutes} minutes ago`
-    : `Last seen ${minutes}+ minutes ago`;
-  return `<span class="seen-dot ${cls}" role="img" title="${title}" aria-label="${title}"></span>`;
-}
-
-// Shared signature for 2D icons, 3D DOM icons, and label scheduling. Keeping
-// this in one place lets both renderers skip HTML rebuilds when nothing that
-// affects the marker image changed.
-// Car-marker eligibility: device-reported Vehicle (FANET status/type 21)
-// or inferred Driving. Retrieve-flagged aircraft keep their existing van
-// icon in markerIcon but do not group as cars (a flagged pilot can be
-// airborne; grouping is for devices actually on the road together).
-function carMarkerEligible(a) {
-  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  if (getDisplayStatus(a) === 'Vehicle' || getResolvedType(a) === 21) return true;
-  return getInferredStatus(a) === 'Driving';
-}
-
-// Walking-marker eligibility: device-reported Walking (FANET status) or
-// inferred Walking (ground-level movement in the walking speed band).
-// Stations never show it (mirrors inferActivityFor's type-15 exclusion);
-// unlike cars, walkers are not grouped.
-function walkingMarkerEligible(a) {
-  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  if (getResolvedType(a) === 15) return false;
-  if (getDisplayStatus(a) === 'Walking') return true;
-  return getInferredStatus(a) === 'Walking';
-}
-
-// Collapse eligible devices that share a place (and roughly a speed) —
-// e.g. several trackers in the same vehicle — onto one representative car
-// marker with a count badge. Priority aircraft (selected/followed/pinned/
-// buddy/emergency/HUD: s3dIsBulkPriority) are never grouped, so they
-// always keep an individual marker; grouped members stay in the list and
-// ungroup as soon as one becomes priority. Returns { reps, members }:
-// reps maps representative address -> group size, members is the set of
-// non-representative addresses to skip in the marker syncs.
-function drivingMarkerGroups(list) {
-  const reps = new Map();
-  const members = new Set();
-  const byRep = new Map();
-  const candidates = (Array.isArray(list) ? list : [])
-    .filter(a => a?.address && carMarkerEligible(a) && !s3dIsBulkPriority(a))
-    .sort((x, y) => String(x.address).localeCompare(String(y.address)));
-  const grouped = new Set();
-  for (const rep of candidates) {
-    if (grouped.has(rep.address)) continue;
-    grouped.add(rep.address);
-    let count = 1;
-    const memberList = [rep.address];
-    for (const a of candidates) {
-      if (a === rep || grouped.has(a.address)) continue;
-      if (distMeters(rep.lat, rep.lon, a.lat, a.lon) > DRIVE_GROUP_RADIUS_M) continue;
-      const repSpeed = rep.speed != null ? Number(rep.speed) : NaN;
-      const aSpeed = a.speed != null ? Number(a.speed) : NaN;
-      if (Number.isFinite(repSpeed) && Number.isFinite(aSpeed) &&
-          Math.abs(aSpeed - repSpeed) > DRIVE_GROUP_SPEED_TOLERANCE_KMH) continue;
-      grouped.add(a.address);
-      members.add(a.address);
-      memberList.push(a.address);
-      count++;
-    }
-    reps.set(rep.address, count);
-    byRep.set(rep.address, memberList);
-  }
-  return { reps, members, byRep };
-}
-
-// Pilot-marker groups: one pilot can carry several devices (main, reserve,
-// backup) that transmit under different 24-bit ids but resolve to the same
-// name - PureTrack groups exactly these under one account. We only have the
-// resolved name, so equal non-address-like names within PILOT_GROUP_RADIUS_M
-// collapse onto one representative marker with the same count badge and
-// tap-to-fan-out as car groups. The radius is wider than the car radius on
-// purpose: a device's last fix can lag the pilot by up to a minute (600 m at
-// 40 km/h), and no speed tolerance is applied - speed is noisy per device and
-// one pilot's devices report different values while flying together. Devices
-// genuinely apart (a tracker riding in the car at the LZ, the glider in the
-// air) stay separate markers; car-classified devices are claimed by the car
-// pass first. The representative is the freshest member with hysteresis, so
-// the single marker follows the latest packet without hopping between
-// devices.
-const PILOT_GROUP_RADIUS_M = 1000;
-// A name shared by many live devices is generic ("XCT" appears on 32) - never
-// merge those, or a whole fleet would collapse onto one marker.
-const PILOT_GROUP_MAX_DEVICES = 6;
-const pilotGroupRepByName = new Map();
-function pilotMarkerGroups(list, taken) {
-  const reps = new Map();
-  const members = new Set();
-  const byRep = new Map();
-  const nameOf = a => {
-    const n = String(displayName(a) || '').trim();
-    if (!n) return '';
-    // Address-like labels (93C7C6, PUR136555, unknown) identify a device,
-    // not a pilot - never group on them.
-    const flat = n.toLowerCase().replace(/[^a-z0-9]/g, '');
-    if (flat === canonicalAddress(a.address) || /^(?:[a-z]{2,5})?[0-9a-f]{6}$/.test(flat)) return '';
-    return n.toLowerCase();
-  };
-  const candidates = (Array.isArray(list) ? list : [])
-    .filter(a => a?.address && !taken.has(a.address) && getResolvedType(a) !== 15 &&
-      Number.isFinite(a.lat) && Number.isFinite(a.lon) && !s3dIsBulkPriority(a))
-    .map(a => ({ a, name: nameOf(a) }))
-    .filter(x => x.name)
-    .sort((x, y) => x.name.localeCompare(y.name) || String(x.a.address).localeCompare(String(y.a.address)));
-  const nameCount = new Map();
-  for (const cand of candidates) nameCount.set(cand.name, (nameCount.get(cand.name) || 0) + 1);
-  const grouped = new Set();
-  for (const cand of candidates) {
-    if (grouped.has(cand.a.address)) continue;
-    if ((nameCount.get(cand.name) || 0) > PILOT_GROUP_MAX_DEVICES) continue;
-    grouped.add(cand.a.address);
-    const cluster = [cand.a];
-    for (const other of candidates) {
-      if (other.a === cand.a || grouped.has(other.a.address) || other.name !== cand.name) continue;
-      if (distMeters(cand.a.lat, cand.a.lon, other.a.lat, other.a.lon) > PILOT_GROUP_RADIUS_M) continue;
-      grouped.add(other.a.address);
-      cluster.push(other.a);
-    }
-    if (cluster.length < 2) continue;
-    const freshest = cluster.reduce((x, y) => (Number(y.receivedAtMs) || 0) > (Number(x.receivedAtMs) || 0) ? y : x);
-    let rep = pilotGroupRepByName.get(cand.name);
-    const repA = rep ? cluster.find(x => x.address === rep) : null;
-    // Switch only when the current lead went quiet for a minute: steady state
-    // keeps one marker identity.
-    if (!repA || (Number(freshest.receivedAtMs) || 0) - (Number(repA.receivedAtMs) || 0) > 60000) rep = freshest.address;
-    pilotGroupRepByName.set(cand.name, rep);
-    reps.set(rep, cluster.length);
-    byRep.set(rep, cluster.map(x => x.address));
-    for (const a of cluster) if (a.address !== rep) members.add(a.address);
-  }
-  for (const name of [...pilotGroupRepByName.keys()]) {
-    if (!candidates.some(c => c.name === name)) pilotGroupRepByName.delete(name);
-  }
-  return { reps, members, byRep };
-}
-
-// Every attribute group the marker syncs collapse: car groups first (their
-// addresses are then off-limits to pilot grouping).
-function allMarkerGroups(list) {
-  const groups = drivingMarkerGroups(list);
-  const pilot = pilotMarkerGroups(list, new Set([...groups.reps.keys(), ...groups.members]));
-  for (const [addr, count] of pilot.reps) groups.reps.set(addr, count);
-  for (const addr of pilot.members) groups.members.add(addr);
-  for (const [addr, memberList] of pilot.byRep) groups.byRep.set(addr, memberList);
-  return groups;
-}
-
-function liveMarkerIconSig(a, focused = false) {
-  const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || '';
-  const selected = selectedTracks.has(a.address) ? 1 : 0;
-  const starred = buddies.has(a.address) ? 1 : 0;
-  const base = `${getResolvedType(a)}_${getDisplayStatus(a)}_${getInferredStatus(a)}_${a.course ?? ''}_${isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${starred}_${displayName(a)}_${liveSeenDotClass(a)}`;
-  if (!focused) return base;
-  const hudText = shouldShowLiveHud(a) ? liveFocusHudText(a) : 'none';
-  return `${base}_focus_${hudText}`;
-}
-
-// Ground pictograms (driving/vehicle van, walking figure) are side profiles
-// facing east at 0deg, so their screen direction of travel is
-// course-bearing-90 (2D bearing is always 0). A side profile rotated past a
-// quarter turn would be upside down, so leftward headings are mirrored
-// left-right instead of rotated through half a turn: the pictogram still
-// points along travel, stays upright, and lies on its side at most when
-// heading due north/south. Retrieve vans keep their baked icon rotation.
-function groundPictogramTransform(a, bearingDeg = 0) {
-  if (!a) return null;
-  if (a.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address)) return null;
-  if (!(getDisplayStatus(a) === 'Vehicle' || getResolvedType(a) === 21 || getInferredStatus(a) === 'Driving' || walkingMarkerEligible(a))) return null;
-  const course = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
-  if (!Number.isFinite(course)) return null;
-  const b = Number.isFinite(bearingDeg) ? bearingDeg : 0;
-  // Screen direction of travel, clockwise from east (screen y points down).
-  const dir = ((course - b - 90) % 360 + 360) % 360;
-  const mirrored = dir > 90 && dir < 270;
-  // Mirroring reverses the nose by half a turn, so fold the rotation back.
-  let angle = mirrored ? dir - 180 : dir;
-  if (angle > 180) angle -= 360;
-  return `rotate(${angle.toFixed(1)}deg)${mirrored ? ' scaleX(-1)' : ''}`;
-}
-
-function markerIcon(a, opts = {}) {
-  const type = getResolvedType(a);
-  const isRetrieve = !!(a?.address && typeof compIsRetrieve === 'function' && compIsRetrieve(a.address));
-  const isVehicle = getDisplayStatus(a) === 'Vehicle' || type === 21;
-  // Inferred Driving shows the same side-profile van SVG as device Vehicle.
-  const isDriving = getInferredStatus(a) === 'Driving';
-  // Device-reported (FANET) or inferred Walking shows the walking SVG.
-  // Vehicle/driving win over walking when both somehow apply (the retrieve/
-  // vehicle branch below is checked first).
-  const isWalking = walkingMarkerEligible(a);
-  const useVehicleSvg = isRetrieve || isVehicle || isDriving;
-  const useWalkingSvg = !useVehicleSvg && isWalking;
-  const rawAngle = Number.isFinite(a.displayCourse) ? a.displayCourse : a.course;
-  // Car/walking pictograms are upright side profiles that point along their
-  // travel direction (mirrored rather than tipped over when heading left);
-  // everything else rotates plainly by its course. Retrieve vans keep the
-  // baked course-90 rotation (their course is the pilot's, not a van's).
-  // The cluster-count badge is HTML outside the rotating SVG, so the number
-  // stays upright.
-  const pictoTransform = type === 15 ? null : ((useVehicleSvg || useWalkingSvg) ? groundPictogramTransform(a, 0) : null);
-  const angle = (rawAngle == null || type === 15) ? 0 : ((useVehicleSvg || useWalkingSvg) ? rawAngle - 90 : rawAngle);
-  const svgTransform = pictoTransform || `rotate(${angle}deg)`;
-  const emergClass = isEmergency(a) ? ' emergency' : '';
-  const focused = isLiveHudActive(a.address);
-  const showHud = focused && shouldShowLiveHud(a);
-  // Starred is a marker style of its own (halo + saved colour), not a
-  // selection: it never implies a track, HUD or list selection.
-  const selected = selectedTracks.has(a.address);
-  const starred = buddies.has(a.address);
-  const markerColor = resolveCssColor(isRetrieve ? '#f59e0b' : typeStripeColor(a), THEME.accent);
-  const trackColor = selectedTracks.get(a.address)?.color || buddies.get(a.address)?.color || THEME.accent;
-  const trackColorHex = resolveCssColor(trackColor, THEME.accent);
-  const name = esc(displayName(a));
-  const nameHtml = `<div class="glider-label has-seen-dot" title="${name}"><span class="label-name">${isRetrieve ? '🚐 ' : ''}${name}</span>${liveSeenDotHtml(a)}</div>`;
-  let svgPath = ICONS.default;
-  if (useVehicleSvg) {
-    // Retrieve vans, vehicles and inferred drivers share the van/car SVG.
-    svgPath = ICONS.vehicle;
-  } else if (useWalkingSvg) {
-    // FANET/inferred walkers: side-profile striding figure, rotated by
-    // course-90 above so it points along the heading.
-    svgPath = ICONS.walking;
-  } else switch(type) {
-    case 2: case 5: case 8: case 9: case 16: svgPath = ICONS.airplane; break;
-    case 3: svgPath = ICONS.heli; break;
-    case 4: case 7: svgPath = ICONS.para; break;
-    case 6: svgPath = ICONS.hang; break;
-    case 13: svgPath = ICONS.drone; break;
-    case 11: case 12: svgPath = ICONS.balloon; break;
-    case 15: svgPath = ICONS.tower; break;
-    case BIRCOM_TYPE: svgPath = ICONS.bircom; break;
-  }
-  // Grouped marker (car or pilot): badge shows how many device IDs share it.
-  const groupCount = Number(opts?.count) || 1;
-  const countBadgeHtml = groupCount > 1 ? `<span class="car-count-badge">${groupCount}</span>` : '';
-  return L.divIcon({
-    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? focusHudHtml(liveFocusHudText(a)) : ''}</div>`
-  });
-}
 
 
 function popupRow(label, value) {
