@@ -367,3 +367,151 @@ export function initExport(ctx) {
     await startManual(canvas, mime);
   });
 }
+
+// IGC export: building the IGC text, its CRC and the downloadable zip. Extracted
+// from app.js Dec 21 2026. Live state stays in app.js and is reached through igcCtx
+// accessors.
+
+let igcCtx = null;
+
+function igcCrc32(bytes) {
+  let crc = 0xffffffff;
+  for (let i = 0; i < bytes.length; i++) crc = igcCtx.IGC_CRC32_TABLE()[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
+  return (crc ^ 0xffffffff) >>> 0;
+}
+function buildIgcText(points, name) {
+  const d0 = new Date(Number(points[0][3]) * 1000);
+  const dateStr = `${igcCtx.igcPad(d0.getUTCDate())}${igcCtx.igcPad(d0.getUTCMonth() + 1)}${igcCtx.igcPad(d0.getUTCFullYear() % 100)}`;
+  const lines = [
+    'AOGN001',
+    `HFDTE${dateStr}`,
+    `HFPLTPILOTINCHARGE:${name}`,
+    `HFGIDGLIDERID:${name}`
+  ];
+  for (const point of points) {
+    const lat = Number(point[0]);
+    const lon = Number(point[1]);
+    const alt = point[2] === null || point[2] === undefined ? null : Number(point[2]);
+    const ts = Number(point[3]);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(ts)) continue;
+    const dt = new Date(ts * 1000);
+    const hms = `${igcCtx.igcPad(dt.getUTCHours())}${igcCtx.igcPad(dt.getUTCMinutes())}${igcCtx.igcPad(dt.getUTCSeconds())}`;
+    const latDeg = Math.floor(Math.abs(lat)), latMin = Math.round((Math.abs(lat) - latDeg) * 60000);
+    const lonDeg = Math.floor(Math.abs(lon)), lonMin = Math.round((Math.abs(lon) - lonDeg) * 60000);
+    const latStr = `${igcCtx.igcPad(latDeg, 2)}${igcCtx.igcPad(latMin, 5)}${lat >= 0 ? 'N' : 'S'}`;
+    const lonStr = `${igcCtx.igcPad(lonDeg, 3)}${igcCtx.igcPad(lonMin, 5)}${lon >= 0 ? 'E' : 'W'}`;
+    const altVal = Math.max(0, Math.round(Number.isFinite(alt) ? alt : 0));
+    lines.push(`B${hms}${latStr}${lonStr}A00000${igcCtx.igcPad(altVal, 5)}`);
+  }
+  return lines.join('\r\n') + '\r\n';
+}
+function buildIgcZip(files) {
+  const enc = new TextEncoder();
+  const now = new Date();
+  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
+  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
+  const locals = [];
+  const central = [];
+  let offset = 0;
+
+  for (const file of files) {
+    const nameBytes = enc.encode(file.name);
+    const dataBytes = enc.encode(file.data);
+    const crc = igcCrc32(dataBytes);
+
+    const local = new Uint8Array(30 + nameBytes.length);
+    const lv = new DataView(local.buffer);
+    lv.setUint32(0, 0x04034b50, true);
+    lv.setUint16(4, 20, true);
+    lv.setUint16(6, 0x0800, true);
+    lv.setUint16(8, 0, true);
+    lv.setUint16(10, dosTime, true);
+    lv.setUint16(12, dosDate, true);
+    lv.setUint32(14, crc, true);
+    lv.setUint32(18, dataBytes.length, true);
+    lv.setUint32(22, dataBytes.length, true);
+    lv.setUint16(26, nameBytes.length, true);
+    lv.setUint16(28, 0, true);
+    local.set(nameBytes, 30);
+    locals.push(local, dataBytes);
+
+    const dir = new Uint8Array(46 + nameBytes.length);
+    const dv = new DataView(dir.buffer);
+    dv.setUint32(0, 0x02014b50, true);
+    dv.setUint16(4, 20, true);
+    dv.setUint16(6, 20, true);
+    dv.setUint16(8, 0x0800, true);
+    dv.setUint16(10, 0, true);
+    dv.setUint16(12, dosTime, true);
+    dv.setUint16(14, dosDate, true);
+    dv.setUint32(16, crc, true);
+    dv.setUint32(20, dataBytes.length, true);
+    dv.setUint32(24, dataBytes.length, true);
+    dv.setUint16(28, nameBytes.length, true);
+    dv.setUint16(30, 0, true);
+    dv.setUint16(32, 0, true);
+    dv.setUint16(34, 0, true);
+    dv.setUint16(36, 0, true);
+    dv.setUint32(38, 0, true);
+    dv.setUint32(42, offset, true);
+    dir.set(nameBytes, 46);
+    central.push(dir);
+
+    offset += local.length + dataBytes.length;
+  }
+
+  const centralSize = central.reduce((sum, chunk) => sum + chunk.length, 0);
+  const eocd = new Uint8Array(22);
+  const ev = new DataView(eocd.buffer);
+  ev.setUint32(0, 0x06054b50, true);
+  ev.setUint16(4, 0, true);
+  ev.setUint16(6, 0, true);
+  ev.setUint16(8, central.length, true);
+  ev.setUint16(10, central.length, true);
+  ev.setUint32(12, centralSize, true);
+  ev.setUint32(16, offset, true);
+  ev.setUint16(20, 0, true);
+
+  return new Blob([...locals, ...central, eocd], { type: 'application/zip' });
+}
+async function downloadIgc(address) {
+  igcCtx.showToast('Preparing IGC export…', 1200);
+  const points = await igcCtx.fetchFullTrackPoints(address);
+  if (points.length < 2) {
+    igcCtx.showToast('No track points in the last 24 hours.', 3200);
+    return;
+  }
+  const segments = igcCtx.splitTrackSegments(points);
+  if (!segments.length) {
+    igcCtx.showToast('No complete track in the last 24 hours.', 3200);
+    return;
+  }
+  const a = igcCtx.aircraft().find(x => x.address === address);
+  const name = a ? igcCtx.displayName(a) : String(address).toUpperCase();
+  const safeName = name.replace(/[^a-z0-9_-]/gi, '_');
+  const first = new Date(Number(points[0][3]) * 1000);
+  const dateStr = `${igcCtx.igcPad(first.getUTCDate())}${igcCtx.igcPad(first.getUTCMonth() + 1)}${igcCtx.igcPad(first.getUTCFullYear() % 100)}`;
+
+  if (segments.length === 1) {
+    igcCtx.downloadBlob(new Blob([buildIgcText(segments[0], name)], { type: 'application/octet-stream' }), `${safeName}_${dateStr}.igc`);
+    igcCtx.showToast('IGC downloaded');
+    return;
+  }
+
+  const files = segments.map((segment, index) => {
+    const start = new Date(Number(segment[0][3]) * 1000);
+    const startHms = `${igcCtx.igcPad(start.getUTCHours())}${igcCtx.igcPad(start.getUTCMinutes())}${igcCtx.igcPad(start.getUTCSeconds())}`;
+    return {
+      name: `${safeName}_${dateStr}_T${igcCtx.igcPad(index + 1)}_${startHms}.igc`,
+      data: buildIgcText(segment, name)
+    };
+  });
+  igcCtx.downloadBlob(buildIgcZip(files), `${safeName}_${dateStr}_tracks.zip`);
+  igcCtx.showToast(`${segments.length} IGC tracks downloaded`, 2400);
+}
+
+export function initIgcExport(c) {
+  igcCtx = c;
+}
+
+export { igcCrc32, buildIgcText, buildIgcZip, downloadIgc };

@@ -39,6 +39,7 @@ import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayF
 import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile } from './profile-chart.js';
 import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, rawAglFor, aglActivityFromLiveHistory, aglActivityFromSelectedTrack, inferActivityFor, aircraftIsStationary, stationaryFreezeCandidate, stationaryDisplayPosFor, collapseStationaryRunsForDisplay } from './activity.js';
 import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
+import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from './export.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -6697,11 +6698,16 @@ const IGC_CRC32_TABLE = (() => {
 
 const igcPad = (n, len = 2) => String(Math.floor(Math.abs(n))).padStart(len, '0');
 
-function igcCrc32(bytes) {
-  let crc = 0xffffffff;
-  for (let i = 0; i < bytes.length; i++) crc = IGC_CRC32_TABLE[(crc ^ bytes[i]) & 0xff] ^ (crc >>> 8);
-  return (crc ^ 0xffffffff) >>> 0;
-}
+initIgcExport({
+  IGC_CRC32_TABLE: () => IGC_CRC32_TABLE,
+  igcPad: (...a) => igcPad(...a),
+  showToast: (...a) => showToast(...a),
+  fetchFullTrackPoints: (...a) => fetchFullTrackPoints(...a),
+  splitTrackSegments: (...a) => splitTrackSegments(...a),
+  aircraft: () => aircraft,
+  displayName: (...a) => displayName(...a),
+  downloadBlob: (...a) => downloadBlob(...a),
+});
 
 function downloadBlob(blob, filename) {
   const url = URL.createObjectURL(blob);
@@ -6713,139 +6719,9 @@ function downloadBlob(blob, filename) {
 }
 
 
-function buildIgcText(points, name) {
-  const d0 = new Date(Number(points[0][3]) * 1000);
-  const dateStr = `${igcPad(d0.getUTCDate())}${igcPad(d0.getUTCMonth() + 1)}${igcPad(d0.getUTCFullYear() % 100)}`;
-  const lines = [
-    'AOGN001',
-    `HFDTE${dateStr}`,
-    `HFPLTPILOTINCHARGE:${name}`,
-    `HFGIDGLIDERID:${name}`
-  ];
-  for (const point of points) {
-    const lat = Number(point[0]);
-    const lon = Number(point[1]);
-    const alt = point[2] === null || point[2] === undefined ? null : Number(point[2]);
-    const ts = Number(point[3]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(ts)) continue;
-    const dt = new Date(ts * 1000);
-    const hms = `${igcPad(dt.getUTCHours())}${igcPad(dt.getUTCMinutes())}${igcPad(dt.getUTCSeconds())}`;
-    const latDeg = Math.floor(Math.abs(lat)), latMin = Math.round((Math.abs(lat) - latDeg) * 60000);
-    const lonDeg = Math.floor(Math.abs(lon)), lonMin = Math.round((Math.abs(lon) - lonDeg) * 60000);
-    const latStr = `${igcPad(latDeg, 2)}${igcPad(latMin, 5)}${lat >= 0 ? 'N' : 'S'}`;
-    const lonStr = `${igcPad(lonDeg, 3)}${igcPad(lonMin, 5)}${lon >= 0 ? 'E' : 'W'}`;
-    const altVal = Math.max(0, Math.round(Number.isFinite(alt) ? alt : 0));
-    lines.push(`B${hms}${latStr}${lonStr}A00000${igcPad(altVal, 5)}`);
-  }
-  return lines.join('\r\n') + '\r\n';
-}
 
 
-function buildIgcZip(files) {
-  const enc = new TextEncoder();
-  const now = new Date();
-  const dosTime = (now.getHours() << 11) | (now.getMinutes() << 5) | Math.floor(now.getSeconds() / 2);
-  const dosDate = ((now.getFullYear() - 1980) << 9) | ((now.getMonth() + 1) << 5) | now.getDate();
-  const locals = [];
-  const central = [];
-  let offset = 0;
 
-  for (const file of files) {
-    const nameBytes = enc.encode(file.name);
-    const dataBytes = enc.encode(file.data);
-    const crc = igcCrc32(dataBytes);
-
-    const local = new Uint8Array(30 + nameBytes.length);
-    const lv = new DataView(local.buffer);
-    lv.setUint32(0, 0x04034b50, true);
-    lv.setUint16(4, 20, true);
-    lv.setUint16(6, 0x0800, true);
-    lv.setUint16(8, 0, true);
-    lv.setUint16(10, dosTime, true);
-    lv.setUint16(12, dosDate, true);
-    lv.setUint32(14, crc, true);
-    lv.setUint32(18, dataBytes.length, true);
-    lv.setUint32(22, dataBytes.length, true);
-    lv.setUint16(26, nameBytes.length, true);
-    lv.setUint16(28, 0, true);
-    local.set(nameBytes, 30);
-    locals.push(local, dataBytes);
-
-    const dir = new Uint8Array(46 + nameBytes.length);
-    const dv = new DataView(dir.buffer);
-    dv.setUint32(0, 0x02014b50, true);
-    dv.setUint16(4, 20, true);
-    dv.setUint16(6, 20, true);
-    dv.setUint16(8, 0x0800, true);
-    dv.setUint16(10, 0, true);
-    dv.setUint16(12, dosTime, true);
-    dv.setUint16(14, dosDate, true);
-    dv.setUint32(16, crc, true);
-    dv.setUint32(20, dataBytes.length, true);
-    dv.setUint32(24, dataBytes.length, true);
-    dv.setUint16(28, nameBytes.length, true);
-    dv.setUint16(30, 0, true);
-    dv.setUint16(32, 0, true);
-    dv.setUint16(34, 0, true);
-    dv.setUint16(36, 0, true);
-    dv.setUint32(38, 0, true);
-    dv.setUint32(42, offset, true);
-    dir.set(nameBytes, 46);
-    central.push(dir);
-
-    offset += local.length + dataBytes.length;
-  }
-
-  const centralSize = central.reduce((sum, chunk) => sum + chunk.length, 0);
-  const eocd = new Uint8Array(22);
-  const ev = new DataView(eocd.buffer);
-  ev.setUint32(0, 0x06054b50, true);
-  ev.setUint16(4, 0, true);
-  ev.setUint16(6, 0, true);
-  ev.setUint16(8, central.length, true);
-  ev.setUint16(10, central.length, true);
-  ev.setUint32(12, centralSize, true);
-  ev.setUint32(16, offset, true);
-  ev.setUint16(20, 0, true);
-
-  return new Blob([...locals, ...central, eocd], { type: 'application/zip' });
-}
-
-async function downloadIgc(address) {
-  showToast('Preparing IGC export…', 1200);
-  const points = await fetchFullTrackPoints(address);
-  if (points.length < 2) {
-    showToast('No track points in the last 24 hours.', 3200);
-    return;
-  }
-  const segments = splitTrackSegments(points);
-  if (!segments.length) {
-    showToast('No complete track in the last 24 hours.', 3200);
-    return;
-  }
-  const a = aircraft.find(x => x.address === address);
-  const name = a ? displayName(a) : String(address).toUpperCase();
-  const safeName = name.replace(/[^a-z0-9_-]/gi, '_');
-  const first = new Date(Number(points[0][3]) * 1000);
-  const dateStr = `${igcPad(first.getUTCDate())}${igcPad(first.getUTCMonth() + 1)}${igcPad(first.getUTCFullYear() % 100)}`;
-
-  if (segments.length === 1) {
-    downloadBlob(new Blob([buildIgcText(segments[0], name)], { type: 'application/octet-stream' }), `${safeName}_${dateStr}.igc`);
-    showToast('IGC downloaded');
-    return;
-  }
-
-  const files = segments.map((segment, index) => {
-    const start = new Date(Number(segment[0][3]) * 1000);
-    const startHms = `${igcPad(start.getUTCHours())}${igcPad(start.getUTCMinutes())}${igcPad(start.getUTCSeconds())}`;
-    return {
-      name: `${safeName}_${dateStr}_T${igcPad(index + 1)}_${startHms}.igc`,
-      data: buildIgcText(segment, name)
-    };
-  });
-  downloadBlob(buildIgcZip(files), `${safeName}_${dateStr}_tracks.zip`);
-  showToast(`${segments.length} IGC tracks downloaded`, 2400);
-}
 
 const ALERT_FOCUS_ZOOM = 12;
 const SELECT_FOCUS_ZOOM = 12;
