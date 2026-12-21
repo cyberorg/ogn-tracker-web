@@ -38,7 +38,6 @@ const SHELL = [
   './js/aircraft-list.js',
   './js/webgl-recovery.js',
   './js/s3d-arrow-layer.js',
-  './js/live-markers.js',
   './js/profile-chart.js',
   './js/activity.js',
   './js/tracks.js',
