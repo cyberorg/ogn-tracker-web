@@ -21,6 +21,7 @@ const SHELL = [
   './js/camera.js',
   './js/measure.js',
   './js/export.js',
+  './js/hud.js',
   './js/replay.js',
   './js/track-transport.js',
   './js/live-transport.js',

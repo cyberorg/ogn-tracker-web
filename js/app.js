@@ -16,6 +16,7 @@ import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSaved
 import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, camProbeNote, resetChaseTerrainState, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
 import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureLine, measureMarkers, measure3dLayer, measure3dLine, measure3dDots, measure3dDrag, measureLayer, MEASURE_CLEAR_HTML, measureIcon, ensureMeasure3DElements, syncMeasureCursor, setMeasurePopupDetached, syncMarkerPopupHandlersForMeasure, positionMeasure3D, startMeasure3DDrag, syncMeasure3DDots, clearMeasure, syncMeasureSelection, selectMeasurePoint, measureElevationAt, measureAltitudeDelta, updateMeasureReadout, nudgeMeasurePoint, renderMeasure, addMeasurePoint, setMeasureMode } from './measure.js';
 import { initExport } from './export.js';
+import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -86,17 +87,6 @@ const WIND_ALOFT_ICON =
   '<path fill="currentColor" d="m 844.97389,1201.8303 c -60.83412,-7.203 -112.68913,-49.6677 -131.35301,-107.5665 -16.49132,-51.1593 -6.05829,-100.75643 28.45459,-135.26933 20.80911,-20.8091 53.74492,-35.5809 79.56508,-35.6851 l 7.33334,-0.03 -0.37076,39.72 -0.37077,39.71993 -3.97084,0.3026 c -13.16232,1.0029 -28.44194,12.1527 -34.69816,25.3198 -6.22327,13.0978 -4.47222,33.8885 4.39525,52.1864 6.07049,12.5263 21.19275,27.4431 34.40961,33.942 14.49997,7.1299 29.93846,9.6406 46.3301,7.5344 24.80834,-3.1876 43.04392,-10.3394 61.57174,-24.1478 21.75814,-16.2158 36.83729,-38.019 44.84855,-64.8471 2.75865,-9.2381 3.64485,-15.5568 4.1733,-29.7557 0.83736,-22.49933 -1.81533,-40.92363 -9.08222,-63.08083 -9.85465,-30.0475 -25.01726,-53.9786 -48.75442,-76.9488 -26.20916,-25.3624 -55.22465,-40.856 -93.14805,-49.7391 l -12,-2.8108 -410.99997,-0.3823 -410.999983,-0.3822 v -39.9627 -39.9628 l 560.999973,-0.3905 c 533.62186,-0.3715 561.48806,-0.507 570.99996,-2.7766 5.5,-1.3123 16.0908,-4.4084 23.5351,-6.8802 55.3192,-18.36804 99.428,-61.69109 118.849,-116.7318 7.472,-21.17623 9.9357,-35.65367 10.0843,-59.25778 0.1012,-16.08609 -0.4261,-23.54285 -2.1439,-30.31641 -13.9946,-55.18113 -58.104,-92.40241 -114.3029,-96.45333 -44.4579,-3.20461 -82.5716,31.70535 -82.6685,75.71973 -0.049,22.06524 15.3507,40.43925 36.2114,43.20653 l 6.4355,0.8537 v 40.02493 40.02493 l -11.1668,-0.85835 c -42.5942,-3.27405 -81.88,-31.01453 -100.26,-70.79556 -7.4322,-16.08608 -10.0879,-27.51519 -10.8604,-46.7395 -1.1088,-27.5909 3.5724,-49.10455 16.2469,-74.66667 24.7326,-49.88155 72.7765,-82.0972 129.3904,-86.7624 34.3447,-2.83013 81.0585,8.74258 113.5457,28.12943 72.7818,43.43275 110.4914,124.31987 97.8845,209.96232 -3.4066,23.14241 -7.7584,40.93419 -14.2858,58.40552 -30.7561,82.32251 -98.9568,144.42291 -183.182,166.79701 -30.0227,7.9754 -35.7761,8.4523 -109.8149,9.1033 l -67.83589,0.5964 5.94153,6.2176 c 31.68816,33.1601 55.62306,78.9978 65.59156,125.6142 5.1473,24.0711 6.5477,39.2136 5.8254,62.99223 -1.0165,33.4614 -7.7567,59.4252 -23.0216,88.6808 -17.9329,34.3688 -45.60239,62.9346 -80.32072,82.9225 -22.50048,12.9539 -55.15561,22.9166 -83.0112,25.3256 -17.17451,1.4854 -20.68159,1.4748 -33.99999,-0.1021 z M 142.97393,935.28127 v -40 h 232.66665 232.66665 v 40 40 H 375.64058 142.97393 Z M 0.307267,604.63922 v -39.97535 l 345.666653,-0.42516 c 382.44941,-0.4704 351.46728,0.25764 379.54856,-8.9189 77.88248,-25.4508 130.71242,-97.11493 131.24795,-178.03859 0.17613,-26.61486 -6.86391,-50.6577 -20.88726,-71.33334 -6.00581,-8.8548 -21.7426,-24.78831 -31.11792,-31.50692 -24.66925,-17.67865 -61.51458,-26.75203 -86.26994,-21.24449 -31.49504,7.00698 -54.79729,31.0139 -60.29843,62.12185 -3.29992,18.66046 -0.24231,30.71107 10.78306,42.49809 6.37379,6.81409 15.4615,11.61093 25.11907,13.2588 l 5.54155,0.94555 0.35348,39.82848 0.35348,39.82849 -11.18701,-0.85991 c -29.07138,-2.2346 -58.74967,-16.72436 -78.96574,-38.55324 -22.05107,-23.81029 -32.79308,-51.55372 -32.90477,-84.98336 -0.13956,-41.76741 16.30768,-80.55118 46.93099,-110.66668 20.06248,-19.72979 43.52436,-32.89752 71.78351,-40.28771 14.25376,-3.72757 17.58097,-4.09911 37.63606,-4.2027 32.65082,-0.16864 57.02582,5.26636 86.62926,19.31612 22.17824,10.52576 38.59146,22.20593 56.79006,40.41361 49.76888,49.79369 68.91412,114.68749 55.88565,189.42736 -13.20872,75.77388 -58.55776,142.37518 -125.08074,183.69827 -33.34053,20.71065 -76.97971,34.90576 -117.67231,38.27688 -9.89373,0.81963 -142.99326,1.32395 -352.88523,1.33709 L 0.307267,644.61456 Z M 142.86282,478.7272 c -0.30556,-0.30471 -0.38809,-18.30471 -0.18342,-40 l 0.37215,-39.44598 h 170.62784 170.62785 v 40 40 H 313.86281 c -93.74444,0 -170.69444,-0.24931 -170.99999,-0.55402 z"/>' +
   '</svg>';
 const OFFLINE_THRESHOLD_SEC = 180;
-// Eye icon for the collapsed-FPV-HUD restore button (stroke style, like the
-// other map-corner controls). Declared early: the restore control is
-// instantiated at module-eval time, before the FPV HUD section below.
-const WATCH_HUD_RESTORE_ICON =
-  '<svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true" focusable="false">' +
-  '<path d="M2 12s3.5-6.5 10-6.5S22 12 22 12s-3.5 6.5-10 6.5S2 12 2 12Z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/>' +
-  '<circle cx="12" cy="12" r="2.8" fill="none" stroke="currentColor" stroke-width="2"/>' +
-  '</svg>';
-// Collapse chevron shown in the instrument HUD's top-right corner: same
-// down-pointing glyph and style as the wind aloft chip's collapse button.
-const WATCH_HUD_COLLAPSE_ICON = CHIP_COLLAPSE_ICON_DOWN;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
 const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
@@ -1801,14 +1791,6 @@ let s3dLayerEventsBound = false; // 3D hover/zoom/render listeners registered on
 // pinch folded into the solved zoom) and the unified smoothing values that keep
 // eye altitude, pitch and zoom on one time constant (fix steps cannot make one
 // camera axis nod ahead of the others).
-let fpvClimbTrendEma = null;     // slow climb baseline for the HUD trend arrow
-let fpvClimbTrendAtMs = 0;
-let hudAvgClimb = null;          // ~30 s climb average for the HUD AVG row
-let hudAvgClimbAtMs = 0;
-let hudVarioSoundOn = false;     // live vario beeper toggle (HUD button; any live camera mode)
-let watchHudCollapsed = false;     // FPV HUD collapsed into the map-corner button
-let watchHudRestoreControl = null; // Leaflet corner button that re-expands the HUD
-let _hudAirspaceLastMs = 0;
 let map3dBaseKey = BASE_TO_3D[savedBaseLayer] || 'liberty';
 
 // One attribution button serves both 2D and 3D. Its open panel always shows
@@ -9186,34 +9168,55 @@ function syncProfileLauncher(show) {
   if (c) c.hidden = !show;
 }
 
-// Collapsed-FPV-HUD restore button sits directly above the wind-aloft launcher
-// in the bottom-right corner stack. Visible only while FPV is active and the
-// HUD is collapsed.
-const FpvHudRestoreControl = L.Control.extend({
-  options: { position: 'bottomright' },
-  onAdd: function () {
-    const container = L.DomUtil.create('div', 'leaflet-control-watch-hud');
-    const button = L.DomUtil.create('button', 'leaflet-control-watch-hud-btn', container);
-    button.type = 'button';
-    button.id = 'watchHudRestore';
-    button.innerHTML = WATCH_HUD_RESTORE_ICON;
-    const label = 'Show instrument HUD';
-    button.setAttribute('aria-label', label);
-    button.title = label;
-    container.hidden = true;
-    L.DomEvent.disableClickPropagation(container);
-    L.DomEvent.on(button, 'click', event => {
-      L.DomEvent.preventDefault(event);
-      watchHudCollapsed = false;
-      try { localStorage.setItem(WATCH_HUD_COLLAPSED_KEY, '0'); } catch (_) {}
-      syncWatchHud(true);
-    });
-    this._container = container;
-    this._button = button;
-    return container;
-  }
+// The watch HUD (instrument sync, airspace warning, vario beeper, restore
+// control) lives in hud.js. State is exposed as getters so the module always
+// reads the live bindings; replay.js never touches HUD state.
+initHud({
+  map: () => map,
+  replayActive: () => replayActive,
+  replayFpvActive: () => replayFpvActive,
+  followFpvActive: () => followFpvActive,
+  followChaseActive: () => followChaseActive,
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  map3dPaused: () => map3dPaused,
+  replayFollowAddress: () => replayFollowAddress,
+  replayTsMs: () => replayTsMs,
+  replayPoints: () => replayPoints,
+  replaySource: () => replaySource,
+  replayTrackSegments: () => replayTrackSegments,
+  replayTrackPoints: () => replayTrackPoints,
+  igcTracks: () => igcTracks,
+  igcAlignMode: () => igcAlignMode,
+  followedAddress: () => followedAddress,
+  selectedTracks: () => selectedTracks,
+  activeTrackAddress: () => activeTrackAddress,
+  liveFollowSmooth: () => liveFollowSmooth,
+  aircraft: () => aircraft,
+  get varioSoundOn() { return varioSoundOn; },
+  set varioSoundOn(v) { varioSoundOn = v; },
+  windFlowHighSpec: () => windFlowHighSpec,
+  airspaceLayer: () => airspaceLayer,
+  focusCourseRaw,
+  interpolateReplayFocusPosition,
+  approximateAglFor,
+  canonicalAddress,
+  findAircraftByAddress,
+  fmtAlt,
+  sync3DTracks,
+  updateReplayProgressLine,
+  airspaceFeaturesAtLatLng,
+  airspaceFeatureVisible,
+  airspaceAltMeters,
+  airspaceClassRaw,
+  stationRangePointKm,
+  computeReplayTrackSegments,
+  igcTimelineBounds,
+  saveMenuPrefs,
+  syncVarioSoundState,
+  getResolvedType,
+  PANEL_CHEVRON_ICON,
 });
-watchHudRestoreControl = new FpvHudRestoreControl().addTo(map);
 
 let scaleControl = null;
 let scaleControlImperial = null;
@@ -10354,18 +10357,6 @@ function toggleBuddy(address) {
 syncClearTracksButton();
 let trackReqSeq = 0;
 
-// Selection, not a single focus address, drives the marker HUD. Follow keeps
-// its aircraft highlighted even if its track was cleared, but there is no
-// longer a separate focus mode that suppresses other selected aircraft.
-function isLiveHudActive(address) {
-  return !!address && !replayActive && (selectedTracks.has(address) || followedAddress === address);
-}
-
-// Stations keep the selected/followed marker styling and track colour, but they
-// have no useful live speed/climb/altitude HUD to show.
-function shouldShowLiveHud(a) {
-  return !!a && getResolvedType(a) !== 15;
-}
 
 // A selected station only gets a reception circle when its best 24h fix is
 // farther than this. The radius is the farthest-heard distance in metres.
@@ -11274,15 +11265,8 @@ const CHASE_TERRAIN_AVOIDANCE = false;
 // has anything to correct (pre-P1 chase probe: 22 below-DEM frames, pitch
 // re-solves up to 6.1° — the visible bounce).
 const FPV_CLEARANCE_TAU = 0.8;       // eased ground-clearance lift (s)
-const FPV_AVG_TAU = 30;              // HUD AVG climb average (s)
 // AGL colour thresholds in the HUD (metres above ground).
-const FPV_AGL_WARN_M = 150;
-const FPV_AGL_CRIT_M = 50;
 // Airspace proximity flash: corridor samples and check cadence.
-const FPV_AIRSPACE_CHECK_MS = 1500;
-const FPV_AIRSPACE_LOOKAHEAD_S = [30, 90];
-const FPV_AIRSPACE_ALT_MARGIN_M = 50;
-const FPV_VARIO_SOUND_KEY = 'ogn_fpv_vario_sound_v1';
 let replayChaseBasePitch = REPLAY_CHASE_PITCH;
 let replayChaseOverTerrain = false;
 let replayChasePitchEaseUntil = 0;
@@ -11326,17 +11310,12 @@ function ccCameraApplicable() {
   return ccCameraActive() && map3dReady && map3dActive && !map3dPaused;
 }
 
-/** Fold a user zoom delta (wheel tick or pinch) into the FPV solved zoom. */
-
 /** Reset every FPV camera axis so a mode/target change starts from scratch. */
 function resetFpvCameraState() {
   resetFpvState();
   // The chase terrain lift does not survive a mode change.
   resetChaseTerrainState();
-  fpvClimbTrendEma = null;
-  fpvClimbTrendAtMs = 0;
-  hudAvgClimb = null;
-  hudAvgClimbAtMs = 0;
+  resetHudClimbState();
 }
 
 /** Persist a manual CC pitch and push it to the camera immediately. */
@@ -12954,490 +12933,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
 
 
 
-const WATCH_HUD_POS_KEY = 'ogn_fpv_hud_pos_v1';
-const WATCH_HUD_COLLAPSED_KEY = 'ogn_fpv_hud_collapsed_v1';
-function restoreWatchHudPos() {
-  const el = document.getElementById('watchHud');
-  if (!el) return;
-  try {
-    const raw = localStorage.getItem(WATCH_HUD_POS_KEY);
-    if (!raw) return;
-    const pos = JSON.parse(raw);
-    if (!Number.isFinite(pos?.left) || !Number.isFinite(pos?.top)) return;
-    el.style.left = `${pos.left}px`;
-    el.style.top = `${pos.top}px`;
-    el.style.right = 'auto';
-    el.style.bottom = 'auto';
-  } catch (e) {}
-}
-function initWatchHudDrag() {
-  const el = document.getElementById('watchHud');
-  if (!el || el._fpvDragInit) return;
-  el._fpvDragInit = true;
-  restoreWatchHudPos();
-  initHudSoundButton();
-  try { watchHudCollapsed = localStorage.getItem(WATCH_HUD_COLLAPSED_KEY) === '1'; } catch (_) {}
-  const collapseBtn = document.getElementById('hudCollapseBtn');
-  if (collapseBtn) {
-    if (!collapseBtn.innerHTML.trim()) collapseBtn.innerHTML = PANEL_CHEVRON_ICON;
-    if (!collapseBtn._fpvCollapseInit) {
-      collapseBtn._fpvCollapseInit = true;
-      collapseBtn.addEventListener('click', (e) => {
-        e.stopPropagation();
-        watchHudCollapsed = true;
-        try { localStorage.setItem(WATCH_HUD_COLLAPSED_KEY, '1'); } catch (_) {}
-        syncWatchHud(true);
-      });
-    }
-  }
-  let drag = null;
-  const clamp = (v, min, max) => Math.max(min, Math.min(max, v));
-  el.addEventListener('pointerdown', (e) => {
-    if (e.button !== 0) return;
-    // The sound and collapse buttons keep their own clicks; don't start a drag.
-    if (e.target && typeof e.target.closest === 'function' &&
-        e.target.closest('#hudSoundBtn, #hudCollapseBtn')) return;
-    const rect = el.getBoundingClientRect();
-    const parent = el.offsetParent?.getBoundingClientRect?.() || { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    drag = { id: e.pointerId, ox: e.clientX - rect.left, oy: e.clientY - rect.top, pw: parent.width, ph: parent.height };
-    el.classList.add('dragging');
-    el.setPointerCapture?.(e.pointerId);
-    e.preventDefault();
-  });
-  el.addEventListener('pointermove', (e) => {
-    if (!drag || e.pointerId !== drag.id) return;
-    const parent = el.offsetParent?.getBoundingClientRect?.() || { left: 0, top: 0, width: window.innerWidth, height: window.innerHeight };
-    const maxL = Math.max(0, parent.width - el.offsetWidth - 4);
-    const maxT = Math.max(0, parent.height - el.offsetHeight - 4);
-    const left = clamp(e.clientX - parent.left - drag.ox, 4, maxL);
-    const top = clamp(e.clientY - parent.top - drag.oy, 4, maxT);
-    el.style.left = `${left}px`;
-    el.style.top = `${top}px`;
-    el.style.right = 'auto';
-    el.style.bottom = 'auto';
-  });
-  const end = (e) => {
-    if (!drag || (e && e.pointerId !== drag.id)) return;
-    drag = null;
-    el.classList.remove('dragging');
-    try {
-      const left = parseFloat(el.style.left);
-      const top = parseFloat(el.style.top);
-      if (Number.isFinite(left) && Number.isFinite(top)) localStorage.setItem(WATCH_HUD_POS_KEY, JSON.stringify({ left, top }));
-    } catch (_) {}
-  };
-  el.addEventListener('pointerup', end);
-  el.addEventListener('pointercancel', end);
-}
-
-let _watchHudLastMs = 0;
-// The instrument HUD serves every watching mode: FPV, CC chase, live follow
-// and a focused selection — anything with a target in the 3D view.
-function watchHudTargetActive() {
-  // Replay stays 3D-only: its HUD is driven by the playback loop's camera.
-  if (replayActive) {
-    if (!map3dReady || !map3dActive || map3dPaused) return false;
-    return !!replayFollowAddress;
-  }
-  // Live HUD works in 2D too. Follow and a single focused selection read the
-  // same live aircraft state the 3D view uses, and syncWatchHud is driven from
-  // both render() and the follow rAF. Only the 3D mobile-list pause suppresses
-  // it (map3dPaused is also true whenever 3D is simply inactive).
-  if (map3dActive && map3dPaused) return false;
-  if (followedAddress) return true;
-  // Several selected tracks have no single owner for the instrument HUD; only
-  // an explicit follow target makes it unambiguous.
-  if (selectedTracks.size > 1) return false;
-  return !!(activeTrackAddress && selectedTracks.has(activeTrackAddress));
-}
-
-// True only for first-person camera modes; FPV-exclusive HUD extras (attitude
-// ball, vario beeper toggle) key off this.
-function fpvModeActive() {
-  return replayActive ? !!replayFpvActive : !!followFpvActive;
-}
-
-function syncWatchHudRestoreButton() {
-  const container = watchHudRestoreControl?.getContainer?.();
-  if (!container) return;
-  container.hidden = !(watchHudTargetActive() && watchHudCollapsed);
-}
-
-function syncWatchHud(force) {
-  const el = document.getElementById('watchHud');
-  if (!el) return;
-  initWatchHudDrag();
-  const active = watchHudTargetActive();
-  const wasActive = !el.hidden && !watchHudCollapsed;
-  const wantHidden = !active || watchHudCollapsed;
-  if (el.hidden !== wantHidden) el.hidden = wantHidden;
-  syncWatchHudRestoreButton();
-  const soundBtn = document.getElementById('hudSoundBtn');
-  // Vario beeper is a camera-mode instrument in live flight: chase and FPV
-  // only. Plain live follow/select hide it — the live-follow drive pauses
-  // behind the mobile list overlay and a selection has no drive at all, so
-  // a visible button there would promise sound that may not come. Replay
-  // shows it in every mode; the playback loop drives it there.
-  const liveBeepMode = !replayActive && (!!followChaseActive || !!followFpvActive);
-  if (soundBtn) {
-    const hideSound = !(replayActive || liveBeepMode);
-    if (soundBtn.hidden !== hideSound) soundBtn.hidden = hideSound;
-  }
-  syncHudSoundButton();
-  syncFpvAttitude(force || wasActive !== active);
-  if (wasActive !== active) {
-    sync3DTracks();
-    if (replayActive) updateReplayProgressLine(undefined, true);
-    hudAirspaceWarning(true);
-  }
-  if (!active) return;
-  const now = performance.now();
-  if (!force && now - _watchHudLastMs < (windFlowHighSpec ? 0 : 250)) return;
-  _watchHudLastMs = now;
-  let course = focusCourseRaw();
-  let speedKmh = null, alt = null, agl = null, climb = focusClimbRate();
-  if (replayActive) {
-    const pos = interpolateReplayFocusPosition(replayTsMs);
-    const p = pos || replayPoints.find(x => x.id === replayFollowAddress);
-    if (p) {
-      // interpolated pos.speed is m/s; replayPoints.speed is km/h
-      speedKmh = pos ? (Number.isFinite(pos.speed) ? pos.speed * 3.6 : null) : (Number.isFinite(p.speed) ? p.speed : null);
-      alt = Number.isFinite(p.alt) ? p.alt : null;
-      const type = p.type ?? (replaySource === 'igc' ? igcTracks.get(replayFollowAddress)?.aircraftType : null);
-      agl = approximateAglFor({ lat: p.lat, lon: p.lon, altitude: p.alt, type });
-    }
-  } else {
-    // Plain selection (no follow mode): the HUD target is the focused
-    // aircraft. focusCourseRaw/focusClimbRate are followed-centric and return
-    // null here, so course/climb are filled from the selected aircraft's
-    // latest packet.
-    const hudAddr = canonicalAddress(followedAddress || activeTrackAddress || '');
-    const a = hudAddr ? findAircraftByAddress(hudAddr) : null;
-    if (a) {
-      speedKmh = a.speed;
-      alt = a.altitude;
-      agl = approximateAglFor(a);
-      if (!Number.isFinite(course)) {
-        const c = Number(a.course);
-        course = Number.isFinite(c) ? ((c % 360) + 360) % 360 : null;
-      }
-      if (!Number.isFinite(climb)) {
-        const c = Number(a.climb);
-        climb = Number.isFinite(c) ? c : null;
-      }
-    }
-  }
-  const set = (id, v) => { const n = document.getElementById(id); if (n && n.textContent !== v) n.textContent = v; };
-  const hdg = Number.isFinite(course) ? Math.round(((course%360)+360)%360) : null;
-  set('hudHdg', hdg != null ? `${hdg}°` : '--');
-  const arrow = document.getElementById('hudHdgArrow');
-  if (arrow) {
-    const rot = hdg != null ? `rotate(${hdg - 90}deg)` : 'rotate(-90deg)';
-    if (arrow.style.transform !== rot) arrow.style.transform = rot;
-  }
-  set('hudSpd', Number.isFinite(speedKmh) ? `${Math.round(speedKmh)} km/h` : '--');
-  set('hudAlt', Number.isFinite(alt) ? fmtAlt(alt) : '--');
-  set('hudAgl', Number.isFinite(agl) ? fmtAlt(agl) : '--');
-  const aglEl = document.getElementById('hudAgl');
-  if (aglEl) {
-    aglEl.classList.toggle('warn', Number.isFinite(agl) && agl < FPV_AGL_WARN_M);
-    aglEl.classList.toggle('crit', Number.isFinite(agl) && agl < FPV_AGL_CRIT_M);
-  }
-  set('hudVar', Number.isFinite(climb) ? `${climb > 0 ? '+' : ''}${climb.toFixed(1)} m/s` : '--');
-  // ~30 s climb average: replay gets the fix-segment average (gap-aware), live
-  // an EMA — what a pilot reads off the vario after centering a thermal.
-  let avg = null;
-  if (replayActive) {
-    avg = replayClimbAverage(replayTsMs, FPV_AVG_TAU * 1000);
-  } else if (Number.isFinite(climb)) {
-    const dt = Math.min(2, Math.max(0.05, (now - (hudAvgClimbAtMs || now)) / 1000));
-    hudAvgClimbAtMs = now;
-    if (!Number.isFinite(hudAvgClimb)) hudAvgClimb = climb;
-    else hudAvgClimb += (climb - hudAvgClimb) * (1 - Math.exp(-dt / FPV_AVG_TAU));
-    avg = hudAvgClimb;
-  }
-  set('hudAvg', Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${avg.toFixed(1)} m/s` : '--');
-  // Vario trend: slow climb baseline (EMA, τ ≈ 10 s); the arrow shows whether
-  // the climb is strengthening or weakening relative to that baseline.
-  const trend = document.getElementById('hudVarTrend');
-  if (trend) {
-    if (Number.isFinite(climb)) {
-      const dt = Math.min(2, Math.max(0.05, (now - (fpvClimbTrendAtMs || now)) / 1000));
-      fpvClimbTrendAtMs = now;
-      if (!Number.isFinite(fpvClimbTrendEma)) fpvClimbTrendEma = climb;
-      else fpvClimbTrendEma += (climb - fpvClimbTrendEma) * (1 - Math.exp(-dt / 10));
-      const d = climb - fpvClimbTrendEma;
-      const mark = d > 0.15 ? '▲' : d < -0.15 ? '▼' : '';
-      if (trend.textContent !== mark) trend.textContent = mark;
-      trend.classList.toggle('up', d > 0.15);
-      trend.classList.toggle('down', d < -0.15);
-    } else {
-      if (trend.textContent !== '') trend.textContent = '';
-      trend.classList.remove('up', 'down');
-    }
-  }
-  hudAirspaceWarning();
-}
-
-// Airspace proximity flash: sample the flight corridor ahead (now, +30 s,
-// +90 s at current speed) and warn when an enabled airspace overlaps the
-// projected altitude band. Throttled well below the HUD cadence because the
-// point-in-polygon test walks every airspace feature.
-function hudAirspaceWarning(force) {
-  const el = document.getElementById('hudAirspace');
-  if (!el) return;
-  const active = watchHudTargetActive();
-  if (!active || !airspaceLayer) {
-    if (!el.hidden) el.hidden = true;
-    return;
-  }
-  const now = performance.now();
-  if (!force && now - _hudAirspaceLastMs < FPV_AIRSPACE_CHECK_MS) return;
-  _hudAirspaceLastMs = now;
-  let lat, lon, alt = null, course = null, climb = null, speedMps = null;
-  if (replayActive) {
-    const pos = interpolateReplayFocusPosition(replayTsMs);
-    if (pos && Number.isFinite(pos.lat) && Number.isFinite(pos.lon)) {
-      lat = pos.lat; lon = pos.lon;
-      alt = Number.isFinite(pos.alt) ? pos.alt : null;
-      course = focusCourseRaw();
-      climb = focusClimbRate();
-      speedMps = Number.isFinite(pos.speed) ? pos.speed : null;
-    }
-  } else if (followedAddress) {
-    const s = (liveFollowSmooth && liveFollowSmooth.addr === canonicalAddress(followedAddress)) ? liveFollowSmooth : null;
-    const a = findAircraftByAddress(followedAddress);
-    const src = (s && Number.isFinite(s.lat)) ? s : a;
-    if (src && Number.isFinite(src.lat) && Number.isFinite(src.lon)) {
-      lat = src.lat; lon = src.lon;
-      alt = Number.isFinite(s?.alt) ? s.alt : (a?.altitude ?? null);
-      course = Number.isFinite(s?.courseDeg) ? s.courseDeg : (Number.isFinite(a?.course) ? a.course : null);
-      climb = Number.isFinite(s?.climbMps) ? s.climbMps : (Number.isFinite(a?.climb) ? a.climb : null);
-      speedMps = Number.isFinite(s?.speedMps) ? s.speedMps : (Number.isFinite(a?.speed) ? a.speed / 3.6 : null);
-    }
-  }
-  let hit = null;
-  if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(course) && Number.isFinite(speedMps) && speedMps > 2) {
-    for (const tSec of [0, ...FPV_AIRSPACE_LOOKAHEAD_S]) {
-      const pt = tSec > 0 ? stationRangePointKm(lat, lon, course, speedMps * tSec / 1000) : [lat, lon];
-      if (!pt || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) continue;
-      const pAlt = (Number.isFinite(alt) ? alt : 0) + (Number.isFinite(climb) ? climb * tSec : 0);
-      for (const p of airspaceFeaturesAtLatLng(L.latLng(pt[0], pt[1]))) {
-        if (!airspaceFeatureVisible(p)) continue;
-        const floor = airspaceAltMeters(p, 'floorM', 0);
-        const ceil = airspaceAltMeters(p, 'ceilingM', 3000);
-        if (pAlt < floor - FPV_AIRSPACE_ALT_MARGIN_M || pAlt > ceil + FPV_AIRSPACE_ALT_MARGIN_M) continue;
-        const label = p.name || p.title || 'Airspace';
-        const cls = airspaceClassRaw(p);
-        hit = `${tSec > 0 ? `≈${tSec}s ` : ''}⚠ ${cls ? cls + ' ' : ''}${label}`;
-        break;
-      }
-      if (hit) break;
-    }
-  }
-  const text = hit || '';
-  if (el.textContent !== text) el.textContent = text;
-  el.hidden = !text;
-}
-
-function focusClimbRate() {
-  if (replayActive) {
-    const pos = interpolateReplayFocusPosition(replayTsMs);
-    const p = pos || replayPoints.find(x => x.id === replayFollowAddress);
-    const c = Number(p?.climb);
-    return Number.isFinite(c) ? c : null;
-  }
-  if (!followedAddress) return null;
-  const a = aircraft.find(x => x.address === followedAddress);
-  const c = Number(a?.climb);
-  return Number.isFinite(c) ? c : null;
-}
-
-// Time-weighted average climb over the last `windowMs` of replay time, using
-// the fix segments (not wall-clock samples) so playback speed/scrubbing cannot
-// skew it. Long recording gaps are ignored.
-function replayClimbAverage(tsMs, windowMs = 2000) {
-  if (!replayActive || !Number.isFinite(tsMs)) return null;
-  let segments = null;
-  let offsetMs = 0;
-  if (replaySource === 'igc') {
-    const track = igcTracks.get(replayFollowAddress);
-    if (!track) return null;
-    segments = track.segments || computeReplayTrackSegments(track.points, true);
-    if (igcAlignMode === 'start') {
-      const b = igcTimelineBounds();
-      offsetMs = b ? (b.startMs - track.startMs) : 0;
-    }
-  } else {
-    segments = replayTrackSegments && replayTrackSegments.length
-      ? replayTrackSegments
-      : [{ points: replayTrackPoints }];
-  }
-  const endSec = (tsMs - offsetMs) / 1000;
-  const startSec = endSec - windowMs / 1000;
-  let sum = 0;
-  let covered = 0;
-  for (const seg of segments || []) {
-    const pts = Array.isArray(seg) ? seg : (seg?.points || []);
-    if (!Array.isArray(pts) || pts.length < 2) continue;
-    const firstTs = Number(pts[0]?.[3]);
-    const lastTs = Number(pts[pts.length - 1]?.[3]);
-    if (!Number.isFinite(firstTs) || !Number.isFinite(lastTs)) continue;
-    if (lastTs <= startSec || firstTs >= endSec) continue;
-    // Binary-search the first pair that can overlap the window.
-    let lo = 1, hi = pts.length - 1;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (Number(pts[mid]?.[3]) < startSec) lo = mid + 1;
-      else hi = mid;
-    }
-    for (let i = Math.max(1, lo); i < pts.length; i++) {
-      const a = pts[i - 1], b = pts[i];
-      const t0 = Number(a?.[3]), t1 = Number(b?.[3]);
-      if (!(t1 > t0)) continue;
-      const dt = t1 - t0;
-      if (dt > 60) continue; // ignore long gaps between flights
-      const lo = Math.max(t0, startSec);
-      const hi = Math.min(t1, endSec);
-      if (hi <= lo) continue;
-      const alt0 = Number(a?.[2]), alt1 = Number(b?.[2]);
-      if (!Number.isFinite(alt0) || !Number.isFinite(alt1)) continue;
-      const w = hi - lo;
-      sum += ((alt1 - alt0) / dt) * w;
-      covered += w;
-    }
-  }
-  if (!(covered > 0.2)) return null;
-  return sum / covered;
-}
-
-// Replay vario beeper. Short oscillator bursts: cadence and pitch rise with
-// climb, slow low tones for sink, silence in the neutral band.
-const varioAudio = { ctx: null, osc: null, gain: null, climb: 0, atMs: 0, nextBeepAt: 0 };
-
-function ensureVarioAudio() {
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  if (!varioAudio.ctx) {
-    try {
-      const ctx = new AC();
-      const osc = ctx.createOscillator();
-      const gain = ctx.createGain();
-      osc.type = 'sine';
-      gain.gain.value = 0;
-      osc.connect(gain);
-      gain.connect(ctx.destination);
-      osc.start();
-      varioAudio.ctx = ctx;
-      varioAudio.osc = osc;
-      varioAudio.gain = gain;
-    } catch (e) { return null; }
-  }
-  if (varioAudio.ctx.state === 'suspended') varioAudio.ctx.resume().catch(() => {});
-  return varioAudio;
-}
-
-function varioBeepProfile(climb) {
-  if (!Number.isFinite(climb) || climb < 0.2) return null;
-  // Same sound design as the standalone vario.html reference: pitch scales
-  // ~650 Hz at +0.2 m/s up to ~1750 Hz at +8 m/s; cadence shrinks from ~0.68 s
-  // to ~0.11 s; each beep occupies ~52% of the cycle. Sink is silent.
-  const rate = Math.min(climb, 8.0);
-  const cycle = Math.max(0.11, 0.68 - rate * 0.075);
-  return {
-    interval: cycle,
-    freq: 650 + rate * 140,
-    duration: cycle * 0.52,
-    volume: 0.4
-  };
-}
-
-function updateVarioAudio(nowMs = performance.now()) {
-  // Replay beeps when the replay vario sound is on; live beeps in chase/FPV
-  // when the HUD sound toggle is on — the toggle click doubles as the user
-  // gesture AudioContext needs. The camera-mode check keeps any stray call
-  // from plain live follow/select inert (their drive site never fires).
-  const liveOn = !replayActive && hudVarioSoundOn && (!!followChaseActive || !!followFpvActive);
-  if (replayActive ? !varioSoundOn : !liveOn) return;
-  const a = ensureVarioAudio();
-  if (!a) return;
-  let raw;
-  if (replayActive) {
-    const avg = replayClimbAverage(replayTsMs, 2000);
-    raw = Number.isFinite(avg) ? avg : focusClimbRate();
-  } else {
-    raw = focusClimbRate();
-  }
-  if (!Number.isFinite(raw)) return;
-  const now = Number.isFinite(nowMs) ? nowMs : performance.now();
-  a.atMs = now;
-  a.climb = raw;
-  const profile = varioBeepProfile(a.climb);
-  if (!profile || now < a.nextBeepAt) return;
-  a.nextBeepAt = now + profile.interval * 1000;
-  try {
-    const t = a.ctx.currentTime;
-    a.osc.frequency.setTargetAtTime(profile.freq, t, 0.015);
-    // Smooth attack, flat top, exponential release (click-free piezo beep).
-    a.gain.gain.cancelScheduledValues(t);
-    a.gain.gain.setValueAtTime(0.0001, t);
-    a.gain.gain.exponentialRampToValueAtTime(Math.max(0.001, profile.volume), t + 0.012);
-    a.gain.gain.setValueAtTime(Math.max(0.001, profile.volume), t + profile.duration - 0.015);
-    a.gain.gain.exponentialRampToValueAtTime(0.0001, t + profile.duration);
-  } catch (e) {}
-}
-
-// Restore + persist the vario sound toggle for the HUD button. In replay the
-// HUD toggle drives the replay vario beeper; outside replay it drives the
-// live beeper in every camera mode (follow, chase, FPV) — one control,
-// contextual behaviour.
-function syncHudSoundButton() {
-  const btn = document.getElementById('hudSoundBtn');
-  if (!btn) return;
-  const on = replayActive ? varioSoundOn : hudVarioSoundOn;
-  btn.classList.toggle('active', on);
-  btn.setAttribute('aria-pressed', String(on));
-  btn.textContent = on ? '🔊 Vario' : '🔇 Vario';
-  btn.title = on ? 'Vario sound on — click to mute' : 'Vario sound off — click to enable';
-}
-function initHudSoundButton() {
-  const btn = document.getElementById('hudSoundBtn');
-  if (!btn || btn._fpvSoundInit) return;
-  btn._fpvSoundInit = true;
-  try {
-    hudVarioSoundOn = localStorage.getItem(FPV_VARIO_SOUND_KEY) === '1';
-  } catch (_) {}
-  syncHudSoundButton();
-  btn.addEventListener('click', (e) => {
-    e.stopPropagation();
-    if (replayActive) {
-      varioSoundOn = !varioSoundOn;
-      if (varioSoundOn) ensureVarioAudio();
-      else stopVarioAudio();
-      saveMenuPrefs();
-      syncVarioSoundState();
-    } else {
-      hudVarioSoundOn = !hudVarioSoundOn;
-      try { localStorage.setItem(FPV_VARIO_SOUND_KEY, hudVarioSoundOn ? '1' : '0'); } catch (_) {}
-      if (hudVarioSoundOn) ensureVarioAudio();
-      else stopVarioAudio();
-    }
-    syncHudSoundButton();
-  });
-}
-
-function stopVarioAudio() {
-  varioAudio.nextBeepAt = 0;
-  varioAudio.atMs = 0;
-  varioAudio.climb = 0;
-  if (varioAudio.gain && varioAudio.ctx) {
-    try {
-      const t = varioAudio.ctx.currentTime;
-      varioAudio.gain.gain.cancelScheduledValues(t);
-      varioAudio.gain.gain.setValueAtTime(0.0001, t);
-    } catch (_) {}
-  }
-}
 
 function syncS3dMarkerPrefs() {
   const line = $('s3dAltitudeLine');
