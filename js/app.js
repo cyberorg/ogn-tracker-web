@@ -45,6 +45,7 @@ import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dSt
 import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
 import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } from './navigation.js';
 import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
+import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -942,98 +943,20 @@ async function fetchOwmWeather() {
     }
   } catch (_) {}
 }
-function windAloftOwmHtml() {
-  const parts = [];
-  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
-  const windWordFor = ms => !Number.isFinite(ms) ? null
-    : ms < 0.5 ? 'calm' : ms < 3.3 ? 'light' : ms < 5.5 ? 'gentle' : ms < 8 ? 'moderate' : ms < 10.7 ? 'fresh' : 'strong';
-  const cur = wxCurrent;
-  if (cur?.main) {
-    const sentences = [];
-    const desc = String(cur.weather?.[0]?.description || '').trim();
-    const t = fmtTemp(cur.main.temp);
-    const headBits = [desc, t].filter(Boolean).join(desc && t ? ', ' : ' ');
-    if (headBits) sentences.push(cap(headBits));
-    const spdMs = cur.wind?.speed, gustMs = cur.wind?.gust, deg = cur.wind?.deg;
-    const word = windWordFor(spdMs);
-    if (word) {
-      const dirs = ['northerly', 'north-easterly', 'easterly', 'south-easterly', 'southerly', 'south-westerly', 'westerly', 'north-westerly'];
-      const dirAdj = Number.isFinite(deg) ? dirs[Math.round(deg / 45) % 8] : null;
-      let s = word === 'calm' ? 'Calm' : cap(dirAdj ? `${word} ${dirAdj} wind` : `${word} wind`);
-      if (Number.isFinite(gustMs) && gustMs > spdMs + 1) s += `, gusting ${fmtWindSpeed(gustMs * 3.6)}`;
-      sentences.push(s);
-    }
-    const clauses = [];
-    const dew = dewPointC(cur.main.temp, cur.main.humidity);
-    if (Number.isFinite(dew)) clauses.push('cloud base about ' + fmtAltValue(Math.max(0, Math.round(125 * (cur.main.temp - dew)))));
-    const cloudPct = Number(cur.clouds?.all);
-    if (Number.isFinite(cloudPct)) clauses.push(`${Math.round(cloudPct)}% cloud cover`);
-    const rainMm = cur.rain?.['1h'];
-    if (Number.isFinite(rainMm) && rainMm > 0) clauses.push(useImperialDistanceUnits() ? `${(rainMm / 25.4).toFixed(rainMm >= 25.4 ? 1 : 2)} in of rain in the last hour` : `${rainMm >= 10 ? Math.round(rainMm) : Math.round(rainMm * 10) / 10} mm of rain in the last hour`);
-    if (clauses.length) sentences.push(cap(clauses.join('; ')));
-    if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${esc('Current: ' + sentences.join('. ') + '.')}</div>`);
-  }
-  const list = Array.isArray(wxForecast?.list) ? wxForecast.list.slice(0, 6) : [];
-  if (list.length) {
-    const bits = [];
-    // Expect = what to expect in the next few hours (first hourly slot vs ~2h ahead).
-    const soon = list.slice(0, 3);
-    const soonLast = soon[soon.length - 1];
-    const pop0 = list[0]?.pop, popN = soonLast?.pop;
-    const rainNow = wxCurrent?.rain?.['1h'];
-    if (Number.isFinite(pop0) && Number.isFinite(popN)) {
-      if (pop0 >= 0.5 && popN < pop0 - 0.25) bits.push('rain easing');
-      else if (popN >= 0.5 && popN > pop0 + 0.25) bits.push('rain arriving');
-      else if (pop0 >= 0.5) bits.push('rain continuing');
-      else if ((rainNow || 0) > 0.1) bits.push('light rain now');
-    } else if ((rainNow || 0) > 0.1) bits.push('light rain now');
-    const baseOf = e => (Number.isFinite(e?.main?.temp) && Number.isFinite(e?.main?.dew_point)) ? Math.max(0, Math.round(125 * (e.main.temp - e.main.dew_point))) : NaN;
-    const b0 = baseOf(list[0]), bN = baseOf(soonLast);
-    if (Number.isFinite(b0) && Number.isFinite(bN)) {
-      if (bN > b0 + 100) bits.push('cloud base rising to ~' + fmtAltValue(bN));
-      else if (bN < b0 - 100) bits.push('cloud base lowering to ~' + fmtAltValue(bN));
-      else bits.push('cloud base ~' + fmtAltValue(Math.round((b0 + bN) / 2)));
-    }
-    const c0 = Number(list[0]?.clouds?.all), cN = Number(soonLast?.clouds?.all);
-    if (Number.isFinite(c0) && Number.isFinite(cN)) {
-      if (cN > c0 + 20) bits.push(`cloud increasing to ~${Math.round(cN)}%`);
-      else if (cN < c0 - 20) bits.push(`cloud decreasing to ~${Math.round(cN)}%`);
-      else bits.push(`cloud ~${Math.round((c0 + cN) / 2)}%`);
-    }
-    let maxSpd = NaN, maxGust = NaN;
-    for (const e of soon) {
-      if (Number.isFinite(e.wind?.speed)) maxSpd = Math.max(maxSpd || 0, e.wind.speed);
-      if (Number.isFinite(e.wind?.gust)) maxGust = Math.max(maxGust || 0, e.wind.gust);
-    }
-    const windWord = !Number.isFinite(maxSpd) ? null : maxSpd < 0.5 ? 'calm' : maxSpd < 3.3 ? 'light winds' : maxSpd < 5.5 ? 'gentle winds' : maxSpd < 8 ? 'moderate winds' : 'fresh winds';
-    if (windWord) bits.push(windWord + (Number.isFinite(maxGust) && maxGust > maxSpd + 1 ? ', gusts ' + fmtWindSpeed(maxGust * 3.6) : ''));
-    if (bits.length) {
-      parts.push(`<div class="wind-aloft-chip-meta">${esc('Expect: ' + bits.join(', ') + '.')}</div>`);
-    }
-  }
-  if (list.length) {
-    const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Cloud</span><span>Wind</span><span>Rain</span></div>`;
-    const rows = list.map(e => {
-      const time = fmtBrowserLocalTime(e.dt * 1000);
-      const temp = fmtTemp(e.main?.temp);
-      const spread = (Number.isFinite(e.main?.temp) && Number.isFinite(e.main?.dew_point)) ? e.main.temp - e.main.dew_point : NaN;
-      const base = Number.isFinite(spread) ? fmtAltValue(Math.max(0, Math.round(125 * spread))) : '—';
-      const arrow = Number.isFinite(e.wind?.deg) ? soundingWindArrow(e.wind.deg) : '·';
-      const spd = fmtWindSpeed(e.wind?.speed * 3.6);
-      const gustTxt = Number.isFinite(e.wind?.gust) ? fmtWindSpeed(e.wind.gust * 3.6) : '';
-      const gustNum = gustTxt ? parseInt(gustTxt, 10) : NaN;
-      const cloud = Number.isFinite(Number(e.clouds?.all)) ? Math.round(Number(e.clouds.all)) + '%' : '—';
-      const rain = Math.round((e.pop || 0) * 100) + '%';
-      return `<div class="wind-aloft-wx-row"><span>${esc(time)}</span><span>${esc(temp)}</span><span>${esc(base)}</span><span>${esc(cloud)}</span><span>${esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${esc(rain)}</span></div>`;
-    }).join('');
-    parts.push(`<div class="wind-aloft-chip-meta">Forecast:</div><div class="wind-aloft-wx">${head}${rows}</div>`);
-  }
-  const imageryHtml = windAloftImageryHtml();
-  if (imageryHtml) parts.push(imageryHtml);
-  const inner = parts.join('');
-  if (!inner) return '';
-  return `<div class="wind-aloft-wx-section"><button type="button" class="wind-aloft-wx-toggle section-head${windAloftWxOpen ? '' : ' collapsed'}" data-chip-action="wind-wx" aria-expanded="${windAloftWxOpen}" title="Weather from Open-Meteo"><span>Weather</span><span class="section-caret" aria-hidden="true">▾</span></button><div class="wind-aloft-wx-body"${windAloftWxOpen ? '' : ' hidden'}>${inner}</div></div>`;
-}
+initWindOwm({
+  wxCurrent: () => wxCurrent,
+  fmtTemp: (...a) => fmtTemp(...a),
+  fmtWindSpeed: (...a) => fmtWindSpeed(...a),
+  dewPointC: (...a) => dewPointC(...a),
+  fmtAltValue: (...a) => fmtAltValue(...a),
+  useImperialDistanceUnits: (...a) => useImperialDistanceUnits(...a),
+  esc: (...a) => esc(...a),
+  wxForecast: () => wxForecast,
+  fmtBrowserLocalTime: (...a) => fmtBrowserLocalTime(...a),
+  soundingWindArrow: (...a) => soundingWindArrow(...a),
+  windAloftImageryHtml: (...a) => windAloftImageryHtml(...a),
+  windAloftWxOpen: () => windAloftWxOpen,
+});
 
 
 // Dense marker fields are part of the map, so two fingers there must zoom the

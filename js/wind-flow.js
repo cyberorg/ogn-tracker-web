@@ -1153,3 +1153,108 @@ export function initWindAloft(c) {
 }
 
 export { windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft };
+
+// windAloftOwmHtml: renders the point-weather section of the wind-aloft chip.
+// Extracted from app.js Dec 21 2026. Live state stays in app.js and is reached
+// through owmCtx accessors.
+
+let owmCtx = null;
+
+function windAloftOwmHtml() {
+  const parts = [];
+  const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
+  const windWordFor = ms => !Number.isFinite(ms) ? null
+    : ms < 0.5 ? 'calm' : ms < 3.3 ? 'light' : ms < 5.5 ? 'gentle' : ms < 8 ? 'moderate' : ms < 10.7 ? 'fresh' : 'strong';
+  const cur = owmCtx.wxCurrent();
+  if (cur?.main) {
+    const sentences = [];
+    const desc = String(cur.weather?.[0]?.description || '').trim();
+    const t = owmCtx.fmtTemp(cur.main.temp);
+    const headBits = [desc, t].filter(Boolean).join(desc && t ? ', ' : ' ');
+    if (headBits) sentences.push(cap(headBits));
+    const spdMs = cur.wind?.speed, gustMs = cur.wind?.gust, deg = cur.wind?.deg;
+    const word = windWordFor(spdMs);
+    if (word) {
+      const dirs = ['northerly', 'north-easterly', 'easterly', 'south-easterly', 'southerly', 'south-westerly', 'westerly', 'north-westerly'];
+      const dirAdj = Number.isFinite(deg) ? dirs[Math.round(deg / 45) % 8] : null;
+      let s = word === 'calm' ? 'Calm' : cap(dirAdj ? `${word} ${dirAdj} wind` : `${word} wind`);
+      if (Number.isFinite(gustMs) && gustMs > spdMs + 1) s += `, gusting ${owmCtx.fmtWindSpeed(gustMs * 3.6)}`;
+      sentences.push(s);
+    }
+    const clauses = [];
+    const dew = owmCtx.dewPointC(cur.main.temp, cur.main.humidity);
+    if (Number.isFinite(dew)) clauses.push('cloud base about ' + owmCtx.fmtAltValue(Math.max(0, Math.round(125 * (cur.main.temp - dew)))));
+    const cloudPct = Number(cur.clouds?.all);
+    if (Number.isFinite(cloudPct)) clauses.push(`${Math.round(cloudPct)}% cloud cover`);
+    const rainMm = cur.rain?.['1h'];
+    if (Number.isFinite(rainMm) && rainMm > 0) clauses.push(owmCtx.useImperialDistanceUnits() ? `${(rainMm / 25.4).toFixed(rainMm >= 25.4 ? 1 : 2)} in of rain in the last hour` : `${rainMm >= 10 ? Math.round(rainMm) : Math.round(rainMm * 10) / 10} mm of rain in the last hour`);
+    if (clauses.length) sentences.push(cap(clauses.join('; ')));
+    if (sentences.length) parts.push(`<div class="wind-aloft-chip-meta">${owmCtx.esc('Current: ' + sentences.join('. ') + '.')}</div>`);
+  }
+  const list = Array.isArray(owmCtx.wxForecast()?.list) ? owmCtx.wxForecast().list.slice(0, 6) : [];
+  if (list.length) {
+    const bits = [];
+    // Expect = what to expect in the next few hours (first hourly slot vs ~2h ahead).
+    const soon = list.slice(0, 3);
+    const soonLast = soon[soon.length - 1];
+    const pop0 = list[0]?.pop, popN = soonLast?.pop;
+    const rainNow = owmCtx.wxCurrent()?.rain?.['1h'];
+    if (Number.isFinite(pop0) && Number.isFinite(popN)) {
+      if (pop0 >= 0.5 && popN < pop0 - 0.25) bits.push('rain easing');
+      else if (popN >= 0.5 && popN > pop0 + 0.25) bits.push('rain arriving');
+      else if (pop0 >= 0.5) bits.push('rain continuing');
+      else if ((rainNow || 0) > 0.1) bits.push('light rain now');
+    } else if ((rainNow || 0) > 0.1) bits.push('light rain now');
+    const baseOf = e => (Number.isFinite(e?.main?.temp) && Number.isFinite(e?.main?.dew_point)) ? Math.max(0, Math.round(125 * (e.main.temp - e.main.dew_point))) : NaN;
+    const b0 = baseOf(list[0]), bN = baseOf(soonLast);
+    if (Number.isFinite(b0) && Number.isFinite(bN)) {
+      if (bN > b0 + 100) bits.push('cloud base rising to ~' + owmCtx.fmtAltValue(bN));
+      else if (bN < b0 - 100) bits.push('cloud base lowering to ~' + owmCtx.fmtAltValue(bN));
+      else bits.push('cloud base ~' + owmCtx.fmtAltValue(Math.round((b0 + bN) / 2)));
+    }
+    const c0 = Number(list[0]?.clouds?.all), cN = Number(soonLast?.clouds?.all);
+    if (Number.isFinite(c0) && Number.isFinite(cN)) {
+      if (cN > c0 + 20) bits.push(`cloud increasing to ~${Math.round(cN)}%`);
+      else if (cN < c0 - 20) bits.push(`cloud decreasing to ~${Math.round(cN)}%`);
+      else bits.push(`cloud ~${Math.round((c0 + cN) / 2)}%`);
+    }
+    let maxSpd = NaN, maxGust = NaN;
+    for (const e of soon) {
+      if (Number.isFinite(e.wind?.speed)) maxSpd = Math.max(maxSpd || 0, e.wind.speed);
+      if (Number.isFinite(e.wind?.gust)) maxGust = Math.max(maxGust || 0, e.wind.gust);
+    }
+    const windWord = !Number.isFinite(maxSpd) ? null : maxSpd < 0.5 ? 'calm' : maxSpd < 3.3 ? 'light winds' : maxSpd < 5.5 ? 'gentle winds' : maxSpd < 8 ? 'moderate winds' : 'fresh winds';
+    if (windWord) bits.push(windWord + (Number.isFinite(maxGust) && maxGust > maxSpd + 1 ? ', gusts ' + owmCtx.fmtWindSpeed(maxGust * 3.6) : ''));
+    if (bits.length) {
+      parts.push(`<div class="wind-aloft-chip-meta">${owmCtx.esc('Expect: ' + bits.join(', ') + '.')}</div>`);
+    }
+  }
+  if (list.length) {
+    const head = `<div class="wind-aloft-wx-head"><span>Time</span><span>Temp</span><span>Base</span><span>Cloud</span><span>Wind</span><span>Rain</span></div>`;
+    const rows = list.map(e => {
+      const time = owmCtx.fmtBrowserLocalTime(e.dt * 1000);
+      const temp = owmCtx.fmtTemp(e.main?.temp);
+      const spread = (Number.isFinite(e.main?.temp) && Number.isFinite(e.main?.dew_point)) ? e.main.temp - e.main.dew_point : NaN;
+      const base = Number.isFinite(spread) ? owmCtx.fmtAltValue(Math.max(0, Math.round(125 * spread))) : '—';
+      const arrow = Number.isFinite(e.wind?.deg) ? owmCtx.soundingWindArrow(e.wind.deg) : '·';
+      const spd = owmCtx.fmtWindSpeed(e.wind?.speed * 3.6);
+      const gustTxt = Number.isFinite(e.wind?.gust) ? owmCtx.fmtWindSpeed(e.wind.gust * 3.6) : '';
+      const gustNum = gustTxt ? parseInt(gustTxt, 10) : NaN;
+      const cloud = Number.isFinite(Number(e.clouds?.all)) ? Math.round(Number(e.clouds.all)) + '%' : '—';
+      const rain = Math.round((e.pop || 0) * 100) + '%';
+      return `<div class="wind-aloft-wx-row"><span>${owmCtx.esc(time)}</span><span>${owmCtx.esc(temp)}</span><span>${owmCtx.esc(base)}</span><span>${owmCtx.esc(cloud)}</span><span>${owmCtx.esc(`${arrow} ${spd}${Number.isFinite(gustNum) ? ` (${gustNum})` : ''}`)}</span><span>${owmCtx.esc(rain)}</span></div>`;
+    }).join('');
+    parts.push(`<div class="wind-aloft-chip-meta">Forecast:</div><div class="wind-aloft-wx">${head}${rows}</div>`);
+  }
+  const imageryHtml = owmCtx.windAloftImageryHtml();
+  if (imageryHtml) parts.push(imageryHtml);
+  const inner = parts.join('');
+  if (!inner) return '';
+  return `<div class="wind-aloft-wx-section"><button type="button" class="wind-aloft-wx-toggle section-head${owmCtx.windAloftWxOpen() ? '' : ' collapsed'}" data-chip-action="wind-wx" aria-expanded="${owmCtx.windAloftWxOpen()}" title="Weather from Open-Meteo"><span>Weather</span><span class="section-caret" aria-hidden="true">▾</span></button><div class="wind-aloft-wx-body"${owmCtx.windAloftWxOpen() ? '' : ' hidden'}>${inner}</div></div>`;
+}
+
+export function initWindOwm(c) {
+  owmCtx = c;
+}
+
+export { windAloftOwmHtml };
