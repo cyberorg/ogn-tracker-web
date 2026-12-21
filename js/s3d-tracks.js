@@ -1,0 +1,789 @@
+// 3D track rendering: tube curves, vario vertex colours, segment signatures,
+// Three.js line replacement/sync, progress lines and track-end heads.
+// Extracted from app.js Dec 21 2026. initS3dTracks(ctx) receives getters for
+// the live 3D/map state and shared helpers; render state stays in app.js.
+
+let ctx = null;
+
+export function initS3dTracks(c) {
+  ctx = c;
+}
+
+function s3dLineFeature(coords, color) {
+  return {
+    type: 'Feature',
+    geometry: { type: 'LineString', coordinates: coords },
+    properties: { color: ctx.s3dResolveColor(color, ctx.THEME.accent) }
+  };
+}
+
+function fillTrackAltitudes(points) {
+  const out = (points || []).map(p => Array.isArray(p) ? p.slice() : p);
+  for (let i = 0; i < out.length; i++) {
+    if (!Array.isArray(out[i]) || Number.isFinite(out[i][2])) continue;
+    let alt = null;
+    for (let j = i - 1; j >= 0; j--) {
+      if (Number.isFinite(out[j][2])) { alt = out[j][2]; break; }
+    }
+    if (alt === null) {
+      for (let j = i + 1; j < out.length; j++) {
+        if (Number.isFinite(out[j][2])) { alt = out[j][2]; break; }
+      }
+    }
+    if (alt !== null) out[i][2] = alt;
+  }
+  return out;
+}
+
+function s3dSimplifyPoints(points, maxPoints) {
+  const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  const cap = Math.max(2, maxPoints || valid.length);
+  if (valid.length <= cap) return valid;
+  const cosLat = Math.max(0.2, Math.cos(valid[0][0] * Math.PI / 180));
+  const xs = new Float64Array(valid.length);
+  const ys = new Float64Array(valid.length);
+  for (let i = 0; i < valid.length; i++) {
+    xs[i] = valid[i][1] * cosLat * 111320;
+    ys[i] = valid[i][0] * 111320;
+  }
+  const dp = (tolM) => {
+    const keep = new Uint8Array(valid.length);
+    keep[0] = keep[valid.length - 1] = 1;
+    const stack = [[0, valid.length - 1]];
+    while (stack.length) {
+      const seg = stack.pop();
+      const a = seg[0], b = seg[1];
+      const ax = xs[a], ay = ys[a], dx = xs[b] - ax, dy = ys[b] - ay;
+      const len = Math.hypot(dx, dy);
+      let worst = -1, worstD = tolM;
+      for (let i = a + 1; i < b; i++) {
+        const d = len > 0
+          ? Math.abs((xs[i] - ax) * dy - (ys[i] - ay) * dx) / len
+          : Math.hypot(xs[i] - ax, ys[i] - ay);
+        if (d > worstD) { worstD = d; worst = i; }
+      }
+      if (worst >= 0) { keep[worst] = 1; stack.push([a, worst], [worst, b]); }
+    }
+    const out = [];
+    for (let i = 0; i < valid.length; i++) if (keep[i]) out.push(valid[i]);
+    return out;
+  };
+  let kept = dp(ctx.S3D_SIMPLIFY_TOLERANCE_M());
+  let tol = ctx.S3D_SIMPLIFY_TOLERANCE_M();
+  while (kept.length > cap && tol < 4096) { tol *= 2; kept = dp(tol); }
+  if (kept.length > cap) {
+    const out = [];
+    for (let i = 0; i < cap; i++) out.push(kept[Math.round(i * (kept.length - 1) / (cap - 1))]);
+    return out;
+  }
+  return kept;
+}
+
+function trackMetersPerPixel(lat, zoom) {
+  return 40075016.686 * Math.cos((Number.isFinite(lat) ? lat : 0) * Math.PI / 180) /
+    (512 * Math.pow(2, Number.isFinite(zoom) ? zoom : 12));
+}
+
+function trackCornerTrimMeters(lat, zoom, trimPx = ctx.S3D_TRACK_CORNER_TRIM_PX()) {
+  const meters = trackMetersPerPixel(lat, zoom) * trimPx;
+  return Math.max(ctx.S3D_TRACK_CORNER_TRIM_MIN_M(),
+    Math.min(ctx.S3D_TRACK_CORNER_TRIM_MAX_M(), meters));
+}
+
+function trimTrackEndByPx(points, gapPx = ctx.S3D_TRACK_MARKER_GAP_PX() * ctx.s3dMarkerSizeFactor()) {
+  if (!Array.isArray(points) || points.length < 2 || !(gapPx > 0)) return points;
+  const zoom = (typeof ctx.s3dTerrainZoomBucket() === 'function')
+    ? ctx.s3dTerrainZoomBucket()
+    : (ctx.map3d()?.getZoom?.() ?? ctx.map()?.getZoom?.() ?? 12);
+  const end = points[points.length - 1];
+  let remaining = trackMetersPerPixel(end?.[0], zoom) * gapPx;
+  if (!(remaining > 0)) return points;
+  const out = points.map(p => Array.isArray(p) ? p.slice() : p);
+  while (out.length >= 2 && remaining > 0) {
+    const a = out[out.length - 2], b = out[out.length - 1];
+    if (!Array.isArray(a) || !Array.isArray(b)) { out.pop(); continue; }
+    const d = ctx.distMeters(a[0], a[1], b[0], b[1]);
+    if (!(d > 0)) { out.pop(); continue; }
+    if (d > remaining) {
+      const t = (d - remaining) / d;
+      out[out.length - 1] = [
+        a[0] + (b[0] - a[0]) * t,
+        a[1] + (b[1] - a[1]) * t,
+        Number.isFinite(a[2]) && Number.isFinite(b[2]) ? a[2] + (b[2] - a[2]) * t : b[2],
+        Number.isFinite(a[3]) && Number.isFinite(b[3]) ? a[3] + (b[3] - a[3]) * t : b[3]
+      ];
+      remaining = 0;
+    } else {
+      out.pop();
+      remaining -= d;
+    }
+  }
+  return out.length >= 2 ? out : [];
+}
+
+function s3dTrackGapPxFor(address) {
+  const a = address ? (ctx.findAircraftByAddress(address) || ctx.aircraft().find(x => x.address === address)) : null;
+  if (ctx.s3dTrueScaleEnabled() && a && ctx.getResolvedType(a) !== ctx.S3D_STATION_TYPE()) {
+    const type = ctx.getResolvedType(a);
+    const fallbackId = type === 1 ? 'glider' : type === 6 ? 'hangglider'
+      : (type === 7 || type === 20) ? 'paraglider' : type === 3 ? 'helicopter'
+      : type === 9 ? 'jet' : (type === 2 || type === 5 || type === 8) ? 'powered'
+      : type === 13 ? 'drone' : null;
+    const realSpan = ctx.S3D_TRUE_SPAN_M()[fallbackId];
+    const zoom = (typeof ctx.s3dTerrainZoomBucket() === 'function')
+      ? ctx.s3dTerrainZoomBucket()
+      : (ctx.map3d()?.getZoom?.() ?? ctx.map()?.getZoom?.() ?? 12);
+    const mpp = trackMetersPerPixel(a.lat, zoom);
+    if (Number.isFinite(realSpan) && realSpan > 0 && mpp > 0) {
+      return Math.max(12, Math.min(90, (realSpan / mpp) * 0.55));
+    }
+  }
+  const selected = !!address && ctx.selectedTracks().has(a?.address || address);
+  return ctx.S3D_TRACK_MARKER_GAP_PX() * ctx.s3dMarkerSizeFactor() * (selected ? 1 : (ctx.S3D_UNSELECTED_MARKER_SCALE() / ctx.S3D_SELECTED_MARKER_SCALE()));
+}
+
+function s3dLiveHeadPose(address) {
+  const addr = ctx.canonicalAddress(address);
+  if (!addr) return null;
+  if (!ctx.replayActive() && ctx.followedAddress() && ctx.canonicalAddress(ctx.followedAddress()) === addr) {
+    const fp = ctx.liveFollowDisplayPos(addr);
+    if (fp && Number.isFinite(fp.lat) && Number.isFinite(fp.lon)) {
+      return { lat: fp.lat, lon: fp.lon, alt: Number.isFinite(fp.alt) ? fp.alt : null };
+    }
+  }
+  const ex = ctx.map3dDomMarkers().get(`live:${addr}`)?._liveExtrap;
+  if (ex && Number.isFinite(ex.lat) && Number.isFinite(ex.lon)) {
+    return { lat: ex.lat, lon: ex.lon, alt: Number.isFinite(ex.alt) ? ex.alt : null };
+  }
+  return null;
+}
+
+function s3dTrackHeadSegment(end, pose, gapPx) {
+  if (!Array.isArray(end) || !Number.isFinite(end[0]) || !Number.isFinite(end[1])) return null;
+  if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lon)) return null;
+  const zoom = (typeof ctx.s3dTerrainZoomBucket() === 'function')
+    ? ctx.s3dTerrainZoomBucket()
+    : (ctx.map3d()?.getZoom?.() ?? ctx.map()?.getZoom?.() ?? 12);
+  const gapM = trackMetersPerPixel(pose.lat, zoom) * gapPx;
+  const d = ctx.distMeters(end[0], end[1], pose.lat, pose.lon);
+  if (!(d > gapM + 1)) return null; // marker at (or behind) the tube end: nothing to extend
+  const t = (d - gapM) / d;
+  const alt = (Number.isFinite(end[2]) && Number.isFinite(pose.alt))
+    ? end[2] + (pose.alt - end[2]) * t
+    : end[2];
+  return [
+    [end[0], end[1], end[2]],
+    [end[0] + (pose.lat - end[0]) * t, end[1] + (pose.lon - end[1]) * t, alt]
+  ];
+}
+
+function s3dClearTrackHeads() {
+  const group = ctx.s3dArrowLayer()?.lines?.tracks;
+  for (const [, head] of ctx.s3dTrackHeads()) {
+    group?.remove(head.mesh);
+    ctx.s3dDisposeObject(head.mesh);
+  }
+  ctx.s3dTrackHeads().clear();
+}
+
+function s3dUpdateTrackHeads() {
+  const THREE = ctx.s3dThree();
+  const group = ctx.s3dArrowLayer()?.lines?.tracks;
+  if (!THREE || !group || ctx.map3dPaused() || !ctx.map3dReady() || ctx.replayActive() || !ctx.tracksVisible() || ctx.followFpvActive()) {
+    if (ctx.s3dTrackHeads().size) s3dClearTrackHeads();
+    return;
+  }
+  const now = performance.now();
+  if (now - ctx.s3dTrackHeadsAtMs < ctx.S3D_HEAD_UPDATE_MS()) return;
+  ctx.s3dTrackHeadsAtMs = now;
+  const seen = new Set();
+  let changed = false;
+  for (const [address, entry] of ctx.selectedTracks().entries()) {
+    const anchor = ctx.s3dTrackEndAnchor().get(address);
+    const seg = s3dTrackHeadSegment(anchor, s3dLiveHeadPose(address), s3dTrackGapPxFor(address));
+    if (!seg) continue;
+    seen.add(address);
+    const color = entry.color || ctx.THEME.accent;
+    const sig = `${seg[1][0].toFixed(5)}|${seg[1][1].toFixed(5)}|${(seg[1][2] ?? 0).toFixed(0)}|${color}`;
+    const head = ctx.s3dTrackHeads().get(address);
+    if (head && head.sig === sig) continue;
+    if (head) { group.remove(head.mesh); ctx.s3dDisposeObject(head.mesh); ctx.s3dTrackHeads().delete(address); }
+    const curve = s3dCurveFromPoints(seg);
+    if (!curve) continue;
+    const radius = s3dLineRadius(seg, ctx.S3D_TRACK_PX());
+    if (!(radius > 0)) continue;
+    const geom = new THREE.TubeGeometry(curve, Math.min(64, Math.max(8, curve.points.length * 4)), radius, 5, false);
+    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: new THREE.Color(ctx.s3dResolveColor(color, ctx.THEME.accent)) }));
+    group.add(mesh);
+    ctx.s3dTrackHeads().set(address, { mesh, sig });
+    changed = true;
+  }
+  for (const [address, head] of ctx.s3dTrackHeads()) {
+    if (seen.has(address)) continue;
+    group.remove(head.mesh); ctx.s3dDisposeObject(head.mesh); ctx.s3dTrackHeads().delete(address);
+    changed = true;
+  }
+  if (changed) {
+    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+  }
+}
+
+function s3dPointSegmentDistance(p, a, b) {
+  const vx = b.x - a.x, vy = b.y - a.y, vz = b.z - a.z;
+  const wx = p.x - a.x, wy = p.y - a.y, wz = p.z - a.z;
+  const len2 = vx * vx + vy * vy + vz * vz;
+  const t = len2 > 0
+    ? Math.max(0, Math.min(1, (wx * vx + wy * vy + wz * vz) / len2))
+    : 0;
+  return Math.hypot(wx - t * vx, wy - t * vy, wz - t * vz);
+}
+
+function s3dCurveDeviationM(curve, vecs, metersPerUnit, limitM = ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M()) {
+  const THREE = ctx.s3dThree();
+  if (!THREE || vecs.length < 3 || !curve?.getPoint) return 0;
+  const samples = Math.min(1200, Math.max(32, vecs.length * 8));
+  const probe = new THREE.Vector3();
+  // Segment deltas and squared lengths are constant per segment: precompute
+  // them once instead of rebuilding them for every sample (that was S x N
+  // redundant vector math per check, run 5x/s per followed track).
+  const segCount = vecs.length - 1;
+  const sx = new Float64Array(segCount), sy = new Float64Array(segCount), sz = new Float64Array(segCount);
+  const slen2 = new Float64Array(segCount);
+  for (let j = 0; j < segCount; j++) {
+    const a = vecs[j], b = vecs[j + 1];
+    const vx = b.x - a.x, vy = b.y - a.y, vz = b.z - a.z;
+    sx[j] = vx; sy[j] = vy; sz[j] = vz;
+    slen2[j] = vx * vx + vy * vy + vz * vz;
+  }
+  const scaleOk = Number.isFinite(metersPerUnit) && metersPerUnit > 0;
+  const limitU2 = scaleOk ? (limitM / metersPerUnit) ** 2 : Infinity;
+  let worst2 = 0;
+  for (let i = 0; i <= samples; i++) {
+    curve.getPoint(i / samples, probe);
+    const px = probe.x, py = probe.y, pz = probe.z;
+    let nearest2 = Infinity;
+    for (let j = 0; j < segCount; j++) {
+      const ax = vecs[j].x, ay = vecs[j].y, az = vecs[j].z;
+      const wx = px - ax, wy = py - ay, wz = pz - az;
+      const len2 = slen2[j];
+      let d2;
+      if (len2 > 0) {
+        const t = (wx * sx[j] + wy * sy[j] + wz * sz[j]) / len2;
+        const tc = t < 0 ? 0 : t > 1 ? 1 : t;
+        const dx = wx - tc * sx[j], dy = wy - tc * sy[j], dz = wz - tc * sz[j];
+        d2 = dx * dx + dy * dy + dz * dz;
+      } else {
+        d2 = wx * wx + wy * wy + wz * wz;
+      }
+      if (d2 < nearest2) nearest2 = d2;
+      if (nearest2 === 0) break;
+    }
+    if (!Number.isFinite(nearest2)) continue;
+    if (nearest2 > worst2) worst2 = nearest2;
+    if (worst2 > limitU2) return Math.sqrt(worst2) * metersPerUnit;
+  }
+  return Math.sqrt(worst2) * metersPerUnit;
+}
+
+function s3dPolylineCurve(vecs) {
+  const THREE = ctx.s3dThree();
+  const curve = new THREE.Curve();
+  curve.points = vecs;
+  curve.arcLengthDivisions = Math.max(200, vecs.length * 4);
+  curve.getPoint = (t, target = new THREE.Vector3()) => {
+    if (!vecs.length) return target.set(0, 0, 0);
+    if (vecs.length === 1) return target.copy(vecs[0]);
+    const u = Math.max(0, Math.min(1, t)) * (vecs.length - 1);
+    const i = Math.min(vecs.length - 2, Math.floor(u));
+    return target.copy(vecs[i]).lerp(vecs[i + 1], u - i);
+  };
+  curve.userData = { linearized: true };
+  return curve;
+}
+
+function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M()) {
+  const THREE = ctx.s3dThree();
+  if (!THREE || !vecs || vecs.length < 2) return null;
+  const points = [vecs[0].clone()];
+  let roundedCorners = 0;
+  for (let i = 1; i < vecs.length - 1; i++) {
+    const prev = vecs[i - 1], cur = vecs[i], next = vecs[i + 1];
+    const inDir = cur.clone().sub(prev);
+    const outDir = next.clone().sub(cur);
+    const inLen = inDir.length();
+    const outLen = outDir.length();
+    if (!(inLen > 0) || !(outLen > 0)) { points.push(cur.clone()); continue; }
+    inDir.divideScalar(inLen);
+    outDir.divideScalar(outLen);
+    const theta = Math.acos(Math.max(-1, Math.min(1, inDir.dot(outDir))));
+    if (theta < 0.12 || theta > 2.4) { points.push(cur.clone()); continue; }
+    const trim = Math.min(trimMeters / metersPerUnit, inLen * 0.25, outLen * 0.25);
+    if (!(trim > 0)) { points.push(cur.clone()); continue; }
+    const p0 = cur.clone().addScaledVector(inDir, -trim);
+    const p2 = cur.clone().addScaledVector(outDir, trim);
+    const steps = Math.max(2, Math.min(6, Math.ceil(theta / (Math.PI / 18))));
+    for (let s = 0; s <= steps; s++) {
+      if (s === 0) { points.push(p0.clone()); continue; }
+      const t = s / steps, u = 1 - t;
+      points.push(p0.clone().multiplyScalar(u * u)
+        .addScaledVector(cur, 2 * u * t)
+        .addScaledVector(p2, t * t));
+    }
+    roundedCorners++;
+  }
+  points.push(vecs[vecs.length - 1].clone());
+  const curve = s3dPolylineCurve(points);
+  curve.userData = { rounded: true, roundedCorners, trimMeters };
+  return curve;
+}
+
+function s3dCurveFromPoints(points) {
+  const THREE = ctx.s3dThree();
+  if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
+  const valid = s3dSimplifyPoints(fillTrackAltitudes(points), 600);
+  if (valid.length < 2) return null;
+  const rawVecs = valid.map(p => {
+    const elevation = ctx.s3dRenderAltitude(p[1], p[0], p[2]);
+    const mc = maplibregl.MercatorCoordinate.fromLngLat([p[1], p[0]], elevation);
+    return new THREE.Vector3(mc.x, mc.y, mc.z);
+  });
+  // Drop exact consecutive duplicates (stationary ground fixes render to the
+  // same lat/lon + ground+clearance altitude). A zero-length first segment
+  // gives TubeGeometry a zero first tangent, and three's Frenet propagation
+  // then keeps every frame zero — the tube collapses onto its centreline and
+  // rasterises nothing, even though the geometry is finite and in-scene.
+  let vecs = rawVecs.filter((v, i) => i === 0 || v.distanceToSquared(rawVecs[i - 1]) > 0);
+  if (vecs.length < 2) return null;
+  const ref = maplibregl.MercatorCoordinate.fromLngLat([valid[0][1], valid[0][0]]);
+  const unitsPerMeter = ref.meterInMercatorCoordinateUnits?.();
+  // The simplified fixes are needed again by the caller for vario colours:
+  // hand them back on the curve instead of running Douglas-Peucker twice.
+  const keepValid = curve => { if (curve) curve.__validPoints = valid; return curve; };
+  if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
+    return keepValid(new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5));
+  }
+  const mPerUnit = 1 / unitsPerMeter;
+  const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
+  const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
+  if (deviationM <= ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M()) return keepValid(smooth);
+  const trimMeters = trackCornerTrimMeters(valid[0][0], ctx.map3d()?.getZoom?.());
+  const rounded = s3dRoundedCornerCurve(vecs, 1 / unitsPerMeter, trimMeters);
+  if (rounded) {
+    const roundedBudgetM = Math.max(ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M(), trimMeters);
+    const roundedDeviationM = s3dCurveDeviationM(rounded, vecs, 1 / unitsPerMeter, roundedBudgetM);
+    if (roundedDeviationM <= roundedBudgetM) {
+      rounded.userData.roundedFromDeviationM = deviationM;
+      rounded.userData.roundedDeviationM = roundedDeviationM;
+      rounded.userData.roundedBudgetM = roundedBudgetM;
+      return keepValid(rounded);
+    }
+  }
+  const linear = s3dPolylineCurve(vecs);
+  linear.userData.linearizedFromDeviationM = deviationM;
+  return keepValid(linear);
+}
+
+function s3dCurvePoints(points) {
+  const curve = s3dCurveFromPoints(points);
+  if (!curve) return null;
+  return curve.getPoints(Math.min(420, Math.max(2, curve.points.length * 2)));
+}
+
+function s3dLineRadius(points, widthPx) {
+  const valid = (points || []).find(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
+  if (!valid || !window.maplibregl?.MercatorCoordinate || !ctx.map3d()) return 0;
+  const mc = maplibregl.MercatorCoordinate.fromLngLat([valid[1], valid[0]]);
+  const metersPerPixel = 40075016.686 * Math.cos(valid[0] * Math.PI / 180) /
+    (512 * Math.pow(2, ctx.map3d().getZoom()));
+  return mc.meterInMercatorCoordinateUnits() * metersPerPixel * (widthPx || ctx.S3D_TRACK_PX()) / 2;
+}
+
+function s3dResizeThreeLines(zoom) {
+  if (!ctx.s3dArrowLayer() || !Number.isFinite(zoom)) return;
+  // Rebuilt tubes already bake in the current zoom. Skip the per-ring rescan
+  // unless the camera zoom actually changed since the last resize.
+  if (ctx.s3dArrowLayer().lastLineZoom === zoom) return;
+  ctx.s3dArrowLayer().lastLineZoom = zoom;
+  const rescaleTube = (tube) => {
+      const info = tube.userData.lineGeom;
+      if (!info) return;
+      const radius = info.baseRadius * Math.pow(2, info.baseZoom - zoom);
+      if (!(radius > 0) || Math.abs(radius - info.currentRadius) / info.currentRadius < 1e-4) return;
+      const ratio = radius / info.baseRadius;
+      const pos = tube.geometry.attributes.position.array;
+      const base = info.basePositions;
+      const centers = info.centers;
+      const stride = info.ringStride;
+      for (let ring = 0; ring < centers.length / 3; ring++) {
+        const cx = centers[ring * 3], cy = centers[ring * 3 + 1], cz = centers[ring * 3 + 2];
+        for (let k = 0; k < stride; k += 3) {
+          const idx = ring * stride + k;
+          pos[idx] = cx + (base[idx] - cx) * ratio;
+          pos[idx + 1] = cy + (base[idx + 1] - cy) * ratio;
+          pos[idx + 2] = cz + (base[idx + 2] - cz) * ratio;
+        }
+      }
+      tube.geometry.attributes.position.needsUpdate = true;
+      info.currentRadius = radius;
+  };
+  for (const group of Object.values(ctx.s3dArrowLayer().lines || {})) {
+    for (const tube of group.children || []) rescaleTube(tube);
+  }
+  // Volume base tubes (task cylinders + airspace) get the same constant
+  // screen-width treatment; they carry lineGeom info like track tubes.
+  for (const root of [ctx.s3dArrowLayer().taskGroup, ctx.s3dArrowLayer().airspaceGroup]) {
+    if (!root) continue;
+    const walk = (o) => {
+      if (o?.isMesh && o.userData?.lineGeom) rescaleTube(o);
+      for (const c of o?.children || []) walk(c);
+    };
+    walk(root);
+  }
+}
+
+function s3dVarioTrackColors(points, fallbackColor) {
+  const n = points?.length || 0;
+  const colors = new Array(n).fill(fallbackColor);
+  if (!ctx.varioTrackMode() || n < 2) return colors;
+  for (let i = 1; i < n; i++) {
+    const p0 = points[i - 1], p1 = points[i];
+    const t0 = Number(p0[3]), t1 = Number(p1[3]);
+    const dt = t1 - t0;
+    const climb = (Number.isFinite(p0[2]) && Number.isFinite(p1[2]) &&
+      Number.isFinite(t0) && Number.isFinite(t1) && dt > 0 && dt < 300)
+      ? (p1[2] - p0[2]) / dt : null;
+    colors[i] = ctx.varioColor(climb);
+  }
+  colors[0] = colors[1];
+  return colors;
+}
+
+function s3dVarioRgb(THREE, value, fallback) {
+  const raw = ctx.s3dResolveColor(value, fallback);
+  let rgb = ctx.s3dVarioRgbCache().get(raw);
+  if (!rgb) {
+    const c = new THREE.Color(raw);
+    rgb = [c.r, c.g, c.b];
+    ctx.s3dVarioRgbCache().set(raw, rgb);
+  }
+  return rgb;
+}
+
+function s3dApplyVarioVertexColors(geom, curve, steps, colors, fallbackColor, THREE) {
+  if (!ctx.varioTrackMode() || !colors || colors.length < 2) return false;
+  const radial = geom.parameters?.radialSegments ?? 5;
+  const count = geom.attributes.position.count;
+  const expected = (steps + 1) * (radial + 1);
+  if (count !== expected) return false;
+  const palette = colors.map(c => s3dVarioRgb(THREE, c, fallbackColor));
+  const attr = new Float32Array(count * 3);
+  for (let i = 0; i <= steps; i++) {
+    const f = (i / steps) * (colors.length - 1);
+    const a = Math.min(colors.length - 1, Math.floor(f));
+    const b = Math.min(colors.length - 1, a + 1);
+    const ca = palette[a], cb = palette[b];
+    const mix = f - a;
+    const r = ca[0] + (cb[0] - ca[0]) * mix;
+    const g = ca[1] + (cb[1] - ca[1]) * mix;
+    const bl = ca[2] + (cb[2] - ca[2]) * mix;
+    for (let j = 0; j <= radial; j++) {
+      const k = (i * (radial + 1) + j) * 3;
+      attr[k] = r;
+      attr[k + 1] = g;
+      attr[k + 2] = bl;
+    }
+  }
+  geom.setAttribute('color', new THREE.BufferAttribute(attr, 3));
+  return true;
+}
+
+function s3dThreeSegmentSignature(seg) {
+  // Zoom is handled by s3dResizeThreeLines(); including it here only forced
+  // full tube rebuilds while zooming.
+  const points = seg?.points;
+  const color = ctx.s3dResolveColor(seg?.color, ctx.THEME.accent);
+  const width = seg?.widthPx ?? ctx.S3D_TRACK_PX();
+  const opacity = seg?.opacity ?? 0.95;
+  let hash = 2166136261;
+  const key = String(seg?.key ?? '');
+  for (let i = 0; i < key.length; i++) {
+    hash = Math.imul(hash ^ key.charCodeAt(i), 16777619) >>> 0;
+  }
+  // s3dTerrainVersion deliberately excluded (Dec 12 2026): including it made
+  // every DEM burst during zoom/rotate dispose+rebuild every tube, so tracks
+  // flickered/vanished while tiles streamed at the new angle. DEM lift
+  // refreshes on the next points/style rebuild (live appends rebuild often).
+  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${ctx.varioTrackMode() ? 1 : 0}|${ctx.s3dTerrainZoomBucket()}|${ctx.s3dMarkerSizeFactor()}|${ctx.s3dTrueScaleEnabled() ? 1 : 0}`;
+  for (let i = 0; i < styleKey.length; i++) {
+    hash = Math.imul(hash ^ styleKey.charCodeAt(i), 16777619) >>> 0;
+  }
+  hash = Math.imul(hash ^ ctx.s3dHashTrackPoints(points), 16777619) >>> 0;
+  return hash.toString(36);
+}
+
+function s3dReplaceThreeLines(group, segments) {
+  const THREE = ctx.s3dThree();
+  if (!group || !THREE || ctx.map3dPaused()) return;
+  const lineOrder = ctx.s3dArrowLayer()?.lines?.tracks === group ? -3
+    : ctx.s3dArrowLayer()?.lines?.replay === group ? -2 : -1;
+  const cache = group.userData.tubeCache || (group.userData.tubeCache = new Map());
+  const desired = (segments || []).map(seg => ({
+    seg, sig: s3dThreeSegmentSignature(seg)
+  }));
+  const wanted = new Set(desired.map(d => d.sig));
+  for (const [sig, tube] of cache) {
+    if (wanted.has(sig)) continue;
+    group.remove(tube);
+    ctx.s3dDisposeObject(tube);
+    cache.delete(sig);
+  }
+  for (const { seg, sig } of desired) {
+    if (cache.has(sig)) continue;
+    const curve = s3dCurveFromPoints(seg.points);
+    if (!curve) continue;
+    const radius = s3dLineRadius(seg.points, seg.widthPx ?? ctx.S3D_TRACK_PX());
+    if (!(radius > 0)) continue;
+    // s3dCurveFromPoints already simplified these points: reuse them instead
+    // of running Douglas-Peucker a second time just for the vario colours.
+    const valid = curve.__validPoints || s3dSimplifyPoints(seg.points, 600);
+    const fallback = ctx.s3dResolveColor(seg.color, ctx.THEME.accent);
+    const pointColors = s3dVarioTrackColors(valid, fallback);
+    const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
+    const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
+    const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
+    // Honour per-segment opacity (replay base underlays are intentionally
+    // faint). Opaque underlays used to peek around the brighter progress tube
+    // and made vario colour bands crawl/shimmer.
+    const opacity = Number.isFinite(seg.opacity) ? Math.max(0, Math.min(1, seg.opacity)) : 1;
+    // Real depth: tubes occlude and are occluded by aircraft, terrain and each
+    // other, so a higher track paints over an aircraft and a lower one hides
+    // behind it (and behind hills). Only near-opaque tubes write depth, so
+    // faint underlays along the same path cannot cut harsh holes into the
+    // brighter progress tube drawn after them.
+    const mat = new THREE.MeshBasicMaterial({
+      color: hasVario ? 0xffffff : new THREE.Color(fallback),
+      vertexColors: hasVario,
+      transparent: opacity < 1,
+      opacity,
+      depthTest: true,
+      depthWrite: opacity >= 0.9
+    });
+    const tube = new THREE.Mesh(geom, mat);
+    tube.renderOrder = lineOrder;
+    const centers = new Float32Array((steps + 1) * 3);
+    for (let i = 0; i <= steps; i++) {
+      const c = curve.getPointAt(i / steps);
+      centers[i * 3] = c.x;
+      centers[i * 3 + 1] = c.y;
+      centers[i * 3 + 2] = c.z;
+    }
+    tube.userData.lineGeom = {
+      centers,
+      basePositions: Float32Array.from(geom.attributes.position.array),
+      baseRadius: radius,
+      currentRadius: radius,
+      baseZoom: ctx.map3d()?.getZoom() ?? 14,
+      ringStride: (geom.parameters.radialSegments + 1) * 3
+    };
+    tube.userData.tubeSig = sig;
+    tube.frustumCulled = false;
+    group.add(tube);
+    cache.set(sig, tube);
+  }
+  // Do NOT mark the whole line set as resized to the current zoom here: this
+  // call may rebuild only a few tubes (progress/live head) while other tubes
+  // still carry radii baked at a different zoom. s3dResizeThreeLines() owns
+  // lastLineZoom so the next render pass can rescale every tube to the actual
+  // camera zoom; marking it here made old tubes skip the rescale and grow
+  // thick when zooming in during replay.
+}
+
+function fpvTrimTrackAheadRuns(points, focus, aheadM = 40) {
+  if (!Array.isArray(points) || points.length < 2) return [];
+  if (!focus || !Number.isFinite(focus.lat) || !Number.isFinite(focus.lon) ||
+      !Number.isFinite(focus.courseDeg)) {
+    return [points];
+  }
+  const rad = focus.courseDeg * Math.PI / 180;
+  const cosB = Math.cos(rad);
+  const sinB = Math.sin(rad);
+  const mPerLat = 111320;
+  const cosLat = Math.max(0.2, Math.cos(focus.lat * Math.PI / 180));
+  const runs = [];
+  let run = [];
+  for (const p of points) {
+    if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1])) continue;
+    const dLat = (p[0] - focus.lat) * mPerLat;
+    const dLon = ctx.s3dWrapLon(p[1] - focus.lon) * mPerLat * cosLat;
+    const along = dLat * cosB + dLon * sinB; // metres along course, + = ahead
+    if (along > aheadM) {
+      if (run.length >= 2) runs.push(run);
+      run = [];
+      continue;
+    }
+    run.push(p);
+  }
+  if (run.length >= 2) runs.push(run);
+  return runs;
+}
+
+function s3dSyncThreeLines() {
+  if (!ctx.s3dArrowLayer()?.lines) return;
+  if (!ctx.tracksVisible()) {
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.tracks, []);
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, []);
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
+    s3dClearTrackHeads();
+    // Station decoration follows selection, not the track-visibility toggle.
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.stations, ctx.stationRangeSegments());
+    return;
+  }
+  if (!ctx.replayActive()) {
+    const liveSegments = [];
+    const fpvFollowAddr = ctx.followFpvActive() ? ctx.canonicalAddress(ctx.followedAddress() || '') : '';
+    // The FPV eye state (smoothed position + dead-reckoned course) drives the
+    // ahead-of-aircraft trim for the followed aircraft's own track.
+    const fpvFocus = (fpvFollowAddr && ctx.liveFollowSmooth() && ctx.liveFollowSmooth().addr === fpvFollowAddr)
+      ? ctx.liveFollowSmooth() : null;
+    for (const [address, entry] of ctx.selectedTracks().entries()) {
+      const segs = ctx.splitTrackSegments(ctx.collapseStationaryRunsForDisplay(entry.points));
+      // First-person view: the followed aircraft's own track fills the cockpit
+      // view and sweeps past at ground speed; dim it so terrain dominates.
+      const fpvDim = !!fpvFollowAddr && address === fpvFollowAddr;
+      const gapPx = s3dTrackGapPxFor(address);
+      for (let i = 0; i < segs.length; i++) {
+        const isLast = i === segs.length - 1;
+        // The tube ends on the real fixes only (trimmed short of the marker).
+        // Re-fitting the head to the gliding marker pose 5x/s re-ran the spline
+        // and arc-length resampling with a slightly different end point, which
+        // made the whole tube shimmer/wiggle continuously.
+        const points = isLast ? trimTrackEndByPx(segs[i], gapPx) : segs[i];
+        // The head-glide extension starts exactly where this tube ends.
+        if (isLast) {
+          if (points.length >= 2) {
+            const p = points[points.length - 1];
+            ctx.s3dTrackEndAnchor().set(address, [p[0], p[1], p[2]]);
+          } else {
+            ctx.s3dTrackEndAnchor().delete(address);
+          }
+        }
+        if (fpvDim && fpvFocus) {
+          // Trim the front end: flown track never renders ahead of the aircraft.
+          const runs = fpvTrimTrackAheadRuns(points, fpvFocus);
+          runs.forEach((run, runIdx) => {
+            const pts = runIdx === runs.length - 1 ? trimTrackEndByPx(run, gapPx) : run;
+            if (pts.length >= 2) {
+              liveSegments.push({ points: pts, color: entry.color, opacity: 0.3, widthPx: ctx.S3D_TRACK_PX(), key: `live:${address}:${i}f${runIdx}` });
+            }
+          });
+          continue;
+        }
+        if (points.length >= 2) liveSegments.push({ points, color: entry.color, opacity: fpvDim ? 0.3 : 0.95, widthPx: ctx.S3D_TRACK_PX(), key: `live:${address}:${i}` });
+      }
+    }
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.tracks, liveSegments);
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, []);
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
+    // Anchors belong to the selected set; drop any for removed tracks.
+    for (const k of ctx.s3dTrackEndAnchor().keys()) if (!ctx.selectedTracks().has(k)) ctx.s3dTrackEndAnchor().delete(k);
+  } else {
+    const otherTracks = [];
+    s3dClearTrackHeads();
+    for (const [address, entry] of ctx.selectedTracks().entries()) {
+      // Only the replay aircraft's live track is replaced by the replay line.
+      if (address === ctx.replayFollowAddress()) continue;
+      const segs = ctx.splitTrackSegments(ctx.collapseStationaryRunsForDisplay(entry.points));
+      const gapPx = s3dTrackGapPxFor(address);
+      for (let i = 0; i < segs.length; i++) {
+        const isLast = i === segs.length - 1;
+        const points = isLast ? trimTrackEndByPx(segs[i], gapPx) : segs[i];
+        if (points.length >= 2) otherTracks.push({ points, color: entry.color, opacity: 0.95, widthPx: ctx.S3D_TRACK_PX(), key: `sel:${address}:${i}` });
+      }
+    }
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.tracks, otherTracks);
+
+    const replayBase = [];
+    if (ctx.replaySource() === 'igc') {
+      for (const t of ctx.igcTracks().values()) {
+        if (!t.visible) continue;
+        const isFocus = t.id === ctx.replayFollowAddress();
+        const basePts = ctx.thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
+        // First-person view: the IGC base track ahead of the playhead is the
+        // "rushing track" — drop it to a whisper so terrain dominates.
+        const baseOpacity = isFocus ? (ctx.replayFpvActive() ? 0.08 : 0.25) : 0.18;
+        if (basePts.length >= 2) replayBase.push({ points: basePts, color: t.color, opacity: baseOpacity, widthPx: isFocus ? 2 : 1.5, key: `igc:${t.id}` });
+      }
+    }
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, replayBase);
+  }
+  s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.stations, ctx.stationRangeSegments());
+}
+
+function s3dSyncThreeProgress(perSegment) {
+  if (!ctx.s3dArrowLayer()?.lines) return;
+  // First-person view: keep the forward view clean (no replay progress ribbon).
+  if (ctx.replayActive() && ctx.replayFpvActive()) {
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
+    return;
+  }
+  if (!ctx.tracksVisible()) {
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
+    return;
+  }
+  const fallbackColor = (ctx.replaySource() === 'igc' && ctx.igcTracks().has(ctx.replayFollowAddress()))
+    ? ctx.igcTracks().get(ctx.replayFollowAddress()).color
+    : (ctx.aircraftColorOverride(ctx.replayFollowAddress()) || ctx.selectedTracks().get(ctx.replayFollowAddress())?.color || ctx.replayColorFor(ctx.replayFollowAddress()));
+  s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress,
+    (perSegment || []).map(seg => {
+      if (Array.isArray(seg)) {
+        return { points: seg, color: fallbackColor, opacity: 1, widthPx: ctx.S3D_PROGRESS_PX(), key: `prog:${seg[0]?.[3] ?? 0}` };
+      }
+      const pts = seg.points || [];
+      return {
+        points: pts,
+        color: seg.color || fallbackColor,
+        opacity: seg.opacity ?? 1,
+        widthPx: seg.widthPx ?? ctx.S3D_PROGRESS_PX(),
+        key: `prog:${seg.id || ''}:${pts[0]?.[3] ?? 0}`
+      };
+    }).filter(s => Array.isArray(s.points) && s.points.length >= 2));
+}
+
+function s3dTrackPointCoords(p) {
+  return [p[1], p[0], ctx.s3dRenderAltitude(p[1], p[0], p[2])];
+}
+
+function s3dTrackLineFeature(points, color) {
+  const valid = s3dSimplifyPoints(points, 220);
+  if (valid.length < 2) return null;
+  return s3dLineFeature(valid.map(s3dTrackPointCoords), color);
+}
+
+function s3dTrackLineFeatures(points, color, trimEnd = true, gapPx = undefined) {
+  const features = [];
+  const segments = ctx.splitTrackSegments(points);
+  for (let si = 0; si < segments.length; si++) {
+    let segment = segments[si];
+    if (trimEnd && si === segments.length - 1) segment = trimTrackEndByPx(segment, gapPx);
+    const valid = s3dSimplifyPoints(segment, 220);
+    if (valid.length < 2) continue;
+    const filled = fillTrackAltitudes(valid);
+    if (!ctx.varioTrackMode()) {
+      const f = s3dTrackLineFeature(filled, color);
+      if (f) features.push(f);
+      continue;
+    }
+    const colors = s3dVarioTrackColors(valid, color);
+    for (let i = 1; i < filled.length; i++) {
+      const p0 = filled[i - 1], p1 = filled[i];
+      const f = s3dLineFeature([
+        s3dTrackPointCoords(p0),
+        s3dTrackPointCoords(p1)
+      ], colors[i]);
+      if (f) features.push(f);
+    }
+  }
+  return features;
+}
+
+export { s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures };
