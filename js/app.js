@@ -43,6 +43,7 @@ import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from 
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
 import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
+import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } from './navigation.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -5144,141 +5145,71 @@ async function restoreCompMemberPositions(addresses) {
   if (added) { rebuildAircraftArray(); render(); }
 }
 
-async function loadHashAircraft(id) {
-  const requestedId = canonicalAddress(id);
-  if (!requestedId) return;
-  if (isBircomAddress(requestedId)) {
-    const activateBircom = () => {
-      if (!markers.has(requestedId) && !findAircraftByAddress(requestedId)) return false;
-      if (pendingHashSelect === requestedId) pendingHashSelect = null;
-      if (hashSelectAddress === requestedId) hashSelectAddress = null;
-      if (!selectedTracks.has(requestedId)) toggleSelection(requestedId, false);
-      revealMapForListAction();
-      openAircraftOnMap(requestedId);
-      return true;
-    };
-    if (activateBircom()) return;
-    // Bircom nodes may still be loading on startup; keep hash pending and retry.
-    fetchBircomNodes(true).catch(() => {});
-    setTimeout(() => {
-      if ((pendingHashSelect === requestedId || hashSelectAddress === requestedId)
-          && !markers.has(requestedId) && !findAircraftByAddress(requestedId)) {
-        showHashLookupMessage('Bircom station not available');
-      }
-    }, 8000);
-    return;
-  }
-  try {
-    const res = await proxyFetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(requestedId)}`, { cache: 'no-store' });
-    if (!res.ok) throw new Error(`HTTP ${res.status}`);
-    const data = await res.json();
-    const canonicalId = canonicalAddress(data.id || requestedId);
-
-    // Old shared links may carry a relay alias; rewrite them to the stable hex.
-    if (pendingHashSelect === requestedId) pendingHashSelect = canonicalId;
-    if (hashSelectAddress === requestedId) hashSelectAddress = canonicalId;
-
-    const activateLive = () => {
-      if (pendingHashSelect !== canonicalId) return false;
-      pendingHashSelect = null;
-      if (!selectedTracks.has(canonicalId)) toggleSelection(canonicalId, false);
-      revealMapForListAction();
-      openAircraftOnMap(canonicalId);
-      return true;
-    };
-
-    // Live data may have arrived while this lookup was in flight.
-    if (markers.has(canonicalId)) {
-      activateLive();
-      return;
-    }
-
-    if (!data.found) {
-      showHashLookupMessage('Aircraft not seen in last 24 hours');
-      return;
-    }
-
-    const tsMs = (Number(data.timestamp) || 0) * 1000;
-    if (!Number.isFinite(tsMs) || !data.raw) {
-      showHashLookupMessage('Could not load last known position');
-      return;
-    }
-
-    const receiptMs = Number(data.received) > 0 ? Number(data.received) * 1000 : tsMs;
-    lastKnownCache.set(canonicalId, {
-      raw: data.raw,
-      hex_id: data.hex_id || canonicalId,
-      received_at: HMS_FORMAT.format(receiptMs),
-      timestamp: tsMs,
-      receipt: receiptMs
-    });
-    if (data.name) { nameCache.set(canonicalId, String(data.name)); saveNameCache(); }
-    const ddbId = String(data.ddb_id || '').toLowerCase();
-    if (ddbId && setDdbCacheEntry(ddbId, {
-      callsign: data.callsign || '',
-      registration: data.registration || '',
-      model: data.model || '',
-      ddbAircraftType: data.aircraft_type || ''
-    })) saveDdbCache();
-
-    rebuildAircraftArray();
-    render();
-    activateLive();
-  } catch (err) {
-    console.warn('ogn-tracker hash aircraft lookup failed', err);
-    showHashLookupMessage('Could not load last known position');
-  }
-}
+initNavigation({
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  isBircomAddress: (...a) => isBircomAddress(...a),
+  markers: () => markers,
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  get pendingHashSelect() { return pendingHashSelect; },
+  set pendingHashSelect(v) { pendingHashSelect = v; },
+  get hashSelectAddress() { return hashSelectAddress; },
+  set hashSelectAddress(v) { hashSelectAddress = v; },
+  selectedTracks: () => selectedTracks,
+  toggleSelection: (...a) => toggleSelection(...a),
+  revealMapForListAction: (...a) => revealMapForListAction(...a),
+  fetchBircomNodes: (...a) => fetchBircomNodes(...a),
+  showHashLookupMessage: (...a) => showHashLookupMessage(...a),
+  proxyFetch: (...a) => proxyFetch(...a),
+  lastKnownCache: () => lastKnownCache,
+  HMS_FORMAT: () => HMS_FORMAT,
+  nameCache: () => nameCache,
+  saveNameCache: (...a) => saveNameCache(...a),
+  setDdbCacheEntry: (...a) => setDdbCacheEntry(...a),
+  saveDdbCache: (...a) => saveDdbCache(...a),
+  rebuildAircraftArray: (...a) => rebuildAircraftArray(...a),
+  render: (...a) => render(...a),
+  get _urlHashLastMs() { return _urlHashLastMs; },
+  set _urlHashLastMs(v) { _urlHashLastMs = v; },
+  get _urlHashTimer() { return _urlHashTimer; },
+  set _urlHashTimer(v) { _urlHashTimer = v; },
+  map: () => map,
+  replayActive: () => replayActive,
+  replaySource: () => replaySource,
+  replayFollowAddress: () => replayFollowAddress,
+  compReplayShareServerId: (...a) => compReplayShareServerId(...a),
+  activeTrackAddress: () => activeTrackAddress,
+  getCurrentViewToken: (...a) => getCurrentViewToken(...a),
+  replayTsMs: () => replayTsMs,
+  replayCameraModeName: (...a) => replayCameraModeName(...a),
+  replayRangeIndex: (...a) => replayRangeIndex(...a),
+  followedAddress: () => followedAddress,
+  toggleFollow: (...a) => toggleFollow(...a),
+  map3dReady: () => map3dReady,
+  map3dActive: () => map3dActive,
+  map3dDomMarkers: () => map3dDomMarkers,
+  autoGlobeActive: () => autoGlobeActive,
+  GLOBE_BLEND_MERCATOR_ZOOM: () => GLOBE_BLEND_MERCATOR_ZOOM,
+  SELECT_FOCUS_ZOOM_3D: () => SELECT_FOCUS_ZOOM_3D,
+  get pending3DFocusZoom() { return pending3DFocusZoom; },
+  set pending3DFocusZoom(v) { pending3DFocusZoom = v; },
+  get pending3DFocusAddress() { return pending3DFocusAddress; },
+  set pending3DFocusAddress(v) { pending3DFocusAddress = v; },
+  map3d: () => map3d,
+  arm3DCameraStop: (...a) => arm3DCameraStop(...a),
+  s3dCameraCenterForPoint: (...a) => s3dCameraCenterForPoint(...a),
+  s3dWrapLon: (...a) => s3dWrapLon(...a),
+  armLeafletCameraStop: (...a) => armLeafletCameraStop(...a),
+  searchResultMarkers: () => searchResultMarkers,
+  s3dOpenPopupForKey: (...a) => s3dOpenPopupForKey(...a),
+  showSearchResultPopup: (...a) => showSearchResultPopup(...a),
+  map3dDomPopupState: () => map3dDomPopupState,
+  s3dPositionPopup: (...a) => s3dPositionPopup(...a),
+  centerPopupInView: (...a) => centerPopupInView(...a),
+  clusterGroup: () => clusterGroup,
+});
 
 let _urlHashLastMs = 0;
 let _urlHashTimer = null;
-function updateUrlHash(force = false) {
-  const doUpdate = () => {
-    _urlHashLastMs = Date.now();
-    _urlHashTimer = null;
-    const c = map.getCenter();
-    // F1: during server replay the link carries the moment itself — followed
-    // aircraft, playhead ts, range and camera mode — so a shared URL reopens
-    // the exact sky. IGC replay is browser-local and is never linkable.
-    const serverReplay = replayActive && replaySource === 'server' && replayFollowAddress;
-    // Comp roster replay: carry the task serverId even when no aircraft is
-    // focused, so a copied link reopens the roster replay. Without a ts
-    // token the recipient starts at SSS (see the hash-replay apply path).
-    const compServerId = (replayActive && replaySource === 'server' && typeof compReplayShareServerId === 'function')
-      ? String(compReplayShareServerId() || '')
-      : '';
-    const aircraft = serverReplay
-      ? encodeURIComponent(replayFollowAddress)
-      : (compServerId ? '' : (activeTrackAddress ? encodeURIComponent(activeTrackAddress) : ''));
-    const view = typeof getCurrentViewToken === 'function' ? getCurrentViewToken() : '';
-    let replaySuffix = '';
-    if ((serverReplay || compServerId) && Number.isFinite(replayTsMs) && replayTsMs > 0) {
-      const cam = replayCameraModeName();
-      replaySuffix = `,${Math.floor(replayTsMs / 1000)},${replayRangeIndex},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
-    }
-    if (compServerId) {
-      replaySuffix = replaySuffix
-        ? `${replaySuffix},${encodeURIComponent(compServerId)}`
-        : `,,,,${encodeURIComponent(compServerId)}`;
-    }
-    const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${map.getZoom()},${aircraft},${view}${replaySuffix}`;
-    // Preserve any list-mode history marker when the map hash changes.
-    if (location.hash !== hash) history.replaceState(history.state, '', hash);
-    try { localStorage.setItem('ogn_viewport', JSON.stringify({ lat: c.lat, lon: c.lng, zoom: map.getZoom() })); } catch (_) {}
-  };
-  if (force) {
-    if (_urlHashTimer) { clearTimeout(_urlHashTimer); _urlHashTimer = null; }
-    doUpdate();
-    return;
-  }
-  const wait = 1000 - (Date.now() - _urlHashLastMs);
-  if (wait <= 0) {
-    if (_urlHashTimer) { clearTimeout(_urlHashTimer); _urlHashTimer = null; }
-    doUpdate();
-  } else if (!_urlHashTimer) {
-    _urlHashTimer = setTimeout(doUpdate, wait);
-  }
-}
 
 // Corner-chip links use plain coordinate hashes. Ignore aircraft-suffixed
 // hashes so they cannot fight the existing list/selection behaviour.
@@ -6351,109 +6282,6 @@ function showSearchResultPopup(a, center = null, zoom = null) {
 // Open a centered popup for a one-off map action (alert jump, hash link). It
 // does not create a selected-aircraft focus mode; track and HUD state stay in
 // selectedTracks so several aircraft can have them at once.
-function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true) {
-  if (typeof replayActive !== 'undefined' && replayActive) return false;
-  address = canonicalAddress(address);
-  if (!address) return false;
-  if (followedAddress && followedAddress !== address) {
-    // Stop live follow so it cannot fight this popup's camera move.
-    toggleFollow(followedAddress, { noFocus: true });
-  }
-  const a = findAircraftByAddress(address) || fallbackAircraft;
-  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  const m = markers.get(address);
-  const use3D = map3dReady && map3dActive;
-  const key3D = `live:${address}`;
-  const has3DMarker = use3D && map3dDomMarkers.has(key3D);
-  const ground = L.latLng(a.lat, a.lon);
-  const centerAndOpen = () => {
-    let dest = ground;
-    if (use3D) {
-      // Use the requested 3D focus zoom, or follow the 2D zoom +1 by default,
-      // before computing the altitude correction and centering on the rendered
-      // aircraft rather than its ground shadow.
-      let zoom3D = Number.isFinite(zoom3DOverride)
-        ? Math.max(2, Math.min(18, zoom3DOverride))
-        : Math.max(2, Math.min(18, map.getZoom() + 1));
-      // Focus exits the globe (user decision, Dec 2026): the WebGL marker
-      // layer never renders in globe projection, so a focus that stays under
-      // the globe threshold would leave the aircraft halo+name only, with
-      // the 3D model appearing on the next zoom change. Raise such framing
-      // zooms to the standard focus zoom so the view lands in terrain 3D.
-      if (autoGlobeActive && zoom3D < GLOBE_BLEND_MERCATOR_ZOOM) {
-        zoom3D = Math.max(zoom3D, SELECT_FOCUS_ZOOM_3D);
-      }
-      if (Number.isFinite(zoom3DOverride)) pending3DFocusZoom = null;
-      if (Number.isFinite(zoom3DOverride)) pending3DFocusAddress = null;
-      const before = map3d.getCenter();
-      // The zoom-only jump is a separate moveend; tag it so it does not look
-      // like user input before the final centred camera lands.
-      arm3DCameraStop(before.lng, before.lat, zoom3D);
-      map3d.jumpTo({ zoom: zoom3D });
-      dest = s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;
-      const course = Number(a.course ?? a.track);
-      const camOpts = { center: [dest.lng, dest.lat] };
-      if (Number.isFinite(course)) {
-        const normCourse = ((course % 360) + 360) % 360;
-        const backBearing = (normCourse + 180) % 360;
-        const backM = 350;
-        const dLat = (backM / 111320) * Math.cos(backBearing * Math.PI / 180);
-        const dLng = (backM / (111320 * Math.max(0.2, Math.cos(dest.lat * Math.PI / 180)))) * Math.sin(backBearing * Math.PI / 180);
-        dest = L.latLng(dest.lat + dLat, s3dWrapLon(dest.lng + dLng));
-        camOpts.center = [dest.lng, dest.lat];
-        camOpts.bearing = normCourse;
-      }
-      armLeafletCameraStop(dest.lat, dest.lng, map.getZoom());
-      arm3DCameraStop(dest.lng, dest.lat, zoom3D);
-      map.setView(dest, map.getZoom(), { animate: false });
-      map3d.jumpTo(camOpts);
-    } else {
-      map.setView(ground, map.getZoom(), { animate: false });
-    }
-    if (!openPopup) return;
-    if (use3D) {
-      // 3D popups are centered by s3dPositionPopup(), so open the custom popup
-      // directly instead of a Leaflet popup on the hidden 2D map. Do this even
-      // without a DOM marker: a stale wind-aloft station (or a 24h search hit)
-      // has no live 3D marker, but its popup can still be shown and positioned.
-      if (has3DMarker) {
-        const leafletMarker = m || searchResultMarkers.get(address);
-        if (leafletMarker?.isPopupOpen?.()) map.closePopup(leafletMarker.getPopup());
-      }
-      s3dOpenPopupForKey(key3D, a);
-    } else if (m) {
-      m.openPopup();
-    } else {
-      showSearchResultPopup(a);
-    }
-    if (use3D) {
-      // Keep the custom popup centred through camera and marker-set changes.
-      const centerPopup = () => requestAnimationFrame(() => {
-        const st = map3dDomPopupState.get(key3D);
-        const popupEl = st?.popup?.getElement?.();
-        if (popupEl?.isConnected) s3dPositionPopup(popupEl);
-        else {
-          const popupMarker = markers.get(address) || searchResultMarkers.get(address);
-          if (popupMarker?.isPopupOpen?.()) centerPopupInView(popupMarker);
-        }
-      });
-      let frames = 12;
-      const settlePopup = () => {
-        if (frames-- <= 0) return;
-        centerPopup();
-        requestAnimationFrame(settlePopup);
-      };
-      settlePopup();
-      map.once('moveend', centerPopup);
-      map3d.once('moveend', centerPopup);
-    }
-  };
-  // 3D markers are DOM overlays independent of Leaflet clustering, so there is
-  // no need to uncluster the hidden 2D marker before opening the 3D popup.
-  if (m && clusterGroup.hasLayer(m) && !has3DMarker) clusterGroup.zoomToShowLayer(m, centerAndOpen);
-  else centerAndOpen();
-  return true;
-}
 
 // Selecting an aircraft from the list should bring its marker into view and
 // show the popup. Track/HUD state stays in selectedTracks, so other selected

@@ -37,6 +37,7 @@ const SHELL = [
   './js/profile-chart.js',
   './js/activity.js',
   './js/tracks.js',
+  './js/navigation.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',
