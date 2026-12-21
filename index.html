@@ -712,6 +712,69 @@ const noteBootError = (text) => {
   const t = String(text || 'unknown error').slice(0, 400);
   if (!bootErrors.includes(t)) bootErrors.push(t);
 };
+// Dead-boot fallback: the module never bound the UI (header renders, map
+// blank, buttons dead). Without a waiting worker there is nothing to
+// activate, so offer the user a way out instead of a silent dead screen.
+// This inline script runs even when the module failed to load.
+const showBootFailure = () => {
+  if (document.getElementById('bootFailure') || window.__OGN_APP_BOOTED) return;
+  const box = document.createElement('div');
+  box.id = 'bootFailure';
+  box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:10060;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 12px;border-radius:12px;background:#0c1620f2;color:#edf4f8;border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 24px rgba(0,0,0,.4);font:600 13px/1.3 system-ui,sans-serif';
+  const msg = document.createElement('span');
+  msg.textContent = 'The app failed to load';
+  const mk = (label, fn) => {
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.textContent = label;
+    b.style.cssText = 'border:0;border-radius:999px;padding:8px 12px;background:#57d3b0;color:#0b121a;font:700 12px/1 system-ui,sans-serif;cursor:pointer';
+    b.onclick = fn;
+    return b;
+  };
+  const retry = mk('Retry', () => window.location.reload());
+  const clear = mk('Clear cache & retry', async () => {
+    clear.disabled = true;
+    clear.textContent = 'Clearing…';
+    clear.style.opacity = '0.7';
+    clear.style.cursor = 'default';
+    try {
+      const regs = await navigator.serviceWorker.getRegistrations();
+      await Promise.all(regs.map(r => r.unregister()));
+    } catch (_) {}
+    try {
+      const keys = await caches.keys();
+      await Promise.all(keys.map(k => caches.delete(k)));
+    } catch (_) {}
+    window.location.reload();
+  });
+  const row = document.createElement('span');
+  row.style.cssText = 'display:flex;gap:8px;flex:0 0 auto';
+  row.append(retry, clear);
+  box.append(msg, row);
+  {
+    // Always report where boot got to: an empty error list with a dead app
+    // means a hang, not a crash - G present/absent tells which half, and
+    // the loaded-module tail shows where the import graph stalled.
+    const detail = document.createElement('pre');
+    detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
+    const jsRes = performance.getEntriesByType('resource').filter(e => /\.m?js(\?|$)/.test(e.name));
+    const names = jsRes.map(e => e.name.split('/').pop().split('?')[0]);
+    detail.textContent = [
+      'G: ' + typeof window.__OGN_G + '  ready: ' + document.readyState,
+      'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
+      'modules: ' + names.length + ' loaded',
+      'mods: ' + names.join(' '),
+      'ua: ' + String(navigator.userAgent || '').slice(0, 140),
+      ...bootErrors
+    ].join('\n');
+    box.append(detail);
+  }
+  document.body.appendChild(box);
+  // If the app finishes booting late, get out of its way.
+  const iv = setInterval(() => {
+    if (window.__OGN_APP_BOOTED) { clearInterval(iv); box.remove(); }
+  }, 500);
+};
 if ('serviceWorker' in navigator) {
   window.addEventListener('load', () => {
     let refreshing = false;
@@ -803,69 +866,6 @@ if ('serviceWorker' in navigator) {
     window.addEventListener('unhandledrejection', (e) => {
       noteBootError('promise: ' + (e.reason?.message || e.reason || 'rejected'));
     });
-    // Dead-boot fallback: the module never bound the UI (header renders, map
-    // blank, buttons dead). Without a waiting worker there is nothing to
-    // activate, so offer the user a way out instead of a silent dead screen.
-    // This inline script runs even when the module failed to load.
-    const showBootFailure = () => {
-      if (document.getElementById('bootFailure') || window.__OGN_APP_BOOTED) return;
-      const box = document.createElement('div');
-      box.id = 'bootFailure';
-      box.style.cssText = 'position:fixed;left:12px;right:12px;bottom:12px;z-index:10060;display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap;padding:10px 12px;border-radius:12px;background:#0c1620f2;color:#edf4f8;border:1px solid rgba(255,255,255,.14);box-shadow:0 8px 24px rgba(0,0,0,.4);font:600 13px/1.3 system-ui,sans-serif';
-      const msg = document.createElement('span');
-      msg.textContent = 'The app failed to load';
-      const mk = (label, fn) => {
-        const b = document.createElement('button');
-        b.type = 'button';
-        b.textContent = label;
-        b.style.cssText = 'border:0;border-radius:999px;padding:8px 12px;background:#57d3b0;color:#0b121a;font:700 12px/1 system-ui,sans-serif;cursor:pointer';
-        b.onclick = fn;
-        return b;
-      };
-      const retry = mk('Retry', () => window.location.reload());
-      const clear = mk('Clear cache & retry', async () => {
-        clear.disabled = true;
-        clear.textContent = 'Clearing…';
-        clear.style.opacity = '0.7';
-        clear.style.cursor = 'default';
-        try {
-          const regs = await navigator.serviceWorker.getRegistrations();
-          await Promise.all(regs.map(r => r.unregister()));
-        } catch (_) {}
-        try {
-          const keys = await caches.keys();
-          await Promise.all(keys.map(k => caches.delete(k)));
-        } catch (_) {}
-        window.location.reload();
-      });
-      const row = document.createElement('span');
-      row.style.cssText = 'display:flex;gap:8px;flex:0 0 auto';
-      row.append(retry, clear);
-      box.append(msg, row);
-      {
-        // Always report where boot got to: an empty error list with a dead app
-        // means a hang, not a crash - G present/absent tells which half, and
-        // the loaded-module tail shows where the import graph stalled.
-        const detail = document.createElement('pre');
-        detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
-        const jsRes = performance.getEntriesByType('resource').filter(e => /\.m?js(\?|$)/.test(e.name));
-        const names = jsRes.map(e => e.name.split('/').pop().split('?')[0]);
-        detail.textContent = [
-          'G: ' + typeof window.__OGN_G + '  ready: ' + document.readyState,
-          'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
-          'modules: ' + names.length + ' loaded',
-          'mods: ' + names.join(' '),
-          'ua: ' + String(navigator.userAgent || '').slice(0, 140),
-          ...bootErrors
-        ].join('\n');
-        box.append(detail);
-      }
-      document.body.appendChild(box);
-      // If the app finishes booting late, get out of its way.
-      const iv = setInterval(() => {
-        if (window.__OGN_APP_BOOTED) { clearInterval(iv); box.remove(); }
-      }, 500);
-    };
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (!hadController) { hadController = true; return; }
       if (refreshing) return;
