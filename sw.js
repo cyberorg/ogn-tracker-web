@@ -27,6 +27,7 @@ const SHELL = [
   './js/s3d-markers.js',
   './js/markers.js',
   './js/search.js',
+  './js/airspace.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',

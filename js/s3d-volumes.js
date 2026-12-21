@@ -471,6 +471,9 @@ let s3dAirspaceSyncLayer = null;
 // visibility prefs, and the airspace data version (bumped in
 // renderAirspaceLayer, the single choke point for data changes).
 let s3dAirspaceDataVersion = 0;
+// renderAirspaceLayer (airspace.js) is the single choke point for airspace
+// data changes; it bumps this through app.js so the 3D pre-signature changes.
+export function bumpS3dAirspaceDataVersion() { s3dAirspaceDataVersion++; }
 let s3dAirspacePreSig = '';
 // Volumes rebuild coalescing: terrain-version bumps during a DEM tile flood
 // (and pan-bucket crossings) arrive in bursts; rebuilding the whole volume
