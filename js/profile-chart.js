@@ -101,7 +101,10 @@ function applyProfilePosition() {
   const wrap = ctx.$('mapWrap');
   if (!panel || !wrap || !ctx.profilePos()) return;
   const maxTop = Math.max(4, wrap.clientHeight - panel.offsetHeight - 4);
-  ctx.profilePos().top = Math.min(maxTop, Math.max(4, Number(ctx.profilePos().top) || 4));
+  // Re-anchor from the closest edge recorded at save time so fullscreen (a
+  // much taller map) keeps a bottom-placed panel at the bottom.
+  const top = ctx.reanchorAxis(ctx.profilePos().top, ctx.profilePos().h, wrap.clientHeight);
+  ctx.profilePos().top = Math.min(maxTop, Math.max(4, Number(top) || 4));
   panel.style.top = `${ctx.profilePos().top}px`;
   panel.style.bottom = 'auto';
 }

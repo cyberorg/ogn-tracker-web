@@ -29,3 +29,27 @@ export const cleanAlertStatus = s => {
   const colon = raw.indexOf(':');
   return (colon === -1 ? raw : raw.slice(0, colon)).trim();
 };
+
+// Panel placement across viewport changes (fullscreen, rotation, resize):
+// a saved offset keeps its distance from the CLOSEST edge it had when the user
+// placed it, so a panel parked bottom-right stays bottom-right when the map
+// grows instead of drifting to the middle. `savedSize` is the container size
+// recorded at save time; legacy entries without one keep their absolute value.
+export function reanchorAxis(value, savedSize, curSize) {
+  const v = Number(value), s = Number(savedSize), c = Number(curSize);
+  if (!Number.isFinite(v)) return null;
+  if (!(s > 0) || !(c > 0) || s === c) return v;
+  const out = v > s / 2 ? c - (s - v) : v;
+  return Math.max(0, Math.min(c, out));
+}
+// Convenience for {left, top, w, h} position records (w/h = container size at
+// save time). Returns {left, top} resolved for the current container.
+export function reanchorPanelPos(pos, w, h) {
+  if (!pos) return null;
+  const left = reanchorAxis(pos.left, pos.w, w);
+  const top = reanchorAxis(pos.top, pos.h, h);
+  return {
+    left: left == null ? pos.left : left,
+    top: top == null ? pos.top : top
+  };
+}

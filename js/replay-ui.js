@@ -15,8 +15,8 @@ function applyReplayBarPosition() {
   const bar = ctx.$('replayBar');
   const wrap = ctx.$('mapWrap');
   if (!bar || !wrap) return;
-  const pos = replayBarActivePos();
-  if (!pos) {
+  const raw = replayBarActivePos();
+  if (!raw) {
     bar.style.left = '';
     bar.style.top = '';
     bar.style.bottom = '';
@@ -24,6 +24,9 @@ function applyReplayBarPosition() {
     bar.style.transform = '';
     return;
   }
+  // Re-anchor from the closest edge recorded at save time: fullscreen grows
+  // the wrap and an absolute offset would drift toward the middle.
+  const pos = ctx.reanchorPanelPos(raw, wrap.clientWidth, wrap.clientHeight) || raw;
   const maxLeft = Math.max(4, wrap.clientWidth - bar.offsetWidth - 4);
   const maxTop = Math.max(4, wrap.clientHeight - bar.offsetHeight - 4);
   pos.left = Math.min(maxLeft, Math.max(4, Number(pos.left) || 4));
@@ -37,8 +40,13 @@ function applyReplayBarPosition() {
 }
 function persistReplayBarPosition() {
   try {
-    if (ctx.replayBarPos) localStorage.setItem(ctx.REPLAY_BAR_POS_KEY(), JSON.stringify(ctx.replayBarPos));
-    if (ctx.replayBarPosPill) localStorage.setItem(ctx.REPLAY_BAR_POS_PILL_KEY(), JSON.stringify(ctx.replayBarPosPill));
+    // Stamp the wrap size so a restore can re-anchor from the closest edge
+    // (fullscreen/resize changes the wrap size).
+    const wrap = ctx.$('mapWrap');
+    const w = wrap?.clientWidth, h = wrap?.clientHeight;
+    const stamp = p => p ? { left: p.left, top: p.top, w, h } : p;
+    if (ctx.replayBarPos) localStorage.setItem(ctx.REPLAY_BAR_POS_KEY(), JSON.stringify(stamp(ctx.replayBarPos)));
+    if (ctx.replayBarPosPill) localStorage.setItem(ctx.REPLAY_BAR_POS_PILL_KEY(), JSON.stringify(stamp(ctx.replayBarPosPill)));
   } catch (_) {}
 }
 function replayRangeIndexForActiveWindow(value) {

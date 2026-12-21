@@ -10,7 +10,7 @@ import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, t
 import { initMarkers, markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
 import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace } from './cine.js';
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
-import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from './utils.js';
+import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus, reanchorPanelPos, reanchorAxis } from './utils.js';
 import { initWindFlow, syncWindFlow } from './wind-flow.js';
 import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, decorateSatelliteStyle, ESRI_SAT_TEMPLATE, registerEsriSatProtocol } from './basemaps.js';
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
@@ -237,6 +237,7 @@ const REPLAY_BAR_POS_KEY = 'ogn_replay_bar_position';
 const REPLAY_BAR_POS_PILL_KEY = 'ogn_replay_bar_position_pill';
 initReplayUi({
   $: (...a) => $(...a),
+  reanchorPanelPos: (...a) => reanchorPanelPos(...a),
   get replayBarPosPill() { return replayBarPosPill; },
   set replayBarPosPill(v) { replayBarPosPill = v; },
   get replayBarPos() { return replayBarPos; },
@@ -524,7 +525,7 @@ try {
     replayBarPosPill = { left: Number(rawReplayPillPos.left), top: Number(rawReplayPillPos.top) };
   }
   const rawProfilePos = JSON.parse(localStorage.getItem('ogn_profile_position') || 'null');
-  if (rawProfilePos && Number.isFinite(Number(rawProfilePos.top))) profilePos = { top: Number(rawProfilePos.top) };
+  if (rawProfilePos && Number.isFinite(Number(rawProfilePos.top))) profilePos = { top: Number(rawProfilePos.top), h: Number(rawProfilePos.h) || undefined };
   const rawPos = JSON.parse(localStorage.getItem(WIND_CHIP_POS_STORAGE_KEY) || 'null');
   if (rawPos && Number.isFinite(Number(rawPos.left)) && Number.isFinite(Number(rawPos.top))) {
     windAloftChipPos = { left: Number(rawPos.left), top: Number(rawPos.top) };
@@ -3969,6 +3970,7 @@ initProfileChart({
   fmtAlt: (...a) => fmtAlt(...a),
   HMS_FORMAT: () => HMS_FORMAT,
   $: (...a) => $(...a),
+  reanchorAxis: (...a) => reanchorAxis(...a),
   profilePos: () => profilePos,
   get profileOn() { return profileOn; },
   set profileOn(v) { profileOn = v; },
@@ -9664,7 +9666,9 @@ $('profileToggle')?.addEventListener('click', (e) => {
     panel.classList.remove('dragging');
     profileDrag = null;
     if (profileDragMoved) {
-      try { localStorage.setItem('ogn_profile_position', JSON.stringify(profilePos)); } catch (_) {}
+      // Stamp the wrap height so a restore can re-anchor from the closest
+      // edge (fullscreen makes the map much taller).
+      try { localStorage.setItem('ogn_profile_position', JSON.stringify({ ...profilePos, h: $('mapWrap')?.clientHeight })); } catch (_) {}
     }
     setTimeout(() => { profileDragMoved = false; }, 0);
   };

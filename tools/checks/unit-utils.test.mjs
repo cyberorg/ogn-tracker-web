@@ -1,6 +1,6 @@
 // Unit tests for the pure text helpers in utils.js.
 import assert from 'node:assert/strict';
-import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus } from '../../js/utils.js';
+import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus, reanchorAxis, reanchorPanelPos } from '../../js/utils.js';
 
 console.log('== unit tests (text utils) ==');
 
@@ -28,6 +28,16 @@ assert.equal(extractStreamName('Name="bad\u0002name"'), '');
 assert.equal(cleanAlertStatus('Emergency: engine out'), 'Emergency');
 assert.equal(cleanAlertStatus('  Landed well  '), 'Landed well');
 assert.equal(cleanAlertStatus(null), '');
+
+// Panel placement re-anchors from the closest edge across viewport changes.
+assert.equal(reanchorAxis(300, 1000, 1600), 300, 'left-half offset keeps its left distance');
+assert.equal(reanchorAxis(900, 1000, 1600), 1500, 'right-half offset keeps its right distance');
+assert.equal(reanchorAxis(100, 1000, 400), 100, 'clamped when the new viewport is smaller than the offset');
+assert.equal(reanchorAxis(50, 0, 1600), 50, 'legacy entry without a saved size stays absolute');
+assert.equal(reanchorAxis(NaN, 1000, 1600), null, 'missing value resolves to null');
+assert.deepEqual(reanchorPanelPos({ left: 900, top: 700, w: 1000, h: 800 }, 1600, 1200), { left: 1500, top: 1100 }, 'panel keeps its bottom-right offsets');
+assert.deepEqual(reanchorPanelPos({ left: 20, top: 30 }, 1600, 1200), { left: 20, top: 30 }, 'legacy panel position is untouched');
+assert.equal(reanchorPanelPos(null, 1600, 1200), null, 'no position, nothing to resolve');
 
 // Shared formatters exist and behave.
 assert.equal(NAME_COLLATOR.compare('a', 'A'), 0);

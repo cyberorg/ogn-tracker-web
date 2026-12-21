@@ -54,10 +54,10 @@ const mapInstance = () => ctx.getMap3d?.() || null;
 // shows a HUD or changes the follow target; FPV excluded.
 const CINE_SHOTS = {
   // ESTABLISHING / ENVIRONMENTAL
-  wide_establishing:  { label: 'Wide Establish', pitch: 28, orbit: 0, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
-  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 32, orbit: -15, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true, family: 'establishing', tauS: 1.3 },
+  wide_establishing:  { label: 'Wide Establish', pitch: 40, orbit: -30, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
+  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 45, orbit: -45, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true, family: 'establishing', tauS: 1.3 },
   valley_sweep:       { label: 'Valley Sweep',   pitch: 38, orbit: 90, forwardM: 120, zoom: -0.5, belowM: 0, family: 'establishing', minMs: 14000, tauS: 1.4 },
-  cloud_street:       { label: 'Cloud Street',   pitch: 22, orbit: 0, forwardM: 300, zoom: -2.5, belowM: 0, crane: 2, family: 'establishing', minMs: 14000, tauS: 1.4 },
+  cloud_street:       { label: 'Cloud Street',   pitch: 34, orbit: -20, forwardM: 150, zoom: -0.8, belowM: 0, crane: 2.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
   godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, static: true, family: 'establishing' },
 
   // INTIMATE / CHARACTER
@@ -89,7 +89,7 @@ const CINE_SHOTS = {
   whip_pan:           { label: 'Whip Pan',       pitch: 45, orbit: 90, forwardM: 0, zoom: 0.5, belowM: 0, fastPan: true, family: 'dramatic', minMs: 5000, tauS: 0.8 },
 
   // GAGGLE / FORMATION
-  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 68, orbit: 0, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true, family: 'gaggle' },
+  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 68, orbit: -35, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true, family: 'gaggle' },
   gaggle_tight:       { label: 'Gaggle Tight',   pitch: 78, orbit: -15, forwardM: 50, zoom: 1.5, belowM: 0, formation: true, family: 'gaggle' },
   gaggle_lead:        { label: 'Gaggle Lead',    pitch: 74, orbit: 165, forwardM: 80, zoom: 0.3, belowM: 0, formation: true, family: 'gaggle' },
   gaggle_side:        { label: 'Gaggle Side',    pitch: 76, orbit: -90, forwardM: -60, zoom: 1.2, belowM: 0, formation: true, family: 'gaggle' },
@@ -106,6 +106,11 @@ const CINE_SHOTS = {
   instrument:         { label: 'Instrument',     pitch: 66, orbit: -5, forwardM: -20, zoom: 4, belowM: 0, family: 'detail' },
   cloud_base:         { label: 'Cloud Base',     pitch: 76, orbit: 0, forwardM: 20, zoom: 2, belowM: 300, family: 'establishing' },
   sun_burst:          { label: 'Sun Burst',      pitch: 15, orbit: 180, forwardM: 30, zoom: 1.5, belowM: 150, backlit: true, flare: true, family: 'dramatic' },
+  // Fly-by (Dec 21 2026, user request): approach head-on, pass the subject,
+  // then swing around and re-lock from behind. Phased in cineUpdate; the
+  // eased pose + gimbal make the turnaround smooth. Appended last so the 1-5
+  // key bindings stay put.
+  flyby:              { label: 'Fly By',        pitch: 72, orbit: 180, forwardM: 0, zoom: 0.3, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000 },
 };
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
@@ -133,6 +138,10 @@ const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', '
 // duration - most scenes should read as 10-40 s segments. 8 s base is
 // ~14 s at the relaxed pace; establishing shots keep the long end.
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch (slow mount needs settle time)
+// Hard cap on one shot's hold (Dec 21 2026, user report "it goes on forever"):
+// the hysteresis margin means a strong current shot can win indefinitely in a
+// steady regime. Past this the director moves to the best OTHER shot.
+const CINE_MAX_SHOT_MS = 45000;
 // Viewing-direction contrast (Dec 21 2026, user report "mostly top views"): a
 // candidate within this pitch band of the current shot reads as the same
 // camera elevation - two top-downs in a row feel like one endless map view
@@ -163,7 +172,7 @@ const CINE_RELAXED_PACE = 1.8;
 function cineShotPace(def) {
   if (!def) return 1;
   if (def.family === 'landing') return 1; // the flare is a real-time event
-  if (def.fast || def.fastPan || def.snapZoom || def.dollyZoom || def.terrainFollow) return 1;
+  if (def.fast || def.fastPan || def.snapZoom || def.dollyZoom || def.terrainFollow || def.flyby) return 1;
   return CINE_RELAXED_PACE;
 }
 // Hysteresis on the composed zoom target: accept a new target when it keeps
@@ -268,7 +277,10 @@ const CINE_BANK_TOPDOWN_ZERO = 86;   // ...and where it is fully gone
 // Bound it so every shot still shows the subject, and stay out of the globe
 // blend where 3D markers/models stop rendering. Wide framing is allowed for
 // artistic effect but is kept brief by the dwell budget below.
-const CINE_ZOOM_DELTA_MIN = -2.2;
+// Dec 21 2026 (user directive "don't use too far out zooms in too many
+// scenes"): the wide bound was -2.2 - half the shots were opening on a map
+// view. Wide is punctuation now: a modest widening, held briefly.
+const CINE_ZOOM_DELTA_MIN = -1.3;
 const CINE_ZOOM_DELTA_MAX = 3;
 const CINE_ZOOM_ABS_MIN = 7;
 const CINE_ZOOM_ABS_MAX = 17.5;
@@ -278,11 +290,15 @@ const CINE_WIDE_ZOOM = 13;
 const CINE_ACTION_ZOOM = 13;      // non-establishing shots never sit wider than this
 const CINE_ZOOM_CAP = 14;          // director zoom never exceeds this (tile-streaming limit)
 const CINE_WIDE_TARGET_ZOOM = 14; // ...and a long wide establishing frame is pulled to this
-const CINE_WIDE_MAX_MS = 10000;
-// Establishing shots are allowed to dwell wide far longer: the reference camera
-// lives in the wide framing for most of its move (the budget exists to stop
-// detail shots from sitting kilometres out, not to hurry a landscape).
-const CINE_WIDE_MAX_ESTABLISHING_MS = 24000;
+const CINE_WIDE_MAX_MS = 6000;
+// Establishing shots may dwell wide a little longer (a landscape needs a beat),
+// but the reference long-take is still mostly near the action framing.
+const CINE_WIDE_MAX_ESTABLISHING_MS = 14000;
+// The wide budget is director-wide and sticky (Dec 21 2026): only a genuinely
+// close framing, held this long, clears it again. Re-entering a wide-ish shot
+// must not re-arm it (that pumped the dolly out/in on every shot ping-pong).
+const CINE_WIDE_CLEAR_ZOOM = 14.5;
+const CINE_WIDE_CLEAR_MS = 3000;
 // Top-down punctuation is rationed (user directive): the god's-eye shot at
 // most once per 5 minutes. Not reset by cineResetDirector: the ration spans
 // cinematic toggles within a play session.
@@ -377,9 +393,9 @@ let cineWhipActive = false;         // whip pan state: fixed base angle per shot
 let cineWhipBaseOrbit = 0;
 let cineWhipDelta = 0;
 let cineWhipDir = 1;
-let cineWideShot = null;            // wide-dwell budget is per shot
 let cineWideSinceMs = 0;
 let cineWideSpent = false;
+let cineWideCloseSinceMs = 0;      // start of a genuinely-close framing (clears the budget)
 let cineLastGodseyeMs = -Infinity;  // ration: god's eye at most once per 5 min (deliberately not reset)
 let cineRidgeCache = { atMs: 0, lat: NaN, lon: NaN, heading: NaN, speed: NaN, result: null };
 let cineLastReason = '';           // why the director picked the current shot
@@ -1352,7 +1368,7 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.wide_establishing = (cineNarrativePhase === 'opening') ? 5 : 2;
   scores.ridge_reveal = ridge ? 9 : 0;
   scores.valley_sweep = (agl > 800 && speed > 30 && !thermalling) ? 6 : 1;
-  scores.cloud_street = nearCloudBase ? 7 : 0;
+  scores.cloud_street = (nearCloudBase && climb > 1) ? 4 : 0;
   scores.godseye = (cineNarrativePhase === 'opening' && agl > 1500) ? 5 : 1;
 
   // --- INTIMATE / CHARACTER ---
@@ -1363,6 +1379,8 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.over_shoulder = (turn > 10) ? 4 : 1;
   scores.lead_approach = (replayOn() && speed > 40) ? 5 : 2;
   scores.lead_reverse = (replayOn() && thermalling) ? 4 : 1;
+  // Fly-by needs a straight, moving subject: it approaches head-on and passes.
+  scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
 
   // --- DYNAMIC / ACTION ---
   scores.orbit_thermal = thermalling ? 7 + Math.min(4, gaggle.n) : 0;
@@ -1416,12 +1434,26 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   }
   // Viewing-direction contrast: penalize candidates at a similar elevation to
   // the current shot so the director alternates top-down and air-to-air
-  // framings instead of chaining establishing shots.
+  // framings instead of chaining establishing shots. Landing is exempt: the
+  // finale is deliberately one continuous sequence (same as family contrast).
   const curPitch = Number(CINE_SHOTS[cineShot]?.pitch);
   if (Number.isFinite(curPitch)) {
     for (const id of CINE_SHOT_IDS) {
-      if (id === cineShot) continue;
+      if (id === cineShot || CINE_SHOTS[id]?.family === 'landing') continue;
       scores[id] = (scores[id] || 0) + cinePitchDiversityPenalty(curPitch, CINE_SHOTS[id]?.pitch);
+    }
+  }
+  // Orbit contrast: the same seat (front / side / behind within 25 deg) on two
+  // consecutive shots reads as one long take from one viewpoint, even when the
+  // pitch changed. Penalize candidates orbiting close to the current angle.
+  const curOrbit = Number(CINE_SHOTS[cineShot]?.orbit);
+  if (Number.isFinite(curOrbit)) {
+    for (const id of CINE_SHOT_IDS) {
+      if (id === cineShot || CINE_SHOTS[id]?.family === 'landing') continue;
+      const o = Number(CINE_SHOTS[id]?.orbit);
+      if (!Number.isFinite(o)) continue;
+      const diff = Math.abs(((o - curOrbit + 540) % 360) - 180);
+      if (diff < 25) scores[id] = (scores[id] || 0) - 2;
     }
   }
 
@@ -1499,10 +1531,12 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   return { scores, ridge, gaggle, thermalling, landing, descending, goldenHour, light, finalGlide };
 }
 
-// Pick best shot with terrain gating and hysteresis.
-function cinePickBestShot(scoreObj, nowMs) {
-  let best = cineShot, bestScore = -Infinity;
+// Pick best shot with terrain gating and hysteresis. `forceSwitch` (the max
+// shot hold) excludes the current shot so a scene is guaranteed to end.
+function cinePickBestShot(scoreObj, nowMs, forceSwitch = false) {
+  let best = forceSwitch ? null : cineShot, bestScore = -Infinity;
   for (const id of CINE_SHOT_IDS) {
+    if (forceSwitch && id === cineShot) continue;
     let s = scoreObj.scores[id] || 0;
     // Post-dramatic cooldown: penalize dramatic shots for a couple of cycles
     // after a dramatic shot, to create "breathing room".
@@ -1511,9 +1545,10 @@ function cinePickBestShot(scoreObj, nowMs) {
     }
     if (s > bestScore) { bestScore = s; best = id; }
   }
+  if (best == null) best = cineShot;
   // Hysteresis: require meaningful improvement to switch
   const currentScore = scoreObj.scores[cineShot] || 0;
-  if (best !== cineShot && bestScore < currentScore + 1.5) best = cineShot;
+  if (!forceSwitch && best !== cineShot && bestScore < currentScore + 1.5) best = cineShot;
   return { shot: best, score: bestScore, ...scoreObj };
 }
 
@@ -1643,12 +1678,18 @@ export function cineUpdate(inp) {
   const curDef = CINE_SHOTS[cineShot];
   const curMinMs = (Number(curDef?.minMs) || CINE_MIN_SHOT_MS) * cineShotPace(curDef);
   const urgentLanding = landing && curDef?.family !== 'landing';
+  // Hard cap: a scene never runs forever. Past CINE_MAX_SHOT_MS the director
+  // moves to the best OTHER shot regardless of the hysteresis margin (which
+  // otherwise lets a strong current shot win indefinitely). The landing finale
+  // is exempt - it is a real-time event, not a scene.
+  const maxedOut = cineShotSinceMs > 0 && nowMs - cineShotSinceMs >= CINE_MAX_SHOT_MS &&
+    curDef?.family !== 'landing' && !urgentLanding;
   if (cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&
       (urgentLanding || nowMs >= cineZoomSettleUntilMs) &&
-      (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= curMinMs || urgentLanding)) {
+      (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= curMinMs || urgentLanding || maxedOut)) {
     cineNextScoreMs = nowMs + CINE_SCORE_INTERVAL_MS;
     const scoreObj = cineScoreShots(inp, nowMs, aglM, gaggle);
-    const pick = cinePickBestShot(scoreObj, nowMs);
+    const pick = cinePickBestShot(scoreObj, nowMs, maxedOut);
     if (pick.shot !== cineShot) {
       cineLastReason = cinePickReason(pick.shot, scoreObj);
       if (pick.shot === 'godseye') cineLastGodseyeMs = nowMs; // start the 5 min ration
@@ -1790,6 +1831,25 @@ export function cineUpdate(inp) {
     const prog = Math.min(1, (nowMs - cineShotSinceMs) / (800 * CINE_MOTION_SCALE));
     const eased = prog * prog * (3 - 2 * prog);
     orbit = cineWhipBaseOrbit + cineWhipDelta * eased * cineWhipDir;
+  } else if (def.flyby) {
+    // Fly-by: head-on approach, pass the subject, swing around, re-lock from
+    // behind. One monotone sweep (smootherstep) - the eased pose and gimbal
+    // slew cap turn it into a smooth turnaround, never a snap.
+    const elapsed = nowMs - cineShotSinceMs;
+    const tApproach = 6000 * CINE_MOTION_SCALE * pace;
+    const tPass = tApproach + 8000 * CINE_MOTION_SCALE * pace;
+    if (elapsed < tApproach) {
+      orbit = 180;                          // dead ahead, looking back at it
+      zoom = (def.zoom || 0) * 0.5;
+    } else if (elapsed < tPass) {
+      const prog = smootherstep((elapsed - tApproach) / (tPass - tApproach));
+      orbit = 180 * (1 - prog);              // past the side-on point to behind
+      // Widen through the side-on moment so the subject stays in frame.
+      zoom = (def.zoom || 0) * 0.5 - 0.5 * Math.sin(Math.PI * prog);
+    } else {
+      orbit = -10;                          // settled trail seat
+      zoom = def.zoom || 0;
+    }
   } else {
     // Nearest equivalent angle so leaving a loop never unwinds hundreds of degrees.
     orbit = def.orbit + 360 * Math.round((cinePose.orbit - def.orbit) / 360);
@@ -1797,8 +1857,9 @@ export function cineUpdate(inp) {
 
   // Sun-side framing nudge (gentle, never overrides shot intent). Uses the
   // cached sun position; orbit is heading-relative so the sun bearing is
-  // converted into the same frame inside the helper.
-  if (!def.backlit && cineSunCached && !def.static) {
+  // converted into the same frame inside the helper. Not on the fly-by: its
+  // head-on angle is the whole shot.
+  if (!def.backlit && !def.flyby && cineSunCached && !def.static) {
     orbit += cineSunSideOffset(cineSunCached.bearingDeg, course, orbit);
   }
 
@@ -1945,12 +2006,20 @@ export function cineUpdate(inp) {
     if (CINE_SHOTS[cineShot]?.family !== 'establishing' && Number.isFinite(inp.baseZoom)) {
       zoom = Math.max(zoom, CINE_ACTION_ZOOM - inp.baseZoom);
     }
-    if (cineWideShot !== cineShot) {
-      cineWideShot = cineShot;
-      if ((CINE_SHOTS[cineShot]?.zoom || 0) > -1.5) { cineWideSinceMs = 0; cineWideSpent = false; }
+    // Sticky, director-wide budget: re-entering a wide-ish shot does not
+    // re-arm it. Only a genuinely close framing, held for a few seconds,
+    // clears it (a close shot is the proof the camera really came in).
+    const absZoom = Number.isFinite(inp.baseZoom) ? inp.baseZoom + zoom : null;
+    if (absZoom != null && absZoom >= CINE_WIDE_CLEAR_ZOOM) {
+      if (!cineWideCloseSinceMs) cineWideCloseSinceMs = nowMs;
+      if (nowMs - cineWideCloseSinceMs >= CINE_WIDE_CLEAR_MS) { cineWideSinceMs = 0; cineWideSpent = false; }
+    } else {
+      cineWideCloseSinceMs = 0;
     }
-    const absZoom = Number.isFinite(inp.baseZoom) ? inp.baseZoom + cinePose.zoom : null;
-    const wide = cinePose.zoom <= -1.5 || (absZoom != null && absZoom < CINE_WIDE_ZOOM);
+    // Judge "wide" on this frame's zoom TARGET, not the eased pose: the pose
+    // asymptotes to just inside the threshold, so the pose-based test armed
+    // the budget late or never (a shot could stay wide forever).
+    const wide = zoom <= -1.0 || (absZoom != null && absZoom < CINE_WIDE_ZOOM);
     if (wide && !cineWideSpent) {
       if (!cineWideSinceMs) cineWideSinceMs = nowMs;
       const wideBudgetMs = (CINE_SHOTS[cineShot]?.family === 'establishing'
@@ -2213,7 +2282,7 @@ export function cineResetDirector() {
   cineZoomSettleUntilMs = 0;
   cineVertigoActive = false; cineVertigoBaseForward = 0;
   cineWhipActive = false; cineWhipBaseOrbit = 0; cineWhipDelta = 0; cineWhipDir = 1;
-  cineWideShot = null; cineWideSinceMs = 0; cineWideSpent = false;
+  cineWideSinceMs = 0; cineWideSpent = false; cineWideCloseSinceMs = 0;
   cineShotHistory = [];
   cineNarrativePhase = 'opening'; cinePhaseTimer = 0;
   cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0;

@@ -845,4 +845,81 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   cineResetDirector();
 }
 
+// --- fly-by: approach head-on, pass, turn around and re-lock ---------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(1e9);
+  assert.ok(pinShot('flyby'), 'flyby is pinnable');
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+  let maxOrbit = -Infinity, endOrbit = 0, minPassZoom = Infinity, prev = null, maxStep = 0;
+  for (let i = 0; i < 24 * 90; i++) {
+    const p = cineUpdate({ ...inp });
+    maxOrbit = Math.max(maxOrbit, p.orbit);
+    if (i > 24 * 60) endOrbit = p.orbit;
+    // Pass window: after the 12 s approach (pace 1), before the 28 s settle.
+    if (i > 24 * 14 && i < 24 * 26) minPassZoom = Math.min(minPassZoom, p.zoom);
+    if (prev != null) maxStep = Math.max(maxStep, Math.abs(p.orbit - prev));
+    prev = p.orbit;
+  }
+  assert.ok(maxOrbit > 120, `approaches head-on (max orbit ${maxOrbit.toFixed(0)} deg)`);
+  assert.ok(maxOrbit - endOrbit > 100, `passes and swings behind (end orbit ${endOrbit.toFixed(0)} deg)`);
+  assert.ok(Math.abs(endOrbit) < 25, `settles into a trail seat (end orbit ${endOrbit.toFixed(0)} deg)`);
+  assert.ok(minPassZoom < 0, `widens through the side-on pass (min zoom ${minPassZoom.toFixed(2)})`);
+  assert.ok(maxStep < 1.5, `the turnaround stays smooth (max step ${maxStep.toFixed(2)} deg/frame)`);
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+}
+
+// --- max shot hold: a scene cannot win forever ----------------------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  const inp = { lat: 30, lon: 77.6, altM: 1400, speedKmh: 45, climbMps: 0.1, course: 90, baseZoom: 14 };
+  let cur = cineButtonState().shot, since = 0, longest = 0, switches = 0;
+  for (let i = 0; i < 24 * 240; i++) { // 4 minutes
+    cineUpdate({ ...inp });
+    const st = cineButtonState().shot;
+    if (st !== cur) {
+      longest = Math.max(longest, (i - since) / 24);
+      switches++;
+      cur = st; since = i;
+    }
+  }
+  assert.ok(switches >= 3, `the director keeps moving (${switches} switches in 4 min)`);
+  assert.ok(longest <= 50, `no scene outlives the max hold (longest ${longest.toFixed(0)} s)`);
+  setCineFramePaced(false);
+  cineResetDirector();
+}
+
+// --- wide budget is sticky: re-entering a wide shot does not re-widen -----
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(1e9);
+  const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
+  assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable');
+  for (let i = 0; i < 24 * 90; i++) cineUpdate({ ...inp }); // budget spent, pulled in
+  const pulledIn = cineUpdate({ ...inp }).zoom;
+  assert.ok(pulledIn > -0.3, `pulled in after the budget (${pulledIn.toFixed(2)})`);
+  // Leave and come back via another wide-ish shot: the budget must stay spent.
+  assert.ok(pinShot('ridge_reveal'), 'ridge_reveal is pinnable');
+  for (let i = 0; i < 24 * 5; i++) cineUpdate({ ...inp });
+  assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable again');
+  let reWidened = Infinity;
+  for (let i = 0; i < 24 * 20; i++) reWidened = Math.min(reWidened, cineUpdate({ ...inp }).zoom);
+  assert.ok(reWidened > -0.5, `re-entry does not re-arm the wide budget (min ${reWidened.toFixed(2)})`);
+  // A genuinely close framing held a few seconds clears it again.
+  assert.ok(pinShot('instrument'), 'instrument is pinnable');
+  for (let i = 0; i < 24 * 10; i++) cineUpdate({ ...inp });
+  assert.ok(pinShot('wide_establishing'), 'wide_establishing is pinnable once more');
+  let cleared = Infinity;
+  for (let i = 0; i < 24 * 40; i++) cleared = Math.min(cleared, cineUpdate({ ...inp }).zoom);
+  assert.ok(cleared < -0.8, `a close shot clears the budget for later scenes (min ${cleared.toFixed(2)})`);
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+}
+
 console.log('unit-cine: OK');

@@ -10,6 +10,8 @@
 // app-owned live state (map, 3D map, layers, fetch, projection); no DOM is
 // touched at module load, so node can import the pure helpers.
 
+import { reanchorPanelPos } from './utils.js';
+
 const WIND_FLOW_MIN_ZOOM = 11;
 const WIND_FLOW_PX_PER_MS = 6.5; // screen px/s per (m/s), Forsyth tuning
 
@@ -741,11 +743,14 @@ function syncWindAloftChipLauncher(show) {
 function applyWindAloftChipPosition(el, pos) {
   const wrap = aloftCtx.windAloftChipMapWrap();
   if (!wrap || !pos) return;
+  // Re-anchor from the closest edge recorded at save time: fullscreen grows
+  // the wrap and an absolute offset would drift toward the middle.
+  const anchored = reanchorPanelPos(pos, wrap.clientWidth, wrap.clientHeight) || pos;
   const maxLeft = Math.max(4, wrap.clientWidth - el.offsetWidth - 4);
   const maxTop = Math.max(4, wrap.clientHeight - el.offsetHeight - 4);
   aloftCtx.windAloftChipPos = {
-    left: Math.min(maxLeft, Math.max(4, Number(pos.left) || 0)),
-    top: Math.min(maxTop, Math.max(4, Number(pos.top) || 0))
+    left: Math.min(maxLeft, Math.max(4, Number(anchored.left) || 0)),
+    top: Math.min(maxTop, Math.max(4, Number(anchored.top) || 0))
   };
   el.style.left = `${aloftCtx.windAloftChipPos.left}px`;
   el.style.top = `${aloftCtx.windAloftChipPos.top}px`;
@@ -754,7 +759,10 @@ function applyWindAloftChipPosition(el, pos) {
 function persistWindAloftChipPosition() {
   if (!aloftCtx.windAloftChipPos) return;
   try {
-    localStorage.setItem(aloftCtx.WIND_CHIP_POS_STORAGE_KEY(), JSON.stringify(aloftCtx.windAloftChipPos));
+    const wrap = aloftCtx.windAloftChipMapWrap();
+    localStorage.setItem(aloftCtx.WIND_CHIP_POS_STORAGE_KEY(), JSON.stringify({
+      ...aloftCtx.windAloftChipPos, w: wrap?.clientWidth, h: wrap?.clientHeight
+    }));
   } catch (e) {}
 }
 function wrapWindAloftChipScroll(el) {

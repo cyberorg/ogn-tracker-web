@@ -4,6 +4,7 @@
 // here and is exported back for the rest of the app.
 
 import { syncFpvAttitude } from './camera.js';
+import { reanchorPanelPos } from './utils.js';
 
 let ctx = null;
 
@@ -86,8 +87,12 @@ export function restoreWatchHudPos() {
     if (!raw) return;
     const pos = JSON.parse(raw);
     if (!Number.isFinite(pos?.left) || !Number.isFinite(pos?.top)) return;
-    el.style.left = `${pos.left}px`;
-    el.style.top = `${pos.top}px`;
+    // Re-anchor from the closest edge the user placed it at: fullscreen makes
+    // the container much bigger and an absolute offset would drift inside.
+    const parent = el.offsetParent;
+    const rp = reanchorPanelPos(pos, parent?.clientWidth, parent?.clientHeight);
+    el.style.left = `${rp.left}px`;
+    el.style.top = `${rp.top}px`;
     el.style.right = 'auto';
     el.style.bottom = 'auto';
   } catch (e) {}
@@ -97,6 +102,8 @@ export function initWatchHudDrag() {
   if (!el || el._fpvDragInit) return;
   el._fpvDragInit = true;
   restoreWatchHudPos();
+  // Viewport changes (fullscreen, rotation) re-anchor the saved placement.
+  window.addEventListener('resize', () => { if (el.style.left) restoreWatchHudPos(); });
   initHudSoundButton();
   try { watchHudCollapsed = localStorage.getItem(WATCH_HUD_COLLAPSED_KEY) === '1'; } catch (_) {}
   const collapseBtn = document.getElementById('hudCollapseBtn');
@@ -140,12 +147,15 @@ export function initWatchHudDrag() {
   });
   const end = (e) => {
     if (!drag || (e && e.pointerId !== drag.id)) return;
+    const { pw, ph } = drag;
     drag = null;
     el.classList.remove('dragging');
     try {
       const left = parseFloat(el.style.left);
       const top = parseFloat(el.style.top);
-      if (Number.isFinite(left) && Number.isFinite(top)) localStorage.setItem(WATCH_HUD_POS_KEY, JSON.stringify({ left, top }));
+      // Record the container size too: the position is re-anchored from the
+      // closest edge later (fullscreen/resize).
+      if (Number.isFinite(left) && Number.isFinite(top)) localStorage.setItem(WATCH_HUD_POS_KEY, JSON.stringify({ left, top, w: pw, h: ph }));
     } catch (_) {}
   };
   el.addEventListener('pointerup', end);

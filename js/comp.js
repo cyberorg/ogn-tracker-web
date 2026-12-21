@@ -15,6 +15,7 @@ const __compScoringUrl = new URL('./comp-scoring.js', __compSelfUrl);
 if (__compSelfUrl.search) __compScoringUrl.search = __compSelfUrl.search;
 const { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } = await import(__compScoringUrl.href);
 import { trackStoreGet, trackStoreReset } from './track-store.js';
+import { reanchorPanelPos } from './utils.js';
 
 const $ = (id) => document.getElementById(id);
 
@@ -5264,7 +5265,11 @@ function bindCompTop10Panel(el) {
   try {
     const pos = JSON.parse(localStorage.getItem('ogn_competition_top10_pos') || 'null');
     if (pos && Number.isFinite(Number(pos.left)) && Number.isFinite(Number(pos.top))) {
-      el.style.left = `${Number(pos.left)}px`; el.style.top = `${Number(pos.top)}px`;
+      // Re-anchor from the closest edge recorded at save time: fullscreen
+      // grows the map and an absolute offset would drift toward the middle.
+      const wrap = el.offsetParent;
+      const rp = reanchorPanelPos(pos, wrap?.clientWidth, wrap?.clientHeight) || pos;
+      el.style.left = `${Number(rp.left)}px`; el.style.top = `${Number(rp.top)}px`;
       el.style.right = 'auto'; el.style.bottom = 'auto';
     }
   } catch (_) {}
@@ -5305,7 +5310,7 @@ function bindCompTop10Panel(el) {
       head.removeEventListener('pointermove', move);
       head.removeEventListener('pointerup', up);
       head.removeEventListener('pointercancel', up);
-      try { localStorage.setItem('ogn_competition_top10_pos', JSON.stringify({ left: parseFloat(el.style.left) || startL, top: parseFloat(el.style.top) || startT })); } catch (_) {}
+      try { localStorage.setItem('ogn_competition_top10_pos', JSON.stringify({ left: parseFloat(el.style.left) || startL, top: parseFloat(el.style.top) || startT, w: wr.width, h: wr.height })); } catch (_) {}
     };
     head.addEventListener('pointermove', move);
     head.addEventListener('pointerup', up);
