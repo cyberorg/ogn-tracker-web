@@ -13,7 +13,7 @@ import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BAS
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 import { initMapControls, mapFullscreenControl, mapIsFullscreen, exitMapFullscreen, toggleMapFullscreen, syncFullscreenControlsButton, toggleFullscreenControls, syncMapFullscreenUi, LocateControl, ResetCameraControl, FullscreenControl, FULLSCREEN_ICON, RESTORE_FULLSCREEN_ICON, FS_CONTROLS_ICON } from './map-controls.js';
 import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSavedLocation, updateSavedLocationCycleButton, bookmarks, savedLocationCycleIndex, BOOKMARKS_STORAGE_KEY } from './bookmarks.js';
-import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
+import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, camProbeNote, resetChaseTerrainState, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -11281,48 +11281,6 @@ const CHASE_TERRAIN_AVOIDANCE = false;
 // drone glide over rising terrain before MapLibre's camera–terrain collision
 // has anything to correct (pre-P1 chase probe: 22 below-DEM frames, pitch
 // re-solves up to 6.1° — the visible bounce).
-const CC_TERRAIN_MARGIN_M = 25;         // base clearance above the corridor max
-const CC_TERRAIN_MARGIN_SPEED_S = 1.5;  // + this many seconds of ground speed
-const CC_TERRAIN_ATTACK_TAU_S = 2.0;    // exponential attack: clears any crest demand in ~2× this
-const CC_TERRAIN_DECAY_MPS = 10;        // sink back after the crest, plus a
-const CC_TERRAIN_DECAY_LIFT_RATE = 0.05;// proportional term so big lifts settle
-const CC_TERRAIN_MAX_LIFT_M = 1800;     // covers big-relief crossings (lift is bounded by the terrain the drone's own path crosses)
-const CC_TERRAIN_CORRIDOR_MS = 48;      // corridor re-sample cadence (replay-speed scaled)
-const CC_TERRAIN_CORRIDOR_STEPS = 6;    // samples along the drone-eye → lead line
-const CC_TERRAIN_LOOKAHEAD_S = 8;       // forward probe beyond the lead point
-const CC_DEM_SMOOTH_TAU_S = 2.0;        // eased base-DEM term: short tau made the view ride every terrain bump (vertical wobble)
-// Replay-speed scaling lets the camera keep up at high playback rates, but it
-// also lets per-frame terrain-sampling noise straight through (the corridor max
-// is spiky as the lead point sweeps). Cap that scaling and add a fixed wall-time
-// output filter: crest anticipation lives in the forward probe + margin, not in
-// a zero-lag output.
-const CC_DEM_SMOOTH_SCALE_MAX = 8;
-const CC_ELEV_OUTPUT_TAU_S = 0.1;
-// Deadband on the output stage: the corridor max (and therefore the target)
-// dithers by a few metres as the lead point sweeps terrain samples, and a
-// phone diag showed the applied elevation reversing direction ~20 times per
-// minute (rev20 over a 122 m span). Sub-3 m dither must never move the eye -
-// the lift's margin (25 m + speed) dwarfs it, so holding costs no clearance.
-const CC_ELEV_OUTPUT_HOLD_M = 2.5;
-// Cinematic damps the elevation channel harder: big pitch moves swing the
-// implied eye altitude by kilometres, and the output filter + lift decay are
-// what turn that into a visible hunt. Normal chase keeps the fast response.
-const CC_ELEV_OUTPUT_TAU_CINE_S = 0.5;
-const CC_TERRAIN_DECAY_CINE_SCALE = 0.3;
-const CC_TERRAIN_TARGET_TAU_S = 1.5;    // low-pass on the corridor target
-const CC_TERRAIN_HOLD_M = 8;            // hysteresis band: hold instead of hunting
-let ccDemCenterSmooth = null;           // eased DEM at the lead point (m)
-let ccDemCenterAtMs = 0;
-let ccTerrainLift = 0;                  // current eased lift (m)
-let ccTerrainLiftAtMs = 0;
-let ccTerrainCorridorAtMs = 0;
-let ccTerrainCorridorTarget = 0;
-let ccTerrainTargetSmooth = null;       // low-passed corridor target (m)
-let ccTerrainTargetAtMs = 0;
-let ccTerrainCorridorMax = 0;           // last corridor sample max (probe telemetry)
-let ccTerrainDemCenter = 0;              // last DEM at the lead point (probe telemetry)
-let ccElevAtMs = 0;                     // output filter state
-let ccElevSmooth = null;
 const FPV_CLEARANCE_TAU = 0.8;       // eased ground-clearance lift (s)
 const FPV_AVG_TAU = 30;              // HUD AVG climb average (s)
 // AGL colour thresholds in the HUD (metres above ground).
@@ -11382,16 +11340,7 @@ function ccCameraApplicable() {
 function resetFpvCameraState() {
   resetFpvState();
   // The chase terrain lift does not survive a mode change.
-  ccTerrainLift = 0;
-  ccTerrainLiftAtMs = 0;
-  ccTerrainCorridorAtMs = 0;
-  ccTerrainCorridorTarget = 0;
-  ccTerrainTargetSmooth = null;
-  ccTerrainTargetAtMs = 0;
-  ccTerrainCorridorMax = 0;
-  ccTerrainDemCenter = 0;
-  ccDemCenterSmooth = null;
-  ccDemCenterAtMs = 0;
+  resetChaseTerrainState();
   fpvClimbTrendEma = null;
   fpvClimbTrendAtMs = 0;
   hudAvgClimb = null;
@@ -13012,133 +12961,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
 // anticipatory slew-limited lift).
 
 
-/** Ground speed (m/s) of the followed aircraft, replay or live, for the lift margin. */
-function ccFocusSpeedMs() {
-  try {
-    if (replayActive) {
-      const pos = interpolateReplayFocusPosition(replayTsMs);
-      if (pos && Number.isFinite(pos.speed)) return Math.max(0, pos.speed);
-    } else if (followedAddress) {
-      const a = findAircraftByAddress(followedAddress);
-      if (a && Number.isFinite(a.speed)) return Math.max(0, a.speed);
-    }
-  } catch {}
-  const v = focusSpeedMs();
-  return Number.isFinite(v) ? Math.max(0, v) : 0;
-}
-
-/** Chase elevation = DEM at the lead point + anticipatory slew-limited lift over
- *  the swept corridor (drone eye → lead point). Pure feed-forward on the
- *  elevation channel: no closed loop on the rendered pose, so it cannot
- *  oscillate the way the old CC pitch-lift did. */
-function ccChaseElevation(dest, orientation) {
-  try {
-    if (!map3d) return null;
-    const zoom = map3d.getZoom();
-    const pitchDeg = Number.isFinite(orientation?.pitch) ? orientation.pitch : Number(map3d.getPitch());
-    const bearing = Number.isFinite(orientation?.bearing) ? orientation.bearing : Number(map3d.getBearing());
-    const demCenter = rawTerrainMaxM(dest.lng, dest.lat);
-    if (!Number.isFinite(demCenter)) {
-      // No DEM under the lead point yet: hold the current elevation. Passing
-      // nothing would freeze stale state once tiles load, because clamping is
-      // off during chase.
-      const cur = map3d.getCenterElevation?.();
-      return Number.isFinite(cur) ? cur : null;
-    }
-    const now = performance.now();
-    const speedScale = replayActive ? Math.max(1, replaySpeed()) : 1;
-    // Smooth the base DEM term as well: returning raw demCenter made the eye
-    // altitude jump tick-to-tick as the lead point swept terrain samples
-    // (fastest in turns, where the lead point sweeps laterally) — visible as
-    // whole-view shaking despite the slew-smoothed lift on top.
-    const dtDem = Math.min(0.4, Math.max(0.016, (now - (ccDemCenterAtMs || now)) / 1000));
-    ccDemCenterAtMs = now;
-    const smoothScale = Math.min(speedScale, CC_DEM_SMOOTH_SCALE_MAX);
-    if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
-    else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * smoothScale / CC_DEM_SMOOTH_TAU_S));
-    const demCenterSmooth = ccDemCenterSmooth;
-    if (now - ccTerrainCorridorAtMs >= CC_TERRAIN_CORRIDOR_MS / speedScale) {
-      ccTerrainCorridorAtMs = now;
-      const eye = camEyeFromCenter(dest.lat, dest.lng, demCenterSmooth, zoom, pitchDeg, bearing);
-      let corridorMax = demCenterSmooth;
-      if (eye) {
-        // Dense samples along the drone-eye → lead line: the 3-point corridor
-        // could step over a narrow crest and the guard popped on first
-        // contact (post-P1.0 probe: 69 corrected frames at the ridge).
-        const dLng = ((dest.lng - eye.lng + 540) % 360) - 180;
-        for (let i = 0; i <= CC_TERRAIN_CORRIDOR_STEPS; i++) {
-          const f = i / CC_TERRAIN_CORRIDOR_STEPS;
-          const y = eye.lat + (dest.lat - eye.lat) * f;
-          const x = s3dWrapLon(eye.lng + dLng * f);
-          const e = rawTerrainMaxM(x, y);
-          if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
-        }
-        // Forward probe beyond the lead point: terrain the drone is about to
-        // cross, so the lift starts rising before the corridor reaches it.
-        const spd = ccFocusSpeedMs();
-        if (spd > 1 && Number.isFinite(bearing)) {
-          try {
-            const ahead = stationRangePointKm(dest.lat, dest.lng, bearing, (spd * CC_TERRAIN_LOOKAHEAD_S) / 1000);
-            if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
-              const e = rawTerrainMaxM(ahead[1], ahead[0]);
-              if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
-            }
-          } catch {}
-        }
-        // Speed-aware margin also covers the guard's near-clipping-plane trigger,
-        // which fires before the eye itself is below the surface.
-        const margin = CC_TERRAIN_MARGIN_M + spd * CC_TERRAIN_MARGIN_SPEED_S;
-        const naturalEyeAlt = eye.alt;
-        ccTerrainCorridorMax = corridorMax;
-        const rawTarget = Math.min(CC_TERRAIN_MAX_LIFT_M, Math.max(0, corridorMax + margin - naturalEyeAlt));
-        // The corridor max steps as the swept line crosses ridges; chasing the
-        // raw target made the lift (and the whole view) hunt around it.
-        const tdt = Math.min(0.5, Math.max(0.016, (now - (ccTerrainTargetAtMs || now)) / 1000));
-        ccTerrainTargetAtMs = now;
-        ccTerrainTargetSmooth = ccTerrainTargetSmooth == null || !Number.isFinite(ccTerrainTargetSmooth)
-          ? rawTarget
-          : ccTerrainTargetSmooth + (rawTarget - ccTerrainTargetSmooth) * (1 - Math.exp(-tdt / CC_TERRAIN_TARGET_TAU_S));
-        ccTerrainCorridorTarget = ccTerrainTargetSmooth;
-      } else {
-        ccTerrainCorridorTarget = 0;
-      }
-      ccTerrainDemCenter = demCenterSmooth;
-    }
-    // Slew toward the corridor target. Attack is exponential (time-constant):
-    // a big crest demand clears in ~CC_TERRAIN_ATTACK_TAU_S regardless of its
-    // size while small bumps stay gentle — the fixed-rate version could not
-    // climb 1400 m in the ~10 s a big wall gives (probe: lift lagged tgt by
-    // 700 m at the crest). Decay keeps the rate + proportional form so a big
-    // post-crest lift settles as a glide. Replay playback scales both. The dt
-    // clamp must cover the real chase tick cadence (~0.25-0.33 s) or it
-    // silently throttles the slew.
-    const dt = Math.min(0.4, Math.max(0.016, (now - (ccTerrainLiftAtMs || now)) / 1000));
-    ccTerrainLiftAtMs = now;
-    const deficit = ccTerrainCorridorTarget - ccTerrainLift;
-    // Hysteresis: inside the hold band do nothing, so small target wobble can
-    // no longer flip the lift between attack and decay every couple of ticks.
-    if (deficit > CC_TERRAIN_HOLD_M) {
-      ccTerrainLift += deficit * (1 - Math.exp(-dt * speedScale / CC_TERRAIN_ATTACK_TAU_S));
-    } else if (deficit < -CC_TERRAIN_HOLD_M) {
-      const decayScale = cinematicMode ? CC_TERRAIN_DECAY_CINE_SCALE : 1;
-      const rate = (CC_TERRAIN_DECAY_MPS + CC_TERRAIN_DECAY_LIFT_RATE * ccTerrainLift) * speedScale * decayScale;
-      const step = Math.max(0, rate) * dt;
-      ccTerrainLift += Math.max(-step, Math.min(step, deficit));
-    }
-    if (Math.abs(ccTerrainLift) < 0.05) ccTerrainLift = 0;
-    const targetElev = demCenterSmooth + ccTerrainLift;
-    // Fixed wall-time output filter (not speed-scaled): kills the residual
-    // frame-to-frame steps while lagging the target by at most ~tau.
-    const dtOut = Math.min(0.4, Math.max(0.008, (now - (ccElevAtMs || now)) / 1000));
-    ccElevAtMs = now;
-    if (!Number.isFinite(ccElevSmooth)) ccElevSmooth = targetElev;
-    else if (Math.abs(targetElev - ccElevSmooth) > CC_ELEV_OUTPUT_HOLD_M) {
-      ccElevSmooth += (targetElev - ccElevSmooth) * (1 - Math.exp(-dtOut / (cinematicMode ? CC_ELEV_OUTPUT_TAU_CINE_S : CC_ELEV_OUTPUT_TAU_S)));
-    }
-    if (Math.abs(ccElevSmooth - targetElev) < 0.05) ccElevSmooth = targetElev;
-    return ccElevSmooth;
-  } catch { return null; }
-}
 
 const WATCH_HUD_POS_KEY = 'ogn_fpv_hud_pos_v1';
 const WATCH_HUD_COLLAPSED_KEY = 'ogn_fpv_hud_collapsed_v1';
@@ -13699,169 +13521,6 @@ G.stopVarioAudio = stopVarioAudio;
 
 
 
-// --- Camera–terrain interaction probe (diagnostics only; no behavior change) ---
-// Per FPV/CC camera frame, records the camera update the app requests vs the
-// camera MapLibre actually renders (read back immediately after each jumpTo),
-// plus the DEM under the rendered eye. MapLibre v6's camera–terrain collision
-// ("raise") re-solves pitch and zoom when it finds the camera inside loaded
-// terrain — if it engages here, the rendered zoom/pitch differ from the request
-// and the rendered eye sits at/above the DEM while the requested eye was below.
-// Console: __OGN_CAM_PROBE.dump() · .log · .reset()
-const camProbe = (() => {
-  const MAX_ENTRIES = 240;
-  const buf = [];
-  const stats = {
-    frames: 0, byKind: {},
-    corrected: 0, correctedReqBelow: 0,
-    reqBelow: 0, actBelow: 0,
-    maxDZoom: 0, maxDPitch: 0, maxDElev: 0,
-    minClearanceM: Infinity, maxLiftM: 0
-  };
-  let tick = 0;
-  const TOL_ZOOM = 0.01, TOL_PITCH = 0.05;
-  // Diagnostic only: recording costs a DEM query + canvas layout read per
-  // camera frame, so it stays off unless enabled for a session
-  // (localStorage 'ogn_cam_probe' = '1', then reload).
-  let enabled = false;
-  try { enabled = localStorage.getItem('ogn_cam_probe') === '1'; } catch (_) {}
-
-  // Inverse of MapLibre's center/zoom/pitch camera model: pixel distance from
-  // camera to center, in meters at the center's latitude.
-  function camDistM(centerLat, zoom) {
-    const canvas = map3d?.getCanvas?.();
-    const h = canvas?.clientHeight || canvas?.height || 0;
-    if (!(h > 0) || !Number.isFinite(zoom)) return null;
-    let fovDeg = 36.87; // MapLibre default vertical FOV
-    try {
-      const f = map3d?.getVerticalFieldOfView?.();
-      if (Number.isFinite(f) && f > 0) fovDeg = f;
-    } catch {}
-    const distPx = (0.5 / Math.tan((fovDeg * Math.PI / 180) / 2)) * h;
-    const mpp = (40075016.686 * Math.max(0.01, Math.cos(centerLat * Math.PI / 180))) /
-      (512 * Math.pow(2, Math.max(0, Math.min(24, zoom))));
-    return mpp * distPx;
-  }
-
-  /** Estimated eye position/altitude implied by a center+elevation+zoom+pitch+bearing camera. */
-  function eyeFromCenter(centerLat, centerLng, elevation, zoom, pitchDeg, bearingDeg) {
-    const distM = camDistM(centerLat, zoom);
-    if (!Number.isFinite(distM) || !Number.isFinite(elevation) || !Number.isFinite(pitchDeg)) return null;
-    const alt = elevation + distM * Math.cos(pitchDeg * Math.PI / 180);
-    const horizM = distM * Math.sin(pitchDeg * Math.PI / 180);
-    let lat = centerLat, lng = centerLng;
-    if (horizM > 1 && Number.isFinite(bearingDeg)) {
-      try {
-        const back = stationRangePointKm(centerLat, centerLng, (bearingDeg + 180) % 360, horizM / 1000);
-        if (back && Number.isFinite(back[0]) && Number.isFinite(back[1])) { lat = back[0]; lng = back[1]; }
-      } catch {}
-    }
-    return { lat, lng, alt };
-  }
-
-  function note(kind, req) {
-    try {
-      if (!enabled) return;
-      if (!map3d || !map3dReady || !map3dActive) return;
-      stats.frames++;
-      stats.byKind[kind] = (stats.byKind[kind] || 0) + 1;
-
-      // Rendered camera, read back immediately after the update. These getters
-      // return MapLibre's rendered state, i.e. including any terrain correction.
-      const c = map3d.getCenter();
-      const elevRaw = map3d.getCenterElevation?.();
-      const act = {
-        centerLat: c.lat, centerLng: c.lng,
-        elev: Number.isFinite(elevRaw) ? elevRaw : null,
-        zoom: map3d.getZoom(), pitch: map3d.getPitch(), bearing: map3d.getBearing()
-      };
-      const actEye = eyeFromCenter(act.centerLat, act.centerLng, act.elev, act.zoom, act.pitch, act.bearing);
-      // Requested eye: exact for FPV callers, estimated for center-based (CC) ones.
-      const reqEye = (req && Number.isFinite(req.eyeLat) && Number.isFinite(req.eyeLng) && Number.isFinite(req.eyeAlt))
-        ? { lat: req.eyeLat, lng: req.eyeLng, alt: req.eyeAlt }
-        : (req && eyeFromCenter(req.centerLat, req.centerLng, req.elevation, req.zoom, req.pitch, req.bearing));
-
-      // DEM under the rendered eye, from MapLibre's own terrain (read-only).
-      const terrM = actEye ? rawTerrainMaxM(actEye.lng, actEye.lat) : null;
-      const dZoom = req && Number.isFinite(req.zoom) ? act.zoom - req.zoom : 0;
-      const dPitch = req && Number.isFinite(req.pitch) ? act.pitch - req.pitch : 0;
-      const dElev = req && Number.isFinite(req.elevation) && act.elev != null ? act.elev - req.elevation : 0;
-      const corrected = Math.abs(dZoom) > TOL_ZOOM || Math.abs(dPitch) > TOL_PITCH;
-      const reqBelow = !!(actEye && reqEye && Number.isFinite(terrM) && reqEye.alt < terrM);
-      const actBelow = !!(actEye && Number.isFinite(terrM) && actEye.alt < terrM);
-      const clearance = (actEye && Number.isFinite(terrM)) ? actEye.alt - terrM : null;
-      const lift = (actEye && reqEye) ? actEye.alt - reqEye.alt : null;
-
-      if (corrected) {
-        stats.corrected++;
-        if (reqBelow) stats.correctedReqBelow++;
-        stats.maxDZoom = Math.max(stats.maxDZoom, Math.abs(dZoom));
-        stats.maxDPitch = Math.max(stats.maxDPitch, Math.abs(dPitch));
-      }
-      if (reqBelow) stats.reqBelow++;
-      if (actBelow) stats.actBelow++;
-      if (Number.isFinite(dElev)) stats.maxDElev = Math.max(stats.maxDElev, Math.abs(dElev));
-      if (Number.isFinite(clearance)) stats.minClearanceM = Math.min(stats.minClearanceM, clearance);
-      if (Number.isFinite(lift) && lift > stats.maxLiftM) stats.maxLiftM = lift;
-
-      tick++;
-      if (corrected || reqBelow || actBelow || (tick % 30) === 0) {
-        const ctrl = kind === 'cc' ? {
-          lift: Math.round(ccTerrainLift),
-          tgt: Math.round(ccTerrainCorridorTarget),
-          corr: Number.isFinite(ccTerrainCorridorMax) ? Math.round(ccTerrainCorridorMax) : null,
-          demc: Number.isFinite(ccTerrainDemCenter) ? Math.round(ccTerrainDemCenter) : null
-        } : null;
-        buf.push({
-          t: Math.round(performance.now()), kind,
-          reqEyeAlt: reqEye ? Math.round(reqEye.alt) : null,
-          actEyeAlt: actEye ? Math.round(actEye.alt) : null,
-          terrM: Number.isFinite(terrM) ? Math.round(terrM) : null,
-          dZoom: +dZoom.toFixed(3), dPitch: +dPitch.toFixed(2), dElev: Number.isFinite(dElev) ? Math.round(dElev) : null,
-          clearanceM: clearance != null ? Math.round(clearance) : null,
-          ...(ctrl || {}),
-          flags: [corrected ? 'corrected' : '', reqBelow ? 'reqBelow' : '', actBelow ? 'ACT_BELOW' : ''].filter(Boolean).join(',')
-        });
-        while (buf.length > MAX_ENTRIES) buf.shift();
-      }
-    } catch (_) { /* diagnostics must never disturb the camera */ }
-  }
-
-  function dump() {
-    const s = stats;
-    const out = {
-      frames: s.frames,
-      byKind: s.byKind,
-      corrections: { total: s.corrected, whileReqBelow: s.correctedReqBelow, maxDZoom: +s.maxDZoom.toFixed(3), maxDPitch: +s.maxDPitch.toFixed(2), maxDElev: Math.round(s.maxDElev) },
-      terrain: { reqBelowFrames: s.reqBelow, renderedBelowFrames: s.actBelow, minClearanceM: Number.isFinite(s.minClearanceM) ? Math.round(s.minClearanceM) : null, maxLiftM: Math.round(s.maxLiftM) },
-      reading: s.correctedReqBelow > 0
-        ? 'MapLibre RAISED the camera on frames whose requested eye was below the DEM — terrain collision is active on this path.'
-        : (s.corrected > 0
-          ? 'MapLibre corrected some frames (guard engaged) — inspect .log entries for terrain correlation.'
-          : (s.actBelow > 0
-            ? 'Rendered eye went below the DEM with NO correction — pass-through / blind-spot territory.'
-            : (s.frames > 0
-              ? 'Healthy: no corrections fired and the rendered eye never went below the DEM.'
-              : 'No camera frames recorded yet — engage FPV or chase and re-dump.'))),
-      last: buf.slice(-24)
-    };
-    try { console.log('[camProbe]', out); } catch {}
-    return out;
-  }
-
-  function reset() {
-    buf.length = 0;
-    stats.frames = 0; stats.byKind = {};
-    stats.corrected = 0; stats.correctedReqBelow = 0;
-    stats.reqBelow = 0; stats.actBelow = 0;
-    stats.maxDZoom = 0; stats.maxDPitch = 0; stats.maxDElev = 0;
-    stats.minClearanceM = Infinity; stats.maxLiftM = 0;
-  }
-
-  const handle = { note, dump, reset, enabled, get log() { return buf; } };
-  try { Object.defineProperty(globalThis, '__OGN_CAM_PROBE', { value: handle, configurable: true }); } catch {}
-  return handle;
-})();
-function camProbeNote(kind, req) { try { camProbe.note(kind, req); } catch {} }
 
 // FPV camera application (state, gestures, eye solving) lives in camera.js.
 // The ctx exposes app-owned state as getters so the module always reads the
@@ -13873,6 +13532,7 @@ initCamera({
   map3dPaused: () => map3dPaused,
   replayActive: () => replayActive,
   replaySpeed: () => replaySpeed(),
+  cinematicMode: () => cinematicMode,
   autoGlobeActive: () => autoGlobeActive,
   measureMode: () => measureMode,
   followedAddress: () => followedAddress,
@@ -13902,7 +13562,6 @@ initCamera({
   stationRangePointKm,
   s3dViewportSize,
   smoothCameraAltitude,
-  camProbeNote,
 });
 
 // Shared altitude-profile renderer for the popup barograph.
