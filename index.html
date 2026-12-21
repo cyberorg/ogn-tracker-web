@@ -770,6 +770,38 @@ const showBootFailure = () => {
       ...bootErrors
     ].join('\n');
     box.append(detail);
+    // Copy the whole diagnostic text (phones have no easy way to select it);
+    // clipboard API needs a secure context, so fall back for the LAN deploy.
+    const copy = mk('Copy text', async () => {
+      const text = detail.textContent;
+      try { await navigator.clipboard.writeText(text); copy.textContent = 'Copied'; return; } catch (_) {}
+      try {
+        const ta = document.createElement('textarea');
+        ta.value = text; ta.style.cssText = 'position:fixed;left:-9999px;opacity:0';
+        document.body.appendChild(ta); ta.select();
+        document.execCommand('copy'); ta.remove();
+        copy.textContent = 'Copied';
+      } catch (_) { window.prompt('Copy the text:', text); }
+    });
+    row.append(copy);
+    // Probe the module graph from the page itself: import a leaf, a deep
+    // module and the entry, with a timeout, and print the outcome. An
+    // error names the missing/broken module; a timeout means the graph
+    // is stuck waiting on a dependency that never settles.
+    const withTimeout = (p, ms) => Promise.race([p, new Promise(r => setTimeout(() => r('TIMED OUT'), ms))]);
+    (async () => {
+      const out = [];
+      const probe = async (f) => {
+        const u = new URL(f, location.href).href;
+        const r = await withTimeout(import(u).then(() => 'ok', e => String((e && e.message) || e)), 6000);
+        out.push(f + ': ' + r);
+      };
+      await probe('js/globals.js');
+      out.push('G after globals: ' + typeof window.__OGN_G);
+      await probe('js/replay.js');
+      await probe('js/app.js');
+      detail.textContent += '\n--- probe ---\n' + out.join('\n');
+    })();
   }
   document.body.appendChild(box);
   // If the app finishes booting late, get out of its way.
