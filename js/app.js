@@ -18,7 +18,7 @@ import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureL
 import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
-import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix } from './s3d-map.js';
+import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
 import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
@@ -1326,21 +1326,177 @@ const MAP3D_DEM_URL = 'https://tiles.mapterhorn.com/{z}/{x}/{y}.webp';
 // 3D terrain sampling and DEM caches live in s3d-map.js (first slice of the
 // 3D engine split); app-owned 3D state comes in as getters.
 initS3dMap({
-  map3d: () => map3d,
-  map3dReady: () => map3dReady,
+  get map3d() { return map3d; },
+  set map3d(v) { map3d = v; },
+  get map3dReady() { return map3dReady; },
+  set map3dReady(v) { map3dReady = v; },
   map3dActive: () => map3dActive,
   map3dPaused: () => map3dPaused,
   autoGlobeActive: () => autoGlobeActive,
+  map: () => map,
   showToast,
   refreshAglPopupsForTile,
   s3dScheduleLabelUpdate,
   sync3DTracks,
   s3dScheduleVolumeTerrainRebuild,
   s3dInvalidateTerrainCaches,
+  apply3DProjectionAndSky: (...a) => apply3DProjectionAndSky(...a),
+  render: (...a) => render(...a),
+  syncCineButton: (...a) => syncCineButton(...a),
+  fpvEndPinch,
+  fpvLookEnd,
   S3D_DEM: () => S3D_DEM,
   MAP3D_DEM_URL: () => MAP3D_DEM_URL,
   S3D_MARKER_CLEARANCE_M: () => S3D_MARKER_CLEARANCE_M,
   S3D_ARROW_PX: () => S3D_ARROW_PX,
+  get s3dArrowLayer() { return s3dArrowLayer; },
+  set s3dArrowLayer(v) { s3dArrowLayer = v; },
+  get pending3DFocusAddress() { return pending3DFocusAddress; },
+  set pending3DFocusAddress(v) { pending3DFocusAddress = v; },
+  get pending3DFocusZoom() { return pending3DFocusZoom; },
+  set pending3DFocusZoom(v) { pending3DFocusZoom = v; },
+  get s3dBulkModeActive() { return s3dBulkModeActive; },
+  set s3dBulkModeActive(v) { s3dBulkModeActive = v; },
+  get s3dBulkSig() { return s3dBulkSig; },
+  set s3dBulkSig(v) { s3dBulkSig = v; },
+  get s3dContextLost() { return s3dContextLost; },
+  set s3dContextLost(v) { s3dContextLost = v; },
+  get s3dContextLostAtMs() { return s3dContextLostAtMs; },
+  set s3dContextLostAtMs(v) { s3dContextLostAtMs = v; },
+  get s3dFollowInputBound() { return s3dFollowInputBound; },
+  set s3dFollowInputBound(v) { s3dFollowInputBound = v; },
+  get s3dLayerEventsBound() { return s3dLayerEventsBound; },
+  set s3dLayerEventsBound(v) { s3dLayerEventsBound = v; },
+  get s3dMapCreatedAtMs() { return s3dMapCreatedAtMs; },
+  set s3dMapCreatedAtMs(v) { s3dMapCreatedAtMs = v; },
+  get s3dMarkerGeoJsonSig() { return s3dMarkerGeoJsonSig; },
+  set s3dMarkerGeoJsonSig(v) { s3dMarkerGeoJsonSig = v; },
+  get s3dNotReadySinceMs() { return s3dNotReadySinceMs; },
+  set s3dNotReadySinceMs(v) { s3dNotReadySinceMs = v; },
+  get s3dRecreatedCamera() { return s3dRecreatedCamera; },
+  set s3dRecreatedCamera(v) { s3dRecreatedCamera = v; },
+  get s3dStyleRetryAtMs() { return s3dStyleRetryAtMs; },
+  set s3dStyleRetryAtMs(v) { s3dStyleRetryAtMs = v; },
+  get ccTiltDrag() { return ccTiltDrag; },
+  set ccTiltDrag(v) { ccTiltDrag = v; },
+  get ccTouchPan() { return ccTouchPan; },
+  set ccTouchPan(v) { ccTouchPan = v; },
+  get followPreferredZoom2D() { return followPreferredZoom2D; },
+  set followPreferredZoom2D(v) { followPreferredZoom2D = v; },
+  get followPreferredZoom3D() { return followPreferredZoom3D; },
+  set followPreferredZoom3D(v) { followPreferredZoom3D = v; },
+  get replayPanStartTarget() { return replayPanStartTarget; },
+  set replayPanStartTarget(v) { replayPanStartTarget = v; },
+  get s3dRecreate3DCount() { return s3dRecreate3DCount; },
+  set s3dRecreate3DCount(v) { s3dRecreate3DCount = v; },
+  airspacePopupHtml: (...a) => airspacePopupHtml(...a),
+  applyFpvZoomOffset: (...a) => applyFpvZoomOffset(...a),
+  applyPending3DFocus: (...a) => applyPending3DFocus(...a),
+  arm3DCameraStop: (...a) => arm3DCameraStop(...a),
+  bindWebglContextRecovery: (...a) => bindWebglContextRecovery(...a),
+  canonicalAddress: (...a) => canonicalAddress(...a),
+  ccCameraApplicable: (...a) => ccCameraApplicable(...a),
+  compTaskMode3d: (...a) => compTaskMode3d(...a),
+  consume3DActivationZoom: (...a) => consume3DActivationZoom(...a),
+  consume3DCameraStop: (...a) => consume3DCameraStop(...a),
+  consumeLeafletCameraStop: (...a) => consumeLeafletCameraStop(...a),
+  endReplayManualPan: (...a) => endReplayManualPan(...a),
+  focusReplayAircraft: (...a) => focusReplayAircraft(...a),
+  fpvCameraApplicable: (...a) => fpvCameraApplicable(...a),
+  fpvLookMove: (...a) => fpvLookMove(...a),
+  fpvLookStart: (...a) => fpvLookStart(...a),
+  fpvPinchMove: (...a) => fpvPinchMove(...a),
+  maybeResetNorthPitchForLowZoom: (...a) => maybeResetNorthPitchForLowZoom(...a),
+  pauseFollowCentering: (...a) => pauseFollowCentering(...a),
+  replayCameraCenterNow: (...a) => replayCameraCenterNow(...a),
+  resize3D: (...a) => resize3D(...a),
+  restoreLeafletZoomFor3DActivation: (...a) => restoreLeafletZoomFor3DActivation(...a),
+  s3dClearStartupWatchdog: (...a) => s3dClearStartupWatchdog(...a),
+  s3dCloseTaskPopup: (...a) => s3dCloseTaskPopup(...a),
+  s3dContextIsLost: (...a) => s3dContextIsLost(...a),
+  s3dCreatePopupController: (...a) => s3dCreatePopupController(...a),
+  s3dOpenPopupForKey: (...a) => s3dOpenPopupForKey(...a),
+  s3dPositionPopup: (...a) => s3dPositionPopup(...a),
+  s3dScheduleDeferredLabelSync: (...a) => s3dScheduleDeferredLabelSync(...a),
+  s3dScheduleHealthRecheck: (...a) => s3dScheduleHealthRecheck(...a),
+  s3dScheduleStartupWatchdog: (...a) => s3dScheduleStartupWatchdog(...a),
+  s3dThree: (...a) => s3dThree(...a),
+  scheduleReplayPanEnd: (...a) => scheduleReplayPanEnd(...a),
+  setCcManualPitch: (...a) => setCcManualPitch(...a),
+  setCcManualZoom: (...a) => setCcManualZoom(...a),
+  sync3DAirspace: (...a) => sync3DAirspace(...a),
+  sync3DFromLeaflet: (...a) => sync3DFromLeaflet(...a),
+  sync3DTask: (...a) => sync3DTask(...a),
+  syncAll3DData: (...a) => syncAll3DData(...a),
+  syncAutoGlobeProjection: (...a) => syncAutoGlobeProjection(...a),
+  syncFollowChaseButton: (...a) => syncFollowChaseButton(...a),
+  syncLeafletFrom3D: (...a) => syncLeafletFrom3D(...a),
+  syncReplayChaseButton: (...a) => syncReplayChaseButton(...a),
+  toggleSelection: (...a) => toggleSelection(...a),
+  S3D_BULK: () => S3D_BULK,
+  S3D_PROGRESS_PX: () => S3D_PROGRESS_PX,
+  S3D_REPLAY_PROGRESS: () => S3D_REPLAY_PROGRESS,
+  S3D_REPLAY_TRACK: () => S3D_REPLAY_TRACK,
+  S3D_STATION_RANGE: () => S3D_STATION_RANGE,
+  S3D_TASK: () => S3D_TASK,
+  S3D_TRACKS: () => S3D_TRACKS,
+  S3D_TRACK_PX: () => S3D_TRACK_PX,
+  S3D_WIND: () => S3D_WIND,
+  THEME: () => THEME,
+  chaseUserZoom: () => chaseUserZoom,
+  compass3DControl: () => compass3DControl,
+  followChaseActive: () => followChaseActive,
+  followFpvActive: () => followFpvActive,
+  followedAddress: () => followedAddress,
+  map3dDomMarkers: () => map3dDomMarkers,
+  map3dDomPopupState: () => map3dDomPopupState,
+  replayActive: () => replayActive,
+  selectedTracks: () => selectedTracks,
+  suppressFollowZoomSaveUntil: () => suppressFollowZoomSaveUntil,
+  airspaceClassRaw: (...a) => airspaceClassRaw(...a),
+  buildSatelliteVectorStyle: (...a) => buildSatelliteVectorStyle(...a),
+  distMeters: (...a) => distMeters(...a),
+  ensureS3DModels: (...a) => ensureS3DModels(...a),
+  flushDeferredRender: (...a) => flushDeferredRender(...a),
+  registerEsriSatProtocol: (...a) => registerEsriSatProtocol(...a),
+  s3dBulkScheduleLabels: (...a) => s3dBulkScheduleLabels(...a),
+  s3dBulkZoomActive: (...a) => s3dBulkZoomActive(...a),
+  s3dCreateArrowLayer: (...a) => s3dCreateArrowLayer(...a),
+  s3dDesiredPixelRatio: (...a) => s3dDesiredPixelRatio(...a),
+  s3dEffectiveMarkerPos: (...a) => s3dEffectiveMarkerPos(...a),
+  s3dInspectFocusedGlider: (...a) => s3dInspectFocusedGlider(...a),
+  s3dMarkerClearanceForItem: (...a) => s3dMarkerClearanceForItem(...a),
+  s3dMarkerPxForType: (...a) => s3dMarkerPxForType(...a),
+  s3dRunDeferredLabelSync: (...a) => s3dRunDeferredLabelSync(...a),
+  s3dScheduleLabelUpdate: (...a) => s3dScheduleLabelUpdate(...a),
+  s3dScheduleMarkerMotion: (...a) => s3dScheduleMarkerMotion(...a),
+  s3dSetCameraMoving: (...a) => s3dSetCameraMoving(...a),
+  showToast: (...a) => showToast(...a),
+  sync3DLive: (...a) => sync3DLive(...a),
+  sync3DTracks: (...a) => sync3DTracks(...a),
+  syncClouds3D: (...a) => syncClouds3D(...a),
+  syncRadar3D: (...a) => syncRadar3D(...a),
+  syncWindFlow: (...a) => syncWindFlow(...a),
+  AGL_STATIONARY_JITTER_M: () => AGL_STATIONARY_JITTER_M,
+  AGL_STATIONARY_MIN_POINTS: () => AGL_STATIONARY_MIN_POINTS,
+  AGL_STATIONARY_MIN_SPAN_S: () => AGL_STATIONARY_MIN_SPAN_S,
+  AGL_STATIONARY_WINDOW_S: () => AGL_STATIONARY_WINDOW_S,
+  MAP3D_BASE_STYLES: () => MAP3D_BASE_STYLES,
+  S3D_AIRSPACE: () => S3D_AIRSPACE,
+  S3D_BULK_CLUSTER_MAX_ZOOM: () => S3D_BULK_CLUSTER_MAX_ZOOM,
+  S3D_CURTAINS: () => S3D_CURTAINS,
+  S3D_EMPTY_FC: () => S3D_EMPTY_FC,
+  S3D_MARKERS: () => S3D_MARKERS,
+  S3D_SAT_VECTOR_BUDGET_MS: () => S3D_SAT_VECTOR_BUDGET_MS,
+  S3D_THERMALS: () => S3D_THERMALS,
+  airspaceLayer: () => airspaceLayer,
+  airspacePrefs: () => airspacePrefs,
+  map3dBaseKey: () => map3dBaseKey,
+  s3dBulkLastList: () => s3dBulkLastList,
+  s3dCameraMoving: () => s3dCameraMoving,
+  s3dSatVectorStyleBuilt: () => s3dSatVectorStyleBuilt,
+  taskTpPopupHtml: (...a) => taskTpPopupHtml(...a),
+  taskTpPopupHtmlForIndex: (...a) => taskTpPopupHtmlForIndex(...a),
 });
 // Marker projection helpers live in s3d-markers.js (first slice of the marker
 // system); state comes in as getters.
@@ -5097,879 +5253,6 @@ function s3dEnsureTaskPointImage(iconId, label, color, w, h) {
   try { map3d.addImage(iconId, g.getImageData(0, 0, W, H)); } catch (_) {}
 }
 
-function setup3DLayers() {
-  // The initial load handler and a base-style swap can both finish after the
-  // first 3D activation; add the custom sources only once per style.
-  apply3DProjectionAndSky();
-  s3dInvalidateTerrainCaches();
-  cancelTerrainRetry();
-  if (map3d.getSource(S3D_DEM)) return;
-  s3dArrowLayer = null;
-  map3d.addSource(S3D_DEM, {
-    type: 'raster-dem',
-    tiles: [MAP3D_DEM_URL],
-    encoding: 'terrarium',
-    // Declared 256 despite Mapterhorn's 512px images: MapLibre sizes its
-    // per-tile render-to-texture targets from the DECLARED tileSize
-    // (x2^deltaZoom x qualityFactor), so declaring 512 quadrupled resident
-    // GPU memory in the DEM tile cache and killed weak GPUs on pitch
-    // (freeze/exit, Dec 16). The terrain mesh is a fixed 128x128 grid per
-    // tile regardless, so 256 costs only slightly more tiles.
-    tileSize: 256,
-    maxzoom: 12,
-    attribution: 'Terrain &copy; <a href="https://mapterhorn.com/attribution">Mapterhorn</a>'
-  });
-  for (const id of [S3D_TRACKS, S3D_STATION_RANGE, S3D_CURTAINS, S3D_AIRSPACE, S3D_TASK, S3D_THERMALS, S3D_WIND, S3D_REPLAY_TRACK, S3D_REPLAY_PROGRESS, S3D_MARKERS]) {
-    map3d.addSource(id, { type: 'geojson', data: S3D_EMPTY_FC });
-  }
-  map3d.addSource(S3D_BULK, {
-    type: 'geojson',
-    data: S3D_EMPTY_FC,
-    cluster: true,
-    clusterRadius: 50,
-    clusterMaxZoom: S3D_BULK_CLUSTER_MAX_ZOOM
-  });
-  map3d.setTerrain({ source: S3D_DEM });
-  syncClouds3D();
-  syncRadar3D();
-
-  map3d.addLayer({
-    id: 'ogn-3d-thermals-heat', type: 'heatmap', source: S3D_THERMALS,
-    paint: {
-      'heatmap-weight': ['coalesce', ['get', 'intensity'], 0.5],
-      'heatmap-intensity': 1.1,
-      'heatmap-radius': 18,
-      'heatmap-opacity': 0.65,
-      'heatmap-color': [
-        'interpolate', ['linear'], ['heatmap-density'],
-        0, 'rgba(56,189,248,0)',
-        0.2, '#38bdf8',
-        0.5, THEME.yellow,
-        0.8, '#f97316',
-        1.0, '#ef4444'
-      ]
-    }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-airspace-fill', type: 'fill', source: S3D_AIRSPACE,
-    paint: { 'fill-color': ['coalesce', ['get', '__color'], THEME.yellow], 'fill-opacity': 0.12 }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-airspace-line', type: 'line', source: S3D_AIRSPACE,
-    paint: { 'line-color': ['coalesce', ['get', '__color'], THEME.yellow], 'line-width': 2, 'line-opacity': 0.7 }
-  });
-  // Task: cylinders are the ONLY geometry allowed to fill. Course legs must
-  // stay hollow even when the route closes back on itself — a MapLibre fill
-  // layer otherwise shades the enclosed loop.
-  map3d.addLayer({
-    id: 'ogn-3d-task-fill', type: 'fill', source: S3D_TASK,
-    filter: ['==', ['geometry-type'], 'Polygon'],
-    paint: { 'fill-color': ['coalesce', ['get', '__color'], '#22c55e'], 'fill-opacity': 0.18 }
-  });
-  // Cylinder outlines stay solid.
-  map3d.addLayer({
-    id: 'ogn-3d-task-line', type: 'line', source: S3D_TASK,
-    filter: ['==', ['geometry-type'], 'Polygon'],
-    paint: { 'line-color': ['coalesce', ['get', '__color'], '#22c55e'], 'line-width': 2, 'line-opacity': 0.9 }
-  });
-  // Legs (course): dashed, so a closed loop reads as a route, not an area.
-  map3d.addLayer({
-    id: 'ogn-3d-task-course', type: 'line', source: S3D_TASK,
-    filter: ['==', ['geometry-type'], 'LineString'],
-    paint: {
-      'line-color': ['coalesce', ['get', '__color'], '#38bdf8'],
-      'line-width': 2.4,
-      'line-opacity': 0.95,
-      'line-dasharray': [3, 2]
-    }
-  });
-  // Direction-of-flight arrows, one per route segment midpoint, rotated to the
-  // next turnpoint's bearing (the `arrow` Point features of taskToGeoJSON).
-  if (!map3d.hasImage('ogn-task-arrow')) {
-    const c = document.createElement('canvas');
-    c.width = 32; c.height = 32;
-    const g = c.getContext('2d');
-    g.translate(16, 16);
-    g.beginPath();
-    g.moveTo(0, -12); g.lineTo(8.5, 10); g.lineTo(0, 5); g.lineTo(-8.5, 10);
-    g.closePath();
-    g.fillStyle = '#38bdf8';
-    g.strokeStyle = 'rgba(8,15,22,.9)';
-    g.lineWidth = 2;
-    g.fill(); g.stroke();
-    map3d.addImage('ogn-task-arrow', g.getImageData(0, 0, 32, 32));
-  }
-  map3d.addLayer({
-    id: 'ogn-3d-task-arrow', type: 'symbol', source: S3D_TASK,
-    filter: ['==', ['get', '__featureType'], 'arrow'],
-    layout: {
-      'icon-image': 'ogn-task-arrow',
-      'icon-rotate': ['get', '__bearingDeg'],
-      'icon-rotation-alignment': 'map',
-      'icon-size': ['interpolate', ['linear'], ['zoom'], 8, 0.55, 12, 0.8, 15, 1],
-      'icon-allow-overlap': true,
-      'icon-ignore-placement': true
-    }
-  });
-  // TP diamonds (native symbols, icons rasterised by s3dEnsureTaskPointImage
-  // from comp.js): placed with the other task layers, i.e. BELOW the track
-  // lines, bulk clusters and the custom Three.js aircraft layer added later —
-  // turnpoint markers must never draw over aircraft or tracks (Dec 2026).
-  map3d.addLayer({
-    id: 'ogn-3d-task-point', type: 'symbol', source: S3D_TASK,
-    filter: ['==', ['get', '__featureType'], 'point'],
-    layout: {
-      'icon-image': ['get', '__icon'],
-      'icon-anchor': 'center',
-      'icon-size': 0.5,
-      'icon-allow-overlap': true,
-      'icon-ignore-placement': true
-    }
-  });
-  // Bulk/cluster zoom task spots: one coloured circle per visible task (the
-  // S3D_TASK source carries only bulkspot features while bulk is active;
-  // the count text is a DOM label, like the bulk cluster counts).
-  map3d.addLayer({
-    id: 'ogn-3d-task-bulk', type: 'circle', source: S3D_TASK,
-    filter: ['==', ['get', '__featureType'], 'bulkspot'],
-    paint: {
-      'circle-radius': 11,
-      'circle-color': ['coalesce', ['get', '__color'], '#38bdf8'],
-      'circle-opacity': 0.95,
-      'circle-stroke-width': 2,
-      'circle-stroke-color': THEME.bg,
-      'circle-stroke-opacity': 0.95
-    }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-wind-fill', type: 'fill', source: S3D_WIND,
-    paint: { 'fill-color': ['coalesce', ['get', 'fillColor'], THEME.accent], 'fill-opacity': ['coalesce', ['get', 'fillOpacity'], 0.07] }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-wind-line', type: 'line', source: S3D_WIND,
-    paint: {
-      'line-color': ['coalesce', ['get', 'lineColor'], THEME.accent],
-      'line-width': ['coalesce', ['get', 'lineWidth'], 1.2],
-      'line-opacity': ['coalesce', ['get', 'lineOpacity'], 0.55]
-    }
-  });
-  // Fallback station reception circle / farthest-heard line for browsers
-  // without the three.js custom layer. The custom layer draws these instead.
-  map3d.addLayer({
-    id: 'ogn-3d-station-range-line', type: 'line', source: S3D_STATION_RANGE,
-    paint: {
-      'line-color': ['coalesce', ['get', 'color'], THEME.accent],
-      'line-width': 2,
-      'line-opacity': 0.8,
-      'line-dasharray': [3, 3]
-    }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-track-line', type: 'line', source: S3D_TRACKS,
-    paint: {
-      'line-color': ['coalesce', ['get', 'color'], THEME.accent],
-      'line-width': S3D_TRACK_PX,
-      'line-opacity': 0.95
-    }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-replay-track-line', type: 'line', source: S3D_REPLAY_TRACK,
-    paint: {
-      'line-color': ['coalesce', ['get', 'color'], THEME.accent],
-      'line-width': S3D_TRACK_PX,
-      'line-opacity': 0.5
-    }
-  });
-  map3d.addLayer({
-    id: 'ogn-3d-replay-progress-line', type: 'line', source: S3D_REPLAY_PROGRESS,
-    paint: {
-      'line-color': ['coalesce', ['get', 'color'], THEME.accent],
-      'line-width': S3D_PROGRESS_PX,
-      'line-opacity': 0.98
-    }
-  });
-  // Low-zoom bulk aircraft: native clustered circles replace hundreds of DOM
-  // markers. Individual points stay tiny; clusters grow with their count.
-  // A bad paint/layout expression must not abort the rest of this style's
-  // layers (ground circles and the custom 3D arrow layer come next).
-  try {
-    map3d.addLayer({
-      id: 'ogn-3d-bulk-points', type: 'circle', source: S3D_BULK,
-      filter: ['!', ['has', 'point_count']],
-      paint: {
-        'circle-radius': 4,
-        'circle-color': ['coalesce', ['get', 'color'], THEME.accent],
-        'circle-opacity': 0.9,
-        'circle-stroke-width': 1,
-        'circle-stroke-color': THEME.bg,
-        'circle-stroke-opacity': 0.9
-      }
-    });
-    map3d.addLayer({
-      id: 'ogn-3d-bulk-clusters', type: 'circle', source: S3D_BULK,
-      filter: ['has', 'point_count'],
-      paint: {
-        'circle-radius': ['step', ['get', 'point_count'], 10, 10, 13, 25, 16, 50, 21],
-        'circle-color': THEME.yellow,
-        'circle-opacity': 0.92,
-        'circle-stroke-width': 2,
-        'circle-stroke-color': THEME.bg,
-        'circle-stroke-opacity': 0.95
-      }
-    });
-    // No symbol/count layer here: an external glyph dependency can leave the
-    // whole style unloaded (and therefore every native layer invisible).
-  } catch (err) {
-    console.warn('3D bulk cluster layers could not be added:', err);
-  }
-  map3d.addLayer({
-    id: 'ogn-3d-marker-ground', type: 'circle', source: S3D_MARKERS,
-    filter: ['==', ['get', 'role'], 'ground'],
-    paint: {
-      'circle-radius': 4,
-      'circle-color': ['coalesce', ['get', 'color'], THEME.accent],
-      'circle-opacity': 0.35,
-      'circle-stroke-width': 1,
-      'circle-stroke-color': '#0b121a',
-      'circle-stroke-opacity': 0.8
-    }
-  });
-  // Real 3D aircraft models and elevated track lines are drawn by a custom
-  // WebGL layer; the plain circle above only marks the ground position.
-  // The DOM marker hides its svg in CSS while the WebGL model draws; if three.js
-  // is unavailable (s3dThree() null) no `s3dArrowLayer` is added, so flag the
-  // container and let CSS un-hide the DOM icon as a visible fallback.
-  const map3dEl = $('map3d');
-  if (s3dThree()) {
-    s3dArrowLayer = s3dCreateArrowLayer();
-    if (s3dArrowLayer) {
-      map3d.addLayer(s3dArrowLayer);
-      if (map3dEl) map3dEl.classList.remove('no-3d-webgl');
-    } else if (map3dEl) {
-      map3dEl.classList.add('no-3d-webgl');
-    }
-  } else if (map3dEl) {
-    map3dEl.classList.add('no-3d-webgl');
-  }
-  bindWebglContextRecovery(map3d.getCanvas());
-  // Keep the availability outline visible above dense marker/cluster layers;
-  // the translucent fill stays below them.
-  if (map3d.getLayer('ogn-3d-wind-line')) {
-    try { map3d.moveLayer('ogn-3d-wind-line'); } catch (err) {}
-  }
-  s3dMarkerGeoJsonSig = '';
-  s3dBulkSig = 'empty';
-}
-
-let _ensure3DMapPromise = null;
-async function ensure3DMap() {
-  if (map3d) return true;
-  if (!window.maplibregl || !window.THREE) {
-    if (window.__load3DLibs) {
-      try {
-        _ensure3DMapPromise ||= window.__load3DLibs();
-        await _ensure3DMapPromise;
-      } catch (err) {
-        console.warn('3D libraries failed to load:', err);
-        showToast('3D map could not load.');
-        return false;
-      } finally {
-        _ensure3DMapPromise = null;
-      }
-    }
-  }
-  if (!window.maplibregl) {
-    showToast('3D map could not load.');
-    return false;
-  }
-  registerEsriSatProtocol();
-  if (map3d) return true;
-  try { await ensureS3DModels(); } catch (err) { console.warn('3D models failed to load:', err); }
-  const c = map.getCenter();
-  const initialZoom3D = Number.isFinite(pending3DFocusZoom)
-    ? Math.max(2, Math.min(18, pending3DFocusZoom))
-    : Math.max(2, Math.min(18, map.getZoom() + 1));
-  if (map3dBaseKey === 'satellite' && !s3dSatVectorStyleBuilt) {
-    try {
-      // Bounded wait: a stalled OFM fetch must not block 3D creation (the
-      // inline raster-label style is fully usable; the vector upgrade then
-      // lands on the next satellite selection instead of a late style swap).
-      MAP3D_BASE_STYLES.satellite = await Promise.race([
-        buildSatelliteVectorStyle(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), S3D_SAT_VECTOR_BUDGET_MS)),
-      ]);
-    } catch (_) {}
-  }
-  try {
-    s3dFollowInputBound = false;
-    s3dLayerEventsBound = false;
-    map3d = new maplibregl.Map({
-      container: 'map3d',
-      style: MAP3D_BASE_STYLES[map3dBaseKey] || MAP3D_BASE_STYLES.liberty,
-      center: [c.lng, c.lat],
-      zoom: initialZoom3D,
-      pitch: 58,
-      bearing: 0,
-      maxPitch: 85,
-      minZoom: 2,
-      maxZoom: 18,
-      attributionControl: false,
-      antialias: true,
-      // Native-resolution rendering so the focused 3D model stays sharp when
-      // zoomed in close (see s3dDesiredPixelRatio / S3D_PANEL_LINE_MAX_PX).
-      pixelRatio: s3dDesiredPixelRatio(),
-      maxCanvasSize: [8192, 8192]
-    });
-  } catch (err) {
-    console.warn('3D map init failed:', err);
-    map3d = null;
-    showToast('3D map could not start.');
-    return false;
-  }
-  // Bind context-loss recovery NOW, not at 'load' (setup3DLayers): a loss
-  // during startup (Android PWA cold launch) must be preventDefault'ed or
-  // the context can never be restored and the canvas stays black until a
-  // manual refresh. This runs in the same task as the constructor, so no
-  // loss event can slip past it.
-  bindWebglContextRecovery(map3d.getCanvas());
-  // A fresh canvas starts healthy: clear any lost state left over from the
-  // previous (recreated) map. A genuinely lost new context re-sets the flag
-  // via its own identity-guarded listener above.
-  s3dContextLost = false;
-  s3dContextLostAtMs = 0;
-  s3dMapCreatedAtMs = Date.now();
-  s3dNotReadySinceMs = s3dMapCreatedAtMs;
-  s3dStyleRetryAtMs = 0;
-  s3dScheduleStartupWatchdog();
-  // Keep MapLibre's native compass, but host it in the Leaflet control stack so
-  // it sits directly under the 2D/3D toggle instead of at the map's bottom-left.
-  const compassControl = new maplibregl.NavigationControl({ visualizePitch: true, showCompass: true, showZoom: false });
-  compass3DControl.getContainer().appendChild(compassControl.onAdd(map3d));
-  map3d.on('style.load', () => {
-    apply3DProjectionAndSky();
-  });
-  map3d.on('load', () => {
-    setup3DLayers();
-    map3dReady = true;
-    s3dClearStartupWatchdog();
-    // Only a healthy load resets the recreation budget (mirrors the health
-    // check): resetting while lost let lost->recreate->load(lost) loop
-    // forever, blanking the map every ~15-20s without ever hitting the cap.
-    if (!s3dContextIsLost()) s3dRecreate3DCount = 0;
-    s3dNotReadySinceMs = 0;
-    if (s3dContextIsLost()) s3dScheduleHealthRecheck(4000);
-    resize3D();
-    syncAll3DData();
-    syncReplayChaseButton(); syncFollowChaseButton();
-    if (map3dActive) {
-      const c = map.getCenter();
-      const leafletZoom = map.getZoom();
-      if (s3dRecreatedCamera) {
-        // Watchdog recreation: restore the captured camera instead of the
-        // Leaflet-mirrored framing.
-        const cam = s3dRecreatedCamera;
-        s3dRecreatedCamera = null;
-        pending3DFocusZoom = null;
-        pending3DFocusAddress = null;
-        arm3DCameraStop(cam.center[0], cam.center[1], cam.zoom, true);
-        map3d.jumpTo({ center: cam.center, zoom: cam.zoom, pitch: cam.pitch, bearing: cam.bearing });
-      } else if (!applyPending3DFocus()) {
-        const zoom = consume3DActivationZoom();
-        arm3DCameraStop(c.lng, c.lat, zoom, true);
-        map3d.jumpTo({ center: [c.lng, c.lat], zoom });
-      }
-      restoreLeafletZoomFor3DActivation(leafletZoom);
-      maybeResetNorthPitchForLowZoom();
-      syncAutoGlobeProjection();
-    } else {
-      s3dRecreatedCamera = null;
-      pending3DFocusZoom = null;
-      pending3DFocusAddress = null;
-    }
-  });
-  map.on('moveend', () => {
-    if (consumeLeafletCameraStop()) return;
-    if (map3dPaused || !map3dActive) return;
-    sync3DFromLeaflet();
-  });
-  map.on('zoomend', () => {
-    if (Date.now() < suppressFollowZoomSaveUntil) return;
-    if (!replayActive && followedAddress && !followChaseActive && !followFpvActive) {
-      const z = map.getZoom();
-      if (Number.isFinite(z)) followPreferredZoom2D = z;
-    }
-  });
-  map3d.on('moveend', () => {
-    if (consume3DCameraStop()) return;
-    if (map3dPaused || !map3dActive) return;
-    syncLeafletFrom3D();
-  });
-  map3d.on('zoomend', () => {
-    // Crossing the bulk threshold swaps task geometry for bulk spots (and
-    // back) at the end of the gesture instead of on the next sync.
-    // Volume syncs are signature-guarded: no-ops unless inputs, terrain
-    // version or the cull-bounds bucket actually changed.
-    sync3DTask();
-    sync3DAirspace();
-    if (Date.now() < suppressFollowZoomSaveUntil) return;
-    if (!replayActive && followedAddress && !followChaseActive && !followFpvActive) {
-      const z = map3d.getZoom();
-      if (Number.isFinite(z)) followPreferredZoom3D = z;
-    }
-  });
-  // The cinematic toggle's competition branch is viewport-gated (task area):
-  // re-evaluate after every camera move in both maps.
-  map.on('moveend zoomend', syncCineButton);
-  map3d.on('moveend zoomend', syncCineButton);
-  // Always flush label/collision work at the end of a camera move, including
-  // expected sync moves that the handler above deliberately ignores.
-  map3d.on('moveend', () => {
-    s3dSetCameraMoving(false);
-    flushDeferredRender();
-    s3dRunDeferredLabelSync();
-    s3dBulkScheduleLabels();
-    // Refresh volume culling when the view moved far enough to change the
-    // culled set (signature-guarded inside both syncs).
-    if (!map3dPaused && map3dActive) {
-      sync3DAirspace();
-      sync3DTask();
-    }
-  });
-  map3d.on('move', () => {
-    s3dSetCameraMoving(true);
-    // No marker-motion rAF here: the custom WebGL layer's render() already
-    // projects and positions every DOM marker on each MapLibre frame during
-    // the gesture, so a second full pass only re-projects the same markers.
-    // (s3dScheduleLabelUpdate keeps the motion pass for non-render paths
-    // such as terrain refresh.)
-    s3dScheduleDeferredLabelSync();
-  });
-  map3d.on('sourcedata', e => {
-    if (e.sourceId !== S3D_DEM) return;
-    if (e.isSourceLoaded) s3dMarkTerrainRecovered();
-    s3dScheduleTerrainRefreshDebounced();
-  });
-  map3d.on('error', e => {
-    if (s3dIsDemErrorEvent(e)) s3dMarkTerrainDegraded();
-  });
-  map3d.on('click', e => {
-    s3dCloseTaskPopup();
-    const origEvent = e?.originalEvent;
-    const domTarget = origEvent?.target;
-    // A tap on a full 3D DOM marker: on touch/MapLibre gesture paths the
-    // element click listener may not fire, so handle it here too.
-    const domMarkerEl = domTarget && typeof domTarget.closest === 'function' ? domTarget.closest('.ogn-3d-dom-marker') : null;
-    if (domMarkerEl) {
-      origEvent.stopPropagation?.();
-      const domKey = domMarkerEl.dataset?.s3dKey;
-      const domItem = domKey ? map3dDomMarkers.get(domKey) : null;
-      if (domItem) {
-        const currentLat = Number.isFinite(domItem.lat) ? domItem.lat : e.lngLat.lat;
-        const currentLon = Number.isFinite(domItem.lon) ? domItem.lon : e.lngLat.lng;
-        const isReplayMarker = typeof domKey === 'string' && (domKey.startsWith('rpts:') || domKey.startsWith('rfocus:'));
-        if (typeof replayActive !== 'undefined' && replayActive && isReplayMarker) {
-          if (domKey.startsWith('rpts:')) focusReplayAircraft(domItem?.popupData?.address || domKey.slice(5));
-          return;
-        }
-        if (measureMode) { addMeasurePoint(currentLat, currentLon); return; }
-        if (domItem?.onClick) domItem.onClick();
-        const currentPopup = domItem?.popupData;
-        if (currentPopup) {
-          const popupAddress = canonicalAddress(currentPopup.address);
-          if (popupAddress && !selectedTracks.has(popupAddress)) toggleSelection(popupAddress, false);
-          s3dOpenPopupForKey(domKey, currentPopup);
-        }
-      }
-      return;
-    }
-    // Popup targets the 3D marker, NOT the separate ground shadow
-    // (ogn-3d-marker-ground). Query only bulk layers here; full markers
-    // come from map3dDomMarkers + altitude-aware s3dProject3DPoint.
-    const hit = map3d.queryRenderedFeatures(e.point, {
-      layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
-    })[0];
-    const hitLayer = hit?.layer?.id;
-    if (hitLayer === 'ogn-3d-bulk-clusters') {
-      if (measureMode) {
-        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
-        if (ll) addMeasurePoint(ll.lat, ll.lng);
-        return;
-      }
-      const clusterId = hit.properties?.cluster_id;
-      const source = map3d.getSource(S3D_BULK);
-      if (!source || clusterId == null) return;
-      Promise.resolve(source.getClusterExpansionZoom(clusterId)).then(zoom => {
-        if (!map3d || !map3dActive) return;
-        const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
-        const nextZoom = Number.isFinite(zoom) ? Math.min(zoom, 18) : Math.min(map3d.getZoom() + 1, 18);
-        map3d.easeTo({ center, zoom: nextZoom, duration: 300 });
-      }).catch(() => {});
-      return;
-    }
-    if (hitLayer === 'ogn-3d-bulk-points') {
-      if (measureMode) {
-        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
-        if (ll) addMeasurePoint(ll.lat, ll.lng);
-        return;
-      }
-      // Extra dot `ogn-3d-bulk-points` should not be there / should not open popup.
-      // Don't reset bulk data for single points - just select the aircraft.
-      // The bulk layer will be refreshed on next sync.
-      const address = String(hit.properties?.address || '').toLowerCase();
-      if (address) toggleSelection(address, true);
-      return;   // never fall through to s3dOpenPopupForKey / never open popup here
-    }
-    let key = hit?.properties?.id;
-    let item = key ? map3dDomMarkers.get(key) : null;
-    if (!measureMode && !item) {
-      // The ground circle is small and sits below elevated 3D models. Fall back
-      // to the nearest projected marker in screen space so clicks on the model
-      // still select/open it. Use marker size for pick radius (paragliders are wider).
-      let bestDist2 = Infinity;
-      for (const [markerKey, candidate] of map3dDomMarkers) {
-        if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
-        const cpos = s3dEffectiveMarkerPos(candidate);
-        const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, s3dMarkerClearanceForItem(candidate));
-        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-        const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
-        const dist2 = dx * dx + dy * dy;
-        const r = Math.max(18, ((candidate.s3dMarkerPx || s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.9);
-        if (dist2 <= r * r && dist2 < bestDist2) {
-          bestDist2 = dist2;
-          key = markerKey;
-          item = candidate;
-        }
-      }
-    }
-    if (measureMode) {
-      const ll = item && Number.isFinite(item.lat) && Number.isFinite(item.lon)
-        ? L.latLng(item.lat, item.lon)
-        : s3dUnproject3DPoint(e.point.x, e.point.y);
-      if (ll) addMeasurePoint(ll.lat, ll.lng);
-      return;
-    }
-    if (typeof replayActive !== 'undefined' && replayActive && typeof key === 'string' &&
-        (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
-      if (key.startsWith('rpts:')) focusReplayAircraft(item?.popupData?.address || key.slice(5));
-      return;
-    }
-    if (!item?.popupData) {
-      const airspaceHit = map3d.queryRenderedFeatures(e.point, {
-        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => map3d.getLayer(id))
-      })[0];
-      const airHits = [];
-      const seenAir = new Set();
-      const addAirHit = (p) => {
-        if (!p) return;
-        const name = p.name || p.title;
-        if (!name) return;
-        const k = `${name}|${airspaceClassRaw(p)}|${p.floorLabel||p.floorM||''}|${p.ceilingLabel||p.ceilingM||''}`;
-        if (seenAir.has(k)) return;
-        seenAir.add(k);
-        airHits.push(p);
-      };
-      const renderedAir = map3d.queryRenderedFeatures(e.point, {
-        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => map3d.getLayer(id))
-      });
-      for (const h of renderedAir) addAirHit(h?.properties);
-      if (!airHits.length && airspacePrefs.mode3d !== 'flat' && s3dArrowLayer?.airspaceGroup?.children?.length) {
-        try {
-          const THREE = s3dThree();
-          const canvas = map3d.getCanvas();
-          const rect = canvas.getBoundingClientRect();
-          const x = ((e.point.x) / rect.width) * 2 - 1;
-          const y = -((e.point.y) / rect.height) * 2 + 1;
-          if (THREE && s3dLastMainMatrix) {
-            // Inverse of the layer's VP matrix maps NDC back to mercator world
-            // space. Do NOT use THREE's unproject() with the layer camera: the
-            // arrow layer keeps camera.matrixWorld at inv(VP) with an identity
-            // projection for its own rendering (re-set every frame), so
-            // unproject's extra matrixWorld application collapsed near and far
-            // into the same point — a zero-length ray that hit nothing.
-            const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
-            const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
-            const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
-            const ray = new THREE.Raycaster();
-            ray.params.Line.threshold = 0.00005;
-            ray.set(near, far.sub(near).normalize());
-            const targets = s3dArrowLayer.airspaceGroup.children.filter(c => c.isMesh);
-            const hits = ray.intersectObjects(targets, false);
-            for (const hit of hits) addAirHit(hit?.object?.userData?.airspaceProps);
-          }
-        } catch (_) {}
-      }
-      if (airHits.length) {
-        for (const [otherKey, st] of map3dDomPopupState.entries()) {
-          if (st.popup && st.popup.isOpen()) st.popup.remove();
-        }
-        const aKey = '__airspace__';
-        let st = map3dDomPopupState.get(aKey) || { popup: null, detailsOpen: false, data: null };
-        if (!st.popup) st.popup = s3dCreatePopupController(aKey);
-        st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        const show = airHits.slice(0, 5);
-        const html = show.map(airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
-          (airHits.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${airHits.length - show.length} more</div>` : '');
-        st.popup.setHTML(html, html);
-        st.popup.addTo(map3d);
-        map3dDomPopupState.set(aKey, st);
-        requestAnimationFrame(() => s3dPositionPopup(st.popup.getElement()));
-        return;
-      }
-      // Competition task 3D hit (flat layers or volume group)
-      const taskHits = [];
-      const seenTask = new Set();
-      const addTaskHit = (p, isPoint = false) => {
-        if (!p) return;
-        const kind = String(p.kind || p.__kind || '').toUpperCase();
-        const name = p.name || kind;
-        if (!name) return;
-        const k = `${kind}|${name}|${p.tpIndex ?? ''}|${p.radiusM ?? ''}|${isPoint ? 'pt' : ''}`;
-        if (seenTask.has(k)) return;
-        seenTask.add(k);
-        taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM, num: p.num ?? null, tpNum: p.tpNum ?? null, tpIndex: p.tpIndex != null ? Number(p.tpIndex) : null, isPoint: !!isPoint });
-      };
-      for (const h of map3d.queryRenderedFeatures(e.point, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course', 'ogn-3d-task-point'].filter(id => map3d.getLayer(id)) })) addTaskHit(h?.properties, h?.layer?.id === 'ogn-3d-task-point');
-      if (!taskHits.length && compTaskMode3d() !== 'flat' && s3dArrowLayer?.taskGroup?.children?.length) {
-        try {
-          const THREE = s3dThree();
-          const canvas = map3d.getCanvas();
-          const rect = canvas.getBoundingClientRect();
-          const x = ((e.point.x) / rect.width) * 2 - 1;
-          const y = -((e.point.y) / rect.height) * 2 + 1;
-          if (THREE && s3dLastMainMatrix) {
-            const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
-            const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
-            const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
-            const ray = new THREE.Raycaster();
-            ray.params.Line.threshold = 0.00005;
-            ray.set(near, far.sub(near).normalize());
-            const hits = ray.intersectObjects(s3dArrowLayer.taskGroup.children.filter(c => c.isMesh), false);
-            for (const hit of hits) addTaskHit(hit?.object?.userData?.taskProps);
-          }
-        } catch (_) {}
-      }
-      if (taskHits.length) {
-        for (const [otherKey, st] of map3dDomPopupState.entries()) {
-          if (st.popup && st.popup.isOpen()) st.popup.remove();
-        }
-        const tKey = '__task__';
-        let st = map3dDomPopupState.get(tKey) || { popup: null, detailsOpen: false, data: null };
-        if (!st.popup) st.popup = s3dCreatePopupController(tKey);
-        st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        // A diamond (point-symbol) hit wins over the cylinder/course hits at
-        // the same spot: its popup already lists every grouped turnpoint.
-        const pointHit = taskHits.find(h => h.isPoint && h.tpIndex != null);
-        const show = pointHit ? [pointHit] : taskHits.slice(0, 5);
-        // One shared TP popup builder (comp.js): TPn titles for TP-kind
-        // hits, #diamondnum prefix otherwise. Point hits rebuild the
-        // group-aware popup from the task (rendered features can't carry
-        // the __group member list). app.js only dedupes/stacks.
-        const html = show.map(p => (p.isPoint && p.tpIndex != null ? (taskTpPopupHtmlForIndex?.(p.tpIndex) || taskTpPopupHtml(p)) : taskTpPopupHtml(p))).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
-        st.popup.setHTML(html, html);
-        st.popup.addTo(map3d);
-        map3dDomPopupState.set(tKey, st);
-        requestAnimationFrame(() => s3dPositionPopup(st.popup.getElement()));
-        return;
-      }
-      if (airspacePrefs.mode3d !== 'flat' && map.hasLayer(airspaceLayer)) {
-        console.debug('[airspace3d] no hit', { children: s3dArrowLayer?.airspaceGroup?.children?.length || 0, hasMatrix: !!s3dLastMainMatrix });
-      }
-      return;
-    }
-    const popupAddress = canonicalAddress(item.popupData.address);
-    if (popupAddress && !selectedTracks.has(popupAddress)) {
-      toggleSelection(popupAddress, false);
-    }
-    s3dOpenPopupForKey(key, item.popupData);
-  });
-  // setup3DLayers() also runs after every base-style swap; bind the hover/zoom/
-  // render listeners once so style changes do not stack duplicate handlers.
-  if (!s3dLayerEventsBound) {
-    s3dLayerEventsBound = true;
-    for (const layerId of ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters', 'ogn-3d-task-point']) {
-      map3d.on('mouseenter', layerId, () => { map3d.getCanvas().style.cursor = 'pointer'; });
-      map3d.on('mouseleave', layerId, () => { map3d.getCanvas().style.cursor = ''; });
-    }
-    // Crossing the LOD threshold must rebuild the marker set; a plain render()
-    // may not run again until the next live packet arrives.
-    map3d.on('zoom', () => {
-      if (!map3dActive || map3dPaused) return;
-      syncAutoGlobeProjection();
-      if (replayActive) return;
-      const active = s3dBulkZoomActive();
-      if (active === s3dBulkModeActive) return;
-      s3dBulkModeActive = active;
-      const list = s3dBulkLastList || filtered();
-      sync3DLive(list);
-    });
-    map3d.on('zoomend', () => {
-      syncAutoGlobeProjection();
-      maybeResetNorthPitchForLowZoom();
-      syncWindFlow();
-      if (!map3dPaused) sync3DTracks();
-      if (!replayActive) setTimeout(() => { if (!replayActive) s3dInspectFocusedGlider(); }, 260);
-    });
-    map3d.on('render', () => {
-      if (map3dPaused) return;
-      if (s3dCameraMoving) {
-        // During active camera motion, keep markers attached but skip expensive
-        // collision/bulk-label work; moveend performs the full sync.
-        s3dScheduleMarkerMotion();
-        positionMeasure3D();
-      } else {
-        s3dScheduleLabelUpdate();
-        s3dBulkScheduleLabels();
-        positionMeasure3D();
-      }
-    });
-  }
-  // Base-style swaps rebuild the style and re-run setup3DLayers(); keep the
-  // input listeners single-bound so wheel/drag gestures do not stack up and
-  // zoom (or tilt) twice as fast after each style change.
-  if (!s3dFollowInputBound) {
-    s3dFollowInputBound = true;
-    map3d.on('dragstart', () => { pauseFollowCentering(); });
-    map3d.on('dragend', () => { endReplayManualPan(); });
-    // User input must win over follow easing. Stop the 3D alignment loop in the
-    // capture phase, before MapLibre starts its own drag/zoom handlers; otherwise
-    // a queued panBy() can cancel the pointer and the map feels dead.
-    const pause3DFollow = () => { pauseFollowCentering(); };
-    // CC owns the wheel so the per-frame drone jumpTo() cannot cancel MapLibre's
-    // scroll-zoom easing. Zoom is applied instantly and remembered as an override.
-    // FPV also owns the wheel: the delta rides on the solved zoom as a user
-    // offset instead of fighting the per-frame solver.
-    const wheel3DFollow = (e) => {
-      if (fpvCameraApplicable() && e) {
-        const unit = e.deltaMode === 1 ? 1 / 300 : 1 / 450;
-        const dz = -Number(e.deltaY || 0) * unit;
-        if (dz) {
-          if (typeof e.preventDefault === 'function') e.preventDefault();
-          if (typeof e.stopPropagation === 'function') e.stopPropagation();
-          applyFpvZoomOffset(dz);
-        }
-        return;
-      }
-      if (ccCameraApplicable() && e) {
-        const unit = e.deltaMode === 1 ? 1 / 300 : 1 / 450;
-        const dz = -Number(e.deltaY || 0) * unit;
-        if (dz) {
-          if (typeof e.preventDefault === 'function') e.preventDefault();
-          if (typeof e.stopPropagation === 'function') e.stopPropagation();
-          const cur = Number.isFinite(chaseUserZoom) ? chaseUserZoom : (Number(map3d.getZoom?.()) || 0);
-          setCcManualZoom(cur + dz);
-        }
-        return;
-      }
-      pauseFollowCentering();
-      scheduleReplayPanEnd();
-    };
-    const end3DFollowPan = () => { endReplayManualPan(); };
-    // CC tilt: mouse left-drag changes pitch. dragPan is disabled in CC, so this
-    // does not fight panning, and the value is remembered for the flight.
-    const ccTiltStart = (e) => {
-      if (!ccCameraApplicable() || measureMode) return;
-      if (e.pointerType !== 'mouse') return;
-      if (e.button !== 0) return; // right button = native rotate
-      if (ccTiltDrag && ccTiltDrag.id !== e.pointerId) { ccTiltDrag = null; return; }
-      ccTiltDrag = {
-        id: e.pointerId,
-        startY: e.clientY,
-        startPitch: Number(map3d.getPitch?.()) || 0,
-        moved: false
-      };
-    };
-    const ccTiltMove = (e) => {
-      if (!ccTiltDrag || e.pointerId !== ccTiltDrag.id) return;
-      if (!ccCameraApplicable()) { ccTiltDrag = null; return; }
-      const dy = e.clientY - ccTiltDrag.startY;
-      if (!ccTiltDrag.moved && Math.abs(dy) < 3) return;
-      ccTiltDrag.moved = true;
-      setCcManualPitch(ccTiltDrag.startPitch + dy * 0.45);
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    };
-    const ccTiltEnd = (e) => {
-      if (!ccTiltDrag) return;
-      if (e && e.pointerId !== undefined && e.pointerId !== ccTiltDrag.id) return;
-      ccTiltDrag = null;
-    };
-
-    // CC single-finger touch pan: dragPan is disabled in CC (mouse left-drag is
-    // reserved for pitch tilt), so provide an explicit touch-pan gesture. During
-    // the gesture follow updates are paused (pauseFollowCentering already set the
-    // gesture flag); after release CC resumes and reframes behind the aircraft.
-    const ccTouchPanStart = (e) => {
-      if (!ccCameraApplicable() || measureMode) return;
-      if (e.pointerType !== 'touch') return;
-      // Second finger means pinch/rotate; let MapLibre touchZoomRotate handle it.
-      if ((e.touches && e.touches.length > 1) || (typeof e.isPrimary === 'boolean' && !e.isPrimary)) {
-        ccTouchPan = null;
-        return;
-      }
-      if (ccTouchPan && ccTouchPan.id !== e.pointerId) return;
-      if (!replayPanStartTarget) replayPanStartTarget = replayCameraCenterNow();
-      ccTouchPan = {
-        id: e.pointerId,
-        startX: e.clientX,
-        startY: e.clientY,
-        lastX: e.clientX,
-        lastY: e.clientY,
-        moved: false
-      };
-    };
-    const ccTouchPanMove = (e) => {
-      if (!ccTouchPan || e.pointerId !== ccTouchPan.id) return;
-      if (!ccCameraApplicable()) { ccTouchPan = null; return; }
-      const dx = e.clientX - ccTouchPan.lastX;
-      const dy = e.clientY - ccTouchPan.lastY;
-      if (!dx && !dy) return;
-      const totalX = e.clientX - ccTouchPan.startX;
-      const totalY = e.clientY - ccTouchPan.startY;
-      if (!ccTouchPan.moved && Math.hypot(totalX, totalY) < 3) return;
-      ccTouchPan.moved = true;
-      ccTouchPan.lastX = e.clientX;
-      ccTouchPan.lastY = e.clientY;
-      // panBy honors the current bearing/pitch, so the map follows the finger
-      // direction even when the chase camera is rotated. Positive offset pans
-      // the view in the drag direction (not inverted).
-      try { map3d.panBy([dx, dy], { duration: 0 }); } catch (_) {}
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (typeof e.stopPropagation === 'function') e.stopPropagation();
-    };
-    const ccTouchPanEnd = (e) => {
-      if (!ccTouchPan) return;
-      if (e && e.pointerId !== undefined && e.pointerId !== ccTouchPan.id) return;
-      ccTouchPan = null;
-    };
-
-    const map3dContainer = map3d.getContainer();
-    for (const type of ['pointerdown', 'touchstart']) {
-      map3dContainer.addEventListener(type, pause3DFollow, { capture: true, passive: true });
-    }
-    map3dContainer.addEventListener('pointerdown', ccTiltStart, { capture: true, passive: true });
-    map3dContainer.addEventListener('pointerdown', ccTouchPanStart, { capture: true, passive: true });
-    map3dContainer.addEventListener('touchstart', ccTouchPanStart, { capture: true, passive: true });
-    map3dContainer.addEventListener('pointerdown', fpvLookStart, { capture: true, passive: true });
-    map3dContainer.addEventListener('touchstart', fpvLookStart, { capture: true, passive: true });
-    map3dContainer.addEventListener('wheel', wheel3DFollow, { capture: true, passive: false });
-    window.addEventListener('pointermove', ccTiltMove, { capture: true });
-    window.addEventListener('pointermove', ccTouchPanMove, { capture: true, passive: false });
-    window.addEventListener('touchmove', ccTouchPanMove, { capture: true, passive: false });
-    window.addEventListener('pointermove', fpvLookMove, { capture: true, passive: false });
-    window.addEventListener('touchmove', fpvLookMove, { capture: true, passive: false });
-    map3dContainer.addEventListener('touchmove', fpvPinchMove, { capture: true, passive: false });
-    // Pointer/touch release commits the manual offset; wheel has no end event,
-    // so scheduleReplayPanEnd() supplies one after the last wheel tick.
-    for (const type of ['pointerup', 'pointercancel', 'touchend', 'touchcancel']) {
-      window.addEventListener(type, end3DFollowPan, { passive: true });
-      window.addEventListener(type, ccTiltEnd, { passive: true });
-      window.addEventListener(type, ccTouchPanEnd, { passive: true });
-      window.addEventListener(type, fpvLookEnd, { passive: true });
-      window.addEventListener(type, fpvEndPinch, { passive: true });
-    }
-  }
-  return true;
-}
 
 function set3DMapPaused(paused) {
   if (!map3d || map3dPaused === paused) return;
