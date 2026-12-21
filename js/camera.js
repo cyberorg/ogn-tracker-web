@@ -969,3 +969,1435 @@ export function resetChaseTerrainState() {
   ccElevAtMs = 0;
   ccElevSmooth = null;
 }
+
+// Follow camera: the follow/chase camera hub, framing zoom, chase pitch and
+// terrain handling, and the smooth live-follow loop. Extracted from app.js Dec
+// 21 2026. Live state stays in app.js and is reached through followCtx accessors.
+
+let followCtx = null;
+
+function followFramingRadiusM(addr) {
+  const a = followCtx.replayActive()
+    ? (followCtx.replayPoints().find(x => x.id === (addr || followCtx.replayFollowAddress())) || null)
+    : (followCtx.findAircraftByAddress(addr || followCtx.followedAddress()) || null);
+  const speedKmh = Number(a?.speed ?? a?.gs);
+  const speedMps = Number.isFinite(speedKmh) ? Math.max(0, speedKmh / 3.6) : NaN;
+  const type = typeof followCtx.getResolvedType === 'function' ? followCtx.getResolvedType(a || {}) : Number(a?.type);
+  let minR = 1500, maxR = 10000, fallback = 4000;
+  if (type === 7 || type === 20 || type === 6) { minR = 1200; maxR = 4500; fallback = 2200; } // paraglider/hang glider/bircom
+  else if (type === 1) { minR = 2500; maxR = 8000; fallback = 4500; } // glider
+  else if (type === 9) { minR = 5000; maxR = 18000; fallback = 9000; } // jet
+  else if (type === 2 || type === 3 || type === 5 || type === 8) { minR = 3000; maxR = 12000; fallback = 6000; } // powered/helicopter
+  if (Number.isFinite(speedMps) && speedMps > 0.5) return Math.max(minR, Math.min(maxR, speedMps * 45));
+  return fallback;
+}
+function followFramingZoom2D(lat, addr) {
+  if (Number.isFinite(followCtx.followPreferredZoom2D())) {
+    return Math.max(followCtx.FOLLOW_FRAME_MIN_ZOOM_2D(), Math.min(followCtx.FOLLOW_FRAME_MAX_ZOOM_2D(), followCtx.followPreferredZoom2D()));
+  }
+  const container = followCtx.map()?.getContainer?.();
+  const w = container?.clientWidth || 0, h = container?.clientHeight || 0;
+  const minDim = Math.max(200, Math.min(w || 800, h || 600));
+  const radiusM = followFramingRadiusM(addr);
+  const targetPx = minDim * followCtx.FOLLOW_FRAME_RATIO() * 0.5; // radius in px
+  const cosLat = Math.max(0.2, Math.cos((Number(lat) || 0) * Math.PI / 180));
+  const metersPerPixelNeeded = radiusM / Math.max(80, targetPx);
+  const z = Math.log2((156543.03392 * cosLat) / metersPerPixelNeeded);
+  return Math.max(followCtx.FOLLOW_FRAME_MIN_ZOOM_2D(), Math.min(followCtx.FOLLOW_FRAME_MAX_ZOOM_2D(), Math.round(z)));
+}
+function followFramingZoom3D(lat, addr) {
+  if (Number.isFinite(followCtx.followPreferredZoom3D())) {
+    return Math.max(followCtx.FOLLOW_FRAME_MIN_ZOOM_2D(), Math.min(18, followCtx.followPreferredZoom3D()));
+  }
+  return Math.max(followCtx.FOLLOW_FRAME_MIN_ZOOM_2D() + 1, Math.min(18, followFramingZoom2D(lat, addr) + 1));
+}
+function activeFollowAddress() {
+  return followCtx.replayActive() ? followCtx.replayFollowAddress() : followCtx.followedAddress();
+}
+function followChasePitchTarget() {
+  return followCtx.followChaseOverTerrain ? followCtx.REPLAY_CHASE_OVER_TERRAIN_PITCH() : (followCtx.followChaseBasePitch() || followCtx.REPLAY_CHASE_PITCH());
+}
+function syncChaseTerrainPitch() {
+  followCtx.chaseTerrainPitchValue = null;
+  followCtx.chaseTerrainPitchMode = null;
+  followCtx.chaseTerrainClearSince = 0;
+  if (followCtx.replayActive()) followCtx.replayChaseOverTerrain = false; else followCtx.followChaseOverTerrain = false;
+  return followCtx.replayActive()
+    ? (followCtx.replayChaseBasePitch() || followCtx.REPLAY_CHASE_PITCH())
+    : (followCtx.followChaseBasePitch() || followCtx.REPLAY_CHASE_PITCH());
+}
+function smoothCameraAltitude(key, raw, tauSec = 0.9) {
+  if (!Number.isFinite(raw)) {
+    return Number.isFinite(followCtx.camAltSmooth().value) ? followCtx.camAltSmooth().value : raw;
+  }
+  // Replay altitude is already interpolated from fixes; use it verbatim.
+  if (!(tauSec > 0)) {
+    followCtx.camAltSmooth().key = key;
+    followCtx.camAltSmooth().value = raw;
+    followCtx.camAltSmooth().atMs = performance.now();
+    return raw;
+  }
+  const now = performance.now();
+  if (followCtx.camAltSmooth().key !== key || !Number.isFinite(followCtx.camAltSmooth().value)) {
+    followCtx.camAltSmooth().key = key;
+    followCtx.camAltSmooth().value = raw;
+    followCtx.camAltSmooth().atMs = now;
+    return raw;
+  }
+  const dt = Math.min(1.5, Math.max(0.016, (now - followCtx.camAltSmooth().atMs) / 1000));
+  followCtx.camAltSmooth().atMs = now;
+  const tau = Math.max(0.05, tauSec);
+  followCtx.camAltSmooth().value += (raw - followCtx.camAltSmooth().value) * (1 - Math.exp(-dt / tau));
+  return followCtx.camAltSmooth().value;
+}
+function pointOutsideFollowBand(lat, lon, alt = null) {
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+  if (followCtx.map3dReady() && followCtx.map3dActive()) {
+    const { width, height } = followCtx.s3dViewportSize();
+    if (width && height) {
+      // Projected coordinates keep working after the marker element is hidden
+      // off-screen, so Recenter and auto-recenter still see the edge crossing.
+      // Fall back to ground projection when altitude-aware matrix is unavailable.
+      const pt = followCtx.s3dProject3DPoint(lon, lat, alt)
+        || followCtx.s3dProjectGroundPoint(lon, lat)
+        || followCtx.map3d().project?.([lon, lat])
+        || null;
+      if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) return true;
+      return pt.x < width * followCtx.FOLLOW_EDGE_MARGIN() ||
+        pt.x > width * (1 - followCtx.FOLLOW_EDGE_MARGIN()) ||
+        pt.y < height * followCtx.FOLLOW_EDGE_MARGIN() ||
+        pt.y > height * (1 - followCtx.FOLLOW_EDGE_MARGIN());
+    }
+  }
+  const size = followCtx.map().getSize?.();
+  if (!size || !size.x || !size.y) return false;
+  const p = followCtx.map().latLngToContainerPoint(L.latLng(lat, lon));
+  return p.x < size.x * followCtx.FOLLOW_EDGE_MARGIN() ||
+    p.x > size.x * (1 - followCtx.FOLLOW_EDGE_MARGIN()) ||
+    p.y < size.y * followCtx.FOLLOW_EDGE_MARGIN() ||
+    p.y > size.y * (1 - followCtx.FOLLOW_EDGE_MARGIN());
+}
+function pauseFollowCentering() {
+  if (!activeFollowAddress()) return;
+  const cameraModeActive = followCtx.replayActive() ? (!!followCtx.replayChaseActive() || !!followCtx.replayFpvActive()) : ((!!followCtx.followChaseActive() || !!followCtx.followFpvActive()) && !!followCtx.followedAddress());
+  const chaseActive = cameraModeActive;
+  if (chaseActive) {
+    // FPV look-around: the camera keeps updating while the user drags — the
+    // look offset is relative to the aircraft course, so follow must stay live
+    // for the glance to render. Only the alignment loop stops.
+    const fpvOnly = followCtx.replayActive() ? !!followCtx.replayFpvActive() : !!followCtx.followFpvActive();
+    if (fpvOnly) {
+      stop3DFollowAlign();
+      followCtx.syncRecenterButton();
+      return;
+    }
+    // Chase keeps the aircraft in frame during the gesture by suppressing
+    // camera updates, but preserve any user pan offset so manual look-around
+    // persists across follow ticks until Recenter clears it.
+    if (followCtx.replayPanEndTimer !== null) {
+      clearTimeout(followCtx.replayPanEndTimer);
+      followCtx.replayPanEndTimer = null;
+    }
+    if (!followCtx.replayPanGestureActive) {
+      followCtx.replayPanStartPitch = Number(followCtx.map3d()?.getPitch?.());
+      followCtx.replayPanStartZoom = Number(followCtx.map3d()?.getZoom?.());
+      followCtx.replayPanGestureActive = true;
+    }
+    stop3DFollowAlign();
+    return;
+  }
+  followCtx.beginReplayManualPan();
+  if (followCtx.followCenteringPaused) return;
+  followCtx.followCenteringPaused = true;
+  stop3DFollowAlign();
+  followCtx.syncRecenterButton();
+}
+function stop3DFollowAlign() {
+  if (followCtx.follow3DAlignTimer !== null) clearTimeout(followCtx.follow3DAlignTimer);
+  followCtx.follow3DAlignTimer = null;
+  followCtx.follow3DAlignAddress = null;
+  followCtx.follow3DAlignSteps = 0;
+}
+function align3DFollowedMarker(address) {
+  followCtx.follow3DAlignTimer = null;
+  if (followCtx.map3dPaused() || !followCtx.map3dReady() || !followCtx.map3dActive() || activeFollowAddress() !== address || followCtx.followCenteringPaused) {
+    if (followCtx.follow3DAlignAddress === address) stop3DFollowAlign();
+    return;
+  }
+  // Replay only corrects terrain projection during an edge-triggered pan. Once
+  // the aircraft is back inside the band, stop instead of following it again.
+  // Chase keeps aligning only in replay chase (legacy); for smooth chase camera,
+  // skip continuous alignment and rely on eased center updates.
+  const cameraModeActive = followCtx.replayActive() ? (!!followCtx.replayChaseActive() || !!followCtx.replayFpvActive()) : ((!!followCtx.followChaseActive() || !!followCtx.followFpvActive()) && !!followCtx.followedAddress());
+  const chaseActive = cameraModeActive;
+  if (chaseActive) {
+    stop3DFollowAlign();
+    followCtx.syncLeafletFrom3D();
+    return;
+  }
+  if (followCtx.replayActive() && !followCtx.replayChaseActive() && !followCtx.replayFpvActive() && !followCtx.focusNearMapEdge()) {
+    stop3DFollowAlign();
+    followCtx.syncLeafletFrom3D();
+    return;
+  }
+  const key = followCtx.replayActive() ? 'rfocus:active' : `live:${address}`;
+  const item = followCtx.map3dDomMarkers().get(key);
+  if (!item || !Number.isFinite(item.lon) || !Number.isFinite(item.lat)) {
+    stop3DFollowAlign();
+    return;
+  }
+  const alignPos = followCtx.s3dEffectiveMarkerPos(item);
+  const pt = followCtx.s3dProject3DPoint(alignPos.lon, alignPos.lat, alignPos.alt, followCtx.s3dMarkerClearanceForItem(item), followCtx.s3dFpvLiftSkip(item));
+  const { width, height } = followCtx.s3dViewportSize();
+  if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y) || !width || !height) {
+    stop3DFollowAlign();
+    return;
+  }
+  // Replay alignment lands on the lead point rather than the viewport centre.
+  // Live follow keeps centring the aircraft exactly as before.
+  const target = followCtx.replayActive()
+    ? followCtx.replayLeadScreenTarget(followCtx.replayFocusCourse(), width, height, Number(followCtx.map3d().getBearing?.()) || 0)
+    : { x: width / 2, y: height / 2 };
+  const dx = pt.x - target.x;
+  const dy = pt.y - target.y;
+  // Damped corrections with a small dead zone: a full pan on every tick can
+  // oscillate by a few pixels as MapLibre recalculates terrain elevation, which
+  // is visible as camera shake during replay.
+  if (Math.abs(dx) <= 4 && Math.abs(dy) <= 4) {
+    stop3DFollowAlign();
+    followCtx.syncLeafletFrom3D();
+    return;
+  }
+  // Register the camera state this pan will reach so its moveend is ignored
+  // without suppressing a real drag that ends during the same animation.
+  let nextLng = null, nextLat = null;
+  try {
+    const c0 = followCtx.map3d().getCenter();
+    const p0 = followCtx.map3d().project?.([c0.lng, c0.lat]);
+    const ll = p0 && followCtx.map3d().unproject?.([p0.x + dx * 0.65, p0.y + dy * 0.65]);
+    if (ll && Number.isFinite(ll.lng) && Number.isFinite(ll.lat)) {
+      nextLng = followCtx.s3dWrapLon(ll.lng);
+      nextLat = ll.lat;
+    }
+  } catch (err) {}
+  followCtx.arm3DCameraStop(nextLng, nextLat, followCtx.map3d().getZoom(), nextLng === null);
+  followCtx.map3d().panBy([dx * 0.65, dy * 0.65], { duration: 0 });
+  if (++followCtx.follow3DAlignSteps >= 16) {
+    stop3DFollowAlign();
+    followCtx.syncLeafletFrom3D();
+    return;
+  }
+  followCtx.follow3DAlignTimer = setTimeout(() => align3DFollowedMarker(address), 100);
+}
+function start3DFollowAlign(address, delay = 0) {
+  if (followCtx.map3dPaused() || !followCtx.map3dReady() || !followCtx.map3dActive() || !address) return;
+  if (followCtx.follow3DAlignAddress === address && followCtx.follow3DAlignTimer !== null) return;
+  stop3DFollowAlign();
+  followCtx.follow3DAlignAddress = address;
+  followCtx.follow3DAlignTimer = setTimeout(() => align3DFollowedMarker(address), delay);
+}
+function unclusterFollowedMarker(address) {
+  const m = followCtx.markers().get(address);
+  if (!m || !followCtx.clusterGroup().hasLayer(m)) return;
+  const parent = followCtx.clusterGroup().getVisibleParent(m);
+  if (parent && parent !== m && typeof parent.spiderfy === 'function') parent.spiderfy();
+}
+function ensureFollowTrackSelected(address) {
+  if (!address) return;
+  if (followCtx.selectedTracks().has(address)) {
+    if (followCtx.activeTrackAddress !== address) {
+      followCtx.activeTrackAddress = address;
+      followCtx.updateUrlHash();
+    }
+    // Re-sort immediately so the followed aircraft moves to the top.
+    followCtx.render();
+    return;
+  }
+  followCtx.toggleSelection(address, false);
+}
+function focusFollowedOnMap(address) {
+  const a = followCtx.findAircraftByAddress(address);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  // Activation zoom: frame aircraft and surrounding context once; normal follow
+  // preserves the user's zoom and only pans by edge band.
+  followCtx.suppressFollowZoomSaveUntil = Date.now() + 800;
+  const z2d = followFramingZoom2D(a.lat, address);
+  followCtx.map().setView([a.lat, a.lon], z2d, { animate: false });
+  unclusterFollowedMarker(address);
+  // In 3D this also corrects the camera for the aircraft's rendered altitude.
+  centerOnFollowed(true, false, 0, true, true);
+  return true;
+}
+function liveFollowExtrapMaxAgeMs(a) {
+  const type = typeof followCtx.getResolvedType === 'function' ? followCtx.getResolvedType(a || {}) : Number(a?.type);
+  // Sparse-coverage regions (e.g. Namibia FLARM) routinely gap 15-30 s. At a
+  // 10 s confidence limit the followed pose froze, then snapped on the next
+  // packet — in FPV that reads as slide-back / hammer-forward. Dead-reckoning
+  // through the gap (and easing the eventual correction) looks far better
+  // than freezing, so gliders/unknowns get 30 s.
+  if (type === 1) return 30000; // glider
+  if (type === 7 || type === 20 || type === 6) return 12000; // paraglider/hang
+  if (type === 9) return 8000; // jet
+  if (type === 2 || type === 3 || type === 5 || type === 8) return 12000; // powered/heli/tow/drop
+  return 30000;
+}
+function liveFollowTurnRateCap(a) {
+  const type = typeof followCtx.getResolvedType === 'function' ? followCtx.getResolvedType(a || {}) : Number(a?.type);
+  if (type === 1) return 25; // glider
+  if (type === 7 || type === 20 || type === 6) return 35; // paraglider/hang can turn tight
+  if (type === 3) return 40; // helicopter
+  return 25;
+}
+function resetLiveFollowSmooth(addr) {
+  followCtx.liveFollowSmooth = null;
+  if (!addr) return;
+  const a = followCtx.findAircraftByAddress(addr);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
+  const nowMs = performance.now();
+  const pktMs = Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : followCtx.serverNow();
+  const course = Number(a.course);
+  const speedMps = Number.isFinite(a.speed) ? Math.max(0, a.speed / 3.6) : 0;
+  followCtx.liveFollowSmooth = {
+    addr: followCtx.canonicalAddress(addr),
+    lat: a.lat, lon: a.lon,
+    alt: Number.isFinite(a.altitude) ? a.altitude : null,
+    speedMps,
+    courseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    climbMps: Number.isFinite(a.climb) ? a.climb : 0,
+    turnRateDps: 0, tTurnRateDps: 0,
+    lastPacketMs: pktMs,
+    recvWallMs: followCtx.serverNow(),
+    lastPacketLat: a.lat, lastPacketLon: a.lon,
+    lastPacketAlt: Number.isFinite(a.altitude) ? a.altitude : null,
+    lastPacketCourse: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    corrAlongM: 0, corrLateralM: 0, corrAltM: 0, confidence: 1,
+    speedFactor: 1,
+    targetLat: a.lat, targetLon: a.lon,
+    tSpeedMps: speedMps, tClimbMps: Number.isFinite(a.climb) ? a.climb : 0,
+    tCourseDeg: Number.isFinite(course) ? ((course % 360) + 360) % 360 : null,
+    tFeedTurnDps: 0, tTurnRateDps: 0,
+    lastStepMs: nowMs,
+    packetCount: 1
+  };
+}
+function stepLiveFollowSmooth(nowMs) {
+  if (followCtx.replayActive() || !followCtx.followedAddress()) { followCtx.liveFollowSmooth = null; return null; }
+  const addr = followCtx.canonicalAddress(followCtx.followedAddress());
+  const a = followCtx.findAircraftByAddress(addr);
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return followCtx.liveFollowSmooth;
+
+  const pktMs = Number.isFinite(a.receivedAtMs) ? a.receivedAtMs : 0;
+  const pktLat = a.lat, pktLon = a.lon;
+  const pktAlt = Number.isFinite(a.altitude) ? a.altitude : null;
+  const pktCourse = Number.isFinite(a.course) ? ((a.course % 360) + 360) % 360 : null;
+  const pktSpeedMps = Number.isFinite(a.speed) ? Math.max(0, a.speed / 3.6) : 0;
+  const pktClimbMps = Number.isFinite(a.climb) ? a.climb : 0;
+
+  if (!followCtx.liveFollowSmooth || followCtx.liveFollowSmooth.addr !== addr) {
+    resetLiveFollowSmooth(addr);
+    return followCtx.liveFollowSmooth;
+  }
+
+  const s = followCtx.liveFollowSmooth;
+
+  // New packet: update velocity/turn rate and correct display position.
+  if (pktMs > (s.lastPacketMs || 0)) {
+    const dtPkt = Math.max(0.5, (pktMs - (s.lastPacketMs || pktMs)) / 1000);
+    // Teleport guard: an implausible jump on a fresh packet is bad data and
+    // re-anchors. A jump after a genuine coverage gap is NOT: the catch-up
+    // speed below closes it smoothly. The old guard ran before the glide and
+    // reset the pose every time the lag crossed 5 km (the hammer).
+    const jumpM = followCtx.distMeters(s.lat, s.lon, pktLat, pktLon);
+    if (Number.isFinite(jumpM) && jumpM > 5000 && dtPkt < 15) {
+      resetLiveFollowSmooth(addr);
+      return followCtx.liveFollowSmooth;
+    }
+    if (s.lastPacketLat != null && dtPkt < 120) {
+      if (Number.isFinite(s.lastPacketCourse) && Number.isFinite(pktCourse) && pktSpeedMps > 0.5) {
+        let dCourse = ((pktCourse - s.lastPacketCourse + 540) % 360) - 180;
+        const rawTurn = dCourse / dtPkt;
+        const cap = liveFollowTurnRateCap(a);
+        s.tFeedTurnDps = Math.max(-cap, Math.min(cap, rawTurn));
+      } else {
+        s.tFeedTurnDps = (s.tFeedTurnDps || 0) * 0.5;
+      }
+    } else {
+      s.tFeedTurnDps = 0;
+    }
+    s.lastPacketMs = pktMs;
+    s.recvWallMs = followCtx.serverNow();
+    const altTarget = followCtx.smoothPacketAlt(s.pktAltSmooth, s.lastPacketAlt, pktAlt);
+    s.pktAltSmooth = altTarget.smoothed;
+    s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
+    s.lastPacketCourse = pktCourse;
+    s.packetCount = (s.packetCount || 0) + 1;
+
+    // Predict with the AIRCRAFT's own smoothed speed/course, never the display
+    // state: feeding the corrected pose speed back into the target made the
+    // target run away from the pose (grow-while-ahead loop).
+    const kPkt = 1 - Math.exp(-dtPkt / 3);
+    s.pktAgeMs = Math.max(0, followCtx.serverNow() - pktMs);
+    if (!Number.isFinite(s.pktSpeedMps)) s.pktSpeedMps = pktSpeedMps;
+    else s.pktSpeedMps += (pktSpeedMps - s.pktSpeedMps) * kPkt;
+    if (!Number.isFinite(s.pktCourseDeg)) s.pktCourseDeg = pktCourse;
+    else if (Number.isFinite(pktCourse)) s.pktCourseDeg = followCtx.s3dWrapLon(s.pktCourseDeg + followCtx.s3dWrapLon(pktCourse - s.pktCourseDeg) * kPkt);
+    const maxAgeSec = liveFollowExtrapMaxAgeMs(a) / 1000;
+    const ageSec = Math.max(0, (followCtx.serverNow() - pktMs) / 1000);
+    let targetLat = pktLat, targetLon = pktLon, targetAlt = pktAlt;
+    if (ageSec < maxAgeSec && s.pktSpeedMps > 0.5 && Number.isFinite(s.pktCourseDeg)) {
+      const dist = s.pktSpeedMps * ageSec;
+      const rad = s.pktCourseDeg * Math.PI / 180;
+      targetLat = pktLat + (dist / 111320) * Math.cos(rad);
+      targetLon = followCtx.s3dWrapLon(pktLon + (dist / (111320 * Math.max(0.2, Math.cos(pktLat * Math.PI / 180)))) * Math.sin(rad));
+      // Keep the packet altitude as the target; climb is integrated per frame.
+      // Extrapolating it over the underestimated packet age made the followed
+      // marker rise and fall once per update.
+    }
+    s.targetLat = targetLat; s.targetLon = targetLon;
+    s.targetCourseDeg = Number.isFinite(s.pktCourseDeg) ? s.pktCourseDeg : s.courseDeg;
+    {
+      const latM = 111320;
+      const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+      const rad = (Number.isFinite(s.courseDeg) ? s.courseDeg : (Number.isFinite(pktCourse) ? pktCourse : 0)) * Math.PI / 180;
+      const north = (targetLat - s.lat) * latM;
+      const east = followCtx.s3dWrapLon(targetLon - s.lon) * lonM;
+      // Signed seed, refreshed live against the advancing target below. A pose
+      // ahead of the target must be able to slow down: the old max(0, …) clamp
+      // could only speed up, so an overshoot never recovered.
+      s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
+      s.corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
+      // Snap a null pose alt (follow started on an altitude-less packet) to
+      // the first finite packet altitude; corrAltM alone would stay 0 and
+      // the marker would render at the ground indefinitely.
+      if (s.alt == null && altTarget.targetAlt != null) s.alt = altTarget.targetAlt;
+      s.corrAltM = followCtx.altCorrectionM(s.alt, altTarget.targetAlt);
+    }
+  }
+
+  // Store raw packet values as targets; the step loop eases toward them so the
+  // dead-reckoning rate never jumps on a new packet.
+  s.tSpeedMps = pktSpeedMps;
+  s.tClimbMps = pktClimbMps;
+  s.tCourseDeg = pktCourse;
+
+  const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
+  s.lastStepMs = nowMs;
+  if (dt <= 0) return s;
+  // The packet correction is not a snapshot to chase: advance the target with
+  // the aircraft's own smoothed motion and re-measure the along error live.
+  // Chasing a frozen target made the gap saw-tooth (close for a few seconds,
+  // jump forward on the next packet) and the pose overshoot into the turn
+  // controller. corrLateralM is not read: steering is the bearing loop.
+  if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
+    // Slower than the horizontal correction: at FPV's near-vertical pitch an
+    // altitude step re-solves the zoom, so a fast ease reads as the whole
+    // world surging. 2.5 s makes it a continuous climb instead.
+    const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / 2500);
+    s.alt += s.corrAltM * k; s.corrAltM *= (1 - k);
+  }
+
+  // Ease the dead-reckoning rate toward raw packet values.
+  const vAlpha = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / followCtx.LIVE_CORRECTION_TAU_MS());
+  if (Number.isFinite(s.tSpeedMps)) s.speedMps += (s.tSpeedMps - s.speedMps) * vAlpha;
+  if (Number.isFinite(s.tClimbMps)) s.climbMps += (s.tClimbMps - s.climbMps) * vAlpha;
+  if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+
+  const eventAgeMs = Math.max(0, followCtx.serverNow() - (s.lastPacketMs || followCtx.serverNow()));
+  // Delayed-feed packets (Flymaster play_delay) have a constant large event
+  // age while arriving regularly: gate motion on receipt cadence instead.
+  const recvAgeMs = Number.isFinite(s.recvWallMs) ? Math.max(0, followCtx.serverNow() - s.recvWallMs) : eventAgeMs;
+  const ageMs = Math.min(eventAgeMs, recvAgeMs);
+  const maxAge = liveFollowExtrapMaxAgeMs(a);
+  const fadeMs = Math.min(1500, maxAge / 2);
+  const targetConfidence = ageMs <= maxAge - fadeMs
+    ? 1 : Math.max(0, (maxAge - ageMs) / fadeMs);
+  s.confidence = Number.isFinite(s.confidence)
+    ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
+  const confidence = s.confidence;
+  // Motion is NOT scaled by confidence: fading it made the pose fall behind the
+  // aircraft and then lurch when a packet restored it (the wall/hammer cycle).
+  // A stale target only stops the steering correction; travel continues at the
+  // aircraft's own speed until the data is truly gone.
+  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg) && ageMs <= maxAge * 3;
+
+  if (moving) {
+    // Advance the target with the aircraft's own smoothed motion and
+    // re-measure the along error live (shared with the marker extrapolator).
+    followCtx.advanceExtrapTarget(s, dt, ageMs, maxAge);
+    {
+      const latM = 111320;
+      const lonM = 111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180));
+      const rad0 = s.courseDeg * Math.PI / 180;
+      const north = (s.targetLat - s.lat) * latM;
+      const east = followCtx.s3dWrapLon(s.targetLon - s.lon) * lonM;
+      if (Number.isFinite(north) && Number.isFinite(east)) {
+        s.corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad0) + east * Math.sin(rad0)));
+      }
+    }
+    // One integrated turn-rate path: packet feed-forward + bearing correction
+    // (the correction only while the target is still trustworthy).
+    if (confidence > 0.05) followCtx.s3dSteerCrossTrack(s, s.courseDeg);
+    else s.tTurnRateDps = Number.isFinite(s.tFeedTurnDps) ? s.tFeedTurnDps : 0;
+    if (Number.isFinite(s.tTurnRateDps)) s.turnRateDps += (s.tTurnRateDps - s.turnRateDps) * vAlpha;
+    s.courseDeg = followCtx.s3dWrapLon(s.courseDeg + s.turnRateDps * dt);
+    // Along-track error adjusts forward speed, never position or direction.
+    // Symmetric and bounded: behind the target speeds up (catch-up), ahead
+    // slows down. Never backwards and never a kilometre-scale lurch.
+    const alongErr = Number.isFinite(s.corrAlongM) ? s.corrAlongM : 0;
+    // Deadband: run at the aircraft's own speed while the pose is on track and
+    // correct gently only when it is genuinely off. Full-authority correction
+    // was felt as surge/stall; no correction at all never catches up.
+    const excess = Math.max(0, Math.abs(alongErr) - 150);
+    const targetFactor = 1 + Math.sign(alongErr) * Math.min(1, excess / 500) * 0.6;
+    const kFactor = 1 - Math.exp(-dt / 1.2);
+    s.speedFactor = Number.isFinite(s.speedFactor)
+      ? s.speedFactor + (targetFactor - s.speedFactor) * kFactor : targetFactor;
+    const dist = s.speedMps * s.speedFactor * dt;
+    const rad = s.courseDeg * Math.PI / 180;
+    const dLat = (dist / 111320) * Math.cos(rad);
+    const dLng = (dist / (111320 * Math.max(0.2, Math.cos(s.lat * Math.PI / 180)))) * Math.sin(rad);
+    s.lat += dLat;
+    s.lon = followCtx.s3dWrapLon(s.lon + dLng);
+    // Do not integrate climb into the display pose: packet altitude already
+    // arrives delayed by the feed, so adding climb every frame lifted the
+    // marker above it and the next packet yanked it back down. Altitude eases
+    // only toward the newest packet via corrAltM.
+  } else {
+    // Stale/slow: hold the last pose instead of easing back to the packet.
+    s.turnRateDps *= Math.exp(-dt / 1.5);
+  }
+
+  return s;
+}
+function liveFollowDisplayPos(addr) {
+  if (followCtx.replayActive()) return null;
+  const key = followCtx.canonicalAddress(addr || followCtx.followedAddress());
+  if (!key) return null;
+  const s = followCtx.liveFollowSmooth;
+  if (s && s.addr === key && Number.isFinite(s.lat) && Number.isFinite(s.lon)) return s;
+  const a = followCtx.findAircraftByAddress(key);
+  if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon)) {
+    return { addr: key, lat: a.lat, lon: a.lon, alt: Number.isFinite(a.altitude) ? a.altitude : null, courseDeg: Number.isFinite(a.course) ? a.course : null };
+  }
+  return null;
+}
+function ensureLiveFollowSmoothRaf() {
+  if (followCtx.liveFollowSmoothRaf != null) return;
+  let lastCamMs = 0;
+  let lastLineMs = 0;
+  let lastFollowRepaintMs = 0;
+  const tick = (nowMs) => {
+    followCtx.liveFollowSmoothRaf = null;
+    // Cinematic auto-subject tour: drive the camera with nothing followed.
+    if (!followCtx.followedAddress() && followCtx.cinematicMode() && !followCtx.replayActive() && (followCtx.activeTask()?.() || followCtx.cineSelectionPoolActive())) {
+      if (!followCtx.map3dActive() || !followCtx.map3dReady() || followCtx.map3dPaused()) {
+        followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+        return;
+      }
+      if (nowMs - lastCamMs >= 16) {
+        lastCamMs = nowMs;
+        centerOnFollowed(false, true, 0.28, false);
+      }
+      // Same 100 ms repaint throttle as the follow branch (per-frame requests
+      // pinned the renderer at display rate).
+      if (nowMs - lastFollowRepaintMs >= 100) {
+        lastFollowRepaintMs = nowMs;
+        try { followCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
+      }
+      followCtx.syncWatchHud();
+      followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+      return;
+    }
+    if (followCtx.replayActive() || !followCtx.followedAddress()) { followCtx.liveFollowSmooth = null; return; }
+    const smoothed = stepLiveFollowSmooth(nowMs);
+    // Keep the DOM marker item's own lat/lon in step with the dead-reckoned
+    // state so hit testing, popups and the ground spot agree with the model,
+    // and so unfollowing does not snap the aircraft back to a stale packet.
+    if (smoothed && Number.isFinite(smoothed.lat) && Number.isFinite(smoothed.lon)) {
+      const followItem = followCtx.map3dDomMarkers().get(`live:${followCtx.canonicalAddress(followCtx.followedAddress())}`);
+      if (followItem) {
+        followItem.lat = smoothed.lat;
+        followItem.lon = smoothed.lon;
+        if (smoothed.alt != null) followItem.alt = smoothed.alt;
+      }
+    }
+    // 3D map is hidden/paused (2D mode or mobile list). Keep rAF alive so we
+    // resume smoothly, but skip camera/track work until unpaused.
+    if (followCtx.map3dActive() && followCtx.map3dPaused()) {
+      followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+      return;
+    }
+    // Dead reckoning advances even when camera centring is paused (manual pan).
+    // Keep requesting frames so the WebGL model and its DOM overlay still glide
+    // instead of freezing between live packets — throttled to ~10 fps like
+    // the marker smooth loop (unthrottled per-frame requests pinned the
+    // renderer at full display rate while following).
+    if (followCtx.map3dActive() && followCtx.map3dReady() && followCtx.followedAddress() && nowMs - lastFollowRepaintMs >= 100) {
+      lastFollowRepaintMs = nowMs;
+      try { followCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
+    }
+    // Live vario beeper rides the same cadence as the replay playback loop —
+    // chase and FPV, the modes whose button is visible.
+    if ((followCtx.followChaseActive() || followCtx.followFpvActive()) && followCtx.hudVarioSoundOn()) followCtx.updateVarioAudio(nowMs);
+    else if (!followCtx.replayActive() && followCtx.varioAudio().nextBeepAt) followCtx.stopVarioAudio();
+    // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
+    const interval = (followCtx.followFpvActive() || followCtx.followChaseActive()) ? 16 : (followCtx.map3dActive() && followCtx.map3dReady() ? 66 : 100);
+    if (nowMs - lastCamMs >= interval) {
+      lastCamMs = nowMs;
+      if (followCtx.followChaseActive() || followCtx.followFpvActive()) {
+        // Continuous updates: jumpTo/short apply avoids overlapping easeTo animations.
+        centerOnFollowed(false, !followCtx.followFpvActive(), followCtx.followFpvActive() ? 0 : 0.28, false);
+      } else {
+        centerOnFollowed(false, true, 0.25, false);
+      }
+      // FPV only: its ahead-of-cockpit trim is computed from the eye, so it
+      // must refresh as the eye advances or the dim track juts in front. In
+      // other modes the tube rebuilds on new data alone (re-fitting its head
+      // to the gliding marker made it wiggle every 200 ms).
+      if (followCtx.followFpvActive() && followCtx.map3dActive() && followCtx.map3dReady() && !followCtx.replayActive() && followCtx.tracksVisible() && followCtx.followedAddress() &&
+          nowMs - lastLineMs >= 200) {
+        lastLineMs = nowMs;
+        followCtx.s3dMarkLines({ tracks: true });
+      }
+    }
+    // Instrument HUD (FPV/CC/follow) rides the same tick; throttled internally.
+    followCtx.syncWatchHud();
+    followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+  };
+  followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+}
+function stopLiveFollowSmoothRaf() {
+  if (followCtx.liveFollowSmoothRaf != null) { cancelAnimationFrame(followCtx.liveFollowSmoothRaf); followCtx.liveFollowSmoothRaf = null; }
+}
+function chaseCourseForMode() {
+  if (followCtx.replayActive()) {
+    const smooth = followCtx.replayCourseSmoothed();
+    if (Number.isFinite(smooth)) return smooth;
+    const p = followCtx.replayPoints().find(x => x.id === followCtx.replayFollowAddress());
+    const c = Number(p?.course);
+    if (Number.isFinite(c) && !p?.noFix) return ((c % 360) + 360) % 360;
+    return null;
+  }
+  if (followCtx.followChaseActive()) {
+    const s = (followCtx.liveFollowSmooth && followCtx.liveFollowSmooth.addr === followCtx.canonicalAddress(followCtx.followedAddress())) ? followCtx.liveFollowSmooth : null;
+    const c = Number.isFinite(s?.courseDeg) ? s.courseDeg : Number(followCtx.aircraft().find(x => x.address === followCtx.followedAddress())?.course);
+    if (Number.isFinite(c)) return ((c % 360) + 360) % 360;
+  }
+  return null;
+}
+function chaseLeadCameraCenter(dest, course) {
+  if (!dest || !followCtx.map3d()) return dest;
+  const heading = Number.isFinite(course) ? course : (Number(followCtx.map3d().getBearing?.()) || 0);
+  const zoom = Number(followCtx.map3d().getZoom?.()) || 14;
+  const { height } = followCtx.s3dViewportSize();
+  if (!height) return dest;
+  const groundMpp = 40075016.686 * Math.max(0.05, Math.cos(dest.lat * Math.PI / 180)) / (512 * Math.pow(2, zoom));
+  const pitchRad = Math.max(0.2, (Number(followCtx.map3d().getPitch?.()) || 0) * Math.PI / 180);
+  const leadM = Math.min(900, Math.max(30, (height * followCtx.CHASE_LEAD_SCREEN_FRACTION() * groundMpp) / Math.sin(pitchRad)));
+  const ahead = followCtx.stationRangePointKm(dest.lat, dest.lng, heading, leadM / 1000);
+  if (!ahead || !Number.isFinite(ahead[0]) || !Number.isFinite(ahead[1])) return dest;
+  return L.latLng(ahead[0], followCtx.s3dWrapLon(ahead[1]));
+}
+function centerOnFollowed(force = false, animate = true, panDuration = 0.2, align3D = true, frameZoom = false) {
+  // A paused 3D map is hidden (2D mode or mobile list view); do not queue new
+  // eases into it. Leaflet following still works when 3D is simply inactive.
+  if (followCtx.map3dActive() && followCtx.map3dPaused()) return false;
+  // Cinematic auto-subject tour (competitions): with nothing followed, the
+  // director supplies its own subject. Follow/selection state is untouched.
+  const tourSubj = (!force && followCtx.cinematicMode() && followCtx.map3dReady() && followCtx.map3dActive() &&
+      !activeFollowAddress() && !followCtx.replayPanGestureActive)
+    ? followCtx.cineTourSubject()
+    : null;
+  const addr = activeFollowAddress() || tourSubj?.addr || null;
+  if (!addr) {
+    stop3DFollowAlign();
+    return false;
+  }
+  let lat, lon, alt = null, subject = null;
+  if (tourSubj) {
+    lat = tourSubj.lat; lon = tourSubj.lon; alt = tourSubj.alt ?? null; subject = tourSubj.subject;
+  } else if (followCtx.replayActive()) {
+    const pos = followCtx.interpolateReplayFocusPosition(followCtx.replayTsMs());
+    const p = pos || followCtx.replayPoints().find(x => x.id === addr);
+    if (!p) return false;
+    subject = p;
+    lat = p.lat; lon = p.lon; alt = p.alt ?? null;
+  } else {
+    const a = followCtx.aircraft().find(x => x.address === addr);
+    if (!a) return false;
+    subject = a;
+    const sm = liveFollowDisplayPos(addr);
+    if (sm && !force) { lat = sm.lat; lon = sm.lon; alt = sm.alt ?? (a.altitude ?? null); }
+    else { lat = a.lat; lon = a.lon; alt = a.altitude ?? null; }
+  }
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
+
+  // Live and replay without chase keep the map fixed inside the central 60%:
+  // panning resumes only after the aircraft enters the outer 20% band. Chase
+  // instead re-frames on every update so the aircraft can never leave view,
+  // without rotating the bearing toward its course. A manual gesture suspends
+  // camera updates until it ends; chase discards the gesture's offset so
+  // follow resumes from a centred frame.
+  const cameraModeActive = followCtx.replayActive() ? (!!followCtx.replayChaseActive() || !!followCtx.replayFpvActive()) : ((!!followCtx.followChaseActive() || !!followCtx.followFpvActive()) && !!followCtx.followedAddress());
+  const chaseActive = cameraModeActive || !!tourSubj;
+  const ccOnlyActive = chaseActive && !(followCtx.replayActive() ? !!followCtx.replayFpvActive() : !!followCtx.followFpvActive());
+  // In CC mode keep following during user pitch/zoom gestures; only suppress for
+  // normal follow panning or FPV gestures where programmatic updates would fight.
+  if (activeFollowAddress() && !force && followCtx.replayPanGestureActive && !ccOnlyActive) return false;
+  const use3D = followCtx.map3dReady() && followCtx.map3dActive();
+  if (use3D && force) {
+    followCtx.s3dReplayCenterSig = '';
+    followCtx.s3dReplayCenterRatio = null;
+    followCtx.s3dReplaySmoothSig = '';
+    followCtx.s3dReplaySmoothAlt = null;
+  }
+  const ground = L.latLng(lat, lon);
+  let chasePitch = use3D && !force && (followCtx.replayChaseActive() || followCtx.followChaseActive() || tourSubj)
+    ? (tourSubj ? followCtx.REPLAY_CHASE_PITCH() : syncChaseTerrainPitch(lat, lon, alt, followCtx.replayChaseActive() ? 'replay' : 'follow'))
+    : null;
+  const fpvOnly = followCtx.replayActive() ? !!followCtx.replayFpvActive() : !!followCtx.followFpvActive();
+  // Heading BEFORE the camera centre: the centre correction is derived from
+  // the camera's bearing/pitch, and computing it from the previous frame's
+  // bearing while applying a new one made the aircraft pop sideways on every
+  // smoothing step (measured: lateral residual grows with replay speed).
+  let chaseHeading = (chaseActive && addr && !fpvOnly)
+    ? followCtx.smoothChaseBearing(tourSubj
+        ? (Number.isFinite(tourSubj.course) ? tourSubj.course : (Number(followCtx.map3d().getBearing?.()) || 0))
+        : chaseCourseForMode())
+    : null;
+  // A transient missing course (track gap / segment without course) makes the
+  // follower return null. Skipping the bearing channel for those frames is a
+  // trap: the cinematic orbit keeps easing underneath, and when the course
+  // returns the whole accumulated pose lands in ONE frame (measured: 8-18 deg
+  // bearing snaps at ~1000 deg/s - the visible vibration, far above the
+  // gimbal's 18 deg/s cap). Hold the current heading as the base instead; the
+  // gimbal then has zero error and the orbit still applies smoothly.
+  if (chaseActive && !fpvOnly && chaseHeading == null) {
+    chaseHeading = Number.isFinite(followCtx.cineGimbalHeading) ? followCtx.cineGimbalHeading : Number(followCtx.map3d().getBearing?.());
+    if (!Number.isFinite(chaseHeading)) chaseHeading = null;
+  }
+  // Cinematic layer: shape the chase pose only (orbit, pitch, forward lead,
+  // bank, Dutch angle, elevation, zoom). It never selects a track or changes
+  // the follow target, and it is skipped in FPV where the eye path owns the camera.
+  // Capture the framing zoom before the director runs so a whole-task fit can
+  // be expressed as an eased delta from it.
+  if (followCtx.cinematicMode() && !followCtx.chaseUserAdjusted() && followCtx.cineBaseZoom == null && followCtx.map3d()) {
+    followCtx.cineBaseZoom = Number(followCtx.map3d().getZoom?.()) || null;
+  }
+  // The cinematic layer must apply on every camera tick: gating it on a finite
+  // heading dropped the orbit/dolly offsets whenever the course was briefly
+  // unknown (slow fixes, no course yet), so the offsets toggled on and off at
+  // the apply rate and the bearing zig-zagged. A null course is handled by the
+  // director (turn rate and sun framing simply skip it).
+  const cine = (followCtx.cinematicMode() && use3D && chaseActive && !fpvOnly && !force)
+    ? followCtx.cineUpdate({
+        course: Number.isFinite(chaseHeading) ? chaseHeading : null,
+        lat, lon,
+        altM: Number.isFinite(alt) ? alt : null,
+        speedKmh: tourSubj
+          ? tourSubj.speedKmh
+          : (followCtx.replayActive() ? Number(subject?.speed) * 3.6 : Number(subject?.speed)),
+        climbMps: tourSubj ? tourSubj.climbMps : Number(subject?.climb),
+        manualPitchSet: followCtx.chaseUserPitchSet(),
+        manualPitch: followCtx.chaseUserPitch(),
+        fullTask: tourSubj?.kind === 'fulltask',
+        fullTaskZoom: tourSubj?.fitZoom,
+        baseZoom: followCtx.cineBaseZoom,
+        tourSubject: !!tourSubj,
+        tourVisit: tourSubj?.kind === 'visit',
+        tourTravel: Number(tourSubj?.travelWeight) || 0,
+        travelBox: tourSubj?.travelBox || null
+      })
+    : null;
+  const fullTaskFrame = !!cine && tourSubj?.kind === 'fulltask';
+  let cineTargetZoom = null;
+  if (cine) {
+    if (Number.isFinite(chaseHeading)) {
+      // Cinematic gimbal — pointing. The chase instrument's follower (which
+      // produced this heading) tracks the course closely and divides its tau
+      // by replay speed so it never lags the turn; the movie camera instead
+      // rejects course noise (deadband), pans real maneuvers through a slow
+      // wall tau, and is slew-capped so no replay speed spins it. The
+      // director already consumed the UNCAPPED course above (turn rate is
+      // per content second — sun-side/formation framing read the true
+      // flight); its own orbit/whip offsets ride on top uncapped.
+      const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      // Relaxed shots pan slower (user directive Dec 20 2026: no snappy camera
+      // movements): the cinematic pace scales the course-follow caps, so the
+      // movie camera never matches a course swing 1:1 on a slow scene. Action
+      // shots keep the helicopter-slow baseline.
+      const cinePace = Math.max(1, Number(followCtx.cineCurrentPace()) || 1);
+      const gimbalTauS = followCtx.CINE_GIMBAL_TAU_S() * Math.min(1.4, cinePace);
+      const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0);
+      const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace;
+      const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace;
+      const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
+      const dtTarget = Math.max(0, Math.min(0.25, (nowW - (followCtx.cineGimbalTargetAtMs || nowW)) / 1000));
+      followCtx.cineGimbalTargetAtMs = nowW;
+      const prevTargetSm = followCtx.cineGimbalTargetSm;
+      if (!Number.isFinite(followCtx.cineGimbalTargetSm)) followCtx.cineGimbalTargetSm = gimbalTargetRaw;
+      else followCtx.cineGimbalTargetSm += (((gimbalTargetRaw - followCtx.cineGimbalTargetSm + 540) % 360) - 180) * (1 - Math.exp(-dtTarget / followCtx.CINE_GIMBAL_TARGET_TAU_S()));
+      const gimbalTarget = ((followCtx.cineGimbalTargetSm % 360) + 360) % 360;
+      // Wall-clock turn rate of the smoothed subject course (the target is
+      // unwrapped, so this is a plain derivative). Fed forward below.
+      const targetRate = Number.isFinite(prevTargetSm) && dtTarget > 0
+        ? (followCtx.cineGimbalTargetSm - prevTargetSm) / dtTarget
+        : 0;
+      let gimbalErr = 0;
+      if (!Number.isFinite(followCtx.cineGimbalHeading)) {
+        followCtx.cineGimbalHeading = gimbalTarget; // seed on engagement: no snap
+      } else {
+        const dtS = Math.max(0, Math.min(0.25, (nowW - followCtx.cineGimbalHeadingAtMs) / 1000));
+        const d = ((gimbalTarget - followCtx.cineGimbalHeading + 540) % 360) - 180;
+        gimbalErr = d;
+        if (dtS > 0) {
+          // Feed-forward the subject's turn plus the deadbanded error
+          // correction. The total is capped at a watchable rate, so no replay
+          // speed can spin the camera; the correction alone keeps its slow
+          // helicopter cap so a shot change still pans calmly.
+          const ff = Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS;
+          const corrMax = gimbalCorrMaxRate * dtS;
+          const corr = Math.abs(d) >= gimbalDeadband
+            ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))))
+            : 0;
+          const maxStep = gimbalTrackMaxRate * dtS;
+          followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, ff + corr))) + 360) % 360;
+        }
+      }
+      followCtx.cineGimbalHeadingAtMs = nowW;
+      // Subject-keeping safety net: at high replay speed even a full-rate track
+      // cannot keep up (the subject turns Nx faster than the camera may spin),
+      // so widen the framing while the heading error stays large. Hysteresis
+      // and an eased value keep it from pumping; it releases once re-centred.
+      const errAbs = Math.abs(gimbalErr);
+      if (errAbs > followCtx.CINE_SUBJECT_ERR_ZOOM_IN_DEG()) followCtx.cineSubjectErrLatched = true;
+      else if (errAbs < followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) followCtx.cineSubjectErrLatched = false;
+      // Widen either for a big heading error or while the subject is off-frame
+      // (the guard keeps that latched a few seconds so it cannot pump).
+      const wantErrZoom = Math.max(
+        followCtx.cineSubjectErrLatched && !fullTaskFrame
+          ? Math.min(followCtx.CINE_SUBJECT_ERR_ZOOM_MAX(), Math.max(0.25, (errAbs - followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) / 12))
+          : 0,
+        nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame ? followCtx.CINE_FRAME_WIDEN_ZOOM() : 0);
+      // No snappy zooms: widen and re-tighten at the same unhurried rate.
+      const errTau = 1.6;
+      followCtx.cineSubjectErrZoom += (wantErrZoom - followCtx.cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
+      if (Math.abs(followCtx.cineSubjectErrZoom) < 0.01) followCtx.cineSubjectErrZoom = 0;
+      chaseHeading = followCtx.cineGimbalHeading;
+      chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
+    }
+    if (!followCtx.chaseUserPitchSet()) chasePitch = Math.max(8, Math.min(78, cine.pitch + followCtx.cineFrameTrimDeg));
+    // Cinematic dolly: zoom in/out around the zoom the user had when
+    // cinematic started. A manual zoom gesture wins and disables it. The
+    // whole-task frame allows the wider fit range instead of the z10 floor.
+    if (!followCtx.chaseUserAdjusted() && Number.isFinite(followCtx.cineBaseZoom)) {
+      cineTargetZoom = followCtx.cineTargetZoomFor(followCtx.cineBaseZoom, cine.zoom - followCtx.cineSubjectErrZoom, tourSubj?.fitZoom);
+      followCtx.cineZoomApplied = true;
+    }
+  } else if (followCtx.cineZoomApplied) {
+    // Leaving cinematic (toggle off or chase exited): put the user's zoom back.
+    if (Number.isFinite(followCtx.cineBaseZoom) && !followCtx.chaseUserAdjusted()) {
+      try { followCtx.map3d().setZoom(followCtx.cineBaseZoom); } catch (_) {}
+    }
+    followCtx.cineZoomApplied = false;
+    followCtx.cineBaseZoom = null;
+    followCtx.cineStopLoop();
+    // Drop the gimbal states with the mode: the chase/follow instrument
+    // resumes its own (tighter) tracking without inheriting eased position.
+    followCtx.cineGimbalHeading = null; followCtx.cineGimbalHeadingAtMs = 0;
+    followCtx.cineGimbalCenter = null;
+    followCtx.cineGimbalTargetSm = null; followCtx.cineGimbalTargetAtMs = 0;
+    followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
+    followCtx.cineSubjectGuardOn = false;
+    followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
+  }
+  const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
+  const camAlt = use3D
+    ? smoothCameraAltitude(camAltKey, Number.isFinite(alt) ? Number(alt) : null, followCtx.replayActive() ? 0 : 0.8)
+    : alt;
+  const baseCenter = use3D
+    ? ((followCtx.replayActive() && !force && !tourSubj
+        ? followCtx.s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch)
+        : followCtx.s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch)) || ground)
+    : ground;
+  let dest = baseCenter;
+  // Whole-task frame: the task centroid is the subject, no altitude correction.
+  if (fullTaskFrame) dest = ground;
+  // Gaggle formation: shift the framed centre to the centroid when in a formation shot.
+  if (!fullTaskFrame && cine && followCtx.cineFormationActive() && cine.gaggle?.n > 1 && cine.gaggle?.lat != null) {
+    dest = L.latLng(cine.gaggle.lat, followCtx.s3dWrapLon(cine.gaggle.lon));
+  }
+  if (!force && !chaseActive && !pointOutsideFollowBand(lat, lon, alt)) {
+    // A ridge can appear while the replay map is intentionally fixed; update
+    // only the pitch so the camera lifts over it without starting a pan.
+    if (chasePitch != null && typeof followCtx.map3d().easeTo === 'function') {
+      const current = Number(followCtx.map3d().getPitch?.());
+      if (!Number.isFinite(current) || Math.abs(current - chasePitch) > 0.5) {
+        followCtx.map3d().easeTo({ pitch: chasePitch, duration: 220 });
+      }
+    }
+    // Replay keeps the lead reference from its last actual pan; that anchor is
+    // what makes manual offsets stay with the user's framing when the next
+    // edge crossing finally pans the camera again.
+    if (!followCtx.replayActive() && followCtx.followCenteringPaused) stop3DFollowAlign();
+    followCtx.syncRecenterButton();
+    return false;
+  }
+  // Replay manual pan: leave the camera where the user put it. Auto-recentering
+  // at the 20% edge would immediately clear the paused state and hide the
+  // Recenter button; let the button (or exiting replay) restore following.
+  if (!force && !chaseActive && followCtx.replayActive() && followCtx.followCenteringPaused) {
+    followCtx.syncRecenterButton();
+    return false;
+  }
+  followCtx.followCenteringPaused = false;
+  followCtx.syncRecenterButton();
+  if (force) {
+    followCtx.clearReplayFollowOffset();
+    followCtx.replayLeadCenter = null;
+    // A recenter is an explicit snap: drop the gimbal states so the next
+    // apply seeds from the recomposed target instead of easing across it.
+    followCtx.cineGimbalHeading = null; followCtx.cineGimbalHeadingAtMs = 0;
+    followCtx.cineGimbalCenter = null;
+    followCtx.cineGimbalTargetSm = null; followCtx.cineGimbalTargetAtMs = 0;
+    followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
+    followCtx.cineSubjectGuardOn = false;
+    followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
+  }
+  if (force && frameZoom && !chaseActive) {
+    followCtx.suppressFollowZoomSaveUntil = Date.now() + 800;
+    const z2d = followFramingZoom2D(lat, addr);
+    const z3d = followFramingZoom3D(lat, addr);
+    if (use3D) {
+      const c3 = (followCtx.s3dCameraCenterForPoint(lon, lat, alt) || ground);
+      followCtx.armLeafletCameraStop(c3.lat, c3.lng, z2d);
+      followCtx.arm3DCameraStop(c3.lng, c3.lat, z3d);
+      followCtx.map().setView(c3, z2d, { animate: false });
+      if (typeof followCtx.map3d().jumpTo === 'function') followCtx.map3d().jumpTo({ center: [c3.lng, c3.lat], zoom: z3d });
+    } else {
+      followCtx.map().setView(ground, z2d, { animate: false });
+    }
+  }
+  // Smooth the heading once per update and use it for both the look-ahead
+  // shift and the camera bearing; otherwise the raw course wiggles the lead
+  // point and the camera reacts to every small course change.
+  // Explicit Recenter must place the aircraft at the viewport centre; look-ahead
+  // lead is for normal following only.
+  if (!force && addr && chaseActive && !fullTaskFrame) {
+    // The tour frames a specific subject: the chase look-ahead only pushes it
+    // off-centre (an empty frame at high zoom). Follow keeps it.
+    if (!tourSubj && !followCtx.cineSubjectGuardOn) dest = chaseLeadCameraCenter(dest, chaseHeading);
+    // Cinematic forward lead: shifts the framed centre along the (cinematic)
+    // heading without moving the follow target.
+    if (cine && Math.abs(cine.forwardM) > 1 && !followCtx.cineSubjectGuardOn) {
+      const ahead = followCtx.stationRangePointKm(dest.lat, dest.lng, chaseHeading, cine.forwardM / 1000);
+      if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
+        dest = L.latLng(ahead[0], followCtx.s3dWrapLon(ahead[1]));
+      }
+    }
+  } else if (!force && activeFollowAddress()) {
+    const leadTarget = followCtx.replayLeadCameraCenter(dest, followCtx.replayFocusCourse());
+    dest = followCtx.replaySmoothedLeadCenter(leadTarget || dest) || dest;
+    if (followCtx.replayFollowOffset()) {
+      dest = L.latLng(
+        dest.lat + followCtx.replayFollowOffset().lat,
+        followCtx.s3dWrapLon(dest.lng + followCtx.replayFollowOffset().lng)
+      );
+    }
+  }
+  // Cinematic gimbal — frame isolation: the composed target (raw subject
+  // position + screen lead + cine forward lead) carries fix-boundary kinks
+  // and course-wobble lead swings. Ease the camera centre toward it so the
+  // subject's micro-jitter stays INSIDE the frame instead of shaking the
+  // camera. The tau scales with 1/replaySpeed: the rejected noise is
+  // content-synchronous, so the filter runs on the content clock and the
+  // subject stays framed at any speed (a wall tau at 50x would lag it by
+  // hundreds of metres).
+  if (cine && !force && !fullTaskFrame && Number.isFinite(dest.lat) && Number.isFinite(dest.lng)) {
+    const nowC = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+    const spd = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
+    if (!followCtx.cineGimbalCenter || !Number.isFinite(followCtx.cineGimbalCenter.lat) || !Number.isFinite(followCtx.cineGimbalCenter.lng)) {
+      followCtx.cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC };
+    } else {
+      const dtS = Math.max(0, Math.min(0.25, (nowC - (followCtx.cineGimbalCenter.atMs || nowC)) / 1000));
+      // The recovery guard tightens the tau but keeps it an ease: bringing a
+      // lost subject back must never teleport the camera (no sudden moves).
+      const tauBase = followCtx.cineSubjectGuardOn ? followCtx.CINE_GIMBAL_CENTER_TAU_GUARD_S() : followCtx.CINE_GIMBAL_CENTER_TAU_S();
+      const tauEff = Math.max(tauBase / spd, followCtx.CINE_GIMBAL_CENTER_TAU_MIN_S());
+      const k = dtS > 0 ? 1 - Math.exp(-dtS / tauEff) : 0;
+      followCtx.cineGimbalCenter.lat += (dest.lat - followCtx.cineGimbalCenter.lat) * k;
+      followCtx.cineGimbalCenter.lng = followCtx.s3dWrapLon(followCtx.cineGimbalCenter.lng + (followCtx.s3dWrapLon(dest.lng - followCtx.cineGimbalCenter.lng)) * k);
+      followCtx.cineGimbalCenter.atMs = nowC;
+    }
+    dest = L.latLng(followCtx.cineGimbalCenter.lat, followCtx.cineGimbalCenter.lng);
+  }
+  // Leaflet is hidden in 3D. Move its state only when the mirror is meaningfully
+  // off (syncing a hidden map every tick just churns its move handlers) and tag
+  // the moveend with the expected camera so the two maps do not ping-pong.
+  // During the cinematic the 3D camera moves every tick, so a full setView on
+  // the invisible 2D map (every marker repositioned) is pure per-frame
+  // overhead: throttle it, and let the next normal tick re-sync exactly.
+  // FPV syncs its own mirror below.
+  const mirrorThrottled = !!cine && use3D && performance.now() - followCtx.lastLeafletMirrorMs < 500;
+  if (!mirrorThrottled) followCtx.lastLeafletMirrorMs = performance.now();
+  const mirrorMoved = !mirrorThrottled && followCtx.map().getCenter().distanceTo(dest) > followCtx.FOLLOW_MIRROR_MIN_M();
+  if (use3D) {
+    if (!fpvOnly && mirrorMoved) followCtx.armLeafletCameraStop(dest.lat, dest.lng, followCtx.map().getZoom());
+    followCtx.arm3DCameraStop(dest.lng, dest.lat, cineTargetZoom != null ? cineTargetZoom : followCtx.map3d().getZoom());
+  }
+  if (!fpvOnly && mirrorMoved) {
+    followCtx.map().setView(dest, followCtx.map().getZoom(), { animate: use3D ? false : animate, duration: panDuration });
+  }
+  if (use3D) {
+    if (fpvOnly) {
+      // Eye altitude and the ground-clearance lift are applied inside
+      // applyFpvCamera (smoothed + eased there); Leaflet mirror stays in sync
+      // near the aircraft.
+      if (followCtx.map().getCenter().distanceTo(ground) > followCtx.FOLLOW_MIRROR_MIN_M()) {
+        followCtx.armLeafletCameraStop(lat, lon, followCtx.map().getZoom());
+        followCtx.map().setView(ground, followCtx.map().getZoom(), { animate: false });
+      }
+      followCtx.arm3DCameraStop(lon, lat, followCtx.map3d().getZoom());
+      followCtx.applyFpvCamera(lat, lon, alt, { animate, force, durationMs: force ? 350 : 180 });
+      followCtx.syncWatchHud();
+      if (align3D) start3DFollowAlign(addr, 80);
+      return true;
+    }
+    // Edge corrections now ease exactly like explicit recenters; non-chase
+    // replay keeps a shorter duration so the animation lands before its next
+    // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
+    // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
+    const ease3D = animate && !(chaseActive && !force);
+    const duration3D = force
+      ? Math.round(panDuration * 1000)
+      : Math.round(panDuration * 600);
+    const orientation = {};
+    if (chaseActive) {
+      if (!(followCtx.replayPanGestureActive && ccOnlyActive)) {
+        orientation.pitch = chasePitch != null
+          ? chasePitch
+          : (Number.isFinite(followCtx.chaseTerrainPitchValue) ? followCtx.chaseTerrainPitchValue : followCtx.REPLAY_CHASE_PITCH());
+      }
+      if (Number.isFinite(chaseHeading)) orientation.bearing = chaseHeading;
+      // Cinematic roll (bank) and Dutch angle (tilted horizon for tension)
+      if (cine && Math.abs(cine.roll) > 0.05) {
+        orientation.roll = cine.roll;
+        followCtx.cineRollApplied = true;
+      } else if (followCtx.cineRollApplied) {
+        orientation.roll = 0;
+        followCtx.cineRollApplied = false;
+      }
+      if (cine && Math.abs(cine.dutch) > 0.05) {
+        // Dutch angle: combine with roll for tilted horizon effect
+        orientation.roll = (orientation.roll || 0) + cine.dutch;
+      }
+      // Cinematic dolly zoom. 1e-3, not 0.01: a coarse gate here quantises the
+      // eased zoom into move-then-stop bursts (the axis trace showed ~0.012
+      // steps every 0.1-0.4 s). The ease already bounds the step size.
+      if (cineTargetZoom != null && Math.abs(cineTargetZoom - (Number(followCtx.map3d().getZoom?.()) || 0)) > 0.001) {
+        orientation.zoom = cineTargetZoom;
+      }
+      // Cinematic elevation (crane, low shots, landing descent, etc.)
+      if (cine && Math.abs(cine.elevation) > 1) {
+        const baseElev = Number.isFinite(orientation.elevation) ? orientation.elevation : 0;
+        orientation.elevation = baseElev + cine.elevation;
+      }
+      // Chase owns its elevation: the anticipatory terrain-riding lift keeps
+      // the drone above the corridor DEM so MapLibre's collision raise stays
+      // dormant (it re-solves pitch abruptly — the pre-P1 chase bounce).
+      const chaseElev = followCtx.ccChaseElevation(dest, orientation);
+      if (Number.isFinite(chaseElev)) orientation.elevation = chaseElev;
+      // Low shot: aim the eye below the subject (MapLibre can't look up, so
+      // this is the grazing-angle approximation of a from-below view), never
+      // below the terrain under the camera. Zoom breathing makes it dolly.
+      // The offset is capped by cineUpdate's framing guard, and the
+      // terrain-riding lift still wins whenever it would put the eye into the
+      // corridor DEM (otherwise low shots lost the subject into the ground).
+      const belowM = cine ? Math.max(0, Number(cine.belowM) || 0) : 0;
+      if (belowM > 0 && Number.isFinite(alt)) {
+        const ref = followCtx.camEyeFromCenter(dest.lat, dest.lng, 0, Number(followCtx.map3d().getZoom?.()),
+          Number.isFinite(orientation.pitch) ? orientation.pitch : 14,
+          Number.isFinite(orientation.bearing) ? orientation.bearing : 0);
+        const offsetM = ref && Number.isFinite(ref.alt) ? ref.alt : 0;
+        let eyeAlt = alt - belowM;
+        // Keep the eye above the terrain ahead too, or MapLibre's collision
+        // correction re-solves the camera abruptly.
+        let floor = followCtx.rawTerrainMaxM(dest.lng, dest.lat);
+        if (Number.isFinite(orientation.bearing)) {
+          for (const dM of [300, 800]) {
+            const pt = followCtx.stationRangePointKm(dest.lat, dest.lng, orientation.bearing, dM / 1000);
+            const e = pt ? followCtx.rawTerrainMaxM(pt[1], pt[0]) : null;
+            if (e != null && (floor == null || e > floor)) floor = e;
+          }
+        }
+        if (Number.isFinite(floor)) eyeAlt = Math.max(eyeAlt, floor + 40);
+        const centreElev = eyeAlt - offsetM;
+        if (Number.isFinite(centreElev)) {
+          orientation.elevation = Number.isFinite(chaseElev)
+            ? Math.max(centreElev, chaseElev)
+            : centreElev;
+        }
+      }
+      // Crane lift rides on top of the terrain-safe elevation: the old path
+      // fed it into cinePose.elevation, which chase elevation always
+      // overwrote, so crane shots never actually lifted.
+      if (cine && Math.abs(cine.crane) > 1) {
+        orientation.elevation = (Number.isFinite(orientation.elevation) ? orientation.elevation : 0) + cine.crane;
+      }
+    }
+    if (cine) {
+      followCtx.cineTracePush({
+        t: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
+        pitch: Number.isFinite(orientation.pitch) ? orientation.pitch : NaN,
+        bearing: Number.isFinite(orientation.bearing) ? orientation.bearing : NaN,
+        zoom: Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(followCtx.map3d().getZoom?.()),
+        elev: Number.isFinite(orientation.elevation) ? orientation.elevation : NaN,
+        below: Number(cine.belowM) || 0,
+        travel: Number(tourSubj?.travelWeight) || 0
+      });
+    }
+    if (ease3D) followCtx.map3d().easeTo({ center: [dest.lng, dest.lat], duration: duration3D, ...orientation });
+    else {
+      const reqZoom = followCtx.map3d().getZoom();
+      followCtx.map3d().jumpTo({ center: [dest.lng, dest.lat], ...orientation });
+      followCtx.camProbeNote(chaseActive ? 'cc' : 'follow3d', {
+        zoom: reqZoom,
+        pitch: Number.isFinite(orientation.pitch) ? orientation.pitch : null,
+        bearing: Number.isFinite(orientation.bearing) ? orientation.bearing : null,
+        elevation: Number.isFinite(orientation.elevation) ? orientation.elevation : null,
+        centerLat: dest.lat, centerLng: dest.lng
+      });
+    }
+    if (align3D && !(chaseActive && !force)) start3DFollowAlign(addr, ease3D ? Math.round(panDuration * 1000) + 60 : 60);
+    // Subject-loss counter + recovery guard (diagnostics): measured after the
+    // camera pose is applied. Whole-task frames deliberately centre the task,
+    // not the pilot, so they never count. The guard uses hysteresis (engage
+    // 60 px outside, release 20 px inside); while engaged the next tick drops
+    // the chase/cine lead and snaps the gimbal centre, so a lost subject is
+    // brought back instead of staying lost for the whole lag.
+    if (cine && !fullTaskFrame) {
+      const pos = followCtx.cineSubjectScreenPos(lat, lon, alt);
+      const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const inView = pos
+        ? (!pos.behind && pos.x >= 0 && pos.x <= pos.w && pos.y >= 0 && pos.y <= pos.h)
+        : null;
+      followCtx.cineNoteSubjectLoss(inView, nowW, {
+        pitch: Number(followCtx.map3d().getPitch?.()), zoom: Number(followCtx.map3d().getZoom?.()),
+        x: pos?.x, y: pos?.y, w: pos?.w, h: pos?.h, behind: !!pos?.behind,
+      });
+      if (pos) {
+        const margin = Math.max(-pos.x, pos.x - pos.w, -pos.y, pos.y - pos.h);
+        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -20 : 60);
+        // Off-frame: widen for a few seconds - a pull-back shrinks the screen
+        // offset proportionally, so it always re-frames, unlike a pitch guess.
+        if (margin > 0) followCtx.cineFrameWidenUntilMs = nowW + 4000;
+        // Gentle pitch trim while the subject is above the frame: a high pitch
+        // aims at the ground past it, so the top edge cuts it off. Steer the
+        // pitch down at a watched rate (no sudden moves) and relax back inside.
+        const abovePx = Math.max(0, -pos.y);
+        const trimWant = abovePx > 0
+          ? -Math.min(followCtx.CINE_FRAME_TRIM_MAX_DEG(), 4 + (abovePx / Math.max(1, pos.h)) * 12)
+          : 0;
+        const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
+        followCtx.cineFrameTrimAtMs = nowW;
+        const step = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * dtT;
+        followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
+        if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
+      }
+    }
+  }
+  return true;
+}
+function isFollowedMapMarker(marker) {
+  if (!marker || followCtx.replayActive()) return false;
+  const addr = marker._data?.address;
+  return !!addr && followCtx.followedAddress() === addr;
+}
+
+export function initFollowCamera(c) {
+  followCtx = c;
+}
+
+export { followFramingRadiusM, followFramingZoom2D, followFramingZoom3D, activeFollowAddress, followChasePitchTarget, syncChaseTerrainPitch, smoothCameraAltitude, pointOutsideFollowBand, pauseFollowCentering, stop3DFollowAlign, align3DFollowedMarker, start3DFollowAlign, unclusterFollowedMarker, ensureFollowTrackSelected, focusFollowedOnMap, liveFollowExtrapMaxAgeMs, liveFollowTurnRateCap, resetLiveFollowSmooth, stepLiveFollowSmooth, liveFollowDisplayPos, ensureLiveFollowSmoothRaf, stopLiveFollowSmoothRaf, chaseCourseForMode, chaseLeadCameraCenter, centerOnFollowed, isFollowedMapMarker };
+
+// Replay camera: centre/lead/smoothed camera math, manual pan, chase pose and
+// terrain pitch for the replay camera. Extracted from app.js Dec 21 2026. Live
+// state stays in app.js and is reached through replayCtx accessors.
+
+let replayCtx = null;
+
+function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOverride = null) {
+  const ground = L.latLng(lat, lng);
+  if (!replayCtx.map3dReady() || !replayCtx.map3d() || !Number.isFinite(lng) || !Number.isFinite(lat)) return ground;
+  // Camera positioning uses the reported altitude as-is; the marker/line
+  // clearance rule (ground + 12 m) must not lift the camera.
+  const renderAlt = Number.isFinite(altMSL)
+    ? Number(altMSL)
+    : (replayCtx.s3dTerrainMaxM(lng, lat) ?? 0);
+  if (!(renderAlt > 0)) return replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingOverride, pitchOverride) || ground;
+  const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(replayCtx.map3d().getPitch?.()) || 0);
+  const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(replayCtx.map3d().getBearing?.()) || 0);
+  const sig = [
+    replayCtx.replayFollowAddress() || '',
+    replayCtx.map3d().getZoom?.(),
+    pitchDeg,
+    bearingDeg
+  ].map(v => typeof v === 'string' ? v : Math.round((Number(v) || 0) * 100)).join(':');
+  if (replayCtx.s3dReplayCenterSig !== sig || !replayCtx.s3dReplayCenterRatio) {
+    const corrected = replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg);
+    if (!corrected || !Number.isFinite(corrected.lat) || !Number.isFinite(corrected.lng)) return ground;
+    const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
+    replayCtx.s3dReplayCenterRatio = {
+      northPerM: (corrected.lat - lat) * 111320 / renderAlt,
+      eastPerM: (corrected.lng - lng) * metersPerLng / renderAlt
+    };
+    replayCtx.s3dReplayCenterSig = sig;
+  }
+  // A DEM tile can finish loading mid-replay and change the rendered altitude
+  // by tens of metres. Ease the correction instead of snapping the camera.
+  if (replayCtx.s3dReplaySmoothSig !== sig || replayCtx.s3dReplaySmoothAlt == null) {
+    replayCtx.s3dReplaySmoothAlt = renderAlt;
+    replayCtx.s3dReplaySmoothSig = sig;
+  } else {
+    replayCtx.s3dReplaySmoothAlt += (renderAlt - replayCtx.s3dReplaySmoothAlt) * 0.25;
+  }
+  const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
+  return L.latLng(
+    lat + replayCtx.s3dReplayCenterRatio.northPerM * replayCtx.s3dReplaySmoothAlt / 111320,
+    replayCtx.s3dWrapLon(lng + replayCtx.s3dReplayCenterRatio.eastPerM * replayCtx.s3dReplaySmoothAlt / metersPerLng)
+  );
+}
+function replayCameraCenterNow() {
+  if (replayCtx.map3dReady() && replayCtx.map3dActive() && !replayCtx.map3dPaused()) {
+    const c = replayCtx.map3d()?.getCenter?.();
+    if (c) {
+      const lng = Array.isArray(c) ? c[0] : c.lng;
+      const lat = Array.isArray(c) ? c[1] : c.lat;
+      if (Number.isFinite(lng) && Number.isFinite(lat)) {
+        return L.latLng(lat, replayCtx.s3dWrapLon(lng));
+      }
+    }
+  }
+  return replayCtx.map().getCenter?.() || null;
+}
+function clearReplayFollowOffset() {
+  if (replayCtx.replayPanEndTimer !== null) {
+    clearTimeout(replayCtx.replayPanEndTimer);
+    replayCtx.replayPanEndTimer = null;
+  }
+  replayCtx.replayPanGestureActive = false;
+  replayCtx.replayPanStartTarget = null;
+  replayCtx.replayPanStartPitch = null;
+  replayCtx.replayPanStartZoom = null;
+  replayCtx.replayFollowOffset = null;
+  // Manual CC zoom/pitch overrides are part of replay framing; clear them on
+  // recenter/mode transitions so the camera returns to default chase framing.
+  replayCtx.chaseUserAdjusted = false;
+  replayCtx.chaseUserZoom = null;
+  replayCtx.chaseUserPitch = null;
+  replayCtx.chaseUserPitchSet = false;
+}
+function beginReplayManualPan() {
+  if (!replayCtx.activeFollowAddress()) return false;
+  // A new pointer gesture supersedes a pending wheel timeout; otherwise the
+  // timer could commit the offset in the middle of a drag.
+  if (replayCtx.replayPanEndTimer !== null) {
+    clearTimeout(replayCtx.replayPanEndTimer);
+    replayCtx.replayPanEndTimer = null;
+  }
+  if (!replayCtx.replayPanGestureActive) {
+    replayCtx.replayPanStartTarget = replayCtx.replayLeadCenter || replayCameraCenterNow();
+    replayCtx.replayPanStartPitch = Number(replayCtx.map3d()?.getPitch?.());
+    replayCtx.replayPanStartZoom = Number(replayCtx.map3d()?.getZoom?.());
+    replayCtx.replayPanGestureActive = true;
+  }
+  replayCtx.stop3DFollowAlign();
+  replayCtx.syncRecenterButton();
+  return true;
+}
+function endReplayManualPan() {
+  if (!replayCtx.replayPanGestureActive) return false;
+  const actual = replayCameraCenterNow();
+  if (actual && replayCtx.replayPanStartTarget) {
+    const deltaLat = actual.lat - replayCtx.replayPanStartTarget.lat;
+    const deltaLng = replayCtx.s3dWrapLon(actual.lng - replayCtx.replayPanStartTarget.lng);
+    const prev = replayCtx.replayFollowOffset;
+    replayCtx.replayFollowOffset = L.latLng((prev?.lat || 0) + deltaLat, replayCtx.s3dWrapLon((prev?.lng || 0) + deltaLng));
+  }
+  replayCtx.replayPanGestureActive = false;
+  replayCtx.replayPanStartTarget = null;
+  if (replayCtx.replayPanEndTimer !== null) {
+    clearTimeout(replayCtx.replayPanEndTimer);
+    replayCtx.replayPanEndTimer = null;
+  }
+  // In CC mode, preserve user-changed pitch/zoom as the new chase baseline.
+  // Terrain safety may temporarily override pitch, but the base is restored
+  // once the sight line is clear. Only commit values the user actually moved so
+  // a plain tap does not freeze the geometry-driven default framing.
+  const ccActive = replayCtx.replayActive()
+    ? (!!replayCtx.replayChaseActive() && !replayCtx.replayFpvActive())
+    : (!!replayCtx.followChaseActive() && !replayCtx.followFpvActive() && !!replayCtx.followedAddress());
+  if (ccActive && replayCtx.map3d() && replayCtx.map3dReady() && replayCtx.map3dActive()) {
+    const p = Number(replayCtx.map3d().getPitch?.());
+    const startP = Number(replayCtx.replayPanStartPitch);
+    if (Number.isFinite(p) && (!Number.isFinite(startP) || Math.abs(p - startP) > 0.5)) {
+      const clamped = Math.max(0, Math.min(85, p));
+      if (replayCtx.replayActive()) {
+        replayCtx.replayChaseBasePitch = clamped;
+        replayCtx.replayChaseOverTerrain = false;
+      } else {
+        replayCtx.followChaseBasePitch = clamped;
+        replayCtx.followChaseOverTerrain = false;
+      }
+      replayCtx.chaseUserPitch = clamped;
+      replayCtx.chaseUserPitchSet = true;
+    }
+    const z = Number(replayCtx.map3d().getZoom?.());
+    const startZ = Number(replayCtx.replayPanStartZoom);
+    if (Number.isFinite(z) && (!Number.isFinite(startZ) || Math.abs(z - startZ) > 0.02)) {
+      replayCtx.chaseUserZoom = Math.max(1, Math.min(24, z));
+      replayCtx.chaseUserAdjusted = true;
+    }
+  }
+  replayCtx.replayPanStartPitch = null;
+  replayCtx.replayPanStartZoom = null;
+  replayCtx.syncRecenterButton();
+  return true;
+}
+function scheduleReplayPanEnd() {
+  if (!replayCtx.activeFollowAddress()) return;
+  if (replayCtx.replayPanEndTimer !== null) clearTimeout(replayCtx.replayPanEndTimer);
+  replayCtx.replayPanEndTimer = setTimeout(() => {
+    replayCtx.replayPanEndTimer = null;
+    endReplayManualPan();
+  }, 260);
+}
+function replayFocusCourse() {
+  if (replayCtx.replayActive()) {
+    // Chase/FPV keep camera control; no lead framing.
+    if ((typeof replayCtx.replayChaseActive() !== 'undefined' && replayCtx.replayChaseActive()) || (typeof replayCtx.replayFpvActive() !== 'undefined' && replayCtx.replayFpvActive())) return null;
+    return replayCtx.focusCourseRaw();
+  }
+  if ((typeof replayCtx.followChaseActive() !== 'undefined' && replayCtx.followChaseActive()) || (typeof replayCtx.followFpvActive() !== 'undefined' && replayCtx.followFpvActive())) return null;
+  return replayCtx.focusCourseRaw();
+}
+function replayLeadScreenTarget(course, width, height, bearing = 0) {
+  const cx = width / 2, cy = height / 2;
+  const target = { x: cx, y: cy, leadPx: 0 };
+  if (!Number.isFinite(course) || !width || !height) return target;
+  const delta = (course - bearing) * Math.PI / 180;
+  target.leadPx = Math.min(width, height) * replayCtx.REPLAY_LEAD_FRACTION();
+  target.x = cx - Math.sin(delta) * target.leadPx;
+  target.y = cy + Math.cos(delta) * target.leadPx;
+  return target;
+}
+function replayLeadCameraCenter(base, course) {
+  if (!replayCtx.activeFollowAddress() || !base || !Number.isFinite(course)) return base;
+  if (!Number.isFinite(base.lat) || !Number.isFinite(base.lng)) return base;
+  const use3D = replayCtx.map3dReady() && replayCtx.map3dActive() && !replayCtx.map3dPaused();
+  const bearing = use3D ? (Number(replayCtx.map3d().getBearing?.()) || 0) : 0;
+  const size = use3D
+    ? replayCtx.s3dViewportSize()
+    : (replayCtx.map().getSize?.() || {});
+  const width = size.width || size.x || 0;
+  const height = size.height || size.y || 0;
+  const lead = replayLeadScreenTarget(course, width, height, bearing);
+  if (!lead.leadPx) return base;
+  const delta = (course - bearing) * Math.PI / 180;
+  const fx = Math.sin(delta), fy = -Math.cos(delta);
+  try {
+    if (use3D) {
+      const p0 = replayCtx.map3d().project?.([base.lng, base.lat]);
+      if (p0 && Number.isFinite(p0.x) && Number.isFinite(p0.y)) {
+        const ahead = replayCtx.map3d().unproject?.([p0.x + fx * lead.leadPx, p0.y + fy * lead.leadPx]);
+        if (ahead && Number.isFinite(ahead.lng) && Number.isFinite(ahead.lat)) {
+          return L.latLng(ahead.lat, replayCtx.s3dWrapLon(ahead.lng));
+        }
+      }
+    }
+    const cpx = replayCtx.map().latLngToContainerPoint(base);
+    const ahead = replayCtx.map().containerPointToLatLng([cpx.x + fx * lead.leadPx, cpx.y + fy * lead.leadPx]);
+    if (ahead && Number.isFinite(ahead.lat) && Number.isFinite(ahead.lng)) return ahead;
+  } catch (err) {}
+  return base;
+}
+function replaySmoothedLeadCenter(target) {
+  if (!target || !Number.isFinite(target.lat) || !Number.isFinite(target.lng)) {
+    replayCtx.replayLeadCenter = null;
+    return null;
+  }
+  if (!replayCtx.replayLeadCenter) {
+    replayCtx.replayLeadCenter = L.latLng(target.lat, target.lng);
+    return replayCtx.replayLeadCenter;
+  }
+  const lat = replayCtx.replayLeadCenter.lat + (target.lat - replayCtx.replayLeadCenter.lat) * 0.45;
+  const dLon = replayCtx.s3dWrapLon(target.lng - replayCtx.replayLeadCenter.lng) * 0.45;
+  replayCtx.replayLeadCenter = L.latLng(lat, replayCtx.s3dWrapLon(replayCtx.replayLeadCenter.lng + dLon));
+  return replayCtx.replayLeadCenter;
+}
+function replayChaseCameraPose(pitchOverrideDeg = null) {
+  if (!replayCtx.map3d()) return null;
+  try {
+    const c = replayCtx.map3d().getCenter?.();
+    if (!c || !Number.isFinite(c.lat) || !Number.isFinite(c.lng)) return null;
+    const pitchDeg = Number.isFinite(pitchOverrideDeg)
+      ? pitchOverrideDeg
+      : (Number(replayCtx.map3d().getPitch?.()) || 0);
+    const bearingDeg = Number(replayCtx.map3d().getBearing?.()) || 0;
+    const zoom = Number(replayCtx.map3d().getZoom?.()) || 0;
+    const canvas = replayCtx.map3d().getCanvas?.();
+    const heightPx = canvas?.clientHeight || canvas?.height || 0;
+    let targetElev = null;
+    if (typeof replayCtx.map3d().getCameraTargetElevation === 'function') targetElev = replayCtx.map3d().getCameraTargetElevation();
+    if (!Number.isFinite(targetElev)) targetElev = 0;
+    const halfFovTan = Math.tan(Math.atan(3 / 4));
+    const cameraToCenterDistancePx = (0.5 / halfFovTan) * heightPx;
+    const metersPerPixel = 40075016.686 * Math.max(0.01, Math.cos(c.lat * Math.PI / 180)) / (512 * Math.pow(2, zoom));
+    const cameraToCenterM = cameraToCenterDistancePx * metersPerPixel;
+    const pitchRad = pitchDeg * Math.PI / 180;
+    const alt = targetElev + Math.cos(pitchRad) * cameraToCenterM;
+    const shiftM = Math.sin(pitchRad) * cameraToCenterM;
+    let lat = c.lat, lng = replayCtx.s3dWrapLon(c.lng);
+    if (shiftM > 0 && typeof replayCtx.stationRangePointKm === 'function') {
+      const shifted = replayCtx.stationRangePointKm(c.lat, c.lng, (bearingDeg + 180) % 360, shiftM / 1000);
+      if (shifted && Number.isFinite(shifted[0]) && Number.isFinite(shifted[1])) {
+        lat = shifted[0]; lng = replayCtx.s3dWrapLon(shifted[1]);
+      }
+    }
+    if (!Number.isFinite(alt)) return null;
+    return { lat, lng, alt };
+  } catch (err) { return null; }
+}
+function replayChaseTerrainObstructed(lat, lon, alt) {
+  if (!replayCtx.replayChaseActive() || !replayCtx.map3dReady() || !replayCtx.map3dActive() || replayCtx.map3dPaused()) return false;
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(alt)) return false;
+  const camera = replayChaseCameraPose();
+  if (!camera) return false;
+  return replayCtx.cameraTerrainObstructed(camera, lat, lon, alt, { samples: replayCtx.REPLAY_CHASE_TERRAIN_SAMPLES(), clearanceM: replayCtx.REPLAY_CHASE_TERRAIN_CLEARANCE_M() });
+}
+function replayChasePitchTarget() {
+  return replayCtx.replayChaseOverTerrain ? replayCtx.REPLAY_CHASE_OVER_TERRAIN_PITCH() : (replayCtx.replayChaseBasePitch || replayCtx.REPLAY_CHASE_PITCH());
+}
+function syncReplayChaseTerrainPitch(lat, lon, alt) { return replayCtx.syncChaseTerrainPitch(lat, lon, alt, 'replay'); }
+function replayCourseSmoothed(windowSec = 1.2) {
+  if (!replayCtx.replayActive() || !Number.isFinite(replayCtx.replayTsMs())) return null;
+  const wMs = Math.max(150, windowSec * 1000);
+  const a = replayCtx.interpolateReplayFocusPosition(replayCtx.replayTsMs() - wMs);
+  const b = replayCtx.interpolateReplayFocusPosition(replayCtx.replayTsMs() + wMs);
+  if (a && b && Number.isFinite(a.lat) && Number.isFinite(a.lon) && Number.isFinite(b.lat) && Number.isFinite(b.lon)) {
+    const span = replayCtx.distMeters(a.lat, a.lon, b.lat, b.lon);
+    if (Number.isFinite(span) && span > 8) {
+      const heading = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+      if (Number.isFinite(heading)) return ((heading % 360) + 360) % 360;
+    }
+  }
+  const mid = replayCtx.interpolateReplayFocusPosition(replayCtx.replayTsMs());
+  const c = Number(mid?.course);
+  return Number.isFinite(c) && !mid?.noFix ? ((c % 360) + 360) % 360 : null;
+}
+
+export function initReplayCamera(c) {
+  replayCtx = c;
+}
+
+export { s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed };
