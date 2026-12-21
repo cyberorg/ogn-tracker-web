@@ -988,4 +988,242 @@ function sync3DLive(aircraftList) {
   ctx.s3dScheduleLabelUpdate();
 }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive };
+function s3dBulkZoomActive() {
+  if (!ctx.map3d() || !ctx.map3dActive() || ctx.map3dPaused() || ctx.replayActive()) return false;
+  // Never drop full markers unless the replacement layers actually exist.
+  let hasBulkLayers = false;
+  try {
+    hasBulkLayers = !!ctx.map3d().getLayer('ogn-3d-bulk-points') && !!ctx.map3d().getLayer('ogn-3d-bulk-clusters');
+  } catch (err) {
+    hasBulkLayers = false;
+  }
+  if (!hasBulkLayers) return false;
+  if (ctx.s3dBulkFallback) return false;
+  // Full 3D markers must always be present at zoom 10 and higher.
+  if (Number.isFinite(Number(ctx.map3d().getZoom?.())) && Number(ctx.map3d().getZoom()) >= ctx.S3D_FULL_MARKER_MIN_ZOOM()) return false;
+  const threshold = ctx.s3dBulkModeActive ? ctx.S3D_BULK_EXIT_ZOOM() : ctx.S3D_BULK_MAX_ZOOM();
+  return ctx.map3d().getZoom() <= threshold;
+}
+
+function s3dIsBulkPriority(a) {
+  const address = String(a?.address || '').toLowerCase();
+  if (!address) return false;
+  return ctx.isEmergency(a) ||
+    ctx.selectedTracks().has(address) ||
+    ctx.buddies().has(address) ||
+    ctx.pinnedAircraft().has(address) ||
+    ctx.followedAddress() === address ||
+    ctx.isLiveHudActive(address) ||
+    ctx.activeTrackAddress() === address ||
+    ctx.hashSelectAddress === address ||
+    ctx.oneTimeSearchBypass().has(address);
+}
+
+function s3dBulkReset() {
+  ctx.s3dBulkSig = 'empty';
+  s3dBulkClearLabels();
+  // Clear extra dot `ogn-3d-bulk-points` (non-clustered bulk on S3D_BULK).
+  // This is separate from `ogn-3d-marker-ground` on S3D_MARKERS.
+  ctx.s3dSetData(ctx.S3D_BULK(), ctx.S3D_EMPTY_FC());
+}
+
+function sync3DBulk(aircraftList, bulkMode = s3dBulkZoomActive()) {
+  if (!ctx.map3d() || !ctx.map3dReady() || !ctx.map3dActive()) return;
+  if (ctx.map3dPaused() || ctx.replayActive() || !bulkMode) {
+    if (ctx.s3dBulkSig !== 'empty') s3dBulkReset();
+    return;
+  }
+  const features = [];
+  const seen = new Set();
+  for (const a of aircraftList || []) {
+    if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+    if (s3dIsBulkPriority(a)) continue;
+    const address = String(a.address || '').toLowerCase();
+    if (!address || seen.has(address)) continue;
+    seen.add(address);
+    features.push({
+      type: 'Feature',
+      geometry: { type: 'Point', coordinates: [a.lon, a.lat] },
+      properties: {
+        id: `live:${address}`,
+        address,
+        color: ctx.s3dResolveColor(ctx.typeStripeColor(a), ctx.THEME.accent),
+        label: ctx.cleanName(a.liveLabel || a.registration || a.callsign || a.id || '')
+      }
+    });
+  }
+  const sig = JSON.stringify(features.map(f => [
+    f.geometry.coordinates[0], f.geometry.coordinates[1],
+    f.properties.color, f.properties.label
+  ]));
+  if (sig === ctx.s3dBulkSig) return;
+  ctx.s3dBulkSig = sig;
+  ctx.s3dSetData(ctx.S3D_BULK(), ctx.s3dFeatureCollection(features));
+  if (features.length) {
+    s3dBulkScheduleVerify();
+    s3dBulkScheduleLabels();
+  }
+}
+
+function s3dRefreshBulkLayerColors() {
+  if (!ctx.map3dReady() || !ctx.map3d().getLayer('ogn-3d-bulk-clusters')) return;
+  try {
+    ctx.map3d().setPaintProperty('ogn-3d-bulk-clusters', 'circle-color', ctx.THEME.yellow);
+    ctx.map3d().setPaintProperty('ogn-3d-bulk-clusters', 'circle-stroke-color', ctx.THEME.bg);
+    ctx.map3d().setPaintProperty('ogn-3d-bulk-points', 'circle-stroke-color', ctx.THEME.bg);
+  } catch (err) {}
+  if (ctx.s3dBulkLastList.length) sync3DBulk(ctx.s3dBulkLastList);
+}
+
+// Defensive check: if the native clustered replacement somehow renders nothing,
+// restore the full 3D markers instead of leaving the map empty.
+function s3dBulkScheduleVerify() {
+  if (!ctx.map3dReady() || !ctx.map3dActive() || !ctx.s3dBulkModeActive || ctx.s3dBulkFallback) return;
+  if (ctx.s3dBulkVerifyTimer !== null) clearTimeout(ctx.s3dBulkVerifyTimer);
+  ctx.s3dBulkVerifyTimer = setTimeout(() => {
+    ctx.s3dBulkVerifyTimer = null;
+    if (!ctx.map3d() || !ctx.map3dReady() || !ctx.map3dActive() || ctx.map3dPaused() || ctx.replayActive()) return;
+    if (!ctx.s3dBulkModeActive || ctx.s3dBulkFallback || !ctx.s3dBulkLastList.length) return;
+    let rendered = 0;
+    try {
+      const canvas = ctx.map3d().getCanvas();
+      rendered = ctx.map3d().queryRenderedFeatures(
+        [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
+        { layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters'] }
+      ).length;
+    } catch (err) {
+      rendered = 0;
+    }
+    if (rendered > 0) {
+      ctx.s3dBulkVerifyRetries = 0;
+      return;
+    }
+    if (ctx.s3dBulkVerifyRetries < 5) {
+      ctx.s3dBulkVerifyRetries++;
+      s3dBulkScheduleVerify();
+      return;
+    }
+    ctx.s3dBulkVerifyRetries = 0;
+    // Check if style is still loading before giving up
+    if (ctx.map3d().isStyleLoaded && !ctx.map3d().isStyleLoaded()) {
+      ctx.s3dBulkVerifyRetries++;
+      s3dBulkScheduleVerify();
+      return;
+    }
+    // Nothing native rendered after the style settled: restore full markers.
+    ctx.s3dBulkVerifyRetries = 0;
+    ctx.s3dBulkFallback = true;
+    ctx.s3dBulkModeActive = false;
+    s3dBulkReset();
+    sync3DLive(ctx.s3dBulkLastList);
+  }, 700);
+}
+
+// Cluster counts are drawn as DOM text instead of a MapLibre symbol layer:
+// symbol layers need external glyph PBFs, and a stalled glyph request leaves
+// every native 3D layer unloaded and invisible.
+function s3dBulkLabelPane() {
+  const host = ctx.map3d()?.getCanvasContainer?.() || $('map3d') || ctx.map3d()?.getContainer();
+  if (!host) return null;
+  let pane = host.querySelector('.ogn-3d-bulk-label-pane');
+  if (!pane) {
+    pane = document.createElement('div');
+    pane.className = 'ogn-3d-bulk-label-pane';
+    host.appendChild(pane);
+  }
+  return pane;
+}
+
+function s3dBulkClearLabels() {
+  if (ctx.s3dBulkLabelRaf !== null) {
+    cancelAnimationFrame(ctx.s3dBulkLabelRaf);
+    ctx.s3dBulkLabelRaf = null;
+  }
+  for (const el of ctx.s3dBulkLabelEls()) el?.remove();
+  ctx.s3dBulkLabelEls().length = 0;
+}
+
+function s3dBulkScheduleLabels() {
+  if (!ctx.map3dReady() || !ctx.map3dActive() || ctx.map3dPaused() || ctx.replayActive() ||
+      !ctx.s3dBulkModeActive || ctx.s3dBulkFallback || !s3dBulkZoomActive()) {
+    s3dBulkClearLabels();
+    return;
+  }
+  if (ctx.s3dBulkLabelRaf !== null) return;
+  ctx.s3dBulkLabelRaf = requestAnimationFrame(() => {
+    ctx.s3dBulkLabelRaf = null;
+    s3dBulkUpdateLabels();
+  });
+}
+
+function s3dBulkUpdateLabels() {
+  if (!ctx.map3d() || !ctx.map3dReady() || !ctx.map3dActive() || ctx.map3dPaused() || ctx.replayActive() ||
+      !ctx.s3dBulkModeActive || ctx.s3dBulkFallback || !s3dBulkZoomActive()) {
+    s3dBulkClearLabels();
+    return;
+  }
+  let clusters = [];
+  try {
+    const canvas = ctx.map3d().getCanvas();
+    clusters = ctx.map3d().queryRenderedFeatures(
+      [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
+      { layers: ['ogn-3d-bulk-clusters'] }
+    );
+  } catch (err) {
+    s3dBulkClearLabels();
+    return;
+  }
+  // Globe projection can omit cluster features from queryRenderedFeatures at low zoom.
+  if (ctx.autoGlobeActive() && clusters.length === 0) {
+    try {
+      const seen = new Set();
+      clusters = ctx.map3d().querySourceFeatures(ctx.S3D_BULK())
+        .filter(f => f?.properties?.cluster && !seen.has(f.properties.cluster_id) && seen.add(f.properties.cluster_id));
+    } catch (err) {}
+  }
+  const pane = s3dBulkLabelPane();
+  if (!pane) return;
+  for (let i = 0; i < clusters.length; i++) {
+    const f = clusters[i];
+    const count = f.properties?.point_count_abbreviated ?? f.properties?.point_count ?? '';
+    let el = ctx.s3dBulkLabelEls()[i];
+    if (!el) {
+      el = document.createElement('div');
+      el.className = 'ogn-3d-bulk-label';
+      pane.appendChild(el);
+      ctx.s3dBulkLabelEls()[i] = el;
+    }
+    const text = String(count);
+    if (el.textContent !== text) el.textContent = text;
+    const coords = f.geometry?.coordinates;
+    const pt = Array.isArray(coords) && Number.isFinite(coords[0]) && Number.isFinite(coords[1])
+      ? (ctx.autoGlobeActive() ? ctx.map3d().project?.([coords[0], coords[1]]) : s3dProject3DPoint(coords[0], coords[1], 0))
+      : null;
+    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
+      el.style.display = 'none';
+      continue;
+    }
+    if (ctx.autoGlobeActive()) {
+      const w = ctx.map3d().getCanvas().clientWidth, h = ctx.map3d().getCanvas().clientHeight;
+      if (pt.x < -20 || pt.y < -20 || pt.x > w + 20 || pt.y > h + 20) { el.style.display = 'none'; continue; }
+      try {
+        const back = ctx.map3d().unproject([pt.x, pt.y]);
+        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
+            Math.abs(back.lat - coords[1]) > 8 ||
+            Math.abs(ctx.s3dWrapLon(back.lng - coords[0])) > 8) {
+          el.style.display = 'none';
+          continue;
+        }
+      } catch (err) {}
+    }
+    el.style.display = '';
+    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
+  }
+  for (let i = clusters.length; i < ctx.s3dBulkLabelEls().length; i++) {
+    ctx.s3dBulkLabelEls()[i]?.remove();
+    ctx.s3dBulkLabelEls()[i] = undefined;
+  }
+  ctx.s3dBulkLabelEls().length = clusters.length;
+}
+
+export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels };

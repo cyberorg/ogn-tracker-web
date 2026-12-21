@@ -19,7 +19,7 @@ import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
 import { initS3dMap, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
-import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive } from './s3d-markers.js';
+import { initS3dMarkers, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
 
 // Competitions live in comp.js. The import URL mirrors app.js's ?v= stamp so a
@@ -1600,6 +1600,28 @@ initS3dMarkers({
   sync3DBulk: (...a) => sync3DBulk(...a),
   buddies: () => buddies,
   pinnedAircraft: () => pinnedAircraft,
+  get s3dBulkFallback() { return s3dBulkFallback; },
+  set s3dBulkFallback(v) { s3dBulkFallback = v; },
+  get s3dBulkVerifyTimer() { return s3dBulkVerifyTimer; },
+  set s3dBulkVerifyTimer(v) { s3dBulkVerifyTimer = v; },
+  get s3dBulkVerifyRetries() { return s3dBulkVerifyRetries; },
+  set s3dBulkVerifyRetries(v) { s3dBulkVerifyRetries = v; },
+  get s3dBulkLabelRaf() { return s3dBulkLabelRaf; },
+  set s3dBulkLabelRaf(v) { s3dBulkLabelRaf = v; },
+  s3dBulkLabelEls: () => s3dBulkLabelEls,
+  S3D_BULK_MAX_ZOOM: () => S3D_BULK_MAX_ZOOM,
+  S3D_BULK_EXIT_ZOOM: () => S3D_BULK_EXIT_ZOOM,
+  S3D_FULL_MARKER_MIN_ZOOM: () => S3D_FULL_MARKER_MIN_ZOOM,
+  get hashSelectAddress() { return hashSelectAddress; },
+  set hashSelectAddress(v) { hashSelectAddress = v; },
+  oneTimeSearchBypass: () => oneTimeSearchBypass,
+  get s3dBulkSig() { return s3dBulkSig; },
+  set s3dBulkSig(v) { s3dBulkSig = v; },
+  s3dSetData: (...a) => s3dSetData(...a),
+  S3D_BULK: () => S3D_BULK,
+  THEME,
+  cleanName: (...a) => cleanName(...a),
+  s3dWrapLon: (...a) => s3dWrapLon(...a),
 });
 // Stationary aircraft report 0 AGL. Live speed 0 plus no movement beyond GPS
 // jitter is enough; when speed is absent, recent track fixes supply the proof.
@@ -4399,22 +4421,6 @@ function s3dSetData(sourceId, data) {
 
 // Wide 3D and globe views swap the bulk of the fleet from per-aircraft DOM/WebGL
 // markers to one native clustered source. Priority aircraft keep the full treatment.
-function s3dBulkZoomActive() {
-  if (!map3d || !map3dActive || map3dPaused || replayActive) return false;
-  // Never drop full markers unless the replacement layers actually exist.
-  let hasBulkLayers = false;
-  try {
-    hasBulkLayers = !!map3d.getLayer('ogn-3d-bulk-points') && !!map3d.getLayer('ogn-3d-bulk-clusters');
-  } catch (err) {
-    hasBulkLayers = false;
-  }
-  if (!hasBulkLayers) return false;
-  if (s3dBulkFallback) return false;
-  // Full 3D markers must always be present at zoom 10 and higher.
-  if (Number.isFinite(Number(map3d.getZoom?.())) && Number(map3d.getZoom()) >= S3D_FULL_MARKER_MIN_ZOOM) return false;
-  const threshold = s3dBulkModeActive ? S3D_BULK_EXIT_ZOOM : S3D_BULK_MAX_ZOOM;
-  return map3d.getZoom() <= threshold;
-}
 
 function maybeResetNorthPitchForLowZoom() {
   if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive) return;
@@ -4435,226 +4441,6 @@ function maybeResetNorthPitchForLowZoom() {
   map3d.resetNorthPitch();
 }
 
-function s3dIsBulkPriority(a) {
-  const address = String(a?.address || '').toLowerCase();
-  if (!address) return false;
-  return isEmergency(a) ||
-    selectedTracks.has(address) ||
-    buddies.has(address) ||
-    pinnedAircraft.has(address) ||
-    followedAddress === address ||
-    isLiveHudActive(address) ||
-    activeTrackAddress === address ||
-    hashSelectAddress === address ||
-    oneTimeSearchBypass.has(address);
-}
-
-function s3dBulkReset() {
-  s3dBulkSig = 'empty';
-  s3dBulkClearLabels();
-  // Clear extra dot `ogn-3d-bulk-points` (non-clustered bulk on S3D_BULK).
-  // This is separate from `ogn-3d-marker-ground` on S3D_MARKERS.
-  s3dSetData(S3D_BULK, S3D_EMPTY_FC);
-}
-
-function sync3DBulk(aircraftList, bulkMode = s3dBulkZoomActive()) {
-  if (!map3d || !map3dReady || !map3dActive) return;
-  if (map3dPaused || replayActive || !bulkMode) {
-    if (s3dBulkSig !== 'empty') s3dBulkReset();
-    return;
-  }
-  const features = [];
-  const seen = new Set();
-  for (const a of aircraftList || []) {
-    if (!Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
-    if (s3dIsBulkPriority(a)) continue;
-    const address = String(a.address || '').toLowerCase();
-    if (!address || seen.has(address)) continue;
-    seen.add(address);
-    features.push({
-      type: 'Feature',
-      geometry: { type: 'Point', coordinates: [a.lon, a.lat] },
-      properties: {
-        id: `live:${address}`,
-        address,
-        color: s3dResolveColor(typeStripeColor(a), THEME.accent),
-        label: cleanName(a.liveLabel || a.registration || a.callsign || a.id || '')
-      }
-    });
-  }
-  const sig = JSON.stringify(features.map(f => [
-    f.geometry.coordinates[0], f.geometry.coordinates[1],
-    f.properties.color, f.properties.label
-  ]));
-  if (sig === s3dBulkSig) return;
-  s3dBulkSig = sig;
-  s3dSetData(S3D_BULK, s3dFeatureCollection(features));
-  if (features.length) {
-    s3dBulkScheduleVerify();
-    s3dBulkScheduleLabels();
-  }
-}
-
-function s3dRefreshBulkLayerColors() {
-  if (!map3dReady || !map3d.getLayer('ogn-3d-bulk-clusters')) return;
-  try {
-    map3d.setPaintProperty('ogn-3d-bulk-clusters', 'circle-color', THEME.yellow);
-    map3d.setPaintProperty('ogn-3d-bulk-clusters', 'circle-stroke-color', THEME.bg);
-    map3d.setPaintProperty('ogn-3d-bulk-points', 'circle-stroke-color', THEME.bg);
-  } catch (err) {}
-  if (s3dBulkLastList.length) sync3DBulk(s3dBulkLastList);
-}
-
-// Defensive check: if the native clustered replacement somehow renders nothing,
-// restore the full 3D markers instead of leaving the map empty.
-function s3dBulkScheduleVerify() {
-  if (!map3dReady || !map3dActive || !s3dBulkModeActive || s3dBulkFallback) return;
-  if (s3dBulkVerifyTimer !== null) clearTimeout(s3dBulkVerifyTimer);
-  s3dBulkVerifyTimer = setTimeout(() => {
-    s3dBulkVerifyTimer = null;
-    if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive) return;
-    if (!s3dBulkModeActive || s3dBulkFallback || !s3dBulkLastList.length) return;
-    let rendered = 0;
-    try {
-      const canvas = map3d.getCanvas();
-      rendered = map3d.queryRenderedFeatures(
-        [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
-        { layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters'] }
-      ).length;
-    } catch (err) {
-      rendered = 0;
-    }
-    if (rendered > 0) {
-      s3dBulkVerifyRetries = 0;
-      return;
-    }
-    if (s3dBulkVerifyRetries < 5) {
-      s3dBulkVerifyRetries++;
-      s3dBulkScheduleVerify();
-      return;
-    }
-    s3dBulkVerifyRetries = 0;
-    // Check if style is still loading before giving up
-    if (map3d.isStyleLoaded && !map3d.isStyleLoaded()) {
-      s3dBulkVerifyRetries++;
-      s3dBulkScheduleVerify();
-      return;
-    }
-    // Nothing native rendered after the style settled: restore full markers.
-    s3dBulkVerifyRetries = 0;
-    s3dBulkFallback = true;
-    s3dBulkModeActive = false;
-    s3dBulkReset();
-    sync3DLive(s3dBulkLastList);
-  }, 700);
-}
-
-// Cluster counts are drawn as DOM text instead of a MapLibre symbol layer:
-// symbol layers need external glyph PBFs, and a stalled glyph request leaves
-// every native 3D layer unloaded and invisible.
-function s3dBulkLabelPane() {
-  const host = map3d?.getCanvasContainer?.() || $('map3d') || map3d?.getContainer();
-  if (!host) return null;
-  let pane = host.querySelector('.ogn-3d-bulk-label-pane');
-  if (!pane) {
-    pane = document.createElement('div');
-    pane.className = 'ogn-3d-bulk-label-pane';
-    host.appendChild(pane);
-  }
-  return pane;
-}
-
-function s3dBulkClearLabels() {
-  if (s3dBulkLabelRaf !== null) {
-    cancelAnimationFrame(s3dBulkLabelRaf);
-    s3dBulkLabelRaf = null;
-  }
-  for (const el of s3dBulkLabelEls) el?.remove();
-  s3dBulkLabelEls.length = 0;
-}
-
-function s3dBulkScheduleLabels() {
-  if (!map3dReady || !map3dActive || map3dPaused || replayActive ||
-      !s3dBulkModeActive || s3dBulkFallback || !s3dBulkZoomActive()) {
-    s3dBulkClearLabels();
-    return;
-  }
-  if (s3dBulkLabelRaf !== null) return;
-  s3dBulkLabelRaf = requestAnimationFrame(() => {
-    s3dBulkLabelRaf = null;
-    s3dBulkUpdateLabels();
-  });
-}
-
-function s3dBulkUpdateLabels() {
-  if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive ||
-      !s3dBulkModeActive || s3dBulkFallback || !s3dBulkZoomActive()) {
-    s3dBulkClearLabels();
-    return;
-  }
-  let clusters = [];
-  try {
-    const canvas = map3d.getCanvas();
-    clusters = map3d.queryRenderedFeatures(
-      [[0, 0], [canvas.clientWidth, canvas.clientHeight]],
-      { layers: ['ogn-3d-bulk-clusters'] }
-    );
-  } catch (err) {
-    s3dBulkClearLabels();
-    return;
-  }
-  // Globe projection can omit cluster features from queryRenderedFeatures at low zoom.
-  if (autoGlobeActive && clusters.length === 0) {
-    try {
-      const seen = new Set();
-      clusters = map3d.querySourceFeatures(S3D_BULK)
-        .filter(f => f?.properties?.cluster && !seen.has(f.properties.cluster_id) && seen.add(f.properties.cluster_id));
-    } catch (err) {}
-  }
-  const pane = s3dBulkLabelPane();
-  if (!pane) return;
-  for (let i = 0; i < clusters.length; i++) {
-    const f = clusters[i];
-    const count = f.properties?.point_count_abbreviated ?? f.properties?.point_count ?? '';
-    let el = s3dBulkLabelEls[i];
-    if (!el) {
-      el = document.createElement('div');
-      el.className = 'ogn-3d-bulk-label';
-      pane.appendChild(el);
-      s3dBulkLabelEls[i] = el;
-    }
-    const text = String(count);
-    if (el.textContent !== text) el.textContent = text;
-    const coords = f.geometry?.coordinates;
-    const pt = Array.isArray(coords) && Number.isFinite(coords[0]) && Number.isFinite(coords[1])
-      ? (autoGlobeActive ? map3d.project?.([coords[0], coords[1]]) : s3dProject3DPoint(coords[0], coords[1], 0))
-      : null;
-    if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) {
-      el.style.display = 'none';
-      continue;
-    }
-    if (autoGlobeActive) {
-      const w = map3d.getCanvas().clientWidth, h = map3d.getCanvas().clientHeight;
-      if (pt.x < -20 || pt.y < -20 || pt.x > w + 20 || pt.y > h + 20) { el.style.display = 'none'; continue; }
-      try {
-        const back = map3d.unproject([pt.x, pt.y]);
-        if (!back || !Number.isFinite(back.lat) || !Number.isFinite(back.lng) ||
-            Math.abs(back.lat - coords[1]) > 8 ||
-            Math.abs(s3dWrapLon(back.lng - coords[0])) > 8) {
-          el.style.display = 'none';
-          continue;
-        }
-      } catch (err) {}
-    }
-    el.style.display = '';
-    el.style.transform = `translate(${pt.x.toFixed(1)}px, ${pt.y.toFixed(1)}px) translate(-50%, -50%)`;
-  }
-  for (let i = clusters.length; i < s3dBulkLabelEls.length; i++) {
-    s3dBulkLabelEls[i]?.remove();
-    s3dBulkLabelEls[i] = undefined;
-  }
-  s3dBulkLabelEls.length = clusters.length;
-}
 
 function s3dUnbindPopupDetails(state) {
   if (!state) return;
