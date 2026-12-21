@@ -268,7 +268,11 @@ function s3dUpdateMarkerGroundSpots() {
       : Infinity;
     if (!ge || now - ge.atMs > S3D_GROUND_SPOT_ELEV_MAX_AGE_MS || movedM > S3D_GROUND_SPOT_ELEV_MAX_MOVE_M) {
       const elev = ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
-      ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: Number.isFinite(elev) ? elev : (ge?.value ?? 0) };
+      // 0 = tile not loaded yet (same convention as ground-stick markers):
+      // keep the previous height, or the marker's own altitude, until DEM lands.
+      const known = Number.isFinite(elev) && elev !== 0;
+      const fallback = ge ? ge.value : (Number.isFinite(spot.alt) ? spot.alt : 0);
+      ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: known ? elev : fallback };
       item._groundElev = ge;
     }
     const elevation = ge.value + S3D_GROUND_SPOT_LIFT_M;

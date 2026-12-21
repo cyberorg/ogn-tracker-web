@@ -35,48 +35,64 @@ function fillTrackAltitudes(points) {
   return out;
 }
 
+// Append-stable simplification: Douglas-Peucker runs per fixed 128-fix chunk
+// and each chunk always keeps its boundary fixes. A completed chunk's output
+// depends only on its own fixes, so appending new points can never change
+// history (a whole-track DP re-run could: its first->last split line moves and
+// reshuffles the kept set, which mutated both the tube shape and the vario
+// colours). Only the newest, still-growing chunk changes.
+const S3D_SIMPLIFY_CHUNK = 128;
+
 function s3dSimplifyPoints(points, maxPoints) {
   const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
-  const cap = Math.max(2, maxPoints || valid.length);
-  if (valid.length <= cap) return valid;
-  const cosLat = Math.max(0.2, Math.cos(valid[0][0] * Math.PI / 180));
-  const xs = new Float64Array(valid.length);
-  const ys = new Float64Array(valid.length);
-  for (let i = 0; i < valid.length; i++) {
-    xs[i] = valid[i][1] * cosLat * 111320;
-    ys[i] = valid[i][0] * 111320;
-  }
-  const dp = (tolM) => {
-    const keep = new Uint8Array(valid.length);
-    keep[0] = keep[valid.length - 1] = 1;
-    const stack = [[0, valid.length - 1]];
-    while (stack.length) {
-      const seg = stack.pop();
-      const a = seg[0], b = seg[1];
-      const ax = xs[a], ay = ys[a], dx = xs[b] - ax, dy = ys[b] - ay;
-      const len = Math.hypot(dx, dy);
-      let worst = -1, worstD = tolM;
-      for (let i = a + 1; i < b; i++) {
-        const d = len > 0
-          ? Math.abs((xs[i] - ax) * dy - (ys[i] - ay) * dx) / len
-          : Math.hypot(xs[i] - ax, ys[i] - ay);
-        if (d > worstD) { worstD = d; worst = i; }
-      }
-      if (worst >= 0) { keep[worst] = 1; stack.push([a, worst], [worst, b]); }
+  if (valid.length <= 2) return valid;
+  const chunkCap = Math.max(8, Math.round((maxPoints || valid.length) / 5));
+  const tolBase = ctx.S3D_SIMPLIFY_TOLERANCE_M();
+  const out = [];
+  for (let start = 0; start < valid.length - 1; start += S3D_SIMPLIFY_CHUNK - 1) {
+    const end = Math.min(valid.length - 1, start + S3D_SIMPLIFY_CHUNK - 1);
+    const chunk = valid.slice(start, end + 1);
+    const cosLat = Math.max(0.2, Math.cos(chunk[0][0] * Math.PI / 180));
+    const xs = new Float64Array(chunk.length);
+    const ys = new Float64Array(chunk.length);
+    for (let i = 0; i < chunk.length; i++) {
+      xs[i] = chunk[i][1] * cosLat * 111320;
+      ys[i] = chunk[i][0] * 111320;
     }
-    const out = [];
-    for (let i = 0; i < valid.length; i++) if (keep[i]) out.push(valid[i]);
-    return out;
-  };
-  let kept = dp(ctx.S3D_SIMPLIFY_TOLERANCE_M());
-  let tol = ctx.S3D_SIMPLIFY_TOLERANCE_M();
-  while (kept.length > cap && tol < 4096) { tol *= 2; kept = dp(tol); }
-  if (kept.length > cap) {
-    const out = [];
-    for (let i = 0; i < cap; i++) out.push(kept[Math.round(i * (kept.length - 1) / (cap - 1))]);
-    return out;
+    const dp = (tolM) => {
+      const keep = new Uint8Array(chunk.length);
+      keep[0] = keep[chunk.length - 1] = 1;
+      const stack = [[0, chunk.length - 1]];
+      while (stack.length) {
+        const seg = stack.pop();
+        const a = seg[0], b = seg[1];
+        const ax = xs[a], ay = ys[a], dx = xs[b] - ax, dy = ys[b] - ay;
+        const len = Math.hypot(dx, dy);
+        let worst = -1, worstD = tolM;
+        for (let i = a + 1; i < b; i++) {
+          const d = len > 0
+            ? Math.abs((xs[i] - ax) * dy - (ys[i] - ay) * dx) / len
+            : Math.hypot(xs[i] - ax, ys[i] - ay);
+          if (d > worstD) { worstD = d; worst = i; }
+        }
+        if (worst >= 0) { keep[worst] = 1; stack.push([a, worst], [worst, b]); }
+      }
+      const kept = [];
+      for (let i = 0; i < chunk.length; i++) if (keep[i]) kept.push(chunk[i]);
+      return kept;
+    };
+    let kept = dp(tolBase);
+    let tol = tolBase;
+    while (kept.length > chunkCap && tol < 4096) { tol *= 2; kept = dp(tol); }
+    if (kept.length > chunkCap) {
+      const dec = [];
+      for (let i = 0; i < chunkCap; i++) dec.push(kept[Math.round(i * (kept.length - 1) / (chunkCap - 1))]);
+      kept = dec;
+    }
+    // The previous chunk's last fix is this chunk's first: don't duplicate it.
+    for (let i = out.length ? 1 : 0; i < kept.length; i++) out.push(kept[i]);
   }
-  return kept;
+  return out;
 }
 
 function trackMetersPerPixel(lat, zoom) {
@@ -406,6 +422,9 @@ function s3dLineRadius(points, widthPx) {
 
 function s3dResizeThreeLines(zoom) {
   if (!ctx.s3dArrowLayer() || !Number.isFinite(zoom)) return;
+  // Cheap when nothing changed (one integer compare): drops track shadows onto
+  // freshly loaded terrain without waiting for a tube rebuild.
+  s3dRefreshShadowTerrain();
   // Rebuilt tubes already bake in the current zoom. Skip the per-ring rescan
   // unless the camera zoom actually changed since the last resize.
   if (ctx.s3dArrowLayer().lastLineZoom === zoom) return;
@@ -475,16 +494,36 @@ function s3dVarioRgb(THREE, value, fallback) {
   return rgb;
 }
 
-function s3dApplyVarioVertexColors(geom, curve, steps, colors, fallbackColor, THREE) {
+// Colours are anchored to the fix polyline, not to the ring index fraction:
+// ring i is matched to its segment along the path and takes that segment's
+// colour. Appending new fixes therefore never re-colours history (the old
+// `(i / steps) * (colors.length - 1)` mapping shifted every historical band
+// whenever the track grew).
+function s3dApplyVarioVertexColors(geom, steps, colors, fallbackColor, THREE, centers, fixXY) {
   if (!ctx.varioTrackMode() || !colors || colors.length < 2) return false;
   const radial = geom.parameters?.radialSegments ?? 5;
   const count = geom.attributes.position.count;
   const expected = (steps + 1) * (radial + 1);
-  if (count !== expected) return false;
+  if (count !== expected || !centers || !fixXY || fixXY.length < 4) return false;
   const palette = colors.map(c => s3dVarioRgb(THREE, c, fallbackColor));
   const attr = new Float32Array(count * 3);
+  const n = fixXY.length / 2;
+  let seg = 0;
   for (let i = 0; i <= steps; i++) {
-    const f = (i / steps) * (colors.length - 1);
+    const x = centers[i * 3], y = centers[i * 3 + 1];
+    // Monotone match: both the rings and the fixes run along the path in
+    // order, so the segment pointer only ever advances.
+    let t = 0;
+    while (seg < n - 2) {
+      const ax = fixXY[seg * 2], ay = fixXY[seg * 2 + 1];
+      const dx = fixXY[(seg + 1) * 2] - ax, dy = fixXY[(seg + 1) * 2 + 1] - ay;
+      const len2 = dx * dx + dy * dy;
+      t = len2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / len2 : 0;
+      if (t > 1) { seg++; continue; }
+      break;
+    }
+    t = Math.max(0, Math.min(1, t));
+    const f = seg + t;
     const a = Math.min(colors.length - 1, Math.floor(f));
     const b = Math.min(colors.length - 1, a + 1);
     const ca = palette[a], cb = palette[b];
@@ -553,43 +592,114 @@ function s3dShadowLegMeters(a, b) {
   return Math.hypot(s3dShadowLonDelta(a[1], b[1]) * cosLat * 111320, (b[0] - a[0]) * 111320);
 }
 
-// points: [lat, lon, …] fixes. Returns [lon, lat, terrainElevation] samples.
-function s3dGroundShadowPoints(points) {
+// points: [lat, lon, alt?] fixes. Returns [lon, lat, fallbackAlt] samples; the
+// fallback (the track's own altitude) is used while DEM tiles are missing so
+// the shadow sits at the track instead of being buried at sea level.
+function s3dGroundShadowSamples(points) {
   const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   if (valid.length < 2) return [];
   let totalM = 0;
   for (let i = 1; i < valid.length; i++) totalM += s3dShadowLegMeters(valid[i - 1], valid[i]);
   if (!(totalM > 0)) return [];
   const spacing = Math.max(S3D_SHADOW_SPACING_M, totalM / S3D_SHADOW_MAX_POINTS);
-  const elevAt = (lat, lon) => {
-    const e = ctx.s3dQueryTerrainElevation(lon, lat);
-    return (Number.isFinite(e) ? e : 0) + S3D_SHADOW_LIFT_M;
-  };
-  const out = [[valid[0][1], valid[0][0], elevAt(valid[0][0], valid[0][1])]];
+  const altOf = p => (Number.isFinite(p?.[2]) ? p[2] : 0);
+  const out = [[valid[0][1], valid[0][0], altOf(valid[0])]];
   for (let i = 1; i < valid.length; i++) {
     const a = valid[i - 1], b = valid[i];
     const steps = Math.max(1, Math.ceil(s3dShadowLegMeters(a, b) / spacing));
     const dLon = s3dShadowLonDelta(a[1], b[1]);
     for (let s = 1; s <= steps; s++) {
       const t = s / steps;
-      const lat = a[0] + (b[0] - a[0]) * t;
-      const lon = a[1] + dLon * t;
-      out.push([lon, lat, elevAt(lat, lon)]);
+      out.push([a[1] + dLon * t, a[0] + (b[0] - a[0]) * t, altOf(a) + (altOf(b) - altOf(a)) * t]);
     }
   }
   return out;
 }
 
+// Terrain-aware shadow refresh: the tube signature deliberately excludes the
+// terrain version (a DEM burst must not rebuild every tube), so a shadow built
+// before its DEM tiles landed would stay at its fallback altitude forever.
+// Re-sample the stored points in place instead - no tube rebuild - whenever
+// the terrain version changes and some shadow sample is still unresolved.
+let s3dShadowTerrainVersion = -1;
+let s3dShadowUnresolved = 0;
+
+function s3dShadowSamplePosition(sample, strict = false) {
+  const elev = strict
+    ? ctx.s3dQueryTerrainElevationStrict(sample[0], sample[1])
+    : ctx.s3dQueryTerrainElevation(sample[0], sample[1]);
+  // 0 is MapLibre's "tile not loaded yet" sentinel here, not sea level (same
+  // convention as the ground-stick markers) - keep the fallback until real DEM
+  // data arrives, or the shadow sits at sea level under the terrain.
+  const resolved = Number.isFinite(elev) && elev !== 0;
+  const mc = maplibregl.MercatorCoordinate.fromLngLat([sample[0], sample[1]],
+    (resolved ? elev : sample[2]) + S3D_SHADOW_LIFT_M);
+  return { x: mc.x, y: mc.y, z: mc.z, resolved };
+}
+
+function s3dWalkGroundShadows(object, visit) {
+  for (const child of object?.children || []) {
+    const ground = child.userData?.groundShadow;
+    if (ground) visit(child, ground);
+    if (child.children?.length) s3dWalkGroundShadows(child, visit);
+  }
+}
+
+function s3dRefreshShadowTerrain() {
+  if (s3dShadowUnresolved <= 0) return;
+  const version = ctx.s3dTerrainVersion();
+  if (version === s3dShadowTerrainVersion) return;
+  s3dShadowTerrainVersion = version;
+  const lines = ctx.s3dArrowLayer()?.lines;
+  if (!lines) return;
+  let unresolved = 0;
+  for (const group of [lines.tracks, lines.replay]) {
+    s3dWalkGroundShadows(group, (line, ground) => {
+      const attr = line.geometry?.getAttribute?.('position');
+      if (!attr) return;
+      let missing = 0;
+      for (let i = 0; i < ground.samples.length; i++) {
+        const pos = s3dShadowSamplePosition(ground.samples[i], true);
+        if (!pos.resolved) { missing++; continue; }
+        attr.array[i * 3] = pos.x;
+        attr.array[i * 3 + 1] = pos.y;
+        attr.array[i * 3 + 2] = pos.z;
+      }
+      ground.unresolved = missing;
+      unresolved += missing;
+      attr.needsUpdate = true;
+    });
+  }
+  s3dShadowUnresolved = unresolved;
+  if (unresolved > 0) s3dScheduleShadowRetry();
+}
+
+// Null terrain queries are cached for 15 s (S3D_TERRAIN_NULL_TTL_MS), so a
+// re-sample right after a DEM burst can still see the cached miss. Retry once
+// past that TTL while anything is unresolved.
+let s3dShadowRetryTimer = null;
+function s3dScheduleShadowRetry() {
+  if (s3dShadowRetryTimer !== null) return;
+  s3dShadowRetryTimer = setTimeout(() => {
+    s3dShadowRetryTimer = null;
+    if (s3dShadowUnresolved <= 0) return;
+    s3dShadowTerrainVersion = -1;
+    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+  }, 16000);
+}
+
 function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
   if (!window.maplibregl?.MercatorCoordinate) return null;
-  const pts = s3dGroundShadowPoints(curve?.__validPoints);
-  if (pts.length < 2) return null;
-  const positions = new Float32Array(pts.length * 3);
-  for (let i = 0; i < pts.length; i++) {
-    const mc = maplibregl.MercatorCoordinate.fromLngLat([pts[i][0], pts[i][1]], pts[i][2]);
-    positions[i * 3] = mc.x;
-    positions[i * 3 + 1] = mc.y;
-    positions[i * 3 + 2] = mc.z;
+  const samples = s3dGroundShadowSamples(curve?.__validPoints);
+  if (samples.length < 2) return null;
+  const positions = new Float32Array(samples.length * 3);
+  let unresolved = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const pos = s3dShadowSamplePosition(samples[i]);
+    positions[i * 3] = pos.x;
+    positions[i * 3 + 1] = pos.y;
+    positions[i * 3 + 2] = pos.z;
+    if (!pos.resolved) unresolved++;
   }
   const geom = new THREE.BufferGeometry();
   geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
@@ -602,6 +712,11 @@ function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
   const line = new THREE.Line(geom, mat);
   line.renderOrder = renderOrder;
   line.frustumCulled = false;
+  line.userData.groundShadow = { samples, unresolved };
+  if (unresolved) {
+    s3dShadowUnresolved += unresolved;
+    s3dShadowTerrainVersion = -1; // let the next frame retry with current DEM
+  }
   return line;
 }
 
@@ -632,19 +747,20 @@ function s3dSyncShadowBridge(address, group, THREE, anchor, pose) {
     s3dRemoveShadowBridge(address, group);
     return;
   }
-  const pts = s3dGroundShadowPoints([anchor, [pose.lat, pose.lon]]);
-  if (pts.length < 2) {
+  const endAlt = Number.isFinite(pose.alt) ? pose.alt : anchor[2];
+  const samples = s3dGroundShadowSamples([anchor, [pose.lat, pose.lon, endAlt]]);
+  if (samples.length < 2) {
     s3dRemoveShadowBridge(address, group);
     return;
   }
   let bridge = s3dShadowBridges.get(address);
-  if (!bridge || bridge.capacity < pts.length) {
+  if (!bridge || bridge.capacity < samples.length) {
     if (bridge) {
       group.remove(bridge.line);
       ctx.s3dDisposeObject(bridge.line);
       s3dShadowBridges.delete(address);
     }
-    const cap = Math.max(pts.length, 32);
+    const cap = Math.max(samples.length, 32);
     const geom = new THREE.BufferGeometry();
     geom.setAttribute('position',
       new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
@@ -661,14 +777,21 @@ function s3dSyncShadowBridge(address, group, THREE, anchor, pose) {
     bridge = { line, positions: geom.getAttribute('position').array, endIdx: 0, capacity: cap };
     s3dShadowBridges.set(address, bridge);
   }
-  for (let i = 0; i < pts.length; i++) {
-    const mc = maplibregl.MercatorCoordinate.fromLngLat([pts[i][0], pts[i][1]], pts[i][2]);
-    bridge.positions[i * 3] = mc.x;
-    bridge.positions[i * 3 + 1] = mc.y;
-    bridge.positions[i * 3 + 2] = mc.z;
+  let unresolved = 0;
+  for (let i = 0; i < samples.length; i++) {
+    const pos = s3dShadowSamplePosition(samples[i]);
+    bridge.positions[i * 3] = pos.x;
+    bridge.positions[i * 3 + 1] = pos.y;
+    bridge.positions[i * 3 + 2] = pos.z;
+    if (!pos.resolved) unresolved++;
   }
-  bridge.endIdx = pts.length - 1;
-  bridge.line.geometry.setDrawRange(0, pts.length);
+  bridge.line.userData.groundShadow = { samples, unresolved };
+  if (unresolved) {
+    s3dShadowUnresolved += unresolved;
+    s3dShadowTerrainVersion = -1;
+  }
+  bridge.endIdx = samples.length - 1;
+  bridge.line.geometry.setDrawRange(0, samples.length);
   bridge.line.geometry.getAttribute('position').needsUpdate = true;
 }
 
@@ -715,7 +838,26 @@ function s3dReplaceThreeLines(group, segments) {
     const pointColors = s3dVarioTrackColors(valid, fallback);
     const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
     const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
-    const hasVario = s3dApplyVarioVertexColors(geom, curve, steps, pointColors, fallback, THREE);
+    const centers = new Float32Array((steps + 1) * 3);
+    for (let i = 0; i <= steps; i++) {
+      const c = curve.getPointAt(i / steps);
+      centers[i * 3] = c.x;
+      centers[i * 3 + 1] = c.y;
+      centers[i * 3 + 2] = c.z;
+    }
+    // Fix positions in the same Mercator space as the ring centres (x/y only;
+    // elevation is irrelevant for matching), used to anchor vario colours to
+    // the fixes themselves instead of the ring index fraction.
+    let fixXY = null;
+    if (ctx.varioTrackMode() && window.maplibregl?.MercatorCoordinate) {
+      fixXY = new Float32Array(valid.length * 2);
+      for (let k = 0; k < valid.length; k++) {
+        const mc = maplibregl.MercatorCoordinate.fromLngLat([valid[k][1], valid[k][0]]);
+        fixXY[k * 2] = mc.x;
+        fixXY[k * 2 + 1] = mc.y;
+      }
+    }
+    const hasVario = s3dApplyVarioVertexColors(geom, steps, pointColors, fallback, THREE, centers, fixXY);
     // Honour per-segment opacity (replay base underlays are intentionally
     // faint). Opaque underlays used to peek around the brighter progress tube
     // and made vario colour bands crawl/shimmer.
@@ -735,13 +877,6 @@ function s3dReplaceThreeLines(group, segments) {
     });
     const tube = new THREE.Mesh(geom, mat);
     tube.renderOrder = lineOrder;
-    const centers = new Float32Array((steps + 1) * 3);
-    for (let i = 0; i <= steps; i++) {
-      const c = curve.getPointAt(i / steps);
-      centers[i * 3] = c.x;
-      centers[i * 3 + 1] = c.y;
-      centers[i * 3 + 2] = c.z;
-    }
     tube.userData.lineGeom = {
       centers,
       basePositions: Float32Array.from(geom.attributes.position.array),

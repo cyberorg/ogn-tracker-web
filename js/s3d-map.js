@@ -1609,6 +1609,23 @@ function s3dUnproject3DPoint(px, py) {
   return ll;
 }
 
+// Like s3dQueryTerrainElevation but never returns a cached miss. One-shot
+// repairs (e.g. dropping track shadows onto fresh DEM) run exactly because new
+// terrain data may have arrived, so they must not re-read the 15 s null cache.
+export function s3dQueryTerrainElevationStrict(lng, lat) {
+  if (!ctx.map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
+  const key = `${lat.toFixed(5)},${lng.toFixed(5)}`;
+  const cached = s3dTerrainElevationCache.get(key);
+  if (cached && cached.value != null) return cached.value;
+  let value = null;
+  try {
+    const queried = ctx.map3d.queryTerrainElevation?.([lng, lat]);
+    if (typeof queried === 'number' && Number.isFinite(queried)) value = queried;
+  } catch (err) {}
+  if (value != null) s3dTerrainElevationCache.set(key, { value, at: Date.now() });
+  return value;
+}
+
 /** Project a ground coordinate at its exact DEM elevation for overlay lines. */
 function s3dProjectGroundPoint(lng, lat) {
   if (!ctx.map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
