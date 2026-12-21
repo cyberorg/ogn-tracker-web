@@ -29,6 +29,7 @@ import { initAlerts, save24hAlerts, jumpToAlertAddress, describeAlertOutcome, re
 import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './weather.js';
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-aloft.js';
+import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold } from './replay-ui.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './search.js';
 import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, setReplayMode });
@@ -215,43 +216,49 @@ let replayBarPos = null;
 let replayBarPosPill = null;
 const REPLAY_BAR_POS_KEY = 'ogn_replay_bar_position';
 const REPLAY_BAR_POS_PILL_KEY = 'ogn_replay_bar_position_pill';
-function replayBarActivePos() {
-  return $('replayBar')?.classList.contains('collapsed') ? replayBarPosPill : replayBarPos;
-}
-function setReplayBarActivePos(pos) {
-  if ($('replayBar')?.classList.contains('collapsed')) replayBarPosPill = pos;
-  else replayBarPos = pos;
-}
-function applyReplayBarPosition() {
-  const bar = $('replayBar');
-  const wrap = $('mapWrap');
-  if (!bar || !wrap) return;
-  const pos = replayBarActivePos();
-  if (!pos) {
-    bar.style.left = '';
-    bar.style.top = '';
-    bar.style.bottom = '';
-    bar.style.right = '';
-    bar.style.transform = '';
-    return;
-  }
-  const maxLeft = Math.max(4, wrap.clientWidth - bar.offsetWidth - 4);
-  const maxTop = Math.max(4, wrap.clientHeight - bar.offsetHeight - 4);
-  pos.left = Math.min(maxLeft, Math.max(4, Number(pos.left) || 4));
-  pos.top = Math.min(maxTop, Math.max(4, Number(pos.top) || 4));
-  bar.style.left = `${pos.left}px`;
-  bar.style.top = `${pos.top}px`;
-  // Both top and bottom would stretch the box; the transform must go too.
-  bar.style.bottom = 'auto';
-  bar.style.right = 'auto';
-  bar.style.transform = 'none';
-}
-function persistReplayBarPosition() {
-  try {
-    if (replayBarPos) localStorage.setItem(REPLAY_BAR_POS_KEY, JSON.stringify(replayBarPos));
-    if (replayBarPosPill) localStorage.setItem(REPLAY_BAR_POS_PILL_KEY, JSON.stringify(replayBarPosPill));
-  } catch (_) {}
-}
+initReplayUi({
+  $: (...a) => $(...a),
+  get replayBarPosPill() { return replayBarPosPill; },
+  set replayBarPosPill(v) { replayBarPosPill = v; },
+  get replayBarPos() { return replayBarPos; },
+  set replayBarPos(v) { replayBarPos = v; },
+  REPLAY_BAR_POS_KEY: () => REPLAY_BAR_POS_KEY,
+  REPLAY_BAR_POS_PILL_KEY: () => REPLAY_BAR_POS_PILL_KEY,
+  REPLAY_RANGE_MINUTES: () => REPLAY_RANGE_MINUTES,
+  replaySpeed: (...a) => replaySpeed(...a),
+  REPLAY_SPEED_STEPS: () => REPLAY_SPEED_STEPS,
+  get replaySpeedValue() { return replaySpeedValue; },
+  set replaySpeedValue(v) { replaySpeedValue = v; },
+  get lastReplayScrubValue() { return lastReplayScrubValue; },
+  set lastReplayScrubValue(v) { lastReplayScrubValue = v; },
+  get replayTsMs() { return replayTsMs; },
+  set replayTsMs(v) { replayTsMs = v; },
+  replayTsFromSlider: (...a) => replayTsFromSlider(...a),
+  get lastReplaySliceMinute() { return lastReplaySliceMinute; },
+  set lastReplaySliceMinute(v) { lastReplaySliceMinute = v; },
+  noteReplaySeek: (...a) => noteReplaySeek(...a),
+  updateReplayTimeReadout: (...a) => updateReplayTimeReadout(...a),
+  updateReplayFocusMarker: (...a) => updateReplayFocusMarker(...a),
+  updateReplayTrackLine: (...a) => updateReplayTrackLine(...a),
+  syncReplayTrackUi: (...a) => syncReplayTrackUi(...a),
+  loadReplaySlice: (...a) => loadReplaySlice(...a),
+  updateUrlHash: (...a) => updateUrlHash(...a),
+  get labelsMode() { return labelsMode; },
+  set labelsMode(v) { labelsMode = v; },
+  get savedLabelsMode() { return savedLabelsMode; },
+  set savedLabelsMode(v) { savedLabelsMode = v; },
+  get replayLabelsHidden() { return replayLabelsHidden; },
+  set replayLabelsHidden(v) { replayLabelsHidden = v; },
+  get savedReplayLabelsHidden() { return savedReplayLabelsHidden; },
+  set savedReplayLabelsHidden(v) { savedReplayLabelsHidden = v; },
+  saveMenuPrefs: (...a) => saveMenuPrefs(...a),
+  scheduleMarkerLabelUpdate: (...a) => scheduleMarkerLabelUpdate(...a),
+  map3dActive: () => map3dActive,
+  s3dUpdateDomLabelsCollision: (...a) => s3dUpdateDomLabelsCollision(...a),
+  replayWindow: (...a) => replayWindow(...a),
+  stopReplayPlayback: (...a) => stopReplayPlayback(...a),
+  updateReplaySliderFromTs: (...a) => updateReplaySliderFromTs(...a),
+});
 
 function bringToFront(el) {
   if (!el) return;
@@ -6014,11 +6021,6 @@ const REPLAY_SPEED_STEPS = [1, 2, 5, 10, 20, 30, 50];
 const REPLAY_RANGE_LABELS = ['15m', '1h', '6h', '12h', '24h'];
 const REPLAY_RANGE_TITLES = ['15 minutes from slider', '1 hour from slider', '6 hours from slider', '12 hours from slider', '24 hours from slider'];
 const REPLAY_RANGE_MINUTES = [15, 60, 360, 720, 1440];
-function replayRangeIndexForActiveWindow(value) {
-  const minutes = Number(value) / 60;
-  const idx = REPLAY_RANGE_MINUTES.indexOf(minutes);
-  return idx >= 0 ? idx : REPLAY_RANGE_MINUTES.length - 1;
-}
 let replayRangeIndex = replayRangeIndexForActiveWindow(savedMarkerWindow);
 let replayWindowStartMs = null;
 let replayCompWindow = null; // fixed SSS->task-end window during competition replay (set via G from comp.js)
@@ -13066,28 +13068,7 @@ function replaySpeed() {
   return Math.max(1, Math.min(50, Math.round(replaySpeedValue)));
 }
 
-function adjustReplaySpeed(delta) {
-  // +/- step through the same presets as the speed button (1, 2, 5, 10, 20, 30, 50).
-  const cur = replaySpeed();
-  const next = delta > 0
-    ? (REPLAY_SPEED_STEPS.find(s => s > cur) ?? REPLAY_SPEED_STEPS[REPLAY_SPEED_STEPS.length - 1])
-    : ([...REPLAY_SPEED_STEPS].reverse().find(s => s < cur) ?? REPLAY_SPEED_STEPS[0]);
-  replaySpeedValue = next;
-  syncReplaySpeedUi();
-}
 
-function syncReplaySpeedUi() {
-  const speed = replaySpeed();
-  const out = $('replaySpeedValue');
-  if (out) {
-    out.textContent = `${speed}×`;
-    out.title = `Replay speed: ${speed}× — tap to cycle 1× / 2× / 5× / 10× / 20× / 30× / 50×`;
-    out.setAttribute('aria-label', `Replay speed: ${speed}×, tap to cycle speeds`);
-  }
-  for (const id of ['replaySpeedDown', 'replaySpeedUp']) {
-    $(id)?.setAttribute('aria-valuetext', `${speed} times normal speed`);
-  }
-}
 
 function replaySpanMs() {
   return REPLAY_RANGE_MINUTES[replayRangeIndex] * 60000;
@@ -14571,24 +14552,6 @@ $('measureReadout').addEventListener('click', e => {
   clearMeasure();
   if (measureMode) setMeasureMode(false);
 });
-function handleReplayScrub() {
-  const slider = $('replaySlider');
-  // Some mobile browsers only fire change at the end of a drag; input fires
-  // continuously. Ignore the duplicate event for the same slider position.
-  if (slider.value === lastReplayScrubValue) return;
-  lastReplayScrubValue = slider.value;
-  replayTsMs = replayTsFromSlider();
-  lastReplaySliceMinute = null;
-  noteReplaySeek(replayTsMs);
-  updateReplayTimeReadout(replayTsMs);
-  updateReplayFocusMarker();
-  updateReplayTrackLine();
-  syncReplayTrackUi();
-  loadReplaySlice();
-  // F1: keep the URL in step with the scrubbed moment (debounced — a drag
-  // coalesces into one write and the released position lands within 1 s).
-  updateUrlHash();
-}
 $('replaySlider').addEventListener('input', handleReplayScrub);
 $('replaySlider').addEventListener('change', handleReplayScrub);
 // A drag is a user taking control; stop playback so the clock cannot fight it.
@@ -14619,94 +14582,10 @@ if (!['none', 'declutter', 'all'].includes(labelsMode) || (replayLabelsHidden &&
 savedLabelsMode = labelsMode;
 replayLabelsHidden = labelsMode === 'none';
 savedReplayLabelsHidden = replayLabelsHidden;
-function syncReplayLabelsToggle() {
-  document.body.classList.toggle('replay-labels-hidden', labelsMode === 'none');
-  document.querySelectorAll('.labels-mode-btn').forEach(btn => {
-    const active = btn.dataset.labelsMode === labelsMode;
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
-}
-function setReplayLabelsMode(mode) {
-  if (!['none', 'declutter', 'all'].includes(mode) || labelsMode === mode) return;
-  labelsMode = mode;
-  savedLabelsMode = mode;
-  replayLabelsHidden = mode === 'none';
-  savedReplayLabelsHidden = replayLabelsHidden;
-  saveMenuPrefs();
-  try { localStorage.removeItem('ogn_replay_labels_hidden'); } catch (_) {}
-  syncReplayLabelsToggle();
-  scheduleMarkerLabelUpdate(true);
-  if (map3dActive) s3dUpdateDomLabelsCollision();
-}
-function setReplayLabelsHidden(on) {
-  setReplayLabelsMode(on ? 'none' : 'declutter');
-}
 syncReplayLabelsToggle();
 // F6: keyboard scrub takes control like a slider drag — playback stops, the
 // clock moves ±60 s clamped to the window, every dependent view follows.
-function keyboardScrubReplay(deltaMs) {
-  const w = replayWindow();
-  const ts = Math.max(w.start, Math.min(w.end, replayTsMs + deltaMs));
-  if (ts === replayTsMs) return;
-  stopReplayPlayback();
-  replayTsMs = ts;
-  lastReplaySliceMinute = null;
-  updateReplaySliderFromTs();
-  updateReplayTimeReadout(replayTsMs);
-  updateReplayFocusMarker();
-  updateReplayTrackLine();
-  syncReplayTrackUi();
-  loadReplaySlice();
-  updateUrlHash();
-}
 /** Tap for one step; press-and-hold (mouse or touch) repeats, accelerating slightly. */
-function bindReplaySpeedHold(id, delta) {
-  const btn = $(id);
-  if (!btn) return;
-  let timer = null;
-  let period = 0;
-  let lastPointerTs = 0;
-  const blockSelection = e => e.preventDefault();
-
-  const stop = () => {
-    if (timer) clearTimeout(timer);
-    timer = null;
-    period = 0;
-    document.removeEventListener('selectstart', blockSelection, true);
-    document.removeEventListener('dragstart', blockSelection, true);
-  };
-  const tick = () => {
-    adjustReplaySpeed(delta);
-    period = Math.max(35, period ? period - 8 : 80);
-    timer = setTimeout(tick, period);
-  };
-
-  btn.addEventListener('pointerdown', e => {
-    if (e.pointerType === 'mouse' && e.button !== 0) return;
-    e.preventDefault(); // block drag/selection and the touch callout on long press
-    lastPointerTs = Date.now();
-    stop();
-    // Selection is hit-tested outside the button while dragging, so guard it globally.
-    document.addEventListener('selectstart', blockSelection, true);
-    document.addEventListener('dragstart', blockSelection, true);
-    adjustReplaySpeed(delta);
-    timer = setTimeout(tick, 300);
-    try { btn.setPointerCapture(e.pointerId); } catch (_) { /* older browsers */ }
-  });
-  btn.addEventListener('selectstart', blockSelection);
-  btn.addEventListener('contextmenu', blockSelection);
-  for (const evt of ['pointerup', 'pointercancel', 'lostpointercapture']) btn.addEventListener(evt, stop);
-  btn.addEventListener('click', e => {
-    // Pointer-driven clicks were handled on pointerdown; only keyboard activation needs this.
-    if (Date.now() - lastPointerTs > 600) adjustReplaySpeed(delta);
-  });
-  btn.addEventListener('wheel', e => {
-    e.preventDefault();
-    const wheelDelta = e.deltaY < 0 ? 1 : (e.deltaY > 0 ? -1 : 0);
-    if (wheelDelta) adjustReplaySpeed(wheelDelta);
-  }, { passive: false });
-}
 
 bindReplaySpeedHold('replaySpeedDown', -1);
 bindReplaySpeedHold('replaySpeedUp', 1);

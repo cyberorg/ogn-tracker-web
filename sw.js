@@ -34,6 +34,7 @@ const SHELL = [
   './js/weather.js',
   './js/live-data.js',
   './js/wind-aloft.js',
+  './js/replay-ui.js',
   './js/s3d-tracks.js',
   './js/s3d-volumes.js',
   './js/replay.js',
