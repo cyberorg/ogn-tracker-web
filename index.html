@@ -844,12 +844,17 @@ if ('serviceWorker' in navigator) {
       box.append(msg, row);
       {
         // Always report where boot got to: an empty error list with a dead app
-        // means a hang, not a crash - G present/absent tells which half.
+        // means a hang, not a crash - G present/absent tells which half, and
+        // the loaded-module tail shows where the import graph stalled.
         const detail = document.createElement('pre');
         detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
+        const jsRes = performance.getEntriesByType('resource').filter(e => /\.m?js(\?|$)/.test(e.name));
+        const last = jsRes.length ? jsRes[jsRes.length - 1].name.split('/').pop() : 'none';
         detail.textContent = [
           'G: ' + typeof window.__OGN_G + '  ready: ' + document.readyState,
           'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
+          'modules: ' + jsRes.length + ' loaded, last: ' + last,
+          'ua: ' + String(navigator.userAgent || '').slice(0, 140),
           ...bootErrors
         ].join('\n');
         box.append(detail);
