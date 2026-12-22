@@ -18,6 +18,16 @@ const WATCH_HUD_RESTORE_ICON =
   '</svg>';
 // Collapse chevron shown in the instrument HUD's top-right corner: same
 // down-pointing glyph and style as the wind aloft chip's collapse button.
+// Compact vario control next to it: speaker + red climb arrow + blue sink
+// arrow; only the arrows for the current sound mode are shown.
+const HUD_SOUND_ICON =
+  '<svg class="hud-sound-speaker" viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+  '<path d="M4 9.5h3.5L13 5v14l-5.5-4.5H4z" fill="currentColor"/>' +
+  '<path class="hud-sound-wave" d="M16 8.8a4.5 4.5 0 0 1 0 6.4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>' +
+  '</svg>' +
+  '<span class="hud-sound-arrows" aria-hidden="true">' +
+  '<span class="hud-sound-up">▲</span><span class="hud-sound-down">▼</span>' +
+  '</span>';
 
 const FPV_AVG_TAU = 30;              // HUD AVG climb average (s)
 const FPV_AGL_WARN_M = 150;
@@ -205,17 +215,8 @@ export function syncWatchHud(force) {
   const wantHidden = !active || watchHudCollapsed;
   if (el.hidden !== wantHidden) el.hidden = wantHidden;
   syncWatchHudRestoreButton();
-  const soundBtn = document.getElementById('hudSoundBtn');
-  // Vario beeper is a camera-mode instrument in live flight: chase and FPV
-  // only. Plain live follow/select hide it — the live-follow drive pauses
-  // behind the mobile list overlay and a selection has no drive at all, so
-  // a visible button there would promise sound that may not come. Replay
-  // shows it in every mode; the playback loop drives it there.
-  const liveBeepMode = !ctx.replayActive() && (!!ctx.followChaseActive() || !!ctx.followFpvActive());
-  if (soundBtn) {
-    const hideSound = !(ctx.replayActive() || liveBeepMode);
-    if (soundBtn.hidden !== hideSound) soundBtn.hidden = hideSound;
-  }
+  // The vario control stays visible; when no sound can be driven (live
+  // without a followed target) it renders disabled instead of promising beeps.
   syncHudSoundButton();
   syncFpvAttitude(force || wasActive !== active);
   if (wasActive !== active) {
@@ -446,7 +447,7 @@ export function replayClimbAverage(tsMs, windowMs = 2000) {
 
 // Replay vario beeper. Short oscillator bursts: cadence and pitch rise with
 // climb, slow low tones for sink, silence in the neutral band.
-export const varioAudio = { ctx: null, osc: null, gain: null, climb: 0, atMs: 0, nextBeepAt: 0, kind: 'off', sinkFreq: 0 };
+export const varioAudio = { ctx: null, osc: null, gain: null, climb: 0, atMs: 0, nextBeepAt: 0, cat: 'off' };
 
 export function ensureVarioAudio() {
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -487,14 +488,15 @@ function varioBeepProfile(climb) {
   };
 }
 
-// Continuous low sink tone, the way real varios sound in sink: one steady
-// drone that deepens as sink grows and stays silent in the neutral band.
-// Starts just below the climb deadband so gentle gliding gives feedback.
+// XC Tracer style sink: one low ~200 Hz tick, slow near the deadband (2 s
+// cycle) and quicker in strong sink (0.8 s), 10% duty - a sparse low pulse,
+// never a drone. Silent above the sink threshold.
 const SINK_TONE_START = -0.5; // m/s
-function varioSinkTone(climb) {
+function varioSinkProfile(climb) {
   if (!Number.isFinite(climb) || climb > SINK_TONE_START) return null;
-  const depth = Math.min(4.5, SINK_TONE_START - climb);
-  return { freq: 330 - depth * 32, volume: 0.3 }; // 330 Hz at -0.5 down to ~186 Hz at -5
+  const depth = Math.min(4.0, SINK_TONE_START - climb); // 0 at -0.5, 4 at -4.5
+  const cycle = 2.0 - depth * 0.3; // 2.0 s -> 0.8 s
+  return { interval: cycle, freq: 200, duration: Math.max(0.04, cycle * 0.1), volume: 0.3 };
 }
 
 export function updateVarioAudio(nowMs = performance.now()) {
@@ -502,11 +504,10 @@ export function updateVarioAudio(nowMs = performance.now()) {
   // when the HUD sound toggle is on — the toggle click doubles as the user
   // gesture AudioContext needs. The camera-mode check keeps any stray call
   // from plain live follow/select inert (their drive site never fires).
-  const liveOn = !ctx.replayActive() && hudVarioSoundOn && (!!ctx.followChaseActive() || !!ctx.followFpvActive());
-  if (ctx.replayActive() ? !ctx.varioSoundOn : !liveOn) {
-    if (varioAudio.kind === 'sink') stopVarioAudio();
-    return;
-  }
+  // Live vario rides the follow rAF loop, so it works in follow, chase and
+  // FPV alike; in replay the playback loop drives it.
+  const liveOn = !ctx.replayActive() && hudVarioSoundOn && !!ctx.followedAddress();
+  if (ctx.replayActive() ? !ctx.varioSoundOn : !liveOn) return;
   const a = ensureVarioAudio();
   if (!a) return;
   let raw;
@@ -521,33 +522,17 @@ export function updateVarioAudio(nowMs = performance.now()) {
   a.atMs = now;
   a.climb = raw;
   const sinkOn = ctx.replayActive() ? !!ctx.varioSoundSinkOn : hudVarioSoundSink;
+  const climbProfile = varioBeepProfile(a.climb);
+  const profile = climbProfile || (sinkOn ? varioSinkProfile(a.climb) : null);
+  if (!profile) { a.cat = 'off'; return; }
+  const cat = climbProfile ? 'climb' : 'sink';
+  // Regime change: drop a pending slow sink tick so lift beeps immediately.
+  if (cat !== a.cat) a.nextBeepAt = 0;
+  a.cat = cat;
+  if (now < a.nextBeepAt) return;
+  a.nextBeepAt = now + profile.interval * 1000;
   try {
     const t = a.ctx.currentTime;
-    const sink = sinkOn ? varioSinkTone(a.climb) : null;
-    if (sink) {
-      // Steady drone, retargeted only when it would audibly change. Clearing
-      // nextBeepAt lets climb beeps resume at once when lift returns.
-      a.nextBeepAt = 0;
-      if (a.kind !== 'sink' || Math.abs(a.sinkFreq - sink.freq) >= 4) {
-        a.sinkFreq = sink.freq;
-        a.osc.frequency.setTargetAtTime(sink.freq, t, 0.08);
-      }
-      if (a.kind !== 'sink') {
-        a.kind = 'sink';
-        a.gain.gain.cancelScheduledValues(t);
-        a.gain.gain.setTargetAtTime(sink.volume, t, 0.1);
-      }
-      return;
-    }
-    if (a.kind === 'sink') {
-      a.kind = 'off';
-      a.gain.gain.cancelScheduledValues(t);
-      a.gain.gain.setTargetAtTime(0.0001, t, 0.05);
-    }
-    const profile = varioBeepProfile(a.climb);
-    if (!profile || now < a.nextBeepAt) return;
-    a.nextBeepAt = now + profile.interval * 1000;
-    a.kind = 'climb';
     a.osc.frequency.setTargetAtTime(profile.freq, t, 0.015);
     // Smooth attack, flat top, exponential release (click-free piezo beep).
     a.gain.gain.cancelScheduledValues(t);
@@ -579,18 +564,29 @@ export function syncHudSoundButton() {
   const on = replay ? !!ctx.varioSoundOn : hudVarioSoundOn;
   const sink = on && (replay ? !!ctx.varioSoundSinkOn : hudVarioSoundSink);
   const mode = !on ? 'off' : (sink ? 'sink' : 'climb');
+  // Sound can only be driven while replaying or while following (the live
+  // beeper rides the follow rAF loop); elsewhere the control is deactivated.
+  const available = replay || !!ctx.followedAddress();
   btn.classList.toggle('active', on);
   btn.setAttribute('aria-pressed', String(on));
+  btn.disabled = !available;
   btn.dataset.mode = mode;
-  btn.textContent = mode === 'off' ? '🔇 Vario' : (mode === 'sink' ? '🔊 Vario+Sink' : '🔊 Vario');
-  btn.title = mode === 'off' ? 'Vario sound off — click for climb beeps'
+  const up = btn.querySelector('.hud-sound-up');
+  if (up) up.hidden = !on;
+  const down = btn.querySelector('.hud-sound-down');
+  if (down) down.hidden = !sink;
+  const label = !available ? 'Vario sound unavailable'
+    : mode === 'off' ? 'Vario sound off — click for climb beeps'
     : mode === 'sink' ? 'Climb + sink sound — click to mute'
     : 'Climb beeps — click to add sink sound';
+  btn.title = label;
+  btn.setAttribute('aria-label', label);
 }
 function initHudSoundButton() {
   const btn = document.getElementById('hudSoundBtn');
   if (!btn || btn._fpvSoundInit) return;
   btn._fpvSoundInit = true;
+  btn.innerHTML = HUD_SOUND_ICON;
   try {
     // 'off' | 'climb' | 'sink'; legacy boolean values migrate ('1' = climb).
     const v = localStorage.getItem(FPV_VARIO_SOUND_KEY);
@@ -624,13 +620,12 @@ export function stopVarioAudio() {
   varioAudio.nextBeepAt = 0;
   varioAudio.atMs = 0;
   varioAudio.climb = 0;
-  varioAudio.kind = 'off';
-  varioAudio.sinkFreq = 0;
+  varioAudio.cat = 'off';
   if (varioAudio.gain && varioAudio.ctx) {
     try {
       const t = varioAudio.ctx.currentTime;
       varioAudio.gain.gain.cancelScheduledValues(t);
-      // Short fade: the sink drone can be cut mid-tone (a hard stop clicks).
+      // Short fade so stopping mid-beep does not click.
       varioAudio.gain.gain.setTargetAtTime(0.0001, t, 0.02);
     } catch (_) {}
   }

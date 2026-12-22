@@ -1536,9 +1536,9 @@ function ensureLiveFollowSmoothRaf() {
       lastFollowRepaintMs = nowMs;
       try { followCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
     }
-    // Live vario beeper rides the same cadence as the replay playback loop —
-    // chase and FPV, the modes whose button is visible.
-    if ((followCtx.followChaseActive() || followCtx.followFpvActive()) && followCtx.hudVarioSoundOn()) followCtx.updateVarioAudio(nowMs);
+    // Live vario beeper rides the same cadence as the replay playback loop in
+    // every follow-driven camera mode (follow, chase, FPV).
+    if (followCtx.hudVarioSoundOn()) followCtx.updateVarioAudio(nowMs);
     else if (!followCtx.replayActive() && followCtx.varioAudio().nextBeepAt) followCtx.stopVarioAudio();
     // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
     const interval = (followCtx.followFpvActive() || followCtx.followChaseActive()) ? 16 : (followCtx.map3dActive() && followCtx.map3dReady() ? 66 : 100);

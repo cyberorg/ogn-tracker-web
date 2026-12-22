@@ -458,6 +458,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
     </div>
     <div id="watchHud" class="watch-hud" aria-live="polite" hidden>
       <button id="hudCollapseBtn" class="hud-collapse" type="button" aria-label="Collapse instrument HUD" title="Collapse"></button>
+      <button id="hudSoundBtn" class="hud-sound-btn" type="button" aria-pressed="false" title="Vario sound off">🔊</button>
       <div id="hudAirspace" class="hud-airspace" hidden></div>
       <div class="hud-row"><span class="hud-k">HDG</span><span class="hud-hdg-wrap"><span id="hudHdgArrow" class="hud-hdg-arrow" aria-hidden="true">➤</span><span id="hudHdg">--</span></span></div>
       <div class="hud-row"><span class="hud-k">SPD</span><span id="hudSpd">--</span></div>
@@ -480,7 +481,6 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
         <line x1="21" y1="18" x2="26" y2="18" stroke="#fbbf24" stroke-width="1.6"/>
         <circle cx="18" cy="18" r="1.1" fill="#fbbf24"/>
       </svg>
-      <button id="hudSoundBtn" class="hud-sound-btn" type="button" aria-pressed="false" title="Vario sound off — click to enable">🔇 Vario</button>
     </div>
     <button id="scrollToListBtn" class="scroll-to-list-btn" type="button" aria-label="Scroll to aircraft list" title="Scroll to aircraft list">↓</button>
     <div id="emergencyBanner" class="emerg-banner" role="status" aria-live="assertive" aria-atomic="true">
