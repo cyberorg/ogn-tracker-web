@@ -2074,12 +2074,16 @@ export function startReplayPlayback() {
   G.replayRafId = requestAnimationFrame(step);
 }
 
+function replayProgressColor() {
+  return G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
+}
+
 export function replayTrackLayers(points, weight, opacity, dashed = false, colorOverride = null) {
   if (points.length < 2) return [];
   const smooth = G.roundedTrackPoints(points);
   const pane = G.trackPaneName();
   if (!G.varioTrackMode) {
-    const color = colorOverride || G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
+    const color = colorOverride || replayProgressColor();
     return [L.polyline(smooth.map(p => [p[0], p[1]]), { pane, color, weight, opacity, dashArray: dashed ? '3 6' : null })];
   }
   return G.varioPolylineRuns(smooth, {
@@ -2140,6 +2144,32 @@ function resetReplayProgressAppendState() {
   igcProgressLayers.clear();
 }
 
+// Per-frame head glide: the progress line body updates at ~10 Hz (it is the
+// expensive part) while the marker glides every tick, so at high replay speed
+// the line tip advanced in visible steps. A cheap 2-point segment bridges the
+// gap each frame; the body keeps its own cadence.
+let replayHeadAnchor = null; // { lat, lon, alt, color } - last drawn progress tip
+let replayHeadLayer = null;
+function resetReplayHeadGlide() {
+  replayHeadAnchor = null;
+  if (replayHeadLayer) replayHeadLayer.setLatLngs([]);
+}
+function glideReplayProgressHead() {
+  if (!replayHeadLayer) {
+    replayHeadLayer = L.polyline([], { pane: G.trackPaneName(), color: G.THEME.accent, weight: 3, opacity: 0.9 });
+  }
+  const anchor = replayHeadAnchor;
+  const focus = (G.replayActive && G.replayTsMs) ? interpolateReplayFocusPosition(G.replayTsMs) : null;
+  const empty = () => { if (replayHeadLayer.getLatLngs().length) replayHeadLayer.setLatLngs([]); };
+  if (!anchor || !focus || focus.noFix) { empty(); return; }
+  if (Math.abs(anchor.lat - focus.lat) < 1e-7 && Math.abs(anchor.lon - focus.lon) < 1e-7) { empty(); return; }
+  const color = anchor.color || G.THEME.accent;
+  if (replayHeadLayer.options.color !== color) replayHeadLayer.setStyle({ color });
+  replayHeadLayer.setLatLngs([[anchor.lat, anchor.lon], [focus.lat, focus.lon]]);
+  if (!G.replayTrackGroup.hasLayer(replayHeadLayer)) G.replayTrackGroup.addLayer(replayHeadLayer);
+  G.s3dGlideReplayProgressHead?.(focus.lat, focus.lon, focus.alt, color);
+}
+
 export function clearReplayTrackLayers() {
   G.replayTrackBaseGroup.clearLayers();
   G.replayProgressGroup.clearLayers();
@@ -2147,6 +2177,7 @@ export function clearReplayTrackLayers() {
   G.replayProgressCutoff = -1;
   G.replayProgressKey = '';
   resetReplayProgressAppendState();
+  resetReplayHeadGlide();
   G.sync3DReplayTrack();
   G.sync3DReplayProgress([]);
   G.syncVarioLegend();
@@ -2159,6 +2190,7 @@ export function rebuildReplayTrackBase() {
   G.replayProgressCutoff = -1;
   G.replayProgressKey = '';
   resetReplayProgressAppendState();
+  resetReplayHeadGlide();
   G.replayTrackLineSig = replayTrackLineSignature();
   if (G.replaySource === 'igc') {
     // In IGC mode, progress lines are drawn in updateReplayProgressLine.
@@ -2208,23 +2240,16 @@ export function updateReplayProgressLine(wallNow, force = false) {
       G.replayProgressGroup.clearLayers();
       G.sync3DReplayProgress([]);
       G.replayProgressKey = '';
+      resetReplayHeadGlide();
       return;
     }
     if (!force && wallNow - G.replayTrackLineAtMs < 100) return;
     G.replayTrackLineAtMs = wallNow;
+    // Only the progress line is drawn (user request): the faint full-length
+    // base line under it was clutter. The signature stays because it keys the
+    // progress cache - track changes (visibility, colour, focus) must still
+    // refresh the progress line.
     const baseSig = [...G.igcTracks.values()].map(t => `${t.id}:${t.visible?1:0}:${t.color}:${t.points.length}:${G.replayFollowAddress===t.id?1:0}`).join('|');
-    if (baseSig !== G.igcReplayBaseSig) {
-      G.igcReplayBaseSig = baseSig;
-      G.replayTrackBaseGroup.clearLayers();
-      for (const t of G.igcTracks.values()) {
-        if (!t.visible) continue;
-        const isFocus = t.id === G.replayFollowAddress;
-        const basePts = thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
-        replayTrackLayers(basePts, isFocus ? 2 : 1.5, isFocus ? 0.25 : 0.18, false, t.color)
-          .forEach(l => l.addTo(G.replayTrackBaseGroup));
-      }
-      if (G.s3dArrowLayer?.lines) G.s3dSyncThreeLines();
-    }
     const focus = interpolateReplayFocusPosition(G.replayTsMs);
     const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
     const progressKey = `${baseSig}|${focusKey}|${G.igcAlignMode}`;
@@ -2277,6 +2302,13 @@ export function updateReplayProgressLine(wallNow, force = false) {
         igcProgressLayers.delete(id);
       }
     }
+    // The glide segment continues from the drawn tip, so it is anchored on the
+    // focus track's last drawn point (updated with the body at ~10 Hz).
+    const focusSeg = perSegment.find(s => s.id === G.replayFollowAddress);
+    const focusTip = focusSeg && focusSeg.points.length ? focusSeg.points[focusSeg.points.length - 1] : null;
+    replayHeadAnchor = focusTip
+      ? { lat: focusTip[0], lon: focusTip[1], alt: focusTip[2], color: focusSeg.color }
+      : null;
     G.sync3DReplayProgress(perSegment);
     G.syncVarioLegend();
     return;
@@ -2288,6 +2320,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
       G.replayProgressCutoff = -1;
       G.replayProgressKey = '';
     }
+    resetReplayHeadGlide();
     G.sync3DReplayProgress([]);
     return;
   }
@@ -2315,6 +2348,13 @@ export function updateReplayProgressLine(wallNow, force = false) {
     perSegment.push(pts);
     perMeta.push({ realCount: lo, hasFocus: !!(focus && !focus.noFix && pts.length && valid.length && G.replayTsMs >= valid[0][3] * 1000 && G.replayTsMs <= valid[valid.length - 1][3] * 1000 && lo > 0) });
   }
+  let headTip = null;
+  for (let i = perSegment.length - 1; i >= 0 && !headTip; i--) {
+    if (perSegment[i].length) headTip = perSegment[i][perSegment[i].length - 1];
+  }
+  replayHeadAnchor = headTip
+    ? { lat: headTip[0], lon: headTip[1], alt: headTip[2], color: replayProgressColor() }
+    : null;
   const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)}` : '';
   const key = `${G.replayTrackLineSig}|${cutoffTotal}|${focusKey}`;
   if (!force && key === G.replayProgressKey) return;
@@ -2384,6 +2424,9 @@ export function updateReplayTrackLine(force = true) {
 }
 
 export function maybeUpdateReplayTrackLine(wallNow) {
+  // The head glide is per frame (a 2-point segment), independent of the body
+  // cadence below - that is what keeps the line tip on the marker.
+  glideReplayProgressHead();
   // The signature filters the whole focus track and rebuilds the render
   // segments: O(track) work that only changes on data/window/zoom edits, not
   // per frame. Recompute at ~10 Hz; the progress line still updates below.
