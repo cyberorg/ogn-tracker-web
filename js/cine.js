@@ -428,6 +428,10 @@ let cineShotHistory = [];           // recent shot sequence for narrative variet
 // director. cineManualHoldOverrideMs is a test/diagnostic hook to keep a shot
 // fixed for long-running measurements (null = use the shot's own hold).
 let cineManualUntilMs = 0;
+// A manual pick is an explicit request: blend to it at the base pace (the
+// relaxed 1.8x makes a big shot change take ~15 s and read as "not applied").
+// Only the transition is boosted - the shot's own character keeps its pace.
+let cineManualBlendUntilMs = 0;
 let cineManualHoldOverrideMs = null;
 export function setCineManualHoldMs(ms) {
   cineManualHoldOverrideMs = ms == null ? null : Number(ms);
@@ -2331,6 +2335,7 @@ export function cineUpdate(inp) {
   // zoom delta, and easing straight to that step still starts each move at full
   // speed (the fast bursts in the axis trace). The smoothed target turns every
   // switch into one monotone ramp.
+  const blendPace = nowMs < cineManualBlendUntilMs ? Math.min(pace, 1) : pace;
   if (def.static) {
     cineZoomTargetSmooth = zoom; // nothing to smooth on a shot that holds still
   } else {
@@ -2341,17 +2346,17 @@ export function cineUpdate(inp) {
       // Hysteresis: only a deliberate or dwelled-out reversal gets through, so
       // a jittering target cannot pump the dolly.
       const latched = cineLatchZoomTarget(zoom, nowMs);
-      const kZoomT = 1 - Math.exp(-(dt / 1000) / (CINE_ZOOM_TARGET_TAU_S * CINE_MOTION_SCALE * pace));
+      const kZoomT = 1 - Math.exp(-(dt / 1000) / (CINE_ZOOM_TARGET_TAU_S * CINE_MOTION_SCALE * blendPace));
       cineZoomTargetSmooth += (latched - cineZoomTargetSmooth) * kZoomT;
     }
   }
-  const tauS = (inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S)) * CINE_MOTION_SCALE * pace;
+  const tauS = (inp.fullTask ? 2.5 : (Number(def.tauS) || CINE_BLEND_TAU_S)) * CINE_MOTION_SCALE * blendPace;
   const k = 1 - Math.exp(-(dt / 1000) / tauS);
   // Landing keeps its real-time urgency (no cap); relaxed shots divide rates
   // by the pace and accelerations by its square so every move keeps its shape
   // and only takes longer.
-  const rateScale = def.family === 'landing' ? 0 : 1 / pace;
-  const accelScale = def.family === 'landing' ? 0 : 1 / (pace * pace);
+  const rateScale = def.family === 'landing' ? 0 : 1 / blendPace;
+  const accelScale = def.family === 'landing' ? 0 : 1 / (blendPace * blendPace);
   // Acceleration-limited easing: the cap alone steps velocity to its limit in
   // one frame at every shot boundary (measured 723 deg/s^2 on the orbit - the
   // stutter at the START/END of scenes while the middle is smooth). Limiting
@@ -2501,6 +2506,7 @@ function armManualShotHold() {
     ? cineManualHoldOverrideMs
     : Math.max(CINE_MANUAL_HOLD_MIN_MS, Number(CINE_SHOTS[cineShot]?.minMs) || CINE_MIN_SHOT_MS);
   cineManualUntilMs = cinePacedMs + hold;
+  cineManualBlendUntilMs = cinePacedMs + 6000;
 }
 // Leaving cinematic: back to auto and drop per-session motion/tour state.
 // Every field the director accumulates is reset here: half-resets used to leak

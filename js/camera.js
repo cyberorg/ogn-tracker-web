@@ -2188,16 +2188,25 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // Off-frame: widen for a few seconds - a pull-back shrinks the screen
         // offset proportionally, so it always re-frames, unlike a pitch guess.
         if (margin > 0) followCtx.cineFrameWidenUntilMs = nowW + 4000;
-        // Gentle pitch trim while the subject is above the frame: a high pitch
-        // aims at the ground past it, so the top edge cuts it off. Steer the
-        // pitch down at a watched rate (no sudden moves) and relax back inside.
-        const abovePx = Math.max(0, -pos.y);
-        const trimWant = abovePx > 0
-          ? -Math.min(followCtx.CINE_FRAME_TRIM_MAX_DEG(), 4 + (abovePx / Math.max(1, pos.h)) * 12)
+        // Gentle pitch trim while the subject is above OR below the frame.
+        // Above: a high pitch aims at the ground past it, so the top edge cuts
+        // it off. Below: the subject sits nearly under the camera (terrain-safe
+        // eye lift), and the bottom edge only passes the nadir at low pitch -
+        // both cases want the pitch steered DOWN at a watched rate (no sudden
+        // moves), relaxing back once the subject is inside.
+        const vertOffPx = Math.max(0, -pos.y, pos.y - pos.h);
+        // Below the frame the subject is nearly under the camera (the eye sits
+        // tens of km up at replay zoom), so recovery needs a low pitch: steer
+        // harder the further out it is, but keep it watched - no sudden moves.
+        const belowPx = Math.max(0, pos.y - pos.h);
+        const trimMax = belowPx > 0 ? followCtx.CINE_FRAME_TRIM_MAX_DEG() * 1.7 : followCtx.CINE_FRAME_TRIM_MAX_DEG();
+        const trimWant = vertOffPx > 0
+          ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, pos.h)) * 12)
           : 0;
         const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
         followCtx.cineFrameTrimAtMs = nowW;
-        const step = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * dtT;
+        const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * (belowPx > 0 ? 3 : 1);
+        const step = trimRate * dtT;
         followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
         if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
       }
