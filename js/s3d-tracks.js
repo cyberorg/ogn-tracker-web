@@ -1193,19 +1193,10 @@ function s3dSyncThreeLines() {
     }
     s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.tracks, otherTracks);
 
-    const replayBase = [];
-    if (ctx.replaySource() === 'igc') {
-      for (const t of ctx.igcTracks().values()) {
-        if (!t.visible) continue;
-        const isFocus = t.id === ctx.replayFollowAddress();
-        const basePts = ctx.thinReplayPoints(t.points, 1500).map(p => [p[0], p[1], p[2], p[3]]);
-        // First-person view: the IGC base track ahead of the playhead is the
-        // "rushing track" — drop it to a whisper so terrain dominates.
-        const baseOpacity = isFocus ? (ctx.replayFpvActive() ? 0.08 : 0.25) : 0.18;
-        if (basePts.length >= 2) replayBase.push({ points: basePts, color: t.color, opacity: baseOpacity, widthPx: isFocus ? 2 : 1.5, key: `igc:${t.id}` });
-      }
-    }
-    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, replayBase);
+    // No full-length base line in replay (user request, Dec 22 2026): only the
+    // progress tube shows the path, the base under it was clutter. The IGC
+    // base used to be rebuilt here from ctx.igcTracks() at 0.18-0.25 opacity.
+    s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, []);
   }
   s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.stations, ctx.stationRangeSegments());
 }
