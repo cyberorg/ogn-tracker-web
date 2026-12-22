@@ -225,7 +225,11 @@ function ensureMarkerGroundSpots() {
     transparent: true,
     opacity: 0.8,
     alphaTest: 0.05,
-    depthWrite: false
+    depthWrite: false,
+    // Always on top, like the DOM ground-stick markers: the dot sits 6 m over
+    // the terrain, which is inside the depth precision at distance, so depth
+    // testing made it pop in and out while the camera moved.
+    depthTest: false
   });
   const pts = new THREE.Points(s3dGroundSpotGeometry(THREE, cap), mat);
   pts.frustumCulled = false;

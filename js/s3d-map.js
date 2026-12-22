@@ -2430,7 +2430,7 @@ function buildSatelliteVectorStyle() {
           ]
         });
       } finally { clearTimeout(timer); }
-    })().catch(err => { viewCtx.s3dSatVectorStylePromise = null; viewCtx.s3dSatVectorStatus = 'failed'; viewCtx.s3dSatVectorFailedAtMs = Date.now(); throw err; });
+    })().catch(err => { console.warn('Satellite vector style build failed:', err); viewCtx.s3dSatVectorStylePromise = null; viewCtx.s3dSatVectorStatus = 'failed'; viewCtx.s3dSatVectorFailedAtMs = Date.now(); throw err; });
   }
   return viewCtx.s3dSatVectorStylePromise;
 }
@@ -2508,7 +2508,7 @@ function set3DBaseStyle(key) {
     // fallback when it misses, and a same-key selection used to return
     // early - so the upgrade could never apply at all.
     const appliedVector = !!viewCtx.map3d()?.getStyle()?.layers?.some(l => /^satlabel-/.test(l.id));
-    if (!(key === 'satellite' && viewCtx.s3dSatVectorStyleBuilt && !appliedVector)) return;
+    if (!(key === 'satellite' && viewCtx.s3dSatVectorStyleBuilt && viewCtx.map3dReady && !appliedVector)) return;
   }
   const seq = ++viewCtx.s3dStyleSwapSeq;
   const prevKey = viewCtx.map3dBaseKey;
@@ -2614,12 +2614,35 @@ function set3DBaseStyle(key) {
     // stored even when the budget race is lost - the fetch keeps running and
     // a later satellite selection (same-key re-selection included, above)
     // applies it.
+    const satPromise = buildSatelliteVectorStyle();
     Promise.race([
-      buildSatelliteVectorStyle().then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; }),
+      satPromise.then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), viewCtx.S3D_SAT_VECTOR_BUDGET_MS())),
     ])
       .catch(() => {})
       .finally(applyStyle);
+    // Auto-apply the vector upgrade whenever the fetch lands late: swap the
+    // already-active satellite style once the camera is at rest. Guarded
+    // against re-entry by map3dReady (false while a swap runs) and by the
+    // satlabel-* presence check, so it can never loop.
+    satPromise.then(constructed => {
+      viewCtx.MAP3D_BASE_STYLES().satellite = constructed;
+      // The raster swap from the lost race may still be in flight when the
+      // fetch lands: retry for a while instead of giving up on the first
+      // not-ready moment (a silent one-shot check never applied anything).
+      const applyWhenIdle = (tries) => {
+        const m = viewCtx.map3d();
+        if (!m || viewCtx.map3dBaseKey !== 'satellite') return;
+        if (m.getStyle()?.layers?.some(l => /^satlabel-/.test(l.id))) return;
+        if (!viewCtx.map3dReady) {
+          if (tries > 0) setTimeout(() => applyWhenIdle(tries - 1), 500);
+          return;
+        }
+        if (m.isMoving?.()) { m.once('idle', () => applyWhenIdle(tries)); return; }
+        set3DBaseStyle('satellite');
+      };
+      applyWhenIdle(40);
+    }).catch(() => {});
   } else {
     applyStyle();
   }

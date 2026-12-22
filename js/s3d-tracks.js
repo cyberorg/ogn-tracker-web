@@ -636,7 +636,15 @@ function s3dGroundShadowSamples(points) {
 // Re-sample the stored points in place instead - no tube rebuild - whenever
 // the terrain version changes and some shadow sample is still unresolved.
 let s3dShadowTerrainVersion = -1;
+let s3dShadowStableVersion = -1;
+let s3dShadowStableSinceMs = 0;
 let s3dShadowUnresolved = 0;
+// Re-drape only after the terrain version has been stable this long. DEM
+// tiles land continuously while the camera moves (pan/zoom/rotate, and the
+// cinematic director, whose per-frame jumpTo never registers as "moving"), and
+// every version bump used to rewrite every shadow vertex - that rewrite is the
+// flicker. At rest the repair runs once and stops.
+const S3D_SHADOW_REPAIR_SETTLE_MS = 1500;
 
 function s3dShadowSamplePosition(sample) {
   // Footprint max, not the point sample: the rendered terrain mesh is coarser
@@ -663,13 +671,25 @@ function s3dWalkGroundShadows(object, visit) {
 
 function s3dRefreshShadowTerrain() {
   if (s3dShadowUnresolved <= 0) return;
-  // Never rewrite shadow vertices mid-gesture: during a pan/zoom/rotate DEM
-  // tiles land constantly, and every terrain-version change used to re-sample
-  // and rewrite the whole shadow - visible as flicker on any interaction.
-  // The moveend render (and the 16 s retry) run this again once at rest.
+  // Never rewrite shadow vertices mid-gesture (see the settle debounce below
+  // for the camera paths this flag does not cover).
   if (ctx.cameraMovingNow?.()) return;
   const version = ctx.s3dTerrainVersion();
   if (version === s3dShadowTerrainVersion) return;
+  const now = performance.now();
+  if (version !== s3dShadowStableVersion) {
+    s3dShadowStableVersion = version;
+    s3dShadowStableSinceMs = now;
+    // Re-render once the settle window has passed even if the map is idle.
+    if (s3dShadowRetryTimer === null) {
+      s3dShadowRetryTimer = setTimeout(() => {
+        s3dShadowRetryTimer = null;
+        try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+      }, S3D_SHADOW_REPAIR_SETTLE_MS + 100);
+    }
+    return;
+  }
+  if (now - s3dShadowStableSinceMs < S3D_SHADOW_REPAIR_SETTLE_MS) return;
   s3dShadowTerrainVersion = version;
   const lines = ctx.s3dArrowLayer()?.lines;
   if (!lines) return;
@@ -705,6 +725,7 @@ function s3dScheduleShadowRetry() {
     s3dShadowRetryTimer = null;
     if (s3dShadowUnresolved <= 0) return;
     s3dShadowTerrainVersion = -1;
+    s3dShadowStableVersion = -1;
     try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
   }, 16000);
 }
