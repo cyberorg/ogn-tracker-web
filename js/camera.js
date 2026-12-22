@@ -1777,10 +1777,17 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // movie camera never matches a course swing 1:1 on a slow scene. Action
       // shots keep the helicopter-slow baseline.
       const cinePace = Math.max(1, Number(followCtx.cineCurrentPace()) || 1);
+      // The base bearing follows the subject's COURSE at content pace, not wall
+      // pace: at Nx replay the course swings Nx faster in wall time, and a base
+      // matching it spun the whole view with every thermal (user directive Dec
+      // 22 2026: "view should not keep spinning with the subject, it should do
+      // what the scene is supposed to do"). Dividing the caps by speed leaves
+      // 1x/live byte-identical and lets the shot's own orbit be the motion.
+      const spinScale = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
       const gimbalTauS = followCtx.CINE_GIMBAL_TAU_S() * Math.min(1.4, cinePace);
       const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0);
-      const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace;
-      const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace;
+      const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace / spinScale;
+      const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace / spinScale;
       const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
       const dtTarget = Math.max(0, Math.min(0.25, (nowW - (followCtx.cineGimbalTargetAtMs || nowW)) / 1000));
       followCtx.cineGimbalTargetAtMs = nowW;
@@ -1828,7 +1835,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // A locked frame is circling on purpose - the heading error IS the
       // circle there, not a lost subject - so the widen fades out with the lock
       // (the out-of-viewport guard below still protects a genuinely lost one).
-      const errAbs = Math.abs(gimbalErr) * (1 - lockW);
+      const errAbs = Math.abs(gimbalErr) * (1 - lockW) / spinScale;
       if (errAbs > followCtx.CINE_SUBJECT_ERR_ZOOM_IN_DEG()) followCtx.cineSubjectErrLatched = true;
       else if (errAbs < followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) followCtx.cineSubjectErrLatched = false;
       // Widen either for a big heading error or while the subject is off-frame
