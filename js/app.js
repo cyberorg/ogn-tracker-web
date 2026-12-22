@@ -3708,6 +3708,8 @@ function syncAll3DData() {
     }
     sync3DLive(filtered());
   }
+  // A 🎬 tap that raced the 3D startup is retried here (map load / resume).
+  maybeResumeCineActivation();
 }
 
 
@@ -10036,6 +10038,27 @@ function syncCineButton() {
   btn.title = title;
   btn.setAttribute('aria-label', title);
 }
+// The 🎬 tap can land while the 3D map is still starting: setReplayChase()/
+// setFollowChase() silently refuse until map3dReady, leaving cinematic flagged
+// on but inert (button unlit, nothing moving) until the user taps again. Keep
+// that one intent and retry as soon as the map is usable - syncAll3DData runs
+// on map load and on resume, the two moments the refusal stops. One-shot: a
+// later FPV pick or a cine-off tap drops it, and a boot with cinematicMode
+// persisted on never auto-enters chase.
+let cineActivationPending = false;
+function maybeResumeCineActivation() {
+  if (!cineActivationPending) return;
+  if (!cinematicMode) { cineActivationPending = false; return; }
+  if (!map3dReady || !map3dActive || map3dPaused) return;
+  if (replayActive ? (replayChaseActive || !replayFollowAddress) : (followChaseActive || !followedAddress)) {
+    cineActivationPending = false;
+    return;
+  }
+  if (replayActive) setReplayChase(true);
+  else setFollowChase(true);
+  if (replayActive ? replayChaseActive : followChaseActive) cineActivationPending = false;
+}
+
 // Bounded camera preview after a shot command. The cine pose is applied by the
 // playback/follow loop, so with the replay paused a [ ] / 0 / 1-5 press (or the
 // button hold) changed director state with nothing visible - "manual cycling
@@ -10144,6 +10167,9 @@ $('cineBtn')?.addEventListener('click', () => {
   }
   saveMenuPrefs();
   syncCineButton();
+  cineActivationPending = cinematicMode && (replayActive
+    ? (!replayChaseActive && !!replayFollowAddress)
+    : (!followChaseActive && !!followedAddress));
   render();
 });
 // The follow-mode button's `hidden` flag is the single source of truth for
