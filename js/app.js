@@ -424,6 +424,7 @@ let tracksVisible = true;
 let savedTracksVisible = true;
 let replayTimeMode = 'browser'; // 'browser' clock or time at the current trackpoint
 let varioSoundOn = false;
+let varioSoundSinkOn = false; // climb+sink mode (sink tone only meaningful while on)
 let s3dAltitudeLine = false;
 let s3dHighContrast = false;
 let s3dHaloEnabled = true;
@@ -483,6 +484,7 @@ try {
   if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(prefs.listSort)) listSort = prefs.listSort;
   if (prefs.replayTimeMode === 'track') replayTimeMode = 'track';
   if (prefs.varioSound === true) varioSoundOn = true;
+  if (prefs.varioSoundSink === true && varioSoundOn) varioSoundSinkOn = true;
   if (prefs.cinematicMode === true) cinematicMode = true;
   if (prefs.cineSlowmo === true) cineSlowmoOn = true;
   // Pan-test capture aid: ?cinePanTest=1 forces long tour pans on demand
@@ -613,6 +615,7 @@ initPrefs({
   get replayTimeMode() { return replayTimeMode; },
   set replayTimeMode(v) { replayTimeMode = v; },
   varioSoundOn: () => varioSoundOn,
+  varioSoundSinkOn: () => varioSoundSinkOn,
   cinematicMode: () => cinematicMode,
   cineSlowmoOn: () => cineSlowmoOn,
   s3dAltitudeLine: () => s3dAltitudeLine,
@@ -4101,6 +4104,8 @@ initHud({
   aircraft: () => aircraft,
   get varioSoundOn() { return varioSoundOn; },
   set varioSoundOn(v) { varioSoundOn = v; },
+  get varioSoundSinkOn() { return varioSoundSinkOn; },
+  set varioSoundSinkOn(v) { varioSoundSinkOn = v; },
   windFlowHighSpec: () => windFlowHighSpec,
   airspaceLayer: () => airspaceLayer,
   focusCourseRaw,
@@ -5863,6 +5868,7 @@ function handleCineSlowmoChanged(on) {
   } else if (varioSoundForcedBySlowmo) {
     varioSoundForcedBySlowmo = false;
     varioSoundOn = false;
+    varioSoundSinkOn = false;
     stopVarioAudio();
     syncVarioSoundState();
   }
