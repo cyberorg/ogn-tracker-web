@@ -354,7 +354,6 @@ let cineSlowmoMs = 0;               // eased 0..1 strength of the 1x replay spee
 let cineSlowmoArmed = false;        // hysteresis latch while a climb is framed
 let cineSlowmoHoldMs = 0;           // wall time spent waiting to release
 const CINE_SLOWMO_ENGAGE_MPS = 5;
-const CINE_SLOWMO_RELEASE_MPS = 2;
 const CINE_SLOWMO_RELEASE_HOLD_MS = 5000;
 const CINE_SLOWMO_EASE_MS = 800;
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
@@ -1591,23 +1590,25 @@ function cinePacedNowMs() {
 // Main director tick: runs every frame, advances paced clock, scores shots,
 // switches when terrain ready, eases pose with Hollywood techniques.
 // Replay slow-motion: while the framed subject climbs hard, cap the replay
-// speed at 1x (only when the user runs faster). Hysteresis: engage at 5 m/s,
-// release at 2 m/s only after 5 s below it, so thermal pauses do not pump the
-// speed. Eased both ways (0.8 s) - quick, but never abrupt.
+// speed at 1x (only when the user runs faster). The 5 s release hold starts as
+// soon as the climb drops below the trigger and is cancelled only by a climb
+// back to it - a fixed lower release threshold made thermal oscillation
+// (0..3 m/s) restart the countdown forever. Eased both ways (0.8 s) - quick,
+// but never abrupt.
 function cineUpdateSlowmo(climbMps, dtMs) {
   const dt = Math.max(1, Math.min(400, dtMs || 16));
   const enabled = !!(cineExtraCtx?.cineSlowmoEnabled?.() && cineExtraCtx?.replayActive?.());
   const climb = Number.isFinite(climbMps) ? climbMps : 0;
-  if (enabled && !cineSlowmoArmed && climb >= CINE_SLOWMO_ENGAGE_MPS) {
+  if (enabled && climb >= CINE_SLOWMO_ENGAGE_MPS) {
     cineSlowmoArmed = true;
     cineSlowmoHoldMs = 0;
-  } else if (cineSlowmoArmed && climb <= CINE_SLOWMO_RELEASE_MPS) {
-    cineSlowmoHoldMs += dt;
-    if (!enabled || cineSlowmoHoldMs >= CINE_SLOWMO_RELEASE_HOLD_MS) cineSlowmoArmed = false;
   } else if (cineSlowmoArmed) {
-    cineSlowmoHoldMs = 0; // climbing again: cancel the pending release
+    cineSlowmoHoldMs += dt;
+    if (!enabled || cineSlowmoHoldMs >= CINE_SLOWMO_RELEASE_HOLD_MS) {
+      cineSlowmoArmed = false;
+      cineSlowmoHoldMs = 0;
+    }
   }
-  if (!enabled) cineSlowmoArmed = false;
   const target = cineSlowmoArmed ? 1 : 0;
   const prev = cineSlowmoMs;
   const step = dt / CINE_SLOWMO_EASE_MS;
