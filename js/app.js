@@ -5604,6 +5604,17 @@ function resetFpvCameraState() {
   resetHudClimbState();
 }
 
+/** A manual cine shot pick (pin or hold) is an explicit request for that
+ *  shot: drop the user's manual chase pitch/zoom, which otherwise outrank the
+ *  shot's framing (camera.js skips chasePitch/cine zoom while they are set)
+ *  and make every scene change look identical. */
+function releaseChaseUserFraming() {
+  chaseUserPitchSet = false;
+  chaseUserPitch = null;
+  chaseUserAdjusted = false;
+  chaseUserZoom = null;
+}
+
 /** Persist a manual CC pitch and push it to the camera immediately. */
 function setCcManualPitch(pitch) {
   const p = Math.max(0, Math.min(85, pitch));
@@ -9628,6 +9639,7 @@ document.addEventListener('keydown', event => {
   // Cinematic camera: [ / ] cycle shots, 0 returns to auto, 1-5 pin a shot.
   if (cinematicMode && cineKeyCommand(event.key)) {
     event.preventDefault();
+    releaseChaseUserFraming();
     syncCineButton();
     // Paused replay: the playback loop that applies the cine pose is not
     // running, so a shot change would be invisible without this.
@@ -10071,6 +10083,7 @@ $('cineBtn')?.addEventListener('pointerdown', (e) => {
     if (!cineButtonUiState().running) return;
     cineBtnHoldConsumed = true;
     if (cineKeyCommand(']')) {
+      releaseChaseUserFraming();
       syncCineButton();
       showToast(`Cinematic shot: ${cineButtonState().label}`);
       kickCinePreview();
