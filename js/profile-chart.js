@@ -372,10 +372,467 @@ function setProfile(on) {
       ctx.profileDatumHideTimer = null;
     }
   }
+  // The track panel stacks against the terrain panel: re-place it on toggle.
+  if (trackProfileOn) renderTrackProfile(true);
+}
+
+// --- Track profile panel: altitude over time for the selected aircraft ---
+// State lives in this module (the app only supplies the pseudo-layer toggle
+// via setTrackProfile). Series are cached per subject by
+// trackProfileCacheKey so the per-tick replay path is a cache hit that only
+// moves the playhead group; full SVG rebuilds are signature-gated.
+let trackProfileOn = false;
+let trackProfileCollapsed = false;
+let trackProfilePos = null; // { top, h } relative to .map-wrap; null = CSS/stacked default
+let trackProfileSig = '';
+let trackProfileGeom = null;
+let trackProfileDrag = null;
+let trackProfileDragMoved = false;
+let trackProfileSeekDrag = null;
+const trackProfileCache = new Map();
+
+function syncTrackProfileLauncher(show) {
+  const c = ctx.trackProfileLauncherControl?.()?.getContainer?.();
+  if (c) c.hidden = !show;
+}
+// Panel/launcher visibility is state-driven (on/collapsed), synced only when
+// that state changes - not on every render tick.
+function syncTrackProfileUi() {
+  const panel = ctx.$('trackProfilePanel');
+  if (panel) panel.hidden = !trackProfileOn || trackProfileCollapsed;
+  syncTrackProfileLauncher(trackProfileOn && trackProfileCollapsed);
+}
+
+function trackProfileSubjects() {
+  const out = [];
+  if (ctx.replayActive()) {
+    if (ctx.replaySource() === 'igc') {
+      const tracks = [...(ctx.igcTracks()?.values() || [])].filter(t => t && t.visible && Array.isArray(t.points) && t.points.length);
+      if (!tracks.length) return out;
+      const mode = ctx.igcAlignMode?.();
+      const boundsStart = mode === 'start' ? ctx.igcTimeBounds?.()?.startMs : undefined;
+      const mk = (t, primary) => ({
+        id: t.id, label: t.label || t.id, points: t.points, color: t.color, primary,
+        shift: ctx.trackProfileAlignOffsetMs(mode, t.startMs, boundsStart)
+      });
+      const primary = tracks.find(t => t.id === ctx.replayFollowAddress?.()) || tracks[0];
+      for (const t of tracks) {
+        if (t === primary) continue;
+        if (out.length >= 5) break;
+        out.push(mk(t, false));
+      }
+      out.push(mk(primary, true));
+      return out;
+    }
+    const addr = ctx.replayFollowAddress?.();
+    const pts = ctx.replayTrackPoints?.() || [];
+    if (addr && pts.length) {
+      out.push({
+        id: addr, label: ctx.replayFocusLabel?.() || addr, points: pts, primary: true,
+        color: (() => { try { return ctx.replayColorFor(addr); } catch (_) { return null; } })()
+      });
+    }
+    return out;
+  }
+  const sel = ctx.selectedTracks();
+  if (!sel || !sel.size) return out;
+  const entries = [...sel.entries()].filter(([, e]) => e && Array.isArray(e.points) && e.points.length);
+  if (!entries.length) return out;
+  const followed = ctx.followedAddress?.();
+  let primaryAddr = entries.some(([a]) => a === followed) ? followed : entries[entries.length - 1][0];
+  const others = entries.filter(([a]) => a !== primaryAddr).slice(-5);
+  for (const [addr, entry] of others) out.push(trackProfileLiveSubject(addr, entry, false));
+  const pEntry = sel.get(primaryAddr);
+  if (pEntry) out.push(trackProfileLiveSubject(primaryAddr, pEntry, true));
+  return out;
+}
+function trackProfileLiveSubject(addr, entry, primary) {
+  const ac = ctx.findAircraftByAddress?.(addr);
+  return {
+    id: addr, label: ac ? ctx.displayName(ac) : addr, points: entry.points,
+    color: entry.color, primary
+  };
+}
+
+// One cache entry per subject (its latest key); appends re-key every packet,
+// so without this the FIFO could hold 32 full copies of one growing track.
+const trackProfileLastKeyById = new Map();
+function trackProfileCachedSeries(subject, cap) {
+  const base = `${subject.id}|${subject.shift || 0}`;
+  const key = `${ctx.trackProfileCacheKey(base, subject.points)}|${cap}`;
+  let hit = trackProfileCache.get(key);
+  if (hit) return hit;
+  const series = ctx.trackProfileSeries(subject.points, subject.shift || 0);
+  hit = { series, runs: ctx.trackProfileDecimate(series, cap) };
+  const prev = trackProfileLastKeyById.get(base);
+  if (prev && prev !== key) trackProfileCache.delete(prev);
+  trackProfileLastKeyById.set(base, key);
+  trackProfileCache.set(key, hit);
+  if (trackProfileCache.size > 32) trackProfileCache.delete(trackProfileCache.keys().next().value);
+  return hit;
+}
+
+function applyTrackProfilePosition() {
+  const panel = ctx.$('trackProfilePanel');
+  const wrap = ctx.$('mapWrap');
+  if (!panel || !wrap) return;
+  if (trackProfilePos) {
+    const maxTop = Math.max(4, wrap.clientHeight - panel.offsetHeight - 4);
+    panel.style.bottom = 'auto';
+    const top = ctx.reanchorAxis(trackProfilePos.top, trackProfilePos.h, wrap.clientHeight);
+    trackProfilePos.top = Math.min(maxTop, Math.max(4, Number(top) || 4));
+    panel.style.top = `${trackProfilePos.top}px`;
+    return;
+  }
+  // No saved position: CSS slot (top on desktop, bottom on mobile), stacked
+  // against the terrain panel when that one is visible so they never overlap.
+  panel.style.top = '';
+  panel.style.bottom = '';
+  const tp = ctx.$('profilePanel');
+  if (tp && !tp.hidden) {
+    const wRect = wrap.getBoundingClientRect(), tRect = tp.getBoundingClientRect();
+    if (window.matchMedia?.('(max-width:800px)').matches) {
+      panel.style.bottom = `${Math.max(4, wrap.clientHeight - (tRect.top - wRect.top) + 8)}px`;
+    } else {
+      panel.style.top = `${tRect.bottom - wRect.top + 8}px`;
+    }
+  }
+}
+
+function updateTrackProfilePlayhead() {
+  const geom = trackProfileGeom;
+  if (!geom || !geom.playheadEl) return;
+  let t = null, alt = null;
+  if (ctx.replayActive()) {
+    t = ctx.replayTsMs?.();
+    if (t != null) alt = ctx.trackProfileAltAt(geom.primary.series, t);
+  } else if (geom.livePoint) {
+    t = geom.livePoint.t;
+    alt = geom.livePoint.alt;
+  }
+  const { t0, t1 } = geom.extents;
+  if (t == null || t < t0 || t > t1) { geom.playheadEl.setAttribute('opacity', '0'); return; }
+  geom.playheadEl.setAttribute('opacity', '1');
+  geom.playheadEl.setAttribute('transform', `translate(${geom.xOf(t).toFixed(1)} 0)`);
+  if (alt != null) {
+    geom.playheadDot.setAttribute('cy', geom.yOf(alt).toFixed(1));
+    geom.playheadDot.setAttribute('opacity', '1');
+  } else {
+    geom.playheadDot.setAttribute('opacity', '0');
+  }
+}
+
+function trackProfilePrimaryPaths(subject, runs, xOf, yOf) {
+  const fallback = subject.color || ctx.THEME().accent;
+  let html = '';
+  for (const run of runs) {
+    // Singleton runs (sparse fixes separated by >gap silences) draw as dots
+    // so a parked/sparse device's chart isn't blank.
+    if (run.length === 1) {
+      const q = run[0];
+      html += `<circle cx="${xOf(q.t).toFixed(1)}" cy="${yOf(q.alt).toFixed(1)}" r="2.5" fill="${ctx.esc(ctx.trackProfileColor(q.climb) || fallback)}"/>`;
+      continue;
+    }
+    if (run.length < 2) continue;
+    let curKey = null, curStroke = '', curD = '';
+    const flush = () => { if (curD) html += `<path d="${curD}" fill="none" stroke="${ctx.esc(curStroke)}" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"/>`; };
+    for (let i = 1; i < run.length; i++) {
+      let col = ctx.trackProfileColor(run[i].climb) || ctx.trackProfileColor(run[i - 1].climb);
+      let stroke = fallback, key = 'fallback';
+      if (col) {
+        const q = col.match(/\d+/g).map(v => Math.round(Number(v) / 16) * 16);
+        stroke = `rgb(${q.join(',')})`;
+        key = q.join(',');
+      }
+      const x1 = xOf(run[i - 1].t).toFixed(1), y1 = yOf(run[i - 1].alt).toFixed(1);
+      const x2 = xOf(run[i].t).toFixed(1), y2 = yOf(run[i].alt).toFixed(1);
+      if (key !== curKey) { flush(); curKey = key; curStroke = stroke; curD = `M${x1} ${y1}L${x2} ${y2}`; }
+      else curD += `L${x2} ${y2}`;
+    }
+    flush();
+  }
+  return html;
+}
+
+function trackProfileOtherPaths(subject, runs, xOf, yOf) {
+  const color = subject.color || ctx.THEME().muted;
+  let html = '';
+  for (const run of runs) {
+    if (run.length === 1) {
+      const q = run[0];
+      html += `<circle cx="${xOf(q.t).toFixed(1)}" cy="${yOf(q.alt).toFixed(1)}" r="2" fill="${ctx.esc(color)}" opacity="0.85"/>`;
+      continue;
+    }
+    if (run.length < 2) continue;
+    const pts = run.map(q => `${xOf(q.t).toFixed(1)},${yOf(q.alt).toFixed(1)}`).join(' ');
+    html += `<polyline points="${pts}" fill="none" stroke="${ctx.esc(color)}" stroke-width="1.5" opacity="0.85" stroke-linejoin="round"/>`;
+  }
+  return html;
+}
+
+function renderTrackProfile(force = false) {
+  if (!trackProfileOn || trackProfileCollapsed) { trackProfileSig = ''; return; }
+  const panel = ctx.$('trackProfilePanel');
+  if (!panel) return;
+  const body = ctx.$('trackProfileBody');
+  const titleEl = ctx.$('trackProfileTitle');
+  const readoutEl = ctx.$('trackProfileReadout');
+
+  const subjects = trackProfileSubjects();
+  const primaryId = subjects.find(s => s.primary)?.id || '';
+  // Cheap per-tick signature with NO layout reads: geometry (width/height,
+  // stacking against the terrain panel) only changes through the events that
+  // call renderTrackProfile(true) (resize, overlay toggles, panel drags), so
+  // the replay tick and live appends cost a string compare + playhead move.
+  const sig = [ctx.replayActive() ? `r:${ctx.replaySource()}` : 'live', ctx.igcAlignMode?.() || '', primaryId,
+    subjects.map(s => ctx.trackProfileCacheKey(s.id + '|' + (s.shift || 0), s.points)).join('|')].join('~');
+  if (!force && sig === trackProfileSig) { updateTrackProfilePlayhead(); return; }
+  trackProfileSig = sig;
+
+  if (ctx.$('trackProfileToggle') && !ctx.$('trackProfileToggle').innerHTML.trim()) {
+    ctx.$('trackProfileToggle').innerHTML = ctx.PANEL_CHEVRON_ICON();
+  }
+  ctx.$('trackProfileToggle')?.setAttribute('aria-expanded', 'true');
+  panel.classList.remove('collapsed');
+  panel.classList.toggle('replay', !!ctx.replayActive());
+  applyTrackProfilePosition();
+
+  const cs = getComputedStyle(body);
+  const innerW = body.clientWidth - parseFloat(cs.paddingLeft || '0') - parseFloat(cs.paddingRight || '0');
+  const W = Math.max(320, Math.round(Number.isFinite(innerW) ? innerW : 600));
+  const H = Math.max(60, Math.round(body.querySelector?.('svg.track-profile-svg')?.getBoundingClientRect?.().height ||
+    (window.matchMedia?.('(max-width:800px)').matches ? 84 : 110)));
+
+  const cap = Math.max(400, W * 2);
+  const built = subjects.map(s => ({ subject: s, ...trackProfileCachedSeries(s, cap) }));
+  const primaryBuilt = built.find(b => b.subject.primary) || built[built.length - 1];
+  const extents = primaryBuilt ? ctx.trackProfileExtents(built.map(b => b.series)) : null;
+  if (!primaryBuilt || !extents) {
+    trackProfileGeom = null;
+    if (titleEl) titleEl.textContent = 'Track profile';
+    if (readoutEl) {
+      readoutEl.textContent = subjects.length
+        ? (ctx.replayActive() ? 'No altitude data for the focused track yet' : 'No altitude data for the selected track(s)')
+        : ctx.replayActive()
+          ? (ctx.replayFollowAddress?.() ? 'Loading focused track…' : 'Focus an aircraft in replay to see its altitude profile')
+          : 'Select a track to see its altitude profile';
+    }
+    if (body.innerHTML) body.innerHTML = '';
+    return;
+  }
+
+  const top = 10, bottom = 22;
+  const { min, max, span, t0, t1 } = extents;
+  const xOf = t => ((t - t0) / Math.max(1, t1 - t0)) * W;
+  const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
+  let paths = '';
+  for (const b of built) {
+    paths += b.subject.primary
+      ? trackProfilePrimaryPaths(b.subject, b.runs, xOf, yOf)
+      : trackProfileOtherPaths(b.subject, b.runs, xOf, yOf);
+  }
+  const dotColor = primaryBuilt.subject.color || ctx.THEME().accent;
+  const fmtT = t => ctx.HMS_FORMAT().format(t);
+  const labels =
+    `<text x="4" y="${top + 8}" fill="${ctx.THEME().muted}" font-size="10">${ctx.esc(ctx.fmtAltNoCommas(max))}</text>` +
+    `<text x="4" y="${(H - bottom - 2).toFixed(1)}" fill="${ctx.THEME().muted}" font-size="10">${ctx.esc(ctx.fmtAltNoCommas(min))}</text>` +
+    `<text x="0" y="${H - 4}" fill="${ctx.THEME().muted}" font-size="9">${ctx.esc(fmtT(t0))}</text>` +
+    `<text x="${W}" y="${H - 4}" fill="${ctx.THEME().muted}" font-size="9" text-anchor="end">${ctx.esc(fmtT(t1))}</text>`;
+  const playhead =
+    `<g class="track-profile-playhead" pointer-events="none">` +
+    `<line x1="0" x2="0" y1="${top}" y2="${(H - bottom).toFixed(1)}" stroke="${ctx.THEME().text}" stroke-width="1.5" opacity="0.8"/>` +
+    `<circle class="track-profile-playhead-dot" cx="0" cy="${top}" r="4.5" fill="${ctx.esc(dotColor)}" stroke="${ctx.THEME().bg}" stroke-width="1.5"/>` +
+    `</g>`;
+  const hover =
+    `<g class="track-profile-hover" opacity="0" pointer-events="none">` +
+    `<line x1="0" x2="0" y1="${top}" y2="${(H - bottom).toFixed(1)}" stroke="${ctx.THEME().text}" stroke-width="1" stroke-dasharray="3 3" opacity="0.7"/>` +
+    `<circle class="track-profile-hover-dot" cx="0" cy="${top}" r="4" fill="${ctx.THEME().bg}" stroke="${ctx.THEME().text}" stroke-width="1.5"/>` +
+    `</g>`;
+  const lastPt = primaryBuilt.series[primaryBuilt.series.length - 1];
+  const html = `<svg class="track-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" tabindex="0" aria-label="Altitude over time for ${ctx.esc(primaryBuilt.subject.label || 'selected aircraft')} (arrow keys seek in replay)">${paths}${playhead}${hover}${labels}</svg>`;
+  if (body.innerHTML !== html) body.innerHTML = html;
+
+  const others = built.length - 1;
+  const readoutDefault = `${ctx.fmtAltNoCommas(min)} – ${ctx.fmtAltNoCommas(max)}${others > 0 ? ` · +${others} more` : ''}`;
+  if (titleEl) titleEl.textContent = primaryBuilt.subject.label || 'Track profile';
+  if (readoutEl) readoutEl.textContent = readoutDefault;
+  trackProfileGeom = {
+    W, H, top, bottom, extents, xOf, yOf,
+    primary: primaryBuilt,
+    livePoint: lastPt ? { t: lastPt.t, alt: lastPt.alt } : null,
+    readoutDefault,
+    svgEl: body.querySelector('svg.track-profile-svg'),
+    playheadEl: body.querySelector('.track-profile-playhead'),
+    playheadDot: body.querySelector('.track-profile-playhead-dot'),
+    hoverEl: body.querySelector('.track-profile-hover'),
+    hoverDot: body.querySelector('.track-profile-hover-dot')
+  };
+  updateTrackProfilePlayhead();
+}
+
+function trackProfileTimeAtX(clientX) {
+  const geom = trackProfileGeom;
+  if (!geom || !geom.svgEl) return null;
+  const rect = geom.svgEl.getBoundingClientRect();
+  if (!(rect.width > 0)) return null;
+  const f = Math.max(0, Math.min(1, (clientX - rect.left) / rect.width));
+  return geom.extents.t0 + f * (geom.extents.t1 - geom.extents.t0);
+}
+
+function trackProfileSeekTo(clientX) {
+  const geom = trackProfileGeom;
+  const t = trackProfileTimeAtX(clientX);
+  if (t == null || !geom) return;
+  const s = geom.primary.series;
+  if (!s.length) return;
+  const clamped = Math.max(s[0].t, Math.min(s[s.length - 1].t, t));
+  ctx.seekReplayTo?.(clamped);
+}
+
+function bindTrackProfilePanel() {
+  const panel = ctx.$('trackProfilePanel');
+  if (!panel) return;
+  const body = ctx.$('trackProfileBody');
+  const head = ctx.$('trackProfileHead');
+
+  ctx.$('trackProfileToggle')?.addEventListener('click', (e) => {
+    e.stopPropagation();
+    if (trackProfileDragMoved) return;
+    trackProfileCollapsed = true;
+    try { localStorage.setItem('ogn_track_profile_collapsed', '1'); } catch (_) {}
+    syncTrackProfileUi();
+    trackProfileSig = '';
+  });
+
+  // Gesture containment (map-panel rule): scroll/touch gestures over the panel
+  // must never reach the map or page. No inner scroller, so block outright.
+  panel.addEventListener('wheel', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+  panel.addEventListener('touchmove', (e) => { e.preventDefault(); e.stopPropagation(); }, { passive: false });
+
+  // Drag the panel by its header (the chart itself is hover/seek territory).
+  head?.addEventListener('pointerdown', (e) => {
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (e.target.closest('#trackProfileToggle')) return;
+    if (panel.hidden) return;
+    // Raise above the terrain panel (same z-index): equal z paints in DOM order.
+    if (panel.nextElementSibling) panel.parentNode.appendChild(panel);
+    trackProfileDrag = {
+      id: e.pointerId, y: e.clientY,
+      top: panel.getBoundingClientRect().top - ctx.$('mapWrap').getBoundingClientRect().top
+    };
+    trackProfileDragMoved = false;
+    try { head.setPointerCapture(e.pointerId); } catch (_) {}
+  });
+  head?.addEventListener('pointermove', (e) => {
+    if (!trackProfileDrag || e.pointerId !== trackProfileDrag.id) return;
+    const dy = e.clientY - trackProfileDrag.y;
+    if (Math.abs(dy) > 4) { trackProfileDragMoved = true; head.classList.add('dragging'); }
+    if (!trackProfileDragMoved) return;
+    e.preventDefault();
+    trackProfilePos = { top: trackProfileDrag.top + dy };
+    applyTrackProfilePosition();
+  });
+  const stopDrag = (e) => {
+    if (!trackProfileDrag || e.pointerId !== trackProfileDrag.id) return;
+    try { head.releasePointerCapture(e.pointerId); } catch (_) {}
+    head.classList.remove('dragging');
+    trackProfileDrag = null;
+    if (trackProfileDragMoved && trackProfilePos) {
+      try { localStorage.setItem('ogn_track_profile_position', JSON.stringify({ ...trackProfilePos, h: ctx.$('mapWrap')?.clientHeight })); } catch (_) {}
+    }
+    setTimeout(() => { trackProfileDragMoved = false; }, 0);
+  };
+  head?.addEventListener('pointerup', stopDrag);
+  head?.addEventListener('pointercancel', stopDrag);
+  head?.addEventListener('lostpointercapture', stopDrag);
+
+  // Hover cursor + readout over the chart.
+  body?.addEventListener('pointermove', (e) => {
+    const geom = trackProfileGeom;
+    if (!geom || !geom.hoverEl || trackProfileSeekDrag) return;
+    if (!e.target.closest?.('svg.track-profile-svg')) return;
+    const t = trackProfileTimeAtX(e.clientX);
+    if (t == null) return;
+    const alt = ctx.trackProfileAltAt(geom.primary.series, t);
+    geom.hoverEl.setAttribute('opacity', '1');
+    geom.hoverEl.setAttribute('transform', `translate(${geom.xOf(t).toFixed(1)} 0)`);
+    if (alt != null) {
+      geom.hoverDot.setAttribute('cy', geom.yOf(alt).toFixed(1));
+      geom.hoverDot.setAttribute('opacity', '1');
+    } else {
+      geom.hoverDot.setAttribute('opacity', '0');
+    }
+    const readoutEl = ctx.$('trackProfileReadout');
+    if (readoutEl) {
+      const climb = alt != null ? ctx.trackProfileClimbAt(geom.primary.series, t) : null;
+      readoutEl.textContent = `${ctx.HMS_FORMAT().format(t)} · ${alt != null ? ctx.fmtAltNoCommas(alt) : '--'}${climb != null ? ` · ${climb >= 0 ? '+' : ''}${climb.toFixed(1)} m/s` : ''}`;
+    }
+  });
+  body?.addEventListener('pointerleave', () => {
+    if (trackProfileGeom?.hoverEl) trackProfileGeom.hoverEl.setAttribute('opacity', '0');
+    const readoutEl = ctx.$('trackProfileReadout');
+    if (readoutEl && trackProfileGeom) readoutEl.textContent = trackProfileGeom.readoutDefault;
+  });
+
+  // Drag on the chart seeks the replay (SkyNav behaviour); pointerdown pauses
+  // playback first, mirroring the replay slider.
+  body?.addEventListener('pointerdown', (e) => {
+    if (!ctx.replayActive() || !trackProfileGeom) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    if (!e.target.closest?.('svg.track-profile-svg')) return;
+    e.preventDefault();
+    trackProfileSeekDrag = { id: e.pointerId };
+    ctx.stopReplayPlayback?.();
+    trackProfileSeekTo(e.clientX);
+  });
+  const stopSeek = (e) => {
+    if (!trackProfileSeekDrag || e.pointerId !== trackProfileSeekDrag.id) return;
+    trackProfileSeekDrag = null;
+  };
+  window.addEventListener('pointermove', (e) => {
+    if (!trackProfileSeekDrag || e.pointerId !== trackProfileSeekDrag.id) return;
+    trackProfileSeekTo(e.clientX);
+  });
+  window.addEventListener('pointerup', stopSeek);
+  window.addEventListener('pointercancel', stopSeek);
+
+  // Keyboard seek on the focused chart (the global ←/→ scrub would also fire:
+  // stop propagation so one press = one 30 s hop).
+  body?.addEventListener('keydown', (e) => {
+    if (!ctx.replayActive()) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    if (!e.target.closest?.('svg.track-profile-svg')) return;
+    e.preventDefault();
+    e.stopPropagation();
+    ctx.stopReplayPlayback?.();
+    ctx.seekReplayTo?.((ctx.replayTsMs?.() || 0) + (e.key === 'ArrowRight' ? 30000 : -30000));
+  });
+}
+
+function expandTrackProfile() {
+  trackProfileCollapsed = false;
+  try { localStorage.setItem('ogn_track_profile_collapsed', '0'); } catch (_) {}
+  syncTrackProfileUi();
+  renderTrackProfile(true);
+}
+
+function setTrackProfile(on) {
+  trackProfileOn = !!on;
+  try { localStorage.setItem('ogn_track_profile_on', trackProfileOn ? '1' : '0'); } catch (_) {}
+  syncTrackProfileUi();
+  if (trackProfileOn) renderTrackProfile(true);
+  else trackProfileSig = '';
 }
 
 export function initProfileChart(c) {
   ctx = c;
+  try { trackProfileCollapsed = localStorage.getItem('ogn_track_profile_collapsed') === '1'; } catch (_) {}
+  try {
+    const p = JSON.parse(localStorage.getItem('ogn_track_profile_position') || 'null');
+    if (p && Number.isFinite(Number(p.top))) trackProfilePos = { top: Number(p.top), h: Number(p.h) || undefined };
+  } catch (_) {}
+  bindTrackProfilePanel();
+  syncTrackProfileUi();
 }
 
-export { syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile };
+export { syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile, renderTrackProfile, setTrackProfile, expandTrackProfile };

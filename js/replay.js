@@ -1438,6 +1438,8 @@ export function updateReplayFocusMarker(opts = {}) {
     t0 = markStat('fcomp', t0);
     maybeUpdateReplayFieldMarkers(opts);
     markStat('ffield', t0);
+    // No focus: the track profile must still clear its playhead/hint.
+    G.renderTrackProfile?.();
     return;
   }
   const pos = interpolateReplayFocusPosition(G.replayTsMs) || replayFocusFallbackPosition();
@@ -1448,6 +1450,7 @@ export function updateReplayFocusMarker(opts = {}) {
     }
     G.sync3DReplayFocus(null);
     maybeUpdateReplayFieldMarkers(opts);
+    G.renderTrackProfile?.();
     return;
   }
   let tMark = performance.now();
@@ -1556,6 +1559,9 @@ export function updateReplayFocusMarker(opts = {}) {
   // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
   // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
   G.syncWatchHud();
+  // Track profile panel: cache-hit path only moves its playhead (full
+  // rebuilds are signature-gated inside renderTrackProfile).
+  G.renderTrackProfile?.();
   tMark = markStat('fhud', tMark);
   G.evaluateCompetitionReplay?.(opts);
   tMark = markStat('fcomp', tMark);

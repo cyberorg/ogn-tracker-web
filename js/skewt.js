@@ -7,6 +7,8 @@
 //     surface:{t2:[],d2:[],ws10:[],wd10:[]},
 //     levels:[{p,t:[],rh:[],z:[],ws:[],wd:[]}...] }   (winds in m/s)
 
+import { reanchorPanelPos } from './utils.js';
+
 export const SKT_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200];
 export const SKT_MODELS = [
   { id: 'best_match', label: 'Best match' },
@@ -16,14 +18,21 @@ export const SKT_MODELS = [
 
 const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
 
-// Magnus dew point from temperature/RH (same constants as app dewPointC).
+// One Magnus pair for every saturation calculation in this module (same
+// constants as the app's dewPointC), so the parcel and the dew point it is
+// compared with cannot disagree because of formula choice.
+const MAGNUS_A = 17.27, MAGNUS_B = 237.7;
+const esHpa = tC => 6.112 * Math.exp(MAGNUS_A * tC / (tC + MAGNUS_B));
+
+// Magnus dew point from temperature/RH. RH is relative to water (the
+// models' convention), so no over-ice branch: converting water-RH to an
+// ice dew point would change the quantity, not correct it.
 export function dewPointFromRH(t, rh) {
   t = num(t); rh = num(rh);
   if (t == null || rh == null || rh <= 0) return null;
   if (rh >= 100) return t;
-  const a = 17.27, b = 237.7;
-  const alpha = (a * t) / (b + t) + Math.log(rh / 100);
-  const d = (b * alpha) / (a - alpha);
+  const alpha = (MAGNUS_A * t) / (MAGNUS_B + t) + Math.log(rh / 100);
+  const d = (MAGNUS_B * alpha) / (MAGNUS_A - alpha);
   return Number.isFinite(d) ? d : null;
 }
 
@@ -90,12 +99,11 @@ export function skewtParcel(profile, trigger = 2) {
   if (zb >= zMax) return { path, base: zb, top: null, dryTop: zMax, cu: false, capped: true };
   let T = T0 - 0.0098 * (zb - elev) + 273.15; // K
   if (path[path.length - 1].z !== zb) path.push({ z: zb, t: T - 273.15 });
-  const es = tC => 6.112 * Math.exp(17.67 * tC / (tC + 243.5));
   for (let z = zb + 50; z <= zMax; z += 50) {
     const p = colAt(profile, z).p;
     if (p == null || p <= 0) break;
     const Tc = T - 273.15;
-    const rs = 0.622 * es(Tc) / Math.max(1, p - es(Tc));
+    const rs = 0.622 * esHpa(Tc) / Math.max(1, p - esHpa(Tc));
     const gm = 9.81 * (1 + 2.5e6 * rs / (287 * T)) / (1004 + 2.5e6 * 2.5e6 * rs * 0.622 / (287 * T * T));
     T -= gm * 50;
     path.push({ z, t: T - 273.15 });
@@ -141,11 +149,10 @@ export function interpWind(profile, z) {
 // ---------------------------------------------------------------------------
 // Panel UI. State is module-local; app.js reaches it through initSkewt(ctx)
 // getters (probeLatLng = ground under the crosshair screen point,
-// overlayEnabled = the renamed Weather layer, syncLauncher for the
-// collapsed launcher button) and the exported open/sync/refresh functions.
+// probeRatio = crosshair fraction from the top, overlayEnabled = the renamed
+// Weather layer, syncLauncher for the collapsed launcher button) and the
+// exported open/sync/refresh functions.
 // ---------------------------------------------------------------------------
-
-import { reanchorPanelPos } from './utils.js';
 
 let sctx = null;
 
@@ -160,11 +167,13 @@ const S = {
   cache: new Map(),
   key: null, // in-flight/latest request key
   fetchedBucket: '',
+  failedBucket: '',
+  retryAtMs: 0,
   lastBucket: '',
   lastChangeMs: 0,
   pending: false,
-  selDate: '', selHour: 0,
-  hoverY: null,
+  selDate: '', selHour: 0, selHourTouched: false,
+  hoverY: null, hoverRaf: 0,
   el: null, canvas: null, noteEl: null, coordsEl: null, whenEl: null, hourEl: null,
   modelSel: null, pinBtn: null, rangeBtn: null, dayPrevBtn: null, dayNextBtn: null,
   crossEl: null,
@@ -178,7 +187,6 @@ const LS_BIG = 'ogn_skewt_big';
 
 const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
 const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
-const tzMin = () => -new Date().getTimezoneOffset();
 const pad2 = n => String(n).padStart(2, '0');
 function localDateStr(d) {
   d = d || new Date();
@@ -191,6 +199,15 @@ function shiftDateStr(s, days) {
 }
 const bucketOf = pt => `${(+pt.lat).toFixed(2)},${(+pt.lon).toFixed(2)}`;
 const escHtml = s => (sctx?.esc ? sctx.esc(s) : String(s ?? ''));
+// Crosshair fraction from the top (0.85 = 15% above the bottom) as the app
+// reports it; the crosshair CSS and the probe unprojection must share it.
+const probeRatio = () => {
+  const r = Number(sctx?.probeRatio?.());
+  return Number.isFinite(r) && r > 0.3 && r < 0.95 ? r : 0.85;
+};
+// Local offset for a date, not "now": on DST-change days the day window sent
+// to the proxy is the one the selected date actually has.
+const tzForDate = dateStr => -new Date(dateStr + 'T12:00:00').getTimezoneOffset();
 
 const SKEWT_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M4 20h16M4 20 9 10l4 3 5-8M14 5l4 0-3 4"/></svg>';
 const PIN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>';
@@ -234,11 +251,13 @@ function ensureSkewtDom() {
       `<span class="skewt-timectl"><button type="button" class="skewt-tbtn" data-act="day-prev" aria-label="Previous day">‹</button><span class="skewt-when"></span><button type="button" class="skewt-tbtn" data-act="day-next" aria-label="Next day">›</button></span>` +
       `<span class="skewt-timectl"><button type="button" class="skewt-tbtn" data-act="hour-prev" aria-label="Previous hour">‹</button><span class="skewt-hour"></span><button type="button" class="skewt-tbtn" data-act="hour-next" aria-label="Next hour">›</button></span>` +
     `</div>` +
-    `<div class="skewt-note"></div>`;
+    `<div class="skewt-note"></div>` +
+    `<div class="skewt-a11y sr-only" aria-live="polite"></div>`;
   wrap.appendChild(el);
   S.el = el;
   S.canvas = el.querySelector('.skewt-canvas');
   S.noteEl = el.querySelector('.skewt-note');
+  S.a11yEl = el.querySelector('.skewt-a11y');
   S.coordsEl = el.querySelector('.skewt-coords');
   S.whenEl = el.querySelector('.skewt-when');
   S.hourEl = el.querySelector('.skewt-hour');
@@ -269,8 +288,8 @@ function ensureSkewtDom() {
       const tomorrow = shiftDateStr(today, 1);
       if (act === 'day-prev' && S.selDate > today) S.selDate = shiftDateStr(S.selDate, -1);
       else if (act === 'day-next' && S.selDate < tomorrow) S.selDate = shiftDateStr(S.selDate, 1);
-      else if (act === 'hour-prev') S.selHour = Math.max(0, S.selHour - 1);
-      else if (act === 'hour-next') S.selHour = Math.min(23, S.selHour + 1);
+      else if (act === 'hour-prev') { S.selHour = Math.max(0, S.selHour - 1); S.selHourTouched = true; }
+      else if (act === 'hour-next') { S.selHour = Math.min(23, S.selHour + 1); S.selHourTouched = true; }
       else return;
       if (act.startsWith('day-')) { S.fetchedBucket = ''; skewtFetch(currentPt()); }
       else skewtDraw();
@@ -278,16 +297,41 @@ function ensureSkewtDom() {
   });
 
   const cv = S.canvas;
+  // Coalesce hover redraws to one per frame: pointermove can fire faster
+  // than the chart can redraw on a phone.
+  const scheduleDraw = () => {
+    if (S.hoverRaf) return;
+    S.hoverRaf = requestAnimationFrame(() => { S.hoverRaf = 0; skewtDraw(); });
+  };
   const hov = e => {
     const r = cv.getBoundingClientRect();
     if (!r.height) return;
     S.hoverY = e.clientY - r.top;
-    skewtDraw();
+    scheduleDraw();
+  };
+  const clearHover = () => {
+    if (S.hoverY == null) return;
+    S.hoverY = null;
+    scheduleDraw();
   };
   cv.addEventListener('pointermove', hov);
   cv.addEventListener('pointerdown', hov);
-  cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { S.hoverY = null; skewtDraw(); } });
-  ['pointerdown', 'wheel', 'dblclick'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
+  cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') clearHover(); });
+  // A touch leaves no pointerleave: without this the readout line sticks
+  // after the finger lifts.
+  cv.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') clearHover(); });
+  cv.addEventListener('pointercancel', clearHover);
+  ['pointerdown', 'dblclick'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
+  // Contain scroll/touch gestures inside the panel so they never trigger the
+  // mobile aircraft list swipe or page scroll (same pattern as wind-aloft chip).
+  el.addEventListener('wheel', e => {
+    e.preventDefault();
+    e.stopPropagation();
+  }, { passive: false });
+  el.addEventListener('touchmove', e => {
+    e.preventDefault();
+    e.stopPropagation();
+  }, { passive: false });
 
   // Drag by the header (same pattern as the wind-aloft chip).
   const head = el.querySelector('.skewt-head');
@@ -351,9 +395,9 @@ function applySkewtPos() {
     el.style.bottom = 'auto';
     el.style.transform = 'none';
   } else {
-    // Default: above the crosshair (bottom:15% point), horizontally centred.
+    // Default: above the crosshair point, horizontally centred.
     el.style.left = '50%';
-    el.style.bottom = 'calc(15% + 18px)';
+    el.style.bottom = `calc(${((1 - probeRatio()) * 100).toFixed(2)}% + 18px)`;
     el.style.top = 'auto';
     el.style.transform = 'translateX(-50%)';
     const wr = wrap.getBoundingClientRect();
@@ -367,29 +411,41 @@ function applySkewtPos() {
 
 function updateChrome() {
   if (!S.el) return;
+  // Called from every draw (hover included): write only what changed.
+  const memo = S.chrome || (S.chrome = {});
+  const put = (key, node, prop, value) => {
+    if (!node || memo[key] === value) return;
+    memo[key] = value;
+    node[prop] = value;
+  };
   const pt = S.pin || { lat: S.lat, lon: S.lon };
-  if (S.coordsEl) {
-    S.coordsEl.textContent = pt.lat != null && pt.lon != null
-      ? `${S.pin ? '📌 ' : ''}${(+pt.lat).toFixed(3)}, ${sctx?.thermalNormLon ? (+sctx.thermalNormLon(+pt.lon)).toFixed(3) : (+pt.lon).toFixed(3)}`
-      : '';
-  }
+  const coordTxt = pt.lat != null && pt.lon != null
+    ? `${S.pin ? '📌 ' : ''}${(+pt.lat).toFixed(3)}, ${sctx?.thermalNormLon ? (+sctx.thermalNormLon(+pt.lon)).toFixed(3) : (+pt.lon).toFixed(3)}`
+    : '';
+  put('coords', S.coordsEl, 'textContent', coordTxt);
+  put('coordsTitle', S.coordsEl, 'title', S.pin ? 'Sounding spot (pinned)' : 'Sounding spot (crosshair point)');
   if (S.pinBtn) {
-    S.pinBtn.classList.toggle('active', !!S.pin);
-    S.pinBtn.setAttribute('aria-pressed', S.pin ? 'true' : 'false');
-    S.pinBtn.title = S.pin ? 'Unpin (resume following the crosshair)' : 'Pin this spot (stop following the crosshair)';
+    const on = !!S.pin;
+    if (memo.pin !== on) {
+      memo.pin = on;
+      S.pinBtn.classList.toggle('active', on);
+      S.pinBtn.setAttribute('aria-pressed', on ? 'true' : 'false');
+    }
+    put('pinTitle', S.pinBtn, 'title', on ? 'Unpin (resume following the crosshair)' : 'Pin this spot (stop following the crosshair)');
   }
   if (S.whenEl) {
     const d = new Date(S.selDate + 'T00:00:00');
-    S.whenEl.textContent = Number.isNaN(d.getTime()) ? S.selDate
-      : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+    put('when', S.whenEl, 'textContent', Number.isNaN(d.getTime()) ? S.selDate
+      : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' }));
   }
-  if (S.hourEl) S.hourEl.textContent = `${pad2(S.selHour)}:00`;
+  put('hour', S.hourEl, 'textContent', `${pad2(S.selHour)}:00`);
   const today = localDateStr(), tomorrow = shiftDateStr(today, 1);
-  if (S.dayPrevBtn) S.dayPrevBtn.disabled = S.selDate <= today;
-  if (S.dayNextBtn) S.dayNextBtn.disabled = S.selDate >= tomorrow;
+  if (S.dayPrevBtn) put('dayPrev', S.dayPrevBtn, 'disabled', S.selDate <= today);
+  if (S.dayNextBtn) put('dayNext', S.dayNextBtn, 'disabled', S.selDate >= tomorrow);
   if (S.crossEl) {
     const show = !!(S.el && !S.el.hidden && !S.pin && sctx?.overlayEnabled?.());
     S.crossEl.hidden = !show;
+    if (show) S.crossEl.style.bottom = `${((1 - probeRatio()) * 100).toFixed(2)}%`;
   }
 }
 
@@ -413,7 +469,12 @@ export function syncSkewtPanel() {
   if (!sctx) return;
   const on = !!sctx.overlayEnabled?.();
   const visKey = `${on ? 1 : 0}|${S.collapsed ? 1 : 0}`;
-  if (visKey === S.lastVisKey && on) return;
+  if (visKey === S.lastVisKey && on) {
+    // Visibility unchanged, but the crosshair's clear-of-bottom-bar offset
+    // can still move (replay bar appearing); memoised writes make this cheap.
+    updateChrome();
+    return;
+  }
   S.lastVisKey = visKey;
   if (!on) {
     if (S.el) S.el.hidden = true;
@@ -457,8 +518,8 @@ async function skewtFetch(pt) {
   const key = `${rLat},${rLon}|${S.selDate}|${S.model}`;
   S.key = key;
   S.lat = +pt.lat; S.lon = +pt.lon;
-  S.fetchedBucket = `${rLat},${rLon}|${S.model}`;
   if (S.cache.has(key)) {
+    S.fetchedBucket = `${rLat},${rLon}|${S.model}`;
     S.data = S.cache.get(key);
     updateChrome();
     skewtDraw();
@@ -469,7 +530,7 @@ async function skewtFetch(pt) {
   skewtDraw('Loading the sounding…');
   let j = null;
   try {
-    const qs = `lat=${rLat}&lon=${rLon}&model=${encodeURIComponent(S.model)}&date=${S.selDate}&tz=${tzMin()}`;
+    const qs = `lat=${rLat}&lon=${rLon}&model=${encodeURIComponent(S.model)}&date=${S.selDate}&tz=${tzForDate(S.selDate)}`;
     const res = await sctx.proxyFetch(`ogn-proxy.php?skewt=1&${qs}`);
     if (!res || !res.ok) throw new Error(`HTTP ${res?.status || '?'}`);
     j = await res.json();
@@ -480,10 +541,17 @@ async function skewtFetch(pt) {
   }
   if (!sctx || S.key !== key) return; // superseded by a newer spot/model/day
   if (!j || j.error || !Array.isArray(j.levels)) {
+    // Retry the same spot later: fetchedBucket must stay unset or the
+    // debounce gate would never fire again for this bucket.
     S.data = null;
-    skewtDraw('The forecast service didn’t answer. Try again in a minute.');
+    S.fetchedBucket = '';
+    S.failedBucket = `${rLat},${rLon}|${S.model}`;
+    S.retryAtMs = Date.now() + 60000;
+    S.pending = true;
+    skewtDraw('The forecast service didn’t answer. Retrying in a minute.');
     return;
   }
+  S.fetchedBucket = `${rLat},${rLon}|${S.model}`;
   S.data = j;
   updateChrome();
   skewtDraw();
@@ -494,6 +562,14 @@ async function skewtFetch(pt) {
 export function skewtMaybeRefresh() {
   if (!sctx || typeof document === 'undefined') return;
   syncSkewtPanel();
+  // The selected hour follows the clock until the user picks one.
+  if (!S.selHourTouched && S.selDate === localDateStr()) {
+    const h = new Date().getHours();
+    if (h !== S.selHour) {
+      S.selHour = h;
+      if (!S.collapsed && S.el && !S.el.hidden) skewtDraw();
+    }
+  }
   if (document.hidden || S.collapsed || !S.el || S.el.hidden || S.pin) return;
   if (!sctx.overlayEnabled?.()) return;
   const pt = currentPt();
@@ -503,9 +579,11 @@ export function skewtMaybeRefresh() {
     S.lastBucket = bucket;
     S.lastChangeMs = Date.now();
     S.pending = true;
+    // A new spot is not blocked by an earlier spot's failure backoff.
+    if (bucket !== S.failedBucket) S.retryAtMs = 0;
     return;
   }
-  if (S.pending && bucket !== S.fetchedBucket && Date.now() - S.lastChangeMs >= 600) {
+  if (S.pending && bucket !== S.fetchedBucket && Date.now() - S.lastChangeMs >= 600 && Date.now() >= S.retryAtMs) {
     S.pending = false;
     skewtFetch(pt);
   }
@@ -568,7 +646,7 @@ function skewtDraw(msg) {
   const said = t => {
     g.fillStyle = C.muted; g.textAlign = 'center';
     g.fillText(t, W / 2, H / 2);
-    if (note) note.textContent = '';
+    if (note) { note.textContent = ''; note.title = ''; }
   };
   if (msg || !S.data) { said(msg || 'Loading…'); return; }
 
@@ -792,12 +870,28 @@ function skewtDraw(msg) {
 
   // Footer summary.
   const mName = (SKT_MODELS.find(m => m.id === S.model) || {}).label || S.model;
+  const summary = (cu ? (cu.cu
+    ? `Cumulus: base ${fmtAlt(Math.round(cu.base / 50) * 50)}, ${cu.capped ? 'over ' : ''}${fmtAlt(Math.max(0, Math.round((cu.top - cu.base) / 50) * 50))} deep${cu.top - cu.base >= 3000 ? ' (towering: thunderstorm risk)' : cu.top - cu.base >= 1500 ? ' (deep: strong lift, overdevelopment possible)' : cu.top - cu.base >= 500 ? ' (moderate)' : ' (flat, fair-weather)'}`
+    : `Blue: thermals to ${fmtAlt(Math.round(cu.dryTop / 50) * 50)}${cu.capped ? '+' : ''}, no cumulus`) + ' · '
+    : '') + `${mName} forecast`;
   if (note) {
     note.title = 'Red: air temperature · blue: dew point · green: thermal leaving the ground 2 °C warmer than the air';
-    note.textContent = (cu ? (cu.cu
-      ? `Cumulus: base ${fmtAlt(Math.round(cu.base / 50) * 50)}, ${cu.capped ? 'over ' : ''}${fmtAlt(Math.max(0, Math.round((cu.top - cu.base) / 50) * 50))} deep${cu.top - cu.base >= 3000 ? ' (towering: thunderstorm risk)' : cu.top - cu.base >= 1500 ? ' (deep: strong lift, overdevelopment possible)' : cu.top - cu.base >= 500 ? ' (moderate)' : ' (flat, fair-weather)'}`
-      : `Blue: thermals to ${fmtAlt(Math.round(cu.dryTop / 50) * 50)}, no cumulus`) + ' · '
-      : '') + `${mName} forecast`;
+    note.textContent = summary;
+  }
+  if (S.a11yEl) {
+    // Screen-reader mirror of the pointer readout (the canvas itself is opaque).
+    const zHover = S.hoverY != null && S.hoverY >= T && S.hoverY <= T + ph
+      ? zBot + (1 - (S.hoverY - T) / ph) * (zTop - zBot) : null;
+    let text = summary;
+    if (zHover != null) {
+      const bits = [`at ${fmtAlt(Math.round(zHover / 10) * 10)}`];
+      const ht = interpAt(prof, zHover, 't'), hd = interpAt(prof, zHover, 'd'), hw = interpWind(prof, zHover);
+      if (ht != null) bits.push(`air ${ht.toFixed(1)} °C`);
+      if (hd != null) bits.push(`dew point ${hd.toFixed(1)} °C`);
+      if (hw) bits.push(`wind ${Math.round(hw.ws * 3.6)} km/h${hw.wd != null ? ` from ${Math.round(hw.wd)}°` : ''}`);
+      text = bits.join(', ');
+    }
+    if (S.a11yEl.textContent !== text) S.a11yEl.textContent = text;
   }
 }
 

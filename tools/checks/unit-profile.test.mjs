@@ -1,6 +1,6 @@
 // Unit tests for the pure topographic-profile helpers.
 import assert from 'node:assert/strict';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from '../../js/profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos, trackProfileSeries, trackProfileDecimate, trackProfileAltAt, trackProfileColor, trackProfileExtents, trackProfileCacheKey, trackProfileAlignOffsetMs } from '../../js/profile.js';
 
 console.log('== unit tests (topographic profile) ==');
 
@@ -135,6 +135,87 @@ console.log('== unit tests (topographic profile) ==');
   assert.deepEqual(P([{ x: 142, y: 38, r: 10 }]), { x: 208, y: 32 });
   const allBlocked = [[142, 38], [258, 38], [142, 61], [258, 61], [258, 86], [142, 86]].map(([x, y]) => ({ x, y, r: 6 }));
   assert.deepEqual(P(allBlocked), { x: 4, y: 23 });
+}
+
+// Track profile: series normalisation from [lat, lon, alt, tsSec] points.
+{
+  const pts = [[0, 0, 100, 10], [0, 0, null, 20], [0, 0, 130, 0], [0, 0, 110, 10], [0, 0, 'x', 30], null];
+  assert.deepEqual(trackProfileSeries(pts), [{ t: 0, alt: 130 }, { t: 10000, alt: 110 }]);
+  assert.deepEqual(trackProfileSeries(pts, 5000), [{ t: 5000, alt: 130 }, { t: 15000, alt: 110 }]);
+  assert.deepEqual(trackProfileSeries(null), []);
+  assert.deepEqual(trackProfileSeries([]), []);
+}
+
+// Track profile: decimation keeps min/max per bucket and breaks runs at gaps.
+{
+  const s = [];
+  for (let i = 0; i <= 100; i++) s.push({ t: i * 1000, alt: 1000 + (i === 50 ? 500 : i) });
+  const runs = trackProfileDecimate(s, 20);
+  assert.equal(runs.length, 1);
+  const flat = runs[0];
+  assert.ok(flat.length <= 42, `decimated length ${flat.length}`);
+  assert.ok(flat.some(p => p.alt === 1500), 'spike preserved');
+  assert.equal(flat[0].alt, 1000);
+  assert.equal(flat[flat.length - 1].alt, 1100);
+  // Steady +1 m/s climb reads back positive; no climb crosses the gap below.
+  assert.ok(flat[2].climb > 0.9 && flat[2].climb < 1.1, `climb ${flat[2].climb}`);
+  const gapped = [...s, { t: 500000, alt: 2000 }, { t: 501000, alt: 2010 }];
+  const gruns = trackProfileDecimate(gapped, 200);
+  assert.equal(gruns.length, 2);
+  assert.ok(gruns[0].every(p => p.alt < 2000));
+  assert.ok(gruns[1].every(p => p.climb == null || Math.abs(p.climb) < 20));
+  assert.deepEqual(trackProfileDecimate([], 20), []);
+  assert.deepEqual(trackProfileDecimate([{ t: 0, alt: 5 }], 20), [[{ t: 0, alt: 5, climb: null }]]);
+}
+
+// Track profile: altitude interpolation, null in gaps / outside.
+{
+  const s = [{ t: 0, alt: 100 }, { t: 10000, alt: 200 }, { t: 700000, alt: 300 }];
+  assert.equal(trackProfileAltAt(s, 5000), 150);
+  assert.equal(trackProfileAltAt(s, 0), 100);
+  assert.equal(trackProfileAltAt(s, 700000), 300);
+  assert.equal(trackProfileAltAt(s, 100000), null);
+  assert.equal(trackProfileAltAt(s, -1), null);
+  assert.equal(trackProfileAltAt(s, 800000), null);
+  assert.equal(trackProfileAltAt([], 0), null);
+}
+
+// Track profile: climb colours run cool (sink) to warm (climb) over the vario hexes.
+{
+  assert.equal(trackProfileColor(-4), 'rgb(59,130,246)');
+  assert.equal(trackProfileColor(4), 'rgb(239,68,68)');
+  assert.equal(trackProfileColor(null), null);
+  assert.equal(trackProfileColor(NaN), null);
+  const mid = trackProfileColor(0).match(/\d+/g).map(Number);
+  assert.ok(mid[1] > mid[0] && mid[1] > mid[2], `zero climb greenish ${mid}`);
+  const warm = trackProfileColor(2).match(/\d+/g).map(Number);
+  assert.ok(warm[0] > 200 && warm[2] < 120, `strong climb warm ${warm}`);
+  const cool = trackProfileColor(-3).match(/\d+/g).map(Number);
+  assert.ok(cool[2] > 180 && cool[0] < 120, `sink cool ${cool}`);
+}
+
+// Track profile: extents pad 6% with a 50 m span floor; cache key tracks mutations.
+{
+  const ex = trackProfileExtents([[{ t: 0, alt: 1000 }, { t: 1000, alt: 2000 }], [{ t: 0, alt: 1500 }]]);
+  assert.equal(ex.t0, 0);
+  assert.equal(ex.t1, 1000);
+  assert.ok(Math.abs(ex.min - 940) < 1e-6 && Math.abs(ex.max - 2060) < 1e-6, JSON.stringify(ex));
+  const flat = trackProfileExtents([[{ t: 0, alt: 1000 }, { t: 1, alt: 1010 }]]);
+  assert.ok(flat.span >= 50, `span floor ${flat.span}`);
+  assert.equal(trackProfileExtents([[]]), null);
+  assert.equal(trackProfileExtents([]), null);
+
+  const pts = [[0, 0, 1, 10], [0, 0, 2, 20]];
+  const k1 = trackProfileCacheKey('abc', pts);
+  assert.equal(trackProfileCacheKey('abc', pts), k1);
+  // A reload replaces the array: same length/end ts must still bust the cache.
+  assert.notEqual(trackProfileCacheKey('abc', pts.slice()), k1);
+  pts.push([0, 0, 3, 30]);
+  assert.notEqual(trackProfileCacheKey('abc', pts), k1);
+  assert.notEqual(trackProfileCacheKey('xyz', pts), trackProfileCacheKey('abc', pts));
+  assert.equal(trackProfileAlignOffsetMs('start', 1000, 4000), 3000);
+  assert.equal(trackProfileAlignOffsetMs('none', 1000, 4000), 0);
+  assert.equal(trackProfileAlignOffsetMs('start', NaN, 4000), 0);
 }
 
 console.log('unit-profile: OK');

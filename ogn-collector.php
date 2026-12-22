@@ -84,6 +84,21 @@ function prune_proxy_cache(string $cacheDir): void {
 }
 
 /**
+ * The webroot weather cache (cache/wx: point weather, wind grids, Skew-T days)
+ * is keyed by location, so it grows with every distinct spot viewed and is
+ * never pruned by prune_proxy_cache() (which owns the /tmp cache only).
+ * Keep a week: old entries still serve as stale-on-error fallbacks, and
+ * refetching is cheap.
+ */
+function prune_wx_cache(string $cacheDir, int $ttl = 604800): void {
+    if (!is_dir($cacheDir)) return;
+    $now = time();
+    foreach (glob($cacheDir . '/*.json') ?: [] as $old) {
+        if (($now - (int)@filemtime($old)) > $ttl) @unlink($old);
+    }
+}
+
+/**
  * One-time conversion of a legacy `auto_vacuum=NONE` database to incremental
  * vacuum. Must run outside any transaction, before the collector starts its
  * network/DDB batches. Leaves the flag unset on failure so a later cron run
@@ -1684,6 +1699,7 @@ while (microtime(true) < $deadline) {
         if ($doPrune) {
             $lastPruneTs = $nowTs;
             prune_proxy_cache(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache');
+            prune_wx_cache(__DIR__ . '/cache/wx');
             $stmtMetaKey = $pdo->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
             $stmtMetaKey->execute([':k' => 'last_prune_ts', ':v' => (string)$nowTs]);
             $deletedRows = (int)($flushStats['deleted_rows'] ?? 0);
@@ -1716,6 +1732,7 @@ $doFinalPrune = ($nowTs - $lastPruneTs) >= 3600;
 $finalStats = flush_batch($pdo, $stmtUpsertPos, $stmtUpsertAlert, $stmtUpsertTelemetry, $stmtUpsertStationWx, $stmtUpsertHeard, $stmtInsertTrack, $stmtInsertThermal, $stmtThermalAllowed, $stmtTouchPos, $stmtUpsertName, $stmtMetaNames, $stmtUpsertStation, $stmtMeta, $posBatch, $alertBatch, $telemetryBatch, $stationWxBatch, $heardBatch, $trackBatch, $thermalBatch, $touchBatch, $nameBatch, $stationState, $stationAliases, $stationStatsDirty, $doFinalPrune);
 if ($doFinalPrune) {
     prune_proxy_cache(rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache');
+    prune_wx_cache(__DIR__ . '/cache/wx');
     $stmtMetaKey = $pdo->prepare('INSERT INTO meta (key, value) VALUES (:k, :v) ON CONFLICT(key) DO UPDATE SET value = excluded.value');
     $stmtMetaKey->execute([':k' => 'last_prune_ts', ':v' => (string)$nowTs]);
     $lastPruneTs = $nowTs;

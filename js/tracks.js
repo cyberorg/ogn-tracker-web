@@ -352,6 +352,7 @@ function appendLiveTrackTail(entry, point) {
   const latlng = [point[0], point[1]];
   if (entry.layer instanceof L.Polyline && !(entry.layer instanceof L.Polygon)) {
     entry.layer.addLatLng(latlng);
+    ctx.renderTrackProfile?.();
     return true;
   }
   if (typeof entry.layer.eachLayer === 'function') {
@@ -359,7 +360,7 @@ function appendLiveTrackTail(entry, point) {
     entry.layer.eachLayer(l => {
       if (l instanceof L.Polyline && !(l instanceof L.Polygon)) lastPoly = l;
     });
-    if (lastPoly) { lastPoly.addLatLng(latlng); return true; }
+    if (lastPoly) { lastPoly.addLatLng(latlng); ctx.renderTrackProfile?.(); return true; }
   }
   return false;
 }
@@ -473,6 +474,7 @@ async function loadTrack(address) {
     if (!appended) ctx.syncVarioLegend();
     ctx.refreshMarkerPopup(address);
     ctx.refresh3DPopupForAddress(address);
+    ctx.renderTrackProfile?.();
     return true;
   } catch (err) {
     console.warn('Track fetch failed:', err);

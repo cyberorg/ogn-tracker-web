@@ -1042,7 +1042,6 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip[hidden]{display:none}
 /* Skew-T forecast panel: chip-style shell, near-solid plot (see skewt.js). */
 .skewt-panel{position:absolute;left:50%;bottom:calc(15% + 18px);transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:min(440px,calc(100vw - 16px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
-@media (max-width:800px){.skewt-panel{width:min(440px,calc(100% - 16px))}}
 .skewt-panel[hidden]{display:none}
 .skewt-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;min-height:32px;touch-action:none;cursor:move;user-select:none}
 .skewt-title-icon{display:inline-flex;align-items:center;color:var(--focus);flex:0 0 auto}
@@ -1144,6 +1143,25 @@ html.list-mode .list-back-to-map{display:grid}
 .profile-dot:hover>circle:nth-last-child(2),.profile-dot:focus-visible>circle:nth-last-child(2){stroke:var(--text);stroke-width:2}
 .profile-halo{pointer-events:none}
 .profile-loading{padding:14px 4px;color:var(--muted);text-align:center}
+/* Track profile panel: altitude over time for the selected aircraft, in the
+   terrain panel's slot/style. Stacks below the terrain panel when both are
+   visible (JS positions it; saved drag position overrides). */
+.track-profile-panel{top:52px;overscroll-behavior:contain}
+.track-profile-head{display:flex;align-items:center;gap:8px;padding:6px 38px 1px 8px;min-height:26px;cursor:grab;touch-action:none;user-select:none}
+.track-profile-head.dragging{cursor:grabbing}
+.track-profile-head strong{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text)}
+.track-profile-head span{color:var(--muted);font-weight:600;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.track-profile-panel.collapsed .track-profile-caret{transform:rotate(-90deg)}
+.track-profile-svg{display:block;width:100%;height:110px;overflow:visible;cursor:crosshair;touch-action:none}
+.track-profile-panel.replay .track-profile-svg{cursor:ew-resize}
+.leaflet-control-track-profile-launcher{margin-top:0}
+.leaflet-control-track-profile-launcher[hidden]{display:none!important}
+.map-wrap.has-emergency .track-profile-panel{top:88px}
+@media(max-width:800px){
+  .track-profile-panel{top:auto;bottom:var(--edge-gutter)}
+  .track-profile-svg{height:84px}
+  .map-wrap.has-emergency .track-profile-panel{top:auto;bottom:var(--edge-gutter)}
+}
 .map-wrap.has-emergency .profile-panel{top:88px}
 @media(max-width:800px){
   .profile-panel{top:auto;bottom:var(--edge-gutter)}

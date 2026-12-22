@@ -170,6 +170,174 @@ export function profileDatumReadoutPos(pillW, pillH, datumX, altY, midY, W, H, t
   for (const c of candidates) if (!blocked(c)) return c;
   return { x: clampX(4), y: clampY(top + 13) };
 }
+// --- Track profile (altitude over time for a selected track) ---
+// Pure helpers over the shared track point shape [lat, lon, alt|null, tsSec].
+// A gap over TRACK_PROFILE_GAP_MS breaks the drawn line (IGC segment joins and
+// long receiver silences are not flight), and no climb is ever computed
+// across one.
+
+export const TRACK_PROFILE_GAP_MS = 300000;
+
+export function trackProfileSeries(points, shiftMs = 0) {
+  if (!Array.isArray(points)) return [];
+  const shift = Number.isFinite(shiftMs) ? shiftMs : 0;
+  const out = [];
+  let sorted = true;
+  for (const p of points) {
+    if (!Array.isArray(p) || !Number.isFinite(p[2]) || !Number.isFinite(p[3])) continue;
+    const q = { t: p[3] * 1000 + shift, alt: p[2] };
+    if (out.length && q.t < out[out.length - 1].t) sorted = false;
+    out.push(q);
+  }
+  // Track stores are already time-ordered; sorting is the exception, not the
+  // rule (a live append busts the cache on every packet).
+  if (!sorted) out.sort((a, b) => a.t - b.t);
+  const deduped = [];
+  for (const q of out) {
+    if (deduped.length && deduped[deduped.length - 1].t === q.t) deduped[deduped.length - 1] = q;
+    else deduped.push(q);
+  }
+  return deduped;
+}
+
+// Interpolated altitude at tMs in a normalised series, or null outside the
+// range or inside a >TRACK_PROFILE_GAP_MS gap.
+export function trackProfileAltAt(series, tMs) {
+  if (!Array.isArray(series) || !series.length || !Number.isFinite(tMs)) return null;
+  const first = series[0], last = series[series.length - 1];
+  if (tMs < first.t || tMs > last.t) return null;
+  let lo = 0, hi = series.length - 1;
+  while (lo + 1 < hi) {
+    const mid = (lo + hi) >> 1;
+    if (series[mid].t <= tMs) lo = mid; else hi = mid;
+  }
+  const a = series[lo], b = series[hi];
+  if (tMs === a.t) return a.alt;
+  if (tMs === b.t) return b.alt;
+  if (!(b.t > a.t) || b.t - a.t > TRACK_PROFILE_GAP_MS) return null;
+  return a.alt + (b.alt - a.alt) * ((tMs - a.t) / (b.t - a.t));
+}
+
+// Smoothed climb (m/s) from altitudes 10 s either side of t (clamped to the
+// series ends); null when that window crosses a gap or has no span.
+export function trackProfileClimbAt(series, tMs) {
+  if (!series.length) return null;
+  const ta = Math.max(tMs - 10000, series[0].t);
+  const tb = Math.min(tMs + 10000, series[series.length - 1].t);
+  if (!(tb > ta)) return null;
+  const a = trackProfileAltAt(series, ta), b = trackProfileAltAt(series, tb);
+  if (a == null || b == null) return null;
+  return (b - a) / ((tb - ta) / 1000);
+}
+
+// Decimate a series into drawable runs of {t, alt, climb}: runs break at gaps
+// over TRACK_PROFILE_GAP_MS; long runs keep the min/max altitude point of
+// each time bucket (thermal tops and valley floors survive) plus endpoints.
+export function trackProfileDecimate(series, maxPoints = 800) {
+  if (!Array.isArray(series) || !series.length) return [];
+  const cap = Math.max(4, Math.floor(maxPoints) || 800);
+  const rawRuns = [[series[0]]];
+  for (let i = 1; i < series.length; i++) {
+    if (series[i].t - series[i - 1].t > TRACK_PROFILE_GAP_MS) rawRuns.push([]);
+    rawRuns[rawRuns.length - 1].push(series[i]);
+  }
+  return rawRuns.map(run => {
+    let picked = run;
+    if (run.length > cap) {
+      const buckets = Math.max(2, Math.floor(cap / 2));
+      const t0 = run[0].t, span = Math.max(1, run[run.length - 1].t - t0);
+      const byBucket = new Map();
+      for (const q of run) {
+        const b = Math.min(buckets - 1, Math.floor(((q.t - t0) / span) * buckets));
+        if (!byBucket.has(b)) byBucket.set(b, []);
+        byBucket.get(b).push(q);
+      }
+      picked = [];
+      for (const pts of byBucket.values()) {
+        let mn = pts[0], mx = pts[0];
+        for (const q of pts) { if (q.alt < mn.alt) mn = q; if (q.alt > mx.alt) mx = q; }
+        if (mn === mx) picked.push(mn);
+        else if (mn.t < mx.t) picked.push(mn, mx);
+        else picked.push(mx, mn);
+      }
+      if (picked[0] !== run[0]) picked.unshift(run[0]);
+      if (picked[picked.length - 1] !== run[run.length - 1]) picked.push(run[run.length - 1]);
+    }
+    return picked.map(q => ({ t: q.t, alt: q.alt, climb: trackProfileClimbAt(series, q.t) }));
+  });
+}
+
+// Climb colour ramp over the app's vario hexes (tracks.js varioColor stops),
+// interpolated smoothly like SkyNav's liftCol: blue sink -> green level ->
+// yellow/orange/red climb. Null climb -> null (caller falls back).
+const TRACK_PROFILE_COLOR_STOPS = [
+  [-4, [59, 130, 246]], [-2, [56, 189, 248]], [-0.5, [34, 197, 94]],
+  [0.2, [234, 179, 8]], [1, [249, 115, 22]], [2.5, [239, 68, 68]], [4, [239, 68, 68]]
+];
+export function trackProfileColor(climb) {
+  if (!Number.isFinite(climb)) return null;
+  const stops = TRACK_PROFILE_COLOR_STOPS;
+  if (climb <= stops[0][0]) return `rgb(${stops[0][1].join(',')})`;
+  for (let i = 1; i < stops.length; i++) {
+    if (climb <= stops[i][0]) {
+      const [v0, c0] = stops[i - 1], [v1, c1] = stops[i];
+      const f = v1 > v0 ? (climb - v0) / (v1 - v0) : 0;
+      return `rgb(${c0.map((c, j) => Math.round(c + (c1[j] - c) * f)).join(',')})`;
+    }
+  }
+  return `rgb(${stops[stops.length - 1][1].join(',')})`;
+}
+
+// Combined extents over several normalised series: absolute altitude range
+// padded 6% (span floored at 50 m so a short hop isn't a flat line) and the
+// overall time domain. Null when no series has a point.
+export function trackProfileExtents(seriesList) {
+  if (!Array.isArray(seriesList)) return null;
+  let min = Infinity, max = -Infinity, t0 = Infinity, t1 = -Infinity, seen = false;
+  for (const s of seriesList) {
+    if (!Array.isArray(s)) continue;
+    for (const q of s) {
+      if (!q || !Number.isFinite(q.alt) || !Number.isFinite(q.t)) continue;
+      seen = true;
+      if (q.alt < min) min = q.alt;
+      if (q.alt > max) max = q.alt;
+      if (q.t < t0) t0 = q.t;
+      if (q.t > t1) t1 = q.t;
+    }
+  }
+  if (!seen) return null;
+  const pad = (max - min) * 0.06;
+  min -= pad; max += pad;
+  if (max - min < 50) {
+    const mid = (min + max) / 2;
+    min = mid - 25; max = mid + 25;
+  }
+  return { min, max, span: max - min, t0, t1 };
+}
+
+// O(1) cache key for a raw points array: appends change the length, and a
+// full reload replaces the array (new identity) even when length and end
+// timestamps coincide but middle fixes were corrected. Our track stores
+// never edit altitudes in place (fillTrackAltitudes copies).
+const trackProfileArrayIds = new WeakMap();
+let trackProfileArraySeq = 0;
+function trackProfileArrayId(arr) {
+  let id = trackProfileArrayIds.get(arr);
+  if (id === undefined) { id = ++trackProfileArraySeq; trackProfileArrayIds.set(arr, id); }
+  return id;
+}
+export function trackProfileCacheKey(id, points) {
+  if (!Array.isArray(points) || !points.length) return `${id}|0`;
+  return `${id}|${trackProfileArrayId(points)}|${points.length}|${points[points.length - 1]?.[3]}`;
+}
+
+// IGC align-by-start shift, mirroring igcEffectivePoint in replay.js: track
+// times move by (bounds start - track start) so several files share a clock.
+export function trackProfileAlignOffsetMs(mode, trackStartMs, boundsStartMs) {
+  if (mode !== 'start' || !Number.isFinite(trackStartMs) || !Number.isFinite(boundsStartMs)) return 0;
+  return boundsStartMs - trackStartMs;
+}
+
 // Datum altitude state: null/bad input falls back to mid-extents; otherwise
 // clamped into the current extents so the label always tells the truth.
 export function profileClampAltLine(alt, extents) {

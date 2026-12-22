@@ -116,13 +116,17 @@ function setReplayLabelsMode(mode) {
 function setReplayLabelsHidden(on) {
   setReplayLabelsMode(on ? 'none' : 'declutter');
 }
-function keyboardScrubReplay(deltaMs) {
+// Explicit seek to an absolute replay time (keyboard scrub and the track
+// profile chart's drag share this): clamp to the replay window, re-anchor
+// the slice buffer, and refresh focus/track/UI. Playback stopping is the
+// caller's job (keyboard path stops first; the chart stops on drag start).
+function seekReplayToMs(tsMs) {
   const w = ctx.replayWindow();
-  const ts = Math.max(w.start, Math.min(w.end, ctx.replayTsMs + deltaMs));
+  const ts = Math.max(w.start, Math.min(w.end, tsMs));
   if (ts === ctx.replayTsMs) return;
-  ctx.stopReplayPlayback();
   ctx.replayTsMs = ts;
   ctx.lastReplaySliceMinute = null;
+  ctx.noteReplaySeek(ctx.replayTsMs);
   ctx.updateReplaySliderFromTs();
   ctx.updateReplayTimeReadout(ctx.replayTsMs);
   ctx.updateReplayFocusMarker();
@@ -130,6 +134,10 @@ function keyboardScrubReplay(deltaMs) {
   ctx.syncReplayTrackUi();
   ctx.loadReplaySlice();
   ctx.updateUrlHash();
+}
+function keyboardScrubReplay(deltaMs) {
+  ctx.stopReplayPlayback();
+  seekReplayToMs(ctx.replayTsMs + deltaMs);
 }
 function bindReplaySpeedHold(id, delta) {
   const btn = ctx.$(id);
@@ -182,4 +190,4 @@ export function initReplayUi(c) {
   ctx = c;
 }
 
-export { replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold };
+export { replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, seekReplayToMs, bindReplaySpeedHold };
