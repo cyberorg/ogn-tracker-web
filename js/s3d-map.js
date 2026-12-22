@@ -2407,7 +2407,13 @@ function buildSatelliteVectorStyle() {
           labelLayers.push(l);
         }
         if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
-        viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);
+        // Keep the raster Esri label layer in the toggle set: the vector
+        // style may finish building AFTER the 3D satellite style was already
+        // applied (the entry races it with a 2.5 s budget and deliberately
+        // does not swap mid-session), so until the vector style is actually
+        // on the map, esri-labels is the only label layer that exists. The
+        // toggle loop skips ids the current style doesn't have.
+        viewCtx.s3dSatLabelLayerIds = ['esri-labels', ...labelLayers.map(l => l.id)];
         viewCtx.s3dSatVectorStyleBuilt = true;
         viewCtx.s3dSatVectorStatus = 'built';
         return viewCtx.decorateSatelliteStyle({
