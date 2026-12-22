@@ -9685,7 +9685,19 @@ $('emergencyBannerClose').addEventListener('click', () => {
   $('emergencyBanner').classList.remove('show');
 });
 
-$('btnReplay').addEventListener('click', () => setReplayMode(!replayActive));
+$('btnReplay').addEventListener('click', () => {
+  // Opening replay with IGC files loaded but nothing followed (e.g. the saved
+  // session was inactive after a reload) used to enter an empty server replay:
+  // the bar listed the IGC chips yet no aircraft was focused, so no marker
+  // ever appeared. Focus the first visible IGC track instead - the panel's
+  // "OGN 24h" chip explicitly switches to server replay.
+  if (!replayActive && !replayFollowAddress && igcTracks.size > 0) {
+    const tracks = [...igcTracks.values()];
+    const t = tracks.find(x => x.visible) || tracks[0];
+    if (t) { replaySource = 'igc'; replayFollowAddress = t.id; }
+  }
+  setReplayMode(!replayActive);
+});
 (() => {
   const bar = $('replayBar');
   if (!bar) return;
