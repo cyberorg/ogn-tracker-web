@@ -965,4 +965,76 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   cineResetDirector();
 }
 
+// --- thermal lock: core pivot, steady bank, hysteresis, reversal -----------
+// The user report: "the camera seems too coupled with every direction change
+// of the subject" while thermalling. The circle is signal the gimbal tracks by
+// design, so the director locks the frame: pivot on the core, steady attitude.
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  replayActive = true;
+  replayTsMs = 5_000_000;
+  try {
+    assert.ok(pinShot('orbit_thermal'), 'orbit_thermal is pinnable for the lock test');
+    const centre = { lat: 30, lon: 77.6 };
+    const R = 60; // metres
+    let theta = 0;
+    const step = (dTheta) => {
+      theta += dTheta;
+      const lat = centre.lat + (R * Math.cos(theta * Math.PI / 180)) / 111320;
+      const lon = centre.lon + (R * Math.sin(theta * Math.PI / 180)) / (111320 * Math.cos(centre.lat * Math.PI / 180));
+      replayTsMs += 500; // content clock: 0.5 s per tick
+      return cineUpdate({ lat, lon, altM: 1200, speedKmh: 32, climbMps: 2, course: ((theta + 90) % 360 + 360) % 360, baseZoom: 14 });
+    };
+    let p;
+    for (let i = 0; i < 400; i++) p = step(15); // 5 circles at 30 deg/s (attitude eases at relaxed pace)
+    assert.ok(p.lock > 0.5, `thermal lock engages while circling (lock ${p.lock.toFixed(2)})`);
+    assert.equal(p.loop, true, 'the lock pose reports the looping shot');
+    assert.ok(p.core, 'a core estimate is exposed while locked');
+    const coreErr = distMeters(p.core.lat, p.core.lon, centre.lat, centre.lon);
+    assert.ok(coreErr < 5, `core sits on the circle centre (${coreErr.toFixed(1)} m off)`);
+    // Steady attitude: the subject-turn bank component fades under lock, the
+    // steady orbit lean remains - roll must not swing with the circle.
+    const rolls = [];
+    for (let i = 0; i < 12; i++) rolls.push(step(15).roll);
+    const rollRange = Math.max(...rolls) - Math.min(...rolls);
+    assert.ok(rollRange < 0.5, `banking holds steady under lock (range ${rollRange.toFixed(2)} deg)`);
+    assert.ok(Math.abs(rolls[rolls.length - 1]) > 2, `the orbit lean is kept (${rolls[rolls.length - 1].toFixed(1)} deg)`);
+
+    // Straightening out decays the accumulator and releases the lock.
+    for (let i = 0; i < 70; i++) p = step(0);
+    assert.ok(p.lock < 0.1, `lock releases on straight flight (lock ${p.lock.toFixed(2)})`);
+    assert.equal(p.core, null, 'core is dropped once released');
+
+    // A turn reversal is not a circle: the accumulator resets and the lock
+    // eases out instead of carrying over.
+    for (let i = 0; i < 49; i++) p = step(15);
+    assert.ok(p.lock > 0.5, 're-engages on a new thermal');
+    for (let i = 0; i < 12; i++) p = step(-15);
+    assert.ok(p.lock < 0.5, `a reversal releases the lock (lock ${p.lock.toFixed(2)})`);  } finally {
+    replayActive = false; replayTsMs = 0;
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
+
+// --- fly-by banks through the sweep, settles level at the seat ------------
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  try {
+    assert.ok(pinShot('flyby'), 'flyby is pinnable');
+    const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 40, climbMps: 0, course: 90, baseZoom: 14 };
+    let p;
+    for (let i = 0; i < 288; i++) p = cineUpdate({ ...inp }); // head-on approach (12 s at the 2x motion scale)
+    for (let i = 0; i < 192; i++) p = cineUpdate({ ...inp }); // mid-sweep
+    assert.ok(Math.abs(p.roll) > 3, `fly-by banks into the sweep (roll ${p.roll.toFixed(1)} deg)`);
+    for (let i = 0; i < 300; i++) p = cineUpdate({ ...inp }); // settled at the seat
+    assert.ok(Math.abs(p.roll) < 1, `fly-by settles level at the trail seat (roll ${p.roll.toFixed(1)} deg)`);
+  } finally {
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
+
 console.log('unit-cine: OK');

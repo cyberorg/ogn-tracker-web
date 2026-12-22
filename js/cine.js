@@ -370,6 +370,39 @@ let cineLoopOrbit = null;           // unwrapped orbit angle while the orbit sho
 let cineTurnRateDegS = null;        // smoothed turn rate from the chase heading
 let cinePrevCourseDeg = null;
 let cinePrevCourseMs = 0;
+// Thermal lock (Dec 22 2026): while the subject circles in a thermal the frame
+// pivots on the thermal CORE instead of chasing the circle, and the
+// course-following bearing base freezes so the background sweeps steadily with
+// the shot's orbit instead of swinging with every direction change. A circle
+// is signal, not noise: the gimbal's deadband/tau track it by design (that is
+// what keeps the subject framed), so a lock is the only way to a steady frame.
+// All accumulation runs on the CONTENT clock (turn rate is per flight second,
+// a circle is ~20 content seconds at any replay speed).
+const CINE_LOCK_ENTER_DEG = 270;        // accumulated same-way turn to engage
+const CINE_LOCK_EXIT_DEG = 90;          // ... and to release (hysteresis)
+const CINE_LOCK_TURN_MIN_DEG_S = 8;     // below this rate the accumulator decays
+const CINE_LOCK_DECAY_DEG_S = 30;
+const CINE_LOCK_CORE_WINDOW_MS = 32000; // core window: one full circle averages to the core
+const CINE_LOCK_CORE_MIN_SAMPLES = 8;
+const CINE_LOCK_BLEND_TAU_S = 2.5;      // engage/release weight ease (content time)
+// Deadband hold (user proposal Dec 22 2026): the subject may roam inside a
+// circle of twice its turn radius before the frame re-centres - the same idea
+// as the follow band. The mean keeps the pivot on the core; the deadband keeps
+// it from micro-chasing it.
+const CINE_LOCK_DEADBAND_R_MULT = 2;
+const CINE_LOCK_DRIFT_R_FRAC = 0.5;     // core drift that re-centres the pivot
+const CINE_LOCK_R_MIN_M = 15;
+const CINE_LOCK_R_MAX_M = 150;
+let cineLockAccumDeg = 0;               // signed accumulated same-way turn (state machine, capped)
+let cineLockTotalDeg = 0;               // monotone same-way turn (sample selector: the last full turn)
+let cineLockRearm = false;              // a reversal must rebuild a full circle before re-locking
+let cineLockSign = 0;
+let cineLockW = 0;                     // 0..1 eased lock weight
+let cineLockCore = null;               // {lat, lon} mean of the circle window
+let cineLockPivot = null;              // {lat, lon} deadband-held pivot the frame follows
+let cineLockSamples = [];              // {t, lat, lon} over the window (content time)
+let cineLockSampleAtMs = 0;
+let cineLockContentAtMs = 0;            // content clock anchor for the dt
 let cineGaggle = { n: 0, lat: null, lon: null, atMs: 0 };
 let cineTerrainOk = true;           // DEM loaded under the subject/corridor
 let cineLastLanding = false;        // shared flight state of the last update (diag)
@@ -1286,6 +1319,14 @@ function cineRidgeAhead(lat, lon, headingDeg, speedKmh, nowMs) {
 // Shared flight-state derivation: one set of thresholds for narrative phases,
 // shot scoring and camera behaviour (they used to disagree, e.g. landing at
 // climb < -1 in scoring vs < -0.5 in the camera path).
+// Local great-circle distance for the thermal pivot (ctx.distMeters may not be
+// injected in every host; a flat fallback is fine at thermal scale).
+function cineDistM(aLat, aLon, bLat, bLon) {
+  if (typeof ctx.distMeters === 'function') return ctx.distMeters(aLat, aLon, bLat, bLon);
+  const kx = 111320 * Math.cos(aLat * Math.PI / 180);
+  return Math.hypot((bLat - aLat) * 111320, (bLon - aLon) * kx);
+}
+
 function cineFlightState(inp, aglM) {
   const alt = numOr(inp.altM ?? inp.alt, 0);
   const climb = numOr(inp.climbMps, 0);
@@ -1659,6 +1700,11 @@ export function cineUpdate(inp) {
     cineLoopOrbit = null;
     cineZoomLatch = null; cineZoomLatchDir = 0; cineZoomLatchAtMs = 0;
     cineNarrativePhase = 'opening'; cinePhaseTimer = 0; cineShotHistory = [];
+    // The lock's accumulator is a flight-path integral: a seek is not a turn.
+    // lockW itself is kept and eases out (a scrub must not pop the camera).
+    cineLockAccumDeg = 0; cineLockSign = 0; cineLockSamples = [];
+    cineLockTotalDeg = 0; cineLockRearm = false; cineLockPivot = null;
+    cineLockContentAtMs = contentNow;
     // Milestone latches are part of the story arc: a scrub (or live<->replay
     // flip) starts a new one, so a latched first-thermal/ridge/final-glide
     // must not carry over — otherwise "opening" exits on its first tick.
@@ -1675,6 +1721,88 @@ export function cineUpdate(inp) {
       : cineTurnRateDegS + (raw - cineTurnRateDegS) * 0.3;
   }
   if (course != null) { cinePrevCourseDeg = course; cinePrevCourseMs = contentNow; }
+
+  // Thermal lock: accumulate same-way turn on the content clock (see the
+  // state block). Engagement is a full-ish circle in one direction; release is
+  // a decayed accumulator (straightening out) or a turn reversal.
+  const lockDtS = cineLockContentAtMs
+    ? Math.max(0, Math.min(1, (contentNow - cineLockContentAtMs) / 1000))
+    : 0;
+  cineLockContentAtMs = contentNow;
+  const turnNow = Math.abs(cineTurnRateDegS || 0);
+  if (lockDtS > 0) {
+    if (turnNow > CINE_LOCK_TURN_MIN_DEG_S) {
+      const sign = Math.sign(cineTurnRateDegS || 0);
+      if (cineLockSign && sign !== cineLockSign) { cineLockAccumDeg = 0; cineLockTotalDeg = 0; cineLockRearm = true; } // reversal is not a circle
+      cineLockSign = sign;
+      cineLockAccumDeg = Math.min(720, cineLockAccumDeg + turnNow * lockDtS);
+      cineLockTotalDeg += turnNow * lockDtS;
+    } else {
+      cineLockAccumDeg = Math.max(0, cineLockAccumDeg - CINE_LOCK_DECAY_DEG_S * lockDtS);
+      if (cineLockAccumDeg === 0) cineLockSign = 0;
+    }
+  }
+  // Probe hook (same pattern as __OGN_CAM_PROBE): opt-in, zero cost when off.
+  if (globalThis.__OGN_CINE_DEBUG) {
+    globalThis.__OGN_CINE_LAST = { shot: cineShot, lock: cineLockW, loop: CINE_SHOTS[cineShot]?.loop ? 1 : 0, acc: cineLockAccumDeg, turn: turnNow };
+  }
+  const lockWasOn = cineLockW >= 0.5;
+  // After a reversal the exit threshold is not enough: the accumulator is
+  // rebuilding in the new direction and must complete a fresh circle.
+  const lockWant = cineLockAccumDeg > (lockWasOn && !cineLockRearm ? CINE_LOCK_EXIT_DEG : CINE_LOCK_ENTER_DEG);
+  if (cineLockAccumDeg > CINE_LOCK_ENTER_DEG) cineLockRearm = false;
+  cineLockW += ((lockWant ? 1 : 0) - cineLockW) * (lockDtS > 0 ? 1 - Math.exp(-lockDtS / CINE_LOCK_BLEND_TAU_S) : 0);
+  if (cineLockW < 0.01) cineLockW = 0;
+  // Core estimate: mean position over the circling window. A full circle's
+  // samples average to the centre exactly, so prefer the last full turn of
+  // accumulated turn; the fixed window is only a memory cap and the early-turn
+  // fallback. The core slides with the wind as the window does.
+  if (cineLockAccumDeg > 60 && Number.isFinite(inp.lat) && Number.isFinite(inp.lon) &&
+      (!cineLockSamples.length || contentNow - cineLockSampleAtMs >= 200)) {
+    cineLockSampleAtMs = contentNow;
+    cineLockSamples.push({ t: contentNow, lat: inp.lat, lon: inp.lon, a: cineLockTotalDeg });
+    while (cineLockSamples.length && contentNow - cineLockSamples[0].t > CINE_LOCK_CORE_WINDOW_MS) cineLockSamples.shift();
+  }
+  if (cineLockAccumDeg < 1 && cineLockW < 0.01) cineLockSamples = [];
+  const coreCutoff = cineLockTotalDeg - 360;
+  let coreN = 0, coreLat = 0, coreLon = 0, coreAllLat = 0, coreAllLon = 0, coreAllN = 0;
+  for (const s of cineLockSamples) {
+    coreAllLat += s.lat; coreAllLon += s.lon; coreAllN++;
+    if (s.a >= coreCutoff) { coreLat += s.lat; coreLon += s.lon; coreN++; }
+  }
+  if (coreN >= CINE_LOCK_CORE_MIN_SAMPLES) {
+    cineLockCore = { lat: coreLat / coreN, lon: coreLon / coreN };
+  } else if (coreAllN >= CINE_LOCK_CORE_MIN_SAMPLES) {
+    cineLockCore = { lat: coreAllLat / coreAllN, lon: coreAllLon / coreAllN };
+  } else {
+    cineLockCore = null;
+  }
+  // Deadband hold on the pivot: hold while the subject roams inside 2x its
+  // turn radius, creep after the mean when the thermal drifts with the wind,
+  // re-centre squarely when the subject leaves the band.
+  if (cineLockCore) {
+    if (!cineLockPivot) {
+      cineLockPivot = { lat: cineLockCore.lat, lon: cineLockCore.lon };
+    } else {
+      const spdMps = Math.max(0, Number(inp.speedKmh) || 0) / 3.6;
+      const turnRadS = Math.max(0.05, turnNow * Math.PI / 180);
+      const turnR = Math.max(CINE_LOCK_R_MIN_M, Math.min(CINE_LOCK_R_MAX_M, spdMps / turnRadS));
+      const subjD = Number.isFinite(inp.lat) && Number.isFinite(inp.lon)
+        ? cineDistM(inp.lat, inp.lon, cineLockPivot.lat, cineLockPivot.lon) : 0;
+      const coreD = cineDistM(cineLockCore.lat, cineLockCore.lon, cineLockPivot.lat, cineLockPivot.lon);
+      if (subjD > CINE_LOCK_DEADBAND_R_MULT * turnR) {
+        cineLockPivot = { lat: cineLockCore.lat, lon: cineLockCore.lon };
+      } else if (coreD > CINE_LOCK_DRIFT_R_FRAC * turnR && lockDtS > 0) {
+        const k = 1 - Math.exp(-lockDtS / 2);
+        cineLockPivot = {
+          lat: cineLockPivot.lat + (cineLockCore.lat - cineLockPivot.lat) * k,
+          lon: cineLockPivot.lon + (cineLockCore.lon - cineLockPivot.lon) * k
+        };
+      }
+    }
+  } else {
+    cineLockPivot = null;
+  }
 
   // Altitude arrives in MSL; every cinematic threshold (landing, opening exit,
   // cloud base) is only meaningful as AGL. One terrain lookup per tick.
@@ -1793,6 +1921,10 @@ export function cineUpdate(inp) {
   // eased pose stayed NaN forever (camera lost the subject for good).
   let orbit = def.orbit + 360 * Math.round(((cinePose.orbit || 0) - def.orbit) / 360);
   let rollTarget, dutchTarget = 0, elevationTarget = 0, craneTarget = 0;
+  // Authored bank through the fly-by sweep: the most cinematic shot used to
+  // get zero roll (it is not a loop, and its own turn does not register as a
+  // subject turn). Roll into the pass, settle level at the trail seat.
+  let flybyBankDeg = 0;
 
   // Long holds settle to REST: the sway and breathing extras avoid dead stops
   // between scenes, but a long establishing move that ends perfectly still is
@@ -1800,7 +1932,9 @@ export function cineUpdate(inp) {
   // re-arms everything. Computed up front so the per-shot breathing extras
   // below fade with it too (they used to keep the pitch creeping forever).
   const restW = Math.max(0, Math.min(1, (Math.max(0, nowMs - cineShotSinceMs) - CINE_REST_AFTER_MS) / CINE_REST_FADE_MS));
-  const holdW = 1 - restW;
+  // A thermal lock also settles the ambient extras (breathing, gaggle bump):
+  // the steady frame is the whole point of the lock.
+  const holdW = (1 - restW) * (1 - cineLockW);
 
   // Per-shot dynamic behavior
   if (def.loop) {
@@ -1905,6 +2039,9 @@ export function cineUpdate(inp) {
       orbit = nearestOrbit(180 * (1 - prog)); // past the side-on point to behind
       // Widen through the side-on moment so the subject stays in frame.
       zoom = (def.zoom || 0) * 0.5 - 0.5 * Math.sin(Math.PI * prog);
+      // Bank into the sweep (the orbit runs counter-clockwise here), easing
+      // back to level at both ends of the arc.
+      flybyBankDeg = -Math.sin(Math.PI * prog) * 8;
     } else {
       orbit = nearestOrbit(-10);            // settled trail seat
       zoom = def.zoom || 0;
@@ -1941,7 +2078,7 @@ export function cineUpdate(inp) {
 
   // Dutch angle for tension shots
   if (def.dutch) dutchTarget = def.dutch;
-  else if (turn > 25) dutchTarget = Math.sign(cineTurnRateDegS) * 8;
+  else if (turn > 25) dutchTarget = Math.sign(cineTurnRateDegS) * 8 * (1 - cineLockW);
   // Thermalling tension used a 2 s wobble, which reads as camera jitter on a
   // gimbal; a slow horizon drift keeps the mood without the wobble, and it
   // fades with the rest like the other ambient extras.
@@ -1952,10 +2089,16 @@ export function cineUpdate(inp) {
   // is always the loop's (clockwise). The orbit lean is part of the shot's
   // pose (it holds while the orbit keeps turning); only ambient extras rest.
   // Faded toward top-down framings, where roll only spins the image.
+  // While thermal-locked the subject-turn component fades out: the turn rate
+  // swings through every circle and a rolling horizon on a locked frame reads
+  // as error, not motion. The orbit lean stays (it is the steady motion) and
+  // is slightly emphasised - the locked orbit IS the shot.
   rollTarget = Math.max(-CINE_BANK_MAX_DEG, Math.min(CINE_BANK_MAX_DEG,
-    (cineTurnRateDegS || 0) * CINE_BANK_GAIN));
-  if (def.loop) rollTarget += CINE_BANK_LOOP_DEG * (def.slow ? 0.6 : def.fast ? 1.3 : 1);
+    (cineTurnRateDegS || 0) * CINE_BANK_GAIN)) * (1 - cineLockW);
+  if (def.loop) rollTarget += CINE_BANK_LOOP_DEG * (def.slow ? 0.6 : def.fast ? 1.3 : 1) * (1 + 0.35 * cineLockW);
+  if (def.formation) rollTarget *= 0.7; // a gaggle in frame reads better flatter
   if (def.lowAngle) rollTarget *= 0.6; // less roll when low
+  rollTarget += flybyBankDeg;
   // The fade weighs the pitch that will actually be on the camera: the chase
   // clamp tops out at 78, so an unclamped 86 from the gaggle bump must not
   // count as "top-down" and kill the orbit's inward lean.
@@ -2264,7 +2407,15 @@ export function cineUpdate(inp) {
     ...cinePose,
     orbit: cinePose.orbit + driftScale * CINE_DRIFT_ORBIT_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ORBIT_SEC),
     zoom: cinePose.zoom + driftScale * CINE_DRIFT_ZOOM * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_ZOOM_SEC),
-    pitch: Math.max(8, Math.min(85, cinePose.pitch + driftScale * CINE_DRIFT_PITCH_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_PITCH_SEC)))
+    pitch: Math.max(8, Math.min(85, cinePose.pitch + driftScale * CINE_DRIFT_PITCH_DEG * Math.sin(driftT * 2 * Math.PI / CINE_DRIFT_PITCH_SEC))),
+    // Thermal-lock channels for the camera layer: `lock` scales the
+    // course-following gimbal step down (frozen base while locked), `core` is
+    // the pivot the frame should hold.
+    lock: cineLockW,
+    loop: !!def.loop,
+    core: cineLockW > 0 && (cineLockPivot || cineLockCore)
+      ? { lat: (cineLockPivot || cineLockCore).lat, lon: (cineLockPivot || cineLockCore).lon }
+      : null
   };
 }
 
@@ -2348,6 +2499,9 @@ export function cineResetDirector() {
   cineShotHistory = [];
   cineNarrativePhase = 'opening'; cinePhaseTimer = 0;
   cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0;
+  cineLockAccumDeg = 0; cineLockSign = 0; cineLockW = 0; cineLockCore = null;
+  cineLockTotalDeg = 0; cineLockRearm = false; cineLockPivot = null;
+  cineLockSamples = []; cineLockSampleAtMs = 0; cineLockContentAtMs = 0;
   cineTerrainOk = true; cineTerrainCheckAtMs = 0; cineTerrainBlockedSinceMs = 0;
   cineLastLanding = false;
   cineSunCached = null; cineSunCheckAtMs = 0; cineSunContentMs = 0;
@@ -2473,6 +2627,8 @@ export function cineDiag() {
     cooldown: cineDramaticCooldown,
     milestones: (cineFirstThermal ? 'T' : '-') + (cineFirstRidge ? 'R' : '-') + (cineFinalGlideDetected ? 'F' : '-'),
     formation: formation == null ? null : Math.round(formation * 100) / 100,
+    lock: Math.round(cineLockW * 100) / 100,
+    core: (cineLockPivot || cineLockCore) ? { lat: Math.round((cineLockPivot || cineLockCore).lat * 1e5) / 1e5, lon: Math.round((cineLockPivot || cineLockCore).lon * 1e5) / 1e5 } : null,
     leader: cineTour.leaderAddr || '',
     cands: cineCandCache.list.length,
     groups: (cineTour.groups || []).length

@@ -1744,6 +1744,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         ? (followCtx.cineGimbalTargetSm - prevTargetSm) / dtTarget
         : 0;
       let gimbalErr = 0;
+      // Thermal lock (cine.js): while the subject circles, the course-following
+      // base freezes so the background sweeps with the shot's orbit instead of
+      // swinging with every direction change. Blended by the lock weight; the
+      // target tracker keeps running underneath so release resumes tracking
+      // without an unwrap (both angles live mod 360).
+      const lockW = Math.max(0, Math.min(1, Number(cine.lock) || 0));
       if (!Number.isFinite(followCtx.cineGimbalHeading)) {
         followCtx.cineGimbalHeading = gimbalTarget; // seed on engagement: no snap
       } else {
@@ -1761,7 +1767,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
             ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))))
             : 0;
           const maxStep = gimbalTrackMaxRate * dtS;
-          followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, ff + corr))) + 360) % 360;
+          followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, (ff + corr) * (1 - lockW)))) + 360) % 360;
         }
       }
       followCtx.cineGimbalHeadingAtMs = nowW;
@@ -1769,7 +1775,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // cannot keep up (the subject turns Nx faster than the camera may spin),
       // so widen the framing while the heading error stays large. Hysteresis
       // and an eased value keep it from pumping; it releases once re-centred.
-      const errAbs = Math.abs(gimbalErr);
+      // A locked frame is circling on purpose - the heading error IS the
+      // circle there, not a lost subject - so the widen fades out with the lock
+      // (the out-of-viewport guard below still protects a genuinely lost one).
+      const errAbs = Math.abs(gimbalErr) * (1 - lockW);
       if (errAbs > followCtx.CINE_SUBJECT_ERR_ZOOM_IN_DEG()) followCtx.cineSubjectErrLatched = true;
       else if (errAbs < followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) followCtx.cineSubjectErrLatched = false;
       // Widen either for a big heading error or while the subject is off-frame
@@ -1914,6 +1923,15 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // subject stays framed at any speed (a wall tau at 50x would lag it by
   // hundreds of metres).
   if (cine && !force && !fullTaskFrame && Number.isFinite(dest.lat) && Number.isFinite(dest.lng)) {
+    // Thermal lock: pivot on the thermal core (blended by the lock weight) so
+    // the subject circles INSIDE the frame while the terrain holds still.
+    if (cine.core && Number.isFinite(cine.core.lat) && Number.isFinite(cine.core.lon)) {
+      const w = Math.max(0, Math.min(1, Number(cine.lock) || 0));
+      dest = L.latLng(
+        dest.lat + (cine.core.lat - dest.lat) * w,
+        followCtx.s3dWrapLon(dest.lng + (cine.core.lon - dest.lng) * w)
+      );
+    }
     const nowC = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     const spd = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
     if (!followCtx.cineGimbalCenter || !Number.isFinite(followCtx.cineGimbalCenter.lat) || !Number.isFinite(followCtx.cineGimbalCenter.lng)) {
