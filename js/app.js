@@ -4091,7 +4091,13 @@ const ProfileLauncherControl = L.Control.extend({
     const button = L.DomUtil.create('button', 'leaflet-control-profile-launcher-btn', container);
     button.type = 'button';
     button.id = 'profileLauncher';
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M2 18h20M2 15l5-5 4 3 4-7 5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    // Filled terrain under the ridge + two aircraft dots above it: reads as
+    // "terrain section with aircraft", distinct from the track profile's
+    // altitude squiggle.
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<path d="M2 16l5-4 4 2.5 4-5.5 5 5v4H2z" fill="currentColor" opacity="0.28" stroke="none"/>' +
+      '<path d="M2 18h20M2 16l5-4 4 2.5 4-5.5 5 5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/>' +
+      '<circle cx="12" cy="4.5" r="1.6" fill="currentColor" stroke="none"/></svg>';
     const label = 'Show terrain profile';
     button.setAttribute('aria-label', label);
     button.title = label;
@@ -4117,7 +4123,11 @@ const TrackProfileLauncherControl = L.Control.extend({
     const button = L.DomUtil.create('button', 'leaflet-control-profile-launcher-btn', container);
     button.type = 'button';
     button.id = 'trackProfileLauncher';
-    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 20h18M4 16l4-7 4 2.5L17 5l3 4" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg>';
+    // Same smooth squiggle as the show-tracks icon (user choice): a track
+    // line, not another mountain ridge.
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false">' +
+      '<path d="M2.5 16c3-7.5 6.5 2.5 9.5-4 2-4.5 4-2 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/>' +
+      '<path d="M3 20.5h18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>';
     const label = 'Show track profile';
     button.setAttribute('aria-label', label);
     button.title = label;
