@@ -782,6 +782,7 @@ async function ensure3DMap() {
         await _ensure3DMapPromise;
       } catch (err) {
         console.warn('3D libraries failed to load:', err);
+        ctx.note3DError?.('3D libraries: ' + (err?.message || err));
         ctx.showToast('3D map could not load.');
         return false;
       } finally {
@@ -790,6 +791,7 @@ async function ensure3DMap() {
     }
   }
   if (!window.maplibregl) {
+    ctx.note3DError?.('maplibre missing after library load');
     ctx.showToast('3D map could not load.');
     return false;
   }
@@ -2659,6 +2661,13 @@ async function setViewMode(nextMode) {
         if (!viewCtx.map3d()) el3d.hidden = true;
         return;
       }
+    } catch (err) {
+      // Phones have no console: surface why 3D activation died (also lands in
+      // the diagnostics report).
+      viewCtx.note3DError?.('3d activation: ' + (err?.message || err));
+      try { viewCtx.showToast('3D view failed: ' + (err?.message || err)); } catch (_) {}
+      if (!viewCtx.map3d()) el3d.hidden = true;
+      return;
     } finally {
       viewCtx._setViewModeBusy = false;
     }

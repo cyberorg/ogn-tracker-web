@@ -1589,18 +1589,10 @@ initS3dMap({
   map3dBaseKey: () => map3dBaseKey,
   s3dBulkLastList: () => s3dBulkLastList,
   s3dCameraMoving: () => s3dCameraMoving,
-  get s3dSatVectorStyleBuilt() { return s3dSatVectorStyleBuilt; },
-  set s3dSatVectorStyleBuilt(v) { s3dSatVectorStyleBuilt = v; },
-  get s3dSatVectorStylePromise() { return s3dSatVectorStylePromise; },
-  set s3dSatVectorStylePromise(v) { s3dSatVectorStylePromise = v; },
-  get s3dSatVectorStatus() { return s3dSatVectorStatus; },
-  set s3dSatVectorStatus(v) { s3dSatVectorStatus = v; },
-  get s3dSatVectorFailedAtMs() { return s3dSatVectorFailedAtMs; },
-  set s3dSatVectorFailedAtMs(v) { s3dSatVectorFailedAtMs = v; },
-  get s3dSatLabelLayerIds() { return s3dSatLabelLayerIds; },
-  set s3dSatLabelLayerIds(v) { s3dSatLabelLayerIds = v; },
-  S3D_SAT_VECTOR_FETCH_TIMEOUT_MS: () => S3D_SAT_VECTOR_FETCH_TIMEOUT_MS,
-  S3D_SAT_VECTOR_FAIL_COOLDOWN_MS: () => S3D_SAT_VECTOR_FAIL_COOLDOWN_MS,
+  note3DError: (...a) => note3DError(...a),
+  // Callable on purpose: ensure3DMap() calls it as ctx.s3dSatVectorStyleBuilt().
+  // The view-mode ctx passes the same state as a get/set pair instead.
+  s3dSatVectorStyleBuilt: () => s3dSatVectorStyleBuilt,
   taskTpPopupHtml: (...a) => taskTpPopupHtml(...a),
   taskTpPopupHtmlForIndex: (...a) => taskTpPopupHtmlForIndex(...a),
 });
@@ -1828,6 +1820,7 @@ initViewMode({
   set s3dSatVectorStyleBuilt(v) { s3dSatVectorStyleBuilt = v; },
   MAP3D_BASE_STYLES: () => MAP3D_BASE_STYLES,
   decorateSatelliteStyle: (...a) => decorateSatelliteStyle(...a),
+  note3DError: (...a) => note3DError(...a),
   get s3dSatVectorStylePromise() { return s3dSatVectorStylePromise; },
   set s3dSatVectorStylePromise(v) { s3dSatVectorStylePromise = v; },
   get s3dSatVectorFailedAtMs() { return s3dSatVectorFailedAtMs; },
@@ -2517,6 +2510,11 @@ let s3dReplaySmoothAlt = null;
 let s3dDomMarkerSyncRaf = null;
 let s3dDeferredSyncTimer = null;
 let s3dCameraMoving = false;
+// Last 3D activation failure (phones have no console): surfaced in a toast
+// and in the diagnostics report so a blank 3D switch can be reported with
+// its cause.
+let last3DError = '';
+function note3DError(msg) { last3DError = String(msg || 'unknown').slice(0, 300); }
 let s3dProjectionFrame = 0;
 const S3D_LABEL_DEFER_MS = 120;
 let s3dMarkerGeoJsonSig = '';
@@ -9329,6 +9327,7 @@ function collectDiagnostics() {
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
     `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount} satVec=${s3dSatVectorStatus} layerJs=${s3dRenderJsEmaMs ? s3dRenderJsEmaMs.toFixed(1) : '?'}ms dom=${s3dRenderDomEmaMs ? s3dRenderDomEmaMs.toFixed(1) : '?'}ms gap=${s3dRenderGapEmaMs ? s3dRenderGapEmaMs.toFixed(0) : '?'}ms calls=${s3dRenderCalls} tris=${Math.round(s3dRenderTris / 1000)}k` : 'not created'}`,
+    ...(last3DError ? [`3d error: ${last3DError}`] : []),
     ...(cineLine ? [cineLine] : []),
     ...(replayActive ? [`replay step: ${Object.entries(replayStepTiming()).map(([k, v]) => `${k}=${v}ms`).join(' ') || 'n/a'}`] : []),
     `url: ${location.href}`,
