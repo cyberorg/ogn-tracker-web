@@ -1815,7 +1815,7 @@ const VIEW3D_TO_BASE = { liberty: 'osm', topo: 'terrain', satellite: 'satellite'
 // reference labels as a fallback. On first sat3d use it is rebuilt with
 // OpenFreeMap vector symbol/boundary layers over the Esri imagery
 // (Forsyth-style), toggled by the same Satellite Labels overlay switch.
-let s3dSatLabelLayerIds = ['esri-labels'];
+let s3dSatLabelLayerIds = [];
 let s3dSatVectorStyleBuilt = false;
 let s3dSatVectorStylePromise = null;
 const S3D_SAT_VECTOR_FETCH_TIMEOUT_MS = 8000; // abort a hung OFM style fetch; the inline raster-label style then serves session-leg
@@ -1827,6 +1827,7 @@ initViewMode({
   get s3dSatVectorStyleBuilt() { return s3dSatVectorStyleBuilt; },
   set s3dSatVectorStyleBuilt(v) { s3dSatVectorStyleBuilt = v; },
   MAP3D_BASE_STYLES: () => MAP3D_BASE_STYLES,
+  decorateSatelliteStyle: (...a) => decorateSatelliteStyle(...a),
   get s3dSatVectorStylePromise() { return s3dSatVectorStylePromise; },
   set s3dSatVectorStylePromise(v) { s3dSatVectorStylePromise = v; },
   get s3dSatVectorFailedAtMs() { return s3dSatVectorFailedAtMs; },

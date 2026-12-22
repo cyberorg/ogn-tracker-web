@@ -265,7 +265,7 @@ export function decorateSatelliteStyle(style) {
     else style.layers.push(low);
   }
   for (const l of style.layers) {
-    if (l.type === 'raster' && (l.id === 'esri-sat' || l.id === 'esri-labels' || l.id === 'esri-low')) {
+    if (l.type === 'raster' && (l.id === 'esri-sat' || l.id === 'esri-low')) {
       l.paint = { ...(l.paint || {}), 'raster-fade-duration': 0 };
     }
   }
@@ -284,17 +284,9 @@ export const MAP3D_BASE_STYLES = {
         maxzoom: 18,
         attribution: 'Tiles &copy; Esri'
       },
-      esriLabels: {
-        type: 'raster',
-        tiles: ['https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}'],
-        tileSize: 256,
-        maxzoom: 18,
-        attribution: 'Labels &copy; Esri'
-      }
     },
     layers: [
-      { id: 'esri-sat', type: 'raster', source: 'esri' },
-      { id: 'esri-labels', type: 'raster', source: 'esriLabels', layout: { visibility: 'none' } }
+      { id: 'esri-sat', type: 'raster', source: 'esri' }
     ]
   }),
   topo: {

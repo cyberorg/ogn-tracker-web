@@ -2407,13 +2407,7 @@ function buildSatelliteVectorStyle() {
           labelLayers.push(l);
         }
         if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
-        // Keep the raster Esri label layer in the toggle set: the vector
-        // style may finish building AFTER the 3D satellite style was already
-        // applied (the entry races it with a 2.5 s budget and deliberately
-        // does not swap mid-session), so until the vector style is actually
-        // on the map, esri-labels is the only label layer that exists. The
-        // toggle loop skips ids the current style doesn't have.
-        viewCtx.s3dSatLabelLayerIds = ['esri-labels', ...labelLayers.map(l => l.id)];
+        viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);
         viewCtx.s3dSatVectorStyleBuilt = true;
         viewCtx.s3dSatVectorStatus = 'built';
         return viewCtx.decorateSatelliteStyle({
@@ -2609,40 +2603,17 @@ function set3DBaseStyle(key) {
     waitForStyle(key, true);
   };
   if (key === 'satellite') {
-    // Upgrade sat3d labels to vector before applying; a fetch failure keeps
-    // the inline Esri raster-label fallback style. The constructed style is
-    // stored even when the budget race is lost - the fetch keeps running and
-    // a later satellite selection (same-key re-selection included, above)
-    // applies it.
-    const satPromise = buildSatelliteVectorStyle();
+    // Upgrade sat3d labels to vector before applying. The constructed style is
+    // stored even when the budget race is lost - the fetch keeps running and a
+    // later satellite selection (same-key re-selection included, above)
+    // applies it. No automatic mid-session swap: it tore down terrain and left
+    // 3D blank while the vector style loaded.
     Promise.race([
-      satPromise.then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; }),
+      buildSatelliteVectorStyle().then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), viewCtx.S3D_SAT_VECTOR_BUDGET_MS())),
     ])
       .catch(() => {})
       .finally(applyStyle);
-    // Auto-apply the vector upgrade whenever the fetch lands late: swap the
-    // already-active satellite style once the camera is at rest. Guarded
-    // against re-entry by map3dReady (false while a swap runs) and by the
-    // satlabel-* presence check, so it can never loop.
-    satPromise.then(constructed => {
-      viewCtx.MAP3D_BASE_STYLES().satellite = constructed;
-      // The raster swap from the lost race may still be in flight when the
-      // fetch lands: retry for a while instead of giving up on the first
-      // not-ready moment (a silent one-shot check never applied anything).
-      const applyWhenIdle = (tries) => {
-        const m = viewCtx.map3d();
-        if (!m || viewCtx.map3dBaseKey !== 'satellite') return;
-        if (m.getStyle()?.layers?.some(l => /^satlabel-/.test(l.id))) return;
-        if (!viewCtx.map3dReady) {
-          if (tries > 0) setTimeout(() => applyWhenIdle(tries - 1), 500);
-          return;
-        }
-        if (m.isMoving?.()) { m.once('idle', () => applyWhenIdle(tries)); return; }
-        set3DBaseStyle('satellite');
-      };
-      applyWhenIdle(40);
-    }).catch(() => {});
   } else {
     applyStyle();
   }
