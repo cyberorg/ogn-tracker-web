@@ -5724,6 +5724,148 @@ if (isset($_GET['windgrid'])) {
     exit;
 }
 
+// --- 5b4. Skew-T whole-day sounding (Open-Meteo pressure levels, shared cache) ---
+// One upstream request per rounded spot/day/model serves every client; the
+// trimmed payload is the forecast Skew-T panel's day (levels x hours).
+if (isset($_GET['skewt'])) {
+    $latRaw = $_GET['lat'] ?? '';
+    $lonRaw = $_GET['lon'] ?? '';
+    $model = (string)($_GET['model'] ?? 'best_match');
+    $date = (string)($_GET['date'] ?? '');
+    $tzRaw = $_GET['tz'] ?? '0';
+    $bad = static function (): void {
+        http_response_code(400);
+        header('Content-Type: application/json');
+        echo '{"error":"bad skewt params"}';
+        exit;
+    };
+    if (!is_numeric($latRaw) || !is_numeric($lonRaw)) $bad();
+    $lat = (float)$latRaw;
+    $lon = (float)$lonRaw;
+    if ($lat < -90 || $lat > 90 || $lon < -180 || $lon > 180) $bad();
+    if (!in_array($model, ['best_match', 'gfs_seamless', 'ecmwf_ifs025'], true)) $bad();
+    $dt = DateTimeImmutable::createFromFormat('!Y-m-d', $date, new DateTimeZone('UTC'));
+    if ($dt === false || $dt->format('Y-m-d') !== $date) $bad();
+    if (!is_numeric($tzRaw)) $bad();
+    $tz = (int)$tzRaw;
+    if ($tz < -720 || $tz > 840) $bad();
+    $rLat = number_format(round($lat, 2), 2, '.', '');
+    $rLon = number_format(round($lon, 2), 2, '.', '');
+    if ($rLat === '-0.00') $rLat = '0.00';
+    if ($rLon === '-0.00') $rLon = '0.00';
+    // Local day window in UTC (tz = minutes east of UTC).
+    $dayStart = $dt->getTimestamp() - $tz * 60;
+    $cacheDir = __DIR__ . '/cache/wx';
+    if (!is_dir($cacheDir)) @mkdir($cacheDir, 0775, true);
+    $cacheFile = $cacheDir . '/skt_' . $rLat . '_' . $rLon . '_' . $model . '_' . $date . '.json';
+    $serveSkt = function () use ($cacheFile): void {
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=3600');
+        readfile($cacheFile);
+    };
+    if (is_file($cacheFile) && (time() - filemtime($cacheFile)) < 3600) {
+        $serveSkt();
+        exit;
+    }
+    $levels = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200];
+    $vars = ['temperature_2m', 'dew_point_2m', 'wind_speed_10m', 'wind_direction_10m'];
+    foreach ($levels as $p) {
+        $vars[] = 'temperature_' . $p . 'hPa';
+        $vars[] = 'relative_humidity_' . $p . 'hPa';
+        $vars[] = 'geopotential_height_' . $p . 'hPa';
+        $vars[] = 'wind_speed_' . $p . 'hPa';
+        $vars[] = 'wind_direction_' . $p . 'hPa';
+    }
+    $host = ($dayStart < time() - 80 * 86400)
+        ? 'historical-forecast-api.open-meteo.com'
+        : 'api.open-meteo.com';
+    $fmtHour = static fn(int $epoch): string => gmdate('Y-m-d\TH:i', $epoch);
+    $sktUrl = 'https://' . $host . '/v1/forecast?latitude=' . $rLat . '&longitude=' . $rLon
+        . '&hourly=' . implode(',', $vars) . '&models=' . $model
+        . '&wind_speed_unit=ms&timezone=GMT'
+        . '&start_hour=' . $fmtHour($dayStart) . '&end_hour=' . $fmtHour($dayStart + 23 * 3600);
+    $sktBody = null;
+    if (function_exists('curl_init')) {
+        $ch = curl_init($sktUrl);
+        curl_setopt_array($ch, [CURLOPT_RETURNTRANSFER => true, CURLOPT_TIMEOUT => 15]);
+        $resp = curl_exec($ch);
+        $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        curl_close($ch);
+        if ($code === 200 && is_string($resp)) $sktBody = $resp;
+    } else {
+        $ctx = stream_context_create(['http' => ['timeout' => 15, 'ignore_errors' => true], 'ssl' => ['verify_peer' => true]]);
+        $raw = @file_get_contents($sktUrl, false, $ctx);
+        $ok = false;
+        foreach (($http_response_header ?? []) as $h) {
+            if (preg_match('#^HTTP/\S+ 200\b#', (string)$h)) { $ok = true; break; }
+        }
+        if ($ok && is_string($raw)) $sktBody = $raw;
+    }
+    $sktJson = null;
+    if ($sktBody !== null) {
+        $om = json_decode($sktBody, true);
+        if (is_array($om) && isset($om['hourly']['time']) && is_array($om['hourly']['time'])) {
+            $H = $om['hourly'];
+            $numArr = static function ($arr) use ($H): array {
+                $out = [];
+                foreach (($H['time'] ?? []) as $i => $iso) {
+                    $v = is_array($arr) ? ($arr[$i] ?? null) : null;
+                    $out[] = is_numeric($v) ? (float)$v : null;
+                }
+                return $out;
+            };
+            $times = [];
+            foreach ($H['time'] as $iso) {
+                try { $times[] = (new DateTimeImmutable((string)$iso, new DateTimeZone('UTC')))->getTimestamp(); }
+                catch (Throwable $e) { $times[] = 0; }
+            }
+            $lvOut = [];
+            foreach ($levels as $p) {
+                $lvOut[] = [
+                    'p' => $p,
+                    't' => $numArr($H['temperature_' . $p . 'hPa'] ?? null),
+                    'rh' => $numArr($H['relative_humidity_' . $p . 'hPa'] ?? null),
+                    'z' => $numArr($H['geopotential_height_' . $p . 'hPa'] ?? null),
+                    'ws' => $numArr($H['wind_speed_' . $p . 'hPa'] ?? null),
+                    'wd' => $numArr($H['wind_direction_' . $p . 'hPa'] ?? null),
+                ];
+            }
+            $sktJson = json_encode([
+                'lat' => (float)$rLat,
+                'lon' => (float)$rLon,
+                'elevation' => is_numeric($om['elevation'] ?? null) ? (float)$om['elevation'] : null,
+                'model' => $model,
+                'generated_at' => time(),
+                'times' => $times,
+                'surface' => [
+                    't2' => $numArr($H['temperature_2m'] ?? null),
+                    'd2' => $numArr($H['dew_point_2m'] ?? null),
+                    'ws10' => $numArr($H['wind_speed_10m'] ?? null),
+                    'wd10' => $numArr($H['wind_direction_10m'] ?? null),
+                ],
+                'levels' => $lvOut,
+            ]);
+            if ($sktJson === false) $sktJson = null;
+        }
+    }
+    if ($sktJson !== null) {
+        $tmp = $cacheFile . '.' . getmypid() . '.tmp';
+        if (@file_put_contents($tmp, $sktJson) !== false) @rename($tmp, $cacheFile);
+        header('Content-Type: application/json');
+        header('Cache-Control: public, max-age=3600');
+        echo $sktJson;
+        exit;
+    }
+    if (is_file($cacheFile)) { // stale beats blank while upstream is down
+        $serveSkt();
+        exit;
+    }
+    http_response_code(502);
+    header('Content-Type: application/json');
+    echo '{"error":"sounding unavailable"}';
+    exit;
+}
+
 // --- 5c. OpenWeatherMap cloud tile proxy (shared cache, key server-side) ---
 // The OWM key lives only in conf.php/env (OGN_OWM_API_KEY). Tiles are cached
 // on disk for 10 minutes so one upstream fetch serves every client; the key's

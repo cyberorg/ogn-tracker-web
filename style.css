@@ -1040,6 +1040,33 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip{position:absolute;top:52px;left:50%;transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:max-content;max-width:min(280px,calc(100vw - 16px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.5);background:color-mix(in srgb,var(--panel) 50%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .wind-aloft-chip.has-readings{width:min(296px,calc(100vw - 16px));max-width:min(296px,calc(100vw - 16px))}
 .wind-aloft-chip[hidden]{display:none}
+/* Skew-T forecast panel: chip-style shell, near-solid plot (see skewt.js). */
+.skewt-panel{position:absolute;left:50%;bottom:calc(15% + 18px);transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:min(440px,calc(100vw - 16px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+@media (max-width:800px){.skewt-panel{width:min(440px,calc(100% - 16px))}}
+.skewt-panel[hidden]{display:none}
+.skewt-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;min-height:32px;touch-action:none;cursor:move;user-select:none}
+.skewt-title-icon{display:inline-flex;align-items:center;color:var(--focus);flex:0 0 auto}
+.skewt-title-icon svg{display:block}
+.skewt-title{white-space:nowrap;flex:0 0 auto}
+.skewt-sub{font-size:10px;color:var(--muted);font-weight:500}
+.skewt-coords{flex:1 1 90px;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:500;color:var(--muted-light)}
+.skewt-model{flex:0 0 auto;height:26px;max-width:96px;padding:2px 6px;font-size:11px;font-weight:600;border-radius:7px;background:var(--control-bg);color:var(--text);border:1px solid var(--line);cursor:pointer}
+.skewt-icon-btn{display:grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:12px;background-color:transparent;color:var(--muted-light);cursor:pointer;font-size:11px;font-weight:700}
+.skewt-icon-btn:hover,.skewt-icon-btn:focus-visible{outline:none;color:var(--text);opacity:1;box-shadow:0 0 0 2px var(--focus)}
+.skewt-icon-btn.active{color:var(--focus);background-color:color-mix(in srgb,var(--focus) 16%,transparent);opacity:1}
+.skewt-canvas{display:block;width:100%;height:clamp(250px,42dvh,340px);min-height:200px;background:color-mix(in srgb,var(--panel2) 92%,transparent);border:1px solid var(--line);border-radius:6px;touch-action:none;cursor:crosshair}
+.skewt-foot{display:flex;align-items:center;justify-content:space-between;gap:6px;padding-top:4px}
+.skewt-timectl{display:inline-flex;align-items:center;gap:2px;font-size:10px;color:var(--muted-light);font-weight:600}
+.skewt-tbtn{flex:0 0 auto;min-width:26px;height:26px;padding:0 3px;border-radius:4px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;line-height:1;font-size:13px}
+.skewt-tbtn:disabled{opacity:.35;cursor:default}
+.skewt-when{white-space:nowrap}
+.skewt-hour{min-width:36px;text-align:center}
+.skewt-note{padding-top:3px;font-size:10px;font-weight:500;line-height:1.35;color:var(--muted-light);min-height:14px}
+.skewt-crosshair{position:absolute;left:50%;bottom:15%;width:26px;height:26px;transform:translate(-50%,50%);border:2px solid var(--focus);border-radius:50%;background:color-mix(in srgb,var(--panel) 35%,transparent);box-shadow:0 0 0 1px rgba(0,0,0,.45),0 1px 5px rgba(0,0,0,.65);pointer-events:none;z-index:calc(var(--overlay-z) - 2)}
+.skewt-crosshair::after{content:'';position:absolute;left:50%;top:50%;width:4px;height:4px;transform:translate(-50%,-50%);border-radius:50%;background:var(--text)}
+.skewt-crosshair[hidden]{display:none}
+.leaflet-control-skewt{margin-top:0}
+.leaflet-control-skewt[hidden]{display:none!important}
 .wind-aloft-chip-scroll{min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y}
 .wind-aloft-chip-footer{display:flex;justify-content:flex-end;flex:0 0 auto;padding-top:2px}
 .wind-aloft-chip-title{display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:4px;white-space:nowrap;touch-action:none;cursor:move;user-select:none}

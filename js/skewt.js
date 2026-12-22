@@ -1,0 +1,804 @@
+// Skew-T forecast sounding: pure profile/parcel maths plus (later in this
+// file) the canvas panel UI. The pure core is node-importable for
+// tools/checks/unit-skewt.test.mjs — no DOM/localStorage at module load.
+//
+// Data shape (from ogn-proxy.php?skewt=1, whole-day Open-Meteo):
+//   { elevation, times:[epochSec...],
+//     surface:{t2:[],d2:[],ws10:[],wd10:[]},
+//     levels:[{p,t:[],rh:[],z:[],ws:[],wd:[]}...] }   (winds in m/s)
+
+export const SKT_LEVELS = [1000, 975, 950, 925, 900, 850, 800, 700, 600, 500, 400, 300, 250, 200];
+export const SKT_MODELS = [
+  { id: 'best_match', label: 'Best match' },
+  { id: 'gfs_seamless', label: 'GFS' },
+  { id: 'ecmwf_ifs025', label: 'ECMWF' },
+];
+
+const num = v => (v != null && Number.isFinite(Number(v)) ? Number(v) : null);
+
+// Magnus dew point from temperature/RH (same constants as app dewPointC).
+export function dewPointFromRH(t, rh) {
+  t = num(t); rh = num(rh);
+  if (t == null || rh == null || rh <= 0) return null;
+  if (rh >= 100) return t;
+  const a = 17.27, b = 237.7;
+  const alpha = (a * t) / (b + t) + Math.log(rh / 100);
+  const d = (b * alpha) / (a - alpha);
+  return Number.isFinite(d) ? d : null;
+}
+
+// One hour's profile from the ground up: [{z, p, t, d, ws, wd}].
+// Levels at/below the model ground elevation are dropped (underground air).
+export function buildProfile(day, idx) {
+  if (!day || !day.surface || !Number.isInteger(idx) || idx < 0) return null;
+  const elev = num(day.elevation) ?? 0;
+  const t2 = num(day.surface.t2?.[idx]);
+  if (t2 == null) return null;
+  const lv = [];
+  for (const level of day.levels || []) {
+    const z = num(level.z?.[idx]), t = num(level.t?.[idx]);
+    if (z == null || t == null || z <= elev + 20) continue;
+    lv.push({
+      z, p: num(level.p), t,
+      d: dewPointFromRH(t, num(level.rh?.[idx])),
+      ws: num(level.ws?.[idx]), wd: num(level.wd?.[idx]),
+    });
+  }
+  lv.sort((a, b) => a.z - b.z);
+  if (lv.length < 2) return null;
+  const p0 = 1013.25 * Math.pow(Math.max(0.05, 1 - 2.25577e-5 * elev), 5.25588);
+  return [{
+    z: elev, p: p0, t: t2,
+    d: num(day.surface.d2?.[idx]),
+    ws: num(day.surface.ws10?.[idx]), wd: num(day.surface.wd10?.[idx]),
+  }, ...lv];
+}
+
+// Environmental air at height z (linear in z; pressure linear in log p).
+function colAt(profile, z) {
+  let k = 1;
+  while (k < profile.length - 1 && profile[k].z < z) k++;
+  const a = profile[k - 1], b = profile[k];
+  const f = (z - a.z) / Math.max(1, b.z - a.z);
+  const p = a.p != null && b.p != null && a.p > 0 && b.p > 0
+    ? Math.exp(Math.log(a.p) + (Math.log(b.p) - Math.log(a.p)) * f)
+    : null;
+  return {
+    t: a.t + (b.t - a.t) * f, p,
+    d: a.d != null && b.d != null ? a.d + (b.d - a.d) * f : null,
+  };
+}
+
+// A thermal leaving the ground `trigger` °C warmer than the air: dry ascent
+// (9.8 K/km, dew point −1.8 K/km) to where parcel T meets its dew point
+// (cloudbase); if still warmer than the environment there, moist ascent in
+// 50 m steps to the cumulus top. Otherwise a blue day ending at dryTop.
+// Returns {path:[{z,t}], base, top, dryTop, cu, capped} or null.
+export function skewtParcel(profile, trigger = 2) {
+  if (!profile || profile.length < 2) return null;
+  const sfc = profile[0];
+  if (sfc.t == null || sfc.d == null) return null;
+  const elev = sfc.z, T0 = sfc.t + trigger, D0 = sfc.d;
+  const zb = elev + Math.max(0, (T0 - D0) / (0.0098 - 0.0018));
+  const zMax = profile[profile.length - 1].z;
+  const path = [{ z: elev, t: T0 }];
+  for (let z = elev + 50; z <= Math.min(zb, zMax); z += 50) {
+    const tp = T0 - 0.0098 * (z - elev);
+    path.push({ z, t: tp });
+    if (tp <= colAt(profile, z).t) return { path, base: zb, top: null, dryTop: z, cu: false, capped: false };
+  }
+  if (zb >= zMax) return { path, base: zb, top: null, dryTop: zMax, cu: false, capped: true };
+  let T = T0 - 0.0098 * (zb - elev) + 273.15; // K
+  if (path[path.length - 1].z !== zb) path.push({ z: zb, t: T - 273.15 });
+  const es = tC => 6.112 * Math.exp(17.67 * tC / (tC + 243.5));
+  for (let z = zb + 50; z <= zMax; z += 50) {
+    const p = colAt(profile, z).p;
+    if (p == null || p <= 0) break;
+    const Tc = T - 273.15;
+    const rs = 0.622 * es(Tc) / Math.max(1, p - es(Tc));
+    const gm = 9.81 * (1 + 2.5e6 * rs / (287 * T)) / (1004 + 2.5e6 * 2.5e6 * rs * 0.622 / (287 * T * T));
+    T -= gm * 50;
+    path.push({ z, t: T - 273.15 });
+    if (T - 273.15 <= colAt(profile, z).t) return { path, base: zb, top: z, dryTop: zb, cu: true, capped: false };
+  }
+  return { path, base: zb, top: zMax, dryTop: zb, cu: true, capped: true };
+}
+
+function segmentAt(profile, z) {
+  const zc = Math.max(profile[0].z, Math.min(profile[profile.length - 1].z, z));
+  let k = 1;
+  while (k < profile.length - 1 && profile[k].z < zc) k++;
+  const a = profile[k - 1], b = profile[k];
+  return { a, b, f: Math.max(0, Math.min(1, (zc - a.z) / Math.max(1, b.z - a.z))) };
+}
+
+// Interpolated profile value at height z (null when either end is missing).
+export function interpAt(profile, z, key) {
+  if (!profile || profile.length < 2 || !Number.isFinite(z)) return null;
+  const { a, b, f } = segmentAt(profile, z);
+  if (a[key] == null || b[key] == null) return null;
+  return a[key] + (b[key] - a[key]) * f;
+}
+
+const toEN = (ws, wd) => {
+  if (ws == null || wd == null) return null;
+  const r = wd * Math.PI / 180;
+  return [-ws * Math.sin(r), -ws * Math.cos(r)];
+};
+
+// Vector-interpolated wind at height z -> {ws (m/s), wd (FROM direction)}.
+export function interpWind(profile, z) {
+  if (!profile || profile.length < 2 || !Number.isFinite(z)) return null;
+  const { a, b, f } = segmentAt(profile, z);
+  const ea = toEN(a.ws, a.wd), eb = toEN(b.ws, b.wd);
+  if (!ea || !eb) return null;
+  const e = ea[0] + (eb[0] - ea[0]) * f;
+  const n = ea[1] + (eb[1] - ea[1]) * f;
+  const ws = Math.hypot(e, n);
+  return { ws, wd: ws < 1e-9 ? null : (Math.atan2(-e, -n) * 180 / Math.PI + 360) % 360 };
+}
+
+// ---------------------------------------------------------------------------
+// Panel UI. State is module-local; app.js reaches it through initSkewt(ctx)
+// getters (probeLatLng = ground under the crosshair screen point,
+// overlayEnabled = the renamed Weather layer, syncLauncher for the
+// collapsed launcher button) and the exported open/sync/refresh functions.
+// ---------------------------------------------------------------------------
+
+import { reanchorPanelPos } from './utils.js';
+
+let sctx = null;
+
+const S = {
+  model: 'best_match',
+  big: false,
+  collapsed: true,
+  pos: null,
+  pin: null, // {lat, lon} precise crosshair point when pinned
+  lat: null, lon: null, // precise probe point behind the current fetch
+  data: null,
+  cache: new Map(),
+  key: null, // in-flight/latest request key
+  fetchedBucket: '',
+  lastBucket: '',
+  lastChangeMs: 0,
+  pending: false,
+  selDate: '', selHour: 0,
+  hoverY: null,
+  el: null, canvas: null, noteEl: null, coordsEl: null, whenEl: null, hourEl: null,
+  modelSel: null, pinBtn: null, rangeBtn: null, dayPrevBtn: null, dayNextBtn: null,
+  crossEl: null,
+  lastVisKey: '',
+};
+
+const LS_COLLAPSED = 'ogn_skewt_collapsed';
+const LS_POS = 'ogn_skewt_panel_pos';
+const LS_MODEL = 'ogn_skewt_model';
+const LS_BIG = 'ogn_skewt_big';
+
+const lsGet = k => { try { return localStorage.getItem(k); } catch (e) { return null; } };
+const lsSet = (k, v) => { try { localStorage.setItem(k, v); } catch (e) {} };
+const tzMin = () => -new Date().getTimezoneOffset();
+const pad2 = n => String(n).padStart(2, '0');
+function localDateStr(d) {
+  d = d || new Date();
+  return `${d.getFullYear()}-${pad2(d.getMonth() + 1)}-${pad2(d.getDate())}`;
+}
+function shiftDateStr(s, days) {
+  const d = new Date(s + 'T00:00:00');
+  d.setDate(d.getDate() + days);
+  return localDateStr(d);
+}
+const bucketOf = pt => `${(+pt.lat).toFixed(2)},${(+pt.lon).toFixed(2)}`;
+const escHtml = s => (sctx?.esc ? sctx.esc(s) : String(s ?? ''));
+
+const SKEWT_ICON = '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M4 20h16M4 20 9 10l4 3 5-8M14 5l4 0-3 4"/></svg>';
+const PIN_ICON = '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 21s-6-5.3-6-10a6 6 0 1 1 12 0c0 4.7-6 10-6 10z"/><circle cx="12" cy="11" r="2.2"/></svg>';
+const CHEV_DOWN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 9l7 7 7-7"/></svg>';
+
+function currentPt() {
+  if (S.pin) return S.pin;
+  try { return sctx?.probeLatLng?.() || null; } catch (e) { return null; }
+}
+
+function ensureSkewtDom() {
+  const wrap = document.getElementById('mapWrap');
+  if (!wrap) return null;
+  if (!S.crossEl) {
+    const cross = document.createElement('div');
+    cross.className = 'skewt-crosshair';
+    cross.hidden = true;
+    cross.setAttribute('aria-hidden', 'true');
+    wrap.appendChild(cross);
+    S.crossEl = cross;
+  }
+  if (S.el) return S.el;
+  const el = document.createElement('div');
+  el.className = 'skewt-panel';
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', 'Skew-T forecast sounding');
+  el.hidden = true;
+  const opts = SKT_MODELS.map(m => `<option value="${m.id}"${m.id === S.model ? ' selected' : ''}>${escHtml(m.label)}</option>`).join('');
+  el.innerHTML =
+    `<div class="skewt-head">` +
+      `<span class="skewt-title-icon">${SKEWT_ICON}</span>` +
+      `<span class="skewt-title">Skew-T</span>` +
+      `<span class="skewt-coords" title="Sounding spot (crosshair point)"></span>` +
+      `<select class="skewt-model" title="Forecast model" aria-label="Forecast model">${opts}</select>` +
+      `<button type="button" class="skewt-icon-btn skewt-pin" title="Pin this spot (stop following the crosshair)" aria-pressed="false">${PIN_ICON}</button>` +
+      `<button type="button" class="skewt-icon-btn skewt-range" title="Whole sounding / up to 5000 m">⤢</button>` +
+      `<button type="button" class="skewt-icon-btn skewt-collapse" title="Collapse panel" aria-label="Collapse Skew-T panel">${CHEV_DOWN}</button>` +
+    `</div>` +
+    `<canvas class="skewt-canvas" aria-label="Skew-T sounding chart"></canvas>` +
+    `<div class="skewt-foot">` +
+      `<span class="skewt-timectl"><button type="button" class="skewt-tbtn" data-act="day-prev" aria-label="Previous day">‹</button><span class="skewt-when"></span><button type="button" class="skewt-tbtn" data-act="day-next" aria-label="Next day">›</button></span>` +
+      `<span class="skewt-timectl"><button type="button" class="skewt-tbtn" data-act="hour-prev" aria-label="Previous hour">‹</button><span class="skewt-hour"></span><button type="button" class="skewt-tbtn" data-act="hour-next" aria-label="Next hour">›</button></span>` +
+    `</div>` +
+    `<div class="skewt-note"></div>`;
+  wrap.appendChild(el);
+  S.el = el;
+  S.canvas = el.querySelector('.skewt-canvas');
+  S.noteEl = el.querySelector('.skewt-note');
+  S.coordsEl = el.querySelector('.skewt-coords');
+  S.whenEl = el.querySelector('.skewt-when');
+  S.hourEl = el.querySelector('.skewt-hour');
+  S.modelSel = el.querySelector('.skewt-model');
+  S.pinBtn = el.querySelector('.skewt-pin');
+  S.rangeBtn = el.querySelector('.skewt-range');
+  S.dayPrevBtn = el.querySelector('[data-act="day-prev"]');
+  S.dayNextBtn = el.querySelector('[data-act="day-next"]');
+
+  S.modelSel.addEventListener('change', e => {
+    S.model = e.target.value;
+    lsSet(LS_MODEL, S.model);
+    S.fetchedBucket = '';
+    skewtFetch(currentPt());
+  });
+  S.pinBtn.addEventListener('click', () => togglePin());
+  S.rangeBtn.addEventListener('click', () => {
+    S.big = !S.big;
+    lsSet(LS_BIG, S.big ? '1' : '0');
+    updateRangeBtn();
+    skewtDraw();
+  });
+  el.querySelector('.skewt-collapse').addEventListener('click', () => setSkewtCollapsed(true));
+  el.querySelectorAll('[data-act]').forEach(btn => {
+    btn.addEventListener('click', () => {
+      const act = btn.dataset.act;
+      const today = localDateStr();
+      const tomorrow = shiftDateStr(today, 1);
+      if (act === 'day-prev' && S.selDate > today) S.selDate = shiftDateStr(S.selDate, -1);
+      else if (act === 'day-next' && S.selDate < tomorrow) S.selDate = shiftDateStr(S.selDate, 1);
+      else if (act === 'hour-prev') S.selHour = Math.max(0, S.selHour - 1);
+      else if (act === 'hour-next') S.selHour = Math.min(23, S.selHour + 1);
+      else return;
+      if (act.startsWith('day-')) { S.fetchedBucket = ''; skewtFetch(currentPt()); }
+      else skewtDraw();
+    });
+  });
+
+  const cv = S.canvas;
+  const hov = e => {
+    const r = cv.getBoundingClientRect();
+    if (!r.height) return;
+    S.hoverY = e.clientY - r.top;
+    skewtDraw();
+  };
+  cv.addEventListener('pointermove', hov);
+  cv.addEventListener('pointerdown', hov);
+  cv.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') { S.hoverY = null; skewtDraw(); } });
+  ['pointerdown', 'wheel', 'dblclick'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
+
+  // Drag by the header (same pattern as the wind-aloft chip).
+  const head = el.querySelector('.skewt-head');
+  let drag = null;
+  head.addEventListener('pointerdown', e => {
+    if (e.target.closest('button,select')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const wr = wrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    drag = { id: e.pointerId, sx: e.clientX, sy: e.clientY, left: r.left - wr.left, top: r.top - wr.top };
+    try { head.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  head.addEventListener('pointermove', e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    const maxL = Math.max(4, wrap.clientWidth - el.offsetWidth - 4);
+    const maxT = Math.max(4, wrap.clientHeight - el.offsetHeight - 4);
+    const left = Math.min(maxL, Math.max(4, drag.left + e.clientX - drag.sx));
+    const top = Math.min(maxT, Math.max(4, drag.top + e.clientY - drag.sy));
+    el.style.left = `${left}px`; el.style.top = `${top}px`;
+    el.style.bottom = 'auto'; el.style.transform = 'none';
+    S.pos = { left, top };
+  });
+  const endDrag = e => {
+    if (!drag || e.pointerId !== drag.id) return;
+    drag = null;
+    if (S.pos) {
+      S.pos = { ...S.pos, w: wrap.clientWidth, h: wrap.clientHeight };
+      lsSet(LS_POS, JSON.stringify(S.pos));
+      skewtDraw();
+    }
+  };
+  head.addEventListener('pointerup', endDrag);
+  head.addEventListener('pointercancel', endDrag);
+
+  if (typeof ResizeObserver !== 'undefined') {
+    new ResizeObserver(() => { if (!el.hidden) skewtDraw(); }).observe(el);
+  }
+  window.addEventListener('resize', () => {
+    if (!el.hidden) { applySkewtPos(); skewtDraw(); }
+  });
+  updateRangeBtn();
+  return el;
+}
+
+function updateRangeBtn() {
+  if (S.rangeBtn) S.rangeBtn.textContent = S.big ? '⤡ 5 km' : '⤢ all';
+}
+
+function applySkewtPos() {
+  const el = S.el;
+  if (!el || el.hidden) return;
+  const wrap = document.getElementById('mapWrap');
+  if (!wrap) return;
+  if (S.pos) {
+    const anchored = reanchorPanelPos(S.pos, wrap.clientWidth, wrap.clientHeight) || S.pos;
+    const maxL = Math.max(4, wrap.clientWidth - el.offsetWidth - 4);
+    const maxT = Math.max(4, wrap.clientHeight - el.offsetHeight - 4);
+    el.style.left = `${Math.min(maxL, Math.max(4, Number(anchored.left) || 4))}px`;
+    el.style.top = `${Math.min(maxT, Math.max(4, Number(anchored.top) || 4))}px`;
+    el.style.bottom = 'auto';
+    el.style.transform = 'none';
+  } else {
+    // Default: above the crosshair (bottom:15% point), horizontally centred.
+    el.style.left = '50%';
+    el.style.bottom = 'calc(15% + 18px)';
+    el.style.top = 'auto';
+    el.style.transform = 'translateX(-50%)';
+    const wr = wrap.getBoundingClientRect();
+    const r = el.getBoundingClientRect();
+    if (r.height && r.top - wr.top < 52 && wr.height > 52) {
+      el.style.top = '52px';
+      el.style.bottom = 'auto';
+    }
+  }
+}
+
+function updateChrome() {
+  if (!S.el) return;
+  const pt = S.pin || { lat: S.lat, lon: S.lon };
+  if (S.coordsEl) {
+    S.coordsEl.textContent = pt.lat != null && pt.lon != null
+      ? `${S.pin ? '📌 ' : ''}${(+pt.lat).toFixed(3)}, ${sctx?.thermalNormLon ? (+sctx.thermalNormLon(+pt.lon)).toFixed(3) : (+pt.lon).toFixed(3)}`
+      : '';
+  }
+  if (S.pinBtn) {
+    S.pinBtn.classList.toggle('active', !!S.pin);
+    S.pinBtn.setAttribute('aria-pressed', S.pin ? 'true' : 'false');
+    S.pinBtn.title = S.pin ? 'Unpin (resume following the crosshair)' : 'Pin this spot (stop following the crosshair)';
+  }
+  if (S.whenEl) {
+    const d = new Date(S.selDate + 'T00:00:00');
+    S.whenEl.textContent = Number.isNaN(d.getTime()) ? S.selDate
+      : d.toLocaleDateString([], { weekday: 'short', day: 'numeric', month: 'short' });
+  }
+  if (S.hourEl) S.hourEl.textContent = `${pad2(S.selHour)}:00`;
+  const today = localDateStr(), tomorrow = shiftDateStr(today, 1);
+  if (S.dayPrevBtn) S.dayPrevBtn.disabled = S.selDate <= today;
+  if (S.dayNextBtn) S.dayNextBtn.disabled = S.selDate >= tomorrow;
+  if (S.crossEl) {
+    const show = !!(S.el && !S.el.hidden && !S.pin && sctx?.overlayEnabled?.());
+    S.crossEl.hidden = !show;
+  }
+}
+
+function togglePin() {
+  if (S.pin) {
+    S.pin = null;
+    S.lastBucket = '';
+    S.pending = false;
+    updateChrome();
+    skewtFetch(currentPt());
+  } else {
+    const pt = currentPt();
+    if (!pt) return;
+    S.pin = { lat: +pt.lat, lon: +pt.lon };
+    updateChrome();
+    skewtFetch(S.pin);
+  }
+}
+
+export function syncSkewtPanel() {
+  if (!sctx) return;
+  const on = !!sctx.overlayEnabled?.();
+  const visKey = `${on ? 1 : 0}|${S.collapsed ? 1 : 0}`;
+  if (visKey === S.lastVisKey && on) return;
+  S.lastVisKey = visKey;
+  if (!on) {
+    if (S.el) S.el.hidden = true;
+    if (S.crossEl) S.crossEl.hidden = true;
+    sctx.syncLauncher?.(false);
+    return;
+  }
+  if (S.collapsed) {
+    if (S.el) S.el.hidden = true;
+    if (S.crossEl) S.crossEl.hidden = true;
+    sctx.syncLauncher?.(true);
+    return;
+  }
+  const el = ensureSkewtDom();
+  if (!el) return;
+  el.hidden = false;
+  sctx.syncLauncher?.(false);
+  applySkewtPos();
+  updateChrome();
+}
+
+export function setSkewtCollapsed(collapsed) {
+  S.collapsed = !!collapsed;
+  lsSet(LS_COLLAPSED, S.collapsed ? '1' : '0');
+  S.lastVisKey = '';
+  syncSkewtPanel();
+  if (!S.collapsed) skewtFetch(currentPt());
+}
+
+export function openSkewtPanel() {
+  setSkewtCollapsed(false);
+}
+
+async function skewtFetch(pt) {
+  if (!sctx || !ensureSkewtDom() || S.el.hidden) return;
+  if (!pt || pt.lat == null || pt.lon == null || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) {
+    skewtDraw('No sounding spot — move the map.');
+    return;
+  }
+  const rLat = (+pt.lat).toFixed(2), rLon = (+pt.lon).toFixed(2);
+  const key = `${rLat},${rLon}|${S.selDate}|${S.model}`;
+  S.key = key;
+  S.lat = +pt.lat; S.lon = +pt.lon;
+  S.fetchedBucket = `${rLat},${rLon}|${S.model}`;
+  if (S.cache.has(key)) {
+    S.data = S.cache.get(key);
+    updateChrome();
+    skewtDraw();
+    return;
+  }
+  S.data = null;
+  updateChrome();
+  skewtDraw('Loading the sounding…');
+  let j = null;
+  try {
+    const qs = `lat=${rLat}&lon=${rLon}&model=${encodeURIComponent(S.model)}&date=${S.selDate}&tz=${tzMin()}`;
+    const res = await sctx.proxyFetch(`ogn-proxy.php?skewt=1&${qs}`);
+    if (!res || !res.ok) throw new Error(`HTTP ${res?.status || '?'}`);
+    j = await res.json();
+  } catch (e) { j = null; }
+  if (j && Array.isArray(j.levels)) {
+    S.cache.set(key, j);
+    while (S.cache.size > 24) S.cache.delete(S.cache.keys().next().value);
+  }
+  if (!sctx || S.key !== key) return; // superseded by a newer spot/model/day
+  if (!j || j.error || !Array.isArray(j.levels)) {
+    S.data = null;
+    skewtDraw('The forecast service didn’t answer. Try again in a minute.');
+    return;
+  }
+  S.data = j;
+  updateChrome();
+  skewtDraw();
+}
+
+// Called from the app's 1 s tick: follows the crosshair point (debounced and
+// quantised), and keeps panel/launcher visibility in step with the layer.
+export function skewtMaybeRefresh() {
+  if (!sctx || typeof document === 'undefined') return;
+  syncSkewtPanel();
+  if (document.hidden || S.collapsed || !S.el || S.el.hidden || S.pin) return;
+  if (!sctx.overlayEnabled?.()) return;
+  const pt = currentPt();
+  if (!pt || pt.lat == null) return;
+  const bucket = bucketOf(pt);
+  if (bucket !== S.lastBucket) {
+    S.lastBucket = bucket;
+    S.lastChangeMs = Date.now();
+    S.pending = true;
+    return;
+  }
+  if (S.pending && bucket !== S.fetchedBucket && Date.now() - S.lastChangeMs >= 600) {
+    S.pending = false;
+    skewtFetch(pt);
+  }
+}
+
+export function initSkewt(c) {
+  sctx = c;
+  try {
+    const model = lsGet(LS_MODEL);
+    if (SKT_MODELS.some(m => m.id === model)) S.model = model;
+    S.big = lsGet(LS_BIG) === '1';
+    const col = lsGet(LS_COLLAPSED);
+    S.collapsed = col == null ? true : col === '1';
+    const pos = lsGet(LS_POS);
+    if (pos) { try { S.pos = JSON.parse(pos); } catch (e) { S.pos = null; } }
+  } catch (e) {}
+  S.selDate = localDateStr();
+  S.selHour = new Date().getHours();
+  S.lastVisKey = '';
+  syncSkewtPanel();
+}
+
+// --- Canvas rendering -------------------------------------------------------
+// House dark palette (style.css root tokens): the app theme is dark-only.
+const SKT_C = {
+  red: '#f07878', dew: '#5aa9ff', parcel: '#57d3b0',
+  line: '#2b3d4c', muted: '#9aabba', mutedLight: '#c7d4dc',
+  text: '#edf4f8', panel: '#17232f', panel2: '#1d2c39', tableLine: '#22313e',
+  yellow: '#f5c451',
+};
+
+function mixHex(a, b, f) {
+  const p = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
+  const A = p(a), B = p(b);
+  return `rgb(${A.map((v, i) => Math.round(v + (B[i] - v) * f)).join(',')})`;
+}
+function windColor(wsMs) {
+  if (wsMs == null || !Number.isFinite(wsMs)) return '#57d3b0';
+  if (wsMs <= 8) return mixHex(SKT_C.parcel, SKT_C.yellow, Math.max(0, wsMs) / 8);
+  return mixHex(SKT_C.yellow, SKT_C.red, Math.min(1, (wsMs - 8) / 8));
+}
+
+function skewtDraw(msg) {
+  const cv = S.canvas, el = S.el;
+  if (!cv || !el || el.hidden) return;
+  updateChrome();
+  const TH = sctx?.THEME?.() || {};
+  const C = { ...SKT_C, red: TH.red || SKT_C.red, parcel: TH.accent || SKT_C.parcel, text: TH.text || SKT_C.text, muted: TH.muted || SKT_C.muted, yellow: TH.yellow || SKT_C.yellow };
+  const W = cv.clientWidth, H = cv.clientHeight;
+  if (!W || !H) return;
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  const wpx = Math.round(W * dpr), hpx = Math.round(H * dpr);
+  if (cv.width !== wpx || cv.height !== hpx) { cv.width = wpx; cv.height = hpx; }
+  const g = cv.getContext('2d');
+  if (!g) return;
+  g.setTransform(dpr, 0, 0, dpr, 0, 0);
+  g.clearRect(0, 0, W, H);
+  g.font = '11px system-ui, sans-serif';
+  const note = S.noteEl;
+  const said = t => {
+    g.fillStyle = C.muted; g.textAlign = 'center';
+    g.fillText(t, W / 2, H / 2);
+    if (note) note.textContent = '';
+  };
+  if (msg || !S.data) { said(msg || 'Loading…'); return; }
+
+  // Selected hour -> profile index (proxy times are epoch seconds, hourly).
+  const selD = new Date(S.selDate + 'T00:00:00');
+  selD.setHours(S.selHour, 0, 0, 0);
+  const selEpoch = Math.floor(selD.getTime() / 1000);
+  let idx = (S.data.times || []).indexOf(selEpoch);
+  if (idx < 0) {
+    idx = -1;
+    (S.data.times || []).forEach((t, i) => { if (t <= selEpoch) idx = i; });
+  }
+  const prof = idx >= 0 ? buildProfile(S.data, idx) : null;
+  if (!prof) { said('No sounding for this hour from this model.'); return; }
+  const cu = skewtParcel(prof);
+  const elev = num(S.data.elevation) ?? prof[0].z;
+
+  const L = 54, R = 80, T = 8, B = 18, pw = W - L - R, ph = H - T - B;
+  if (pw < 90 || ph < 90) { said('Panel too narrow for the chart.'); return; }
+  const zBot = Math.max(0, Math.floor((elev - 100) / 500) * 500);
+  const zTopData = prof[prof.length - 1].z;
+  let zTop = S.big ? Math.min(13000, Math.ceil(zTopData / 1000) * 1000)
+    : Math.min(5000, Math.max(zBot + 1500, 5000));
+  if (zTop <= zBot + 500) zTop = zBot + 1500;
+  const Y = z => T + ph * (1 - (z - zBot) / (zTop - zBot));
+  // Skew: isotherms lean ~45° where the chart is wide enough, flatter when
+  // narrow so the curves still spread out. Temperature scale auto-fits.
+  const sk = Math.min(1, 0.75 * pw / ph);
+  const up = z => sk * (ph - (Y(z) - T));
+  const pts = [];
+  prof.forEach(q => {
+    if (q.z <= zTop) { pts.push([q.t, up(q.z)]); if (q.d != null) pts.push([q.d, up(q.z)]); }
+  });
+  if (cu) cu.path.forEach(q => { if (q.z <= zTop) pts.push([q.t, up(q.z)]); });
+  const lo = pw * 0.04, hi = pw * 0.96;
+  const spread = k => {
+    let mn = Infinity, mx = -Infinity;
+    pts.forEach(([t, h]) => { const v = k * t + h; if (v < mn) mn = v; if (v > mx) mx = v; });
+    return [mn, mx];
+  };
+  let kx = pw / 40;
+  for (let it = 0; it < 40; it++) { const [mn, mx] = spread(kx); if (mx - mn <= hi - lo) break; kx *= 0.92; }
+  const [mn0, mx0] = spread(kx);
+  const cOff = (mn0 + mx0) / 2 - (lo + hi) / 2;
+  const X = (t, z) => L + kx * t - cOff + up(z);
+  const tL = cOff / kx, tR = (pw + cOff) / kx;
+  const fmtAlt = z => (sctx?.fmtAltValue ? sctx.fmtAltValue(z) : `${Math.round(z)} m`);
+  const clip = () => { g.save(); g.beginPath(); g.rect(L, T, pw, ph); g.clip(); };
+
+  // Height lines + labels.
+  const step = zTop - zBot > 6000 ? 1000 : 500;
+  g.strokeStyle = C.line; g.lineWidth = 1; g.fillStyle = C.muted; g.textAlign = 'right';
+  for (let z = Math.ceil(zBot / step) * step; z <= zTop; z += step) {
+    const y = Y(z);
+    g.beginPath(); g.moveTo(L, y); g.lineTo(W - 4, y); g.stroke();
+    g.fillText(fmtAlt(z), L - 4, y + 4);
+  }
+  clip();
+  // Isotherms (every 10 °C, 0 °C darker) and dry adiabats (dashed).
+  for (let t = Math.floor((tL - sk * ph / kx) / 10) * 10; t <= tR + 10; t += 10) {
+    g.strokeStyle = t === 0 ? 'rgba(240,120,120,.55)' : 'rgba(240,120,120,.20)';
+    g.lineWidth = t === 0 ? 1.3 : 1;
+    g.beginPath(); g.moveTo(X(t, zBot), Y(zBot)); g.lineTo(X(t, zTop), Y(zTop)); g.stroke();
+  }
+  g.setLineDash([4, 4]); g.strokeStyle = 'rgba(87,211,176,.35)'; g.lineWidth = 1;
+  for (let th = Math.floor(tL / 10) * 10 - 10; th <= tR + 0.0098 * (zTop - zBot) + 10; th += 10) {
+    g.beginPath(); g.moveTo(X(th, zBot), Y(zBot)); g.lineTo(X(th - 0.0098 * (zTop - zBot), zTop), Y(zTop)); g.stroke();
+  }
+  g.setLineDash([]);
+  // Ground below model elevation.
+  if (Y(elev) < T + ph) {
+    g.fillStyle = C.tableLine;
+    g.fillRect(L, Y(elev), pw, T + ph - Y(elev));
+  }
+  // Cumulus band.
+  if (cu && cu.cu) {
+    const yTop = Y(Math.min(cu.top, zTop)), yBase = Y(Math.max(cu.base, zBot));
+    if (yBase > yTop) { g.fillStyle = 'rgba(148,163,184,.20)'; g.fillRect(L, yTop, pw, yBase - yTop); }
+  }
+  const line = (arr, col, w) => {
+    g.strokeStyle = col; g.lineWidth = w; g.beginPath();
+    let on = false;
+    arr.forEach(q => {
+      if (q.t == null) { on = false; return; }
+      const x = X(q.t, q.z), y = Y(q.z);
+      if (!on) { g.moveTo(x, y); on = true; } else g.lineTo(x, y);
+    });
+    g.stroke();
+  };
+  line(prof.map(q => ({ z: q.z, t: q.d })), C.dew, 2.4);
+  line(prof, C.red, 2.6);
+  if (cu) line(cu.path, C.parcel, 2);
+  g.restore();
+
+  // Cloudbase / cumulus top / blue-top marks.
+  g.setLineDash([6, 4]); g.lineWidth = 1.3; g.textAlign = 'left'; g.font = 'bold 11px system-ui, sans-serif';
+  const mark = (z, col, txt) => {
+    if (z == null || z < zBot || z > zTop) return;
+    const y = Y(z);
+    g.strokeStyle = col;
+    g.beginPath(); g.moveTo(L, y); g.lineTo(L + pw, y); g.stroke();
+    const w = g.measureText(txt).width;
+    g.fillStyle = C.panel2; g.fillRect(L + 4, y - 14, w + 6, 13);
+    g.fillStyle = col; g.fillText(txt, L + 7, y - 4);
+  };
+  if (cu && cu.cu) {
+    mark(cu.base, C.mutedLight, `cloudbase ${fmtAlt(Math.round(cu.base / 50) * 50)}`);
+    mark(cu.top, C.muted, `cumulus top ${cu.capped ? 'above ' : ''}${fmtAlt(Math.round(cu.top / 50) * 50)}`);
+  } else if (cu) {
+    mark(cu.dryTop, C.parcel, `thermal top ${fmtAlt(Math.round(cu.dryTop / 50) * 50)} · blue`);
+  }
+  g.setLineDash([]); g.font = '11px system-ui, sans-serif';
+
+  // Temperature labels along the bottom.
+  g.fillStyle = C.red; g.textAlign = 'center';
+  for (let t = Math.ceil(tL / 10) * 10; t <= tR; t += 10) {
+    const x = X(t, zBot);
+    if (x > L + 8 && x < L + pw - 8) g.fillText(sctx?.fmtTemp ? sctx.fmtTemp(t) : `${t}°`, x, H - 6);
+  }
+
+  // Winds on the right: speed line (coloured) + arrow showing where it blows to.
+  const wx0 = L + pw + 6, ww = R - 10;
+  const inRange = prof.filter(q => q.z >= zBot && q.z <= zTop);
+  const wmax = Math.max(30, ...inRange.map(q => (q.ws || 0) * 3.6));
+  g.strokeStyle = C.line; g.lineWidth = 1; g.strokeRect(wx0, T, ww, ph);
+  g.lineWidth = 2.4;
+  let prev = null;
+  prof.forEach(q => {
+    if (q.ws == null || q.z > zTop + 1) { prev = null; return; }
+    const x = wx0 + Math.min(1, q.ws * 3.6 / wmax) * ww, y = Y(q.z);
+    if (prev) {
+      g.strokeStyle = windColor((q.ws + (inRange.find(r => r.z === prev[2])?.ws ?? q.ws)) / 2);
+      g.beginPath(); g.moveTo(prev[0], prev[1]); g.lineTo(x, y); g.stroke();
+    }
+    prev = [x, y, q.z];
+  });
+  prof.forEach(q => {
+    if (q.ws == null || q.wd == null || q.z > zTop || q.z < zBot) return;
+    const y = Y(q.z), cx = wx0 + 14;
+    const a = (q.wd + 180) * Math.PI / 180;
+    const dx = Math.sin(a) * 9, dy = -Math.cos(a) * 9;
+    g.strokeStyle = C.text; g.fillStyle = C.text; g.lineWidth = 1.5;
+    g.beginPath(); g.moveTo(cx - dx, y - dy); g.lineTo(cx + dx, y + dy); g.stroke();
+    g.beginPath();
+    g.moveTo(cx + dx, y + dy);
+    g.lineTo(cx + dx - Math.sin(a - 0.5) * 5, y + dy + Math.cos(a - 0.5) * 5);
+    g.lineTo(cx + dx - Math.sin(a + 0.5) * 5, y + dy + Math.cos(a + 0.5) * 5);
+    g.closePath(); g.fill();
+  });
+  g.fillStyle = C.muted; g.textAlign = 'right';
+  g.fillText(sctx?.fmtWindSpeed ? sctx.fmtWindSpeed(wmax) : `${Math.round(wmax)} km/h`, wx0 + ww, H - 6);
+
+  // Pointer-height readout.
+  if (S.hoverY != null && S.hoverY >= T && S.hoverY <= T + ph) {
+    const y0 = S.hoverY;
+    const z = zBot + (1 - (y0 - T) / ph) * (zTop - zBot);
+    g.strokeStyle = 'rgba(237,244,248,.55)'; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(L, y0); g.lineTo(W - 4, y0); g.stroke();
+    const t = interpAt(prof, z, 't'), d = interpAt(prof, z, 'd');
+    const wind = interpWind(prof, z);
+    let pt = null;
+    if (cu && cu.path.length > 1) {
+      const pth = cu.path;
+      for (let k = 1; k < pth.length; k++) {
+        if (pth[k].z >= z) {
+          const a = pth[k - 1], b = pth[k];
+          pt = a.t + (b.t - a.t) * ((z - a.z) / Math.max(1, b.z - a.z));
+          break;
+        }
+        if (k === pth.length - 1) pt = pth[k].t;
+      }
+    }
+    const fmtT = v => (sctx?.fmtTemp ? sctx.fmtTemp(v) : `${v.toFixed(1)}°`);
+    const tags = [];
+    if (t != null) tags.push({ x: X(t, z), c: C.red, s: fmtT(t) });
+    if (d != null) tags.push({ x: X(d, z), c: C.dew, s: fmtT(d) });
+    if (pt != null && t != null) tags.push({ x: X(pt, z), c: C.parcel, s: `${fmtT(pt)} (${pt >= t ? '+' : ''}${(pt - t).toFixed(1)})` });
+    g.font = 'bold 11px system-ui, sans-serif'; g.textAlign = 'left';
+    const box = (x, y, str, col) => {
+      const w = g.measureText(str).width + 8;
+      const cx = Math.max(L + 2, Math.min(L + pw - w - 2, x));
+      g.fillStyle = C.panel2; g.fillRect(cx, y - 12, w, 15);
+      g.strokeStyle = col; g.lineWidth = 1; g.strokeRect(cx + 0.5, y - 11.5, w - 1, 14);
+      g.fillStyle = col; g.fillText(str, cx + 4, y - 1);
+      return { x: cx, w };
+    };
+    tags.sort((a, b) => a.x - b.x);
+    let lastEnd = -Infinity, row = 0;
+    tags.forEach(tg => {
+      const gx = Math.max(L, Math.min(L + pw, tg.x));
+      g.fillStyle = tg.c;
+      g.beginPath(); g.arc(gx, y0, 3.5, 0, 2 * Math.PI); g.fill();
+      const w = g.measureText(tg.s).width + 8;
+      let x = tg.x + 5;
+      row = x < lastEnd + 4 ? row + 1 : 0;
+      let y = y0 - 4 - row * 16;
+      if (y - 12 < T + 2) y = y0 + 18;
+      const placed = box(x, y, tg.s, tg.c);
+      lastEnd = placed.x + placed.w;
+      x = placed.x;
+    });
+    // Height tag at the left edge (inverted, like the status chips).
+    const hs = fmtAlt(Math.round(z / 10) * 10);
+    g.font = 'bold 11px system-ui, sans-serif';
+    const hw = g.measureText(hs).width + 8;
+    g.fillStyle = C.text;
+    g.fillRect(0, y0 - 8, Math.max(hw, L - 2), 16);
+    g.fillStyle = C.panel; g.textAlign = 'right';
+    g.fillText(hs, Math.max(hw, L - 2) - 4, y0 + 4);
+    // Wind tag in its column.
+    if (wind && wind.ws != null) {
+      const wsTxt = sctx?.fmtWindSpeed ? sctx.fmtWindSpeed(wind.ws * 3.6) : `${Math.round(wind.ws * 3.6)} km/h`;
+      const s = wind.wd != null ? `${wsTxt} ${Math.round(wind.wd)}°` : wsTxt;
+      g.font = 'bold 10px system-ui, sans-serif'; g.textAlign = 'right';
+      const w2 = g.measureText(s).width + 6;
+      g.fillStyle = C.panel2; g.fillRect(W - 4 - w2, y0 - 15, w2, 13);
+      g.fillStyle = C.text; g.fillText(s, W - 7, y0 - 5);
+    }
+    g.textAlign = 'left'; g.font = '11px system-ui, sans-serif';
+  }
+
+  // Footer summary.
+  const mName = (SKT_MODELS.find(m => m.id === S.model) || {}).label || S.model;
+  if (note) {
+    note.title = 'Red: air temperature · blue: dew point · green: thermal leaving the ground 2 °C warmer than the air';
+    note.textContent = (cu ? (cu.cu
+      ? `Cumulus: base ${fmtAlt(Math.round(cu.base / 50) * 50)}, ${cu.capped ? 'over ' : ''}${fmtAlt(Math.max(0, Math.round((cu.top - cu.base) / 50) * 50))} deep${cu.top - cu.base >= 3000 ? ' (towering: thunderstorm risk)' : cu.top - cu.base >= 1500 ? ' (deep: strong lift, overdevelopment possible)' : cu.top - cu.base >= 500 ? ' (moderate)' : ' (flat, fair-weather)'}`
+      : `Blue: thermals to ${fmtAlt(Math.round(cu.dryTop / 50) * 50)}, no cumulus`) + ' · '
+      : '') + `${mName} forecast`;
+  }
+}
+
+

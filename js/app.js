@@ -30,6 +30,7 @@ import { initAlerts, save24hAlerts, jumpToAlertAddress, describeAlertOutcome, re
 import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './weather.js';
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-flow.js';
+import { initSkewt, openSkewtPanel, syncSkewtPanel, skewtMaybeRefresh } from './skewt.js';
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, bindReplaySpeedHold } from './replay-ui.js';
 import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './camera.js';
 import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown } from './aircraft-list.js';
@@ -4003,7 +4004,7 @@ const profileLayer = new (L.Layer.extend({
   onAdd() { setProfile(true); },
   onRemove() { setProfile(false); }
 }))();
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Wind Aloft": windAloftLayer, "Wind Flow": windFlowLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer };
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Weather": windAloftLayer, "Wind Flow": windFlowLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -4049,6 +4050,33 @@ const WindAloftChipLauncherControl = L.Control.extend({
   }
 });
 windAloftChipLauncherControl = new WindAloftChipLauncherControl().addTo(map);
+
+// Collapsed Skew-T panel launcher, same bottom-right stack. Visible only
+// while the Weather layer is on and the panel is collapsed (skewt.js drives
+// it via the syncLauncher ctx callback). Not in the clean-fullscreen hide
+// list, like the other launchers.
+const SkewtLauncherControl = L.Control.extend({
+  options: { position: 'bottomright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-control-skewt');
+    const button = L.DomUtil.create('button', 'leaflet-control-wind-aloft-chip-btn', container);
+    button.type = 'button';
+    button.id = 'skewtLauncher';
+    button.innerHTML = '<svg viewBox="0 0 24 24" style="fill:none;stroke:currentColor;stroke-width:1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 4v16M4 20h16M4 20 9 10l4 3 5-8M14 5l4 0-3 4"/></svg>';
+    const label = 'Show Skew-T forecast sounding';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    container.hidden = true;
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(button, 'click', event => {
+      L.DomEvent.preventDefault(event);
+      openSkewtPanel();
+    });
+    this._container = container;
+    return container;
+  }
+});
+const skewtLauncherControl = new SkewtLauncherControl().addTo(map);
 
 // Collapsed terrain-profile launcher stacks in the same bottom-right corner.
 const ProfileLauncherControl = L.Control.extend({
@@ -8270,7 +8298,7 @@ map.on('overlayadd', e => {
     fetchThermals(true, e.layer);
   }
   if (e.layer === coverageLayer) updateCoverageLayer();
-  if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); }
+  if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); syncSkewtPanel(); }
   if (e.layer === windFlowLayer) syncWindFlow();
   if (e.layer === airspaceLayer) sync3DAirspace();
   if (e.layer === getTaskLayer()) sync3DTask();
@@ -8282,7 +8310,7 @@ map.on('overlayadd', e => {
 map.on('overlayremove', e => {
   if (e.layer === atmosphereLayer) { atmosphereEnabled = false; apply3DProjectionAndSky(); }
   if (isThermalLayer(e.layer)) { e.layer._thermalBoundsKey = ''; e.layer._thermalPoints = []; sync3DThermalsFromActive(); }
-  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); updateWindAloftChip([]); }
+  if (e.layer === windAloftLayer) { windAloftLayer.clearLayers(); windAloftRenderKey = ''; window._windAloft3DGeoJSON = {type:'FeatureCollection',features:[]}; sync3DWindAloft(); updateWindAloftChip([]); syncSkewtPanel(); }
   if (e.layer === windFlowLayer) syncWindFlow();
   if (e.layer === airspaceLayer) sync3DAirspace();
   if (e.layer === getTaskLayer()) sync3DTask();
@@ -8373,6 +8401,7 @@ initWindAloft({
   get windAloftChipCollapsed() { return windAloftChipCollapsed; },
   set windAloftChipCollapsed(v) { windAloftChipCollapsed = v; },
   windAloftOverlayEnabled: (...a) => windAloftOverlayEnabled(...a),
+  openSkewt: (...a) => openSkewtPanel(...a),
   get windAloftChipLastData() { return windAloftChipLastData; },
   set windAloftChipLastData(v) { windAloftChipLastData = v; },
   get windAloftChipEventsBound() { return windAloftChipEventsBound; },
@@ -8400,6 +8429,38 @@ initWindAloft({
   soundingPointParams: (...a) => soundingPointParams(...a),
   refreshOpenSoundingPopups: (...a) => refreshOpenSoundingPopups(...a),
   replayActive: () => replayActive,
+});
+
+// Skew-T panel (js/skewt.js): probe point is the ground under the crosshair
+// screen point (centred, 15% above the bottom), panel opens above it.
+function skewtProbeLatLng() {
+  try {
+    if (map3dActive && map3dReady && map3d) {
+      const c = map3d.getCanvas?.();
+      if (!c || !c.clientWidth || !c.clientHeight) return null;
+      const p = map3d.unproject([c.clientWidth / 2, c.clientHeight * 0.85]);
+      return p ? { lat: p.lat, lon: p.lng } : null;
+    }
+    const size = map.getSize();
+    if (!size || !size.x || !size.y) return null;
+    const pt = map.containerPointToLatLng([size.x / 2, size.y * 0.85]);
+    return pt ? { lat: pt.lat, lon: pt.lng } : null;
+  } catch (e) { return null; }
+}
+initSkewt({
+  probeLatLng: (...a) => skewtProbeLatLng(...a),
+  overlayEnabled: (...a) => windAloftOverlayEnabled(...a),
+  syncLauncher: show => {
+    const c = skewtLauncherControl?.getContainer?.();
+    if (c) c.hidden = !show;
+  },
+  proxyFetch: (...a) => proxyFetch(...a),
+  THEME: () => THEME,
+  esc: (...a) => esc(...a),
+  fmtTemp: (...a) => fmtTemp(...a),
+  fmtWindSpeed: (...a) => fmtWindSpeed(...a),
+  fmtAltValue: (...a) => fmtAltValue(...a),
+  thermalNormLon: (...a) => thermalNormLon(...a),
 });
 
 // Offset a coordinate by a distance on a bearing. Used for the DEM relief
@@ -10394,6 +10455,7 @@ setInterval(() => fetchBircomNodes(false), 60000);
 
 setInterval(() => {
   syncCineButton();
+  skewtMaybeRefresh();
   // Keep the cinematic tour alive across reloads / task activation.
   if (!replayActive && cinematicMode && !followedAddress && (activeTask?.() || cineSelectionPoolActive()) && !document.hidden) ensureLiveFollowSmoothRaf();
   if (document.hidden || replayActive) return;

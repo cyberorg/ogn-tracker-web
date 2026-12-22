@@ -326,8 +326,9 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
     <div class="feature">
       <div class="copy">
         <h3>Wind aloft — what the air is doing up there</h3>
-        <span class="where">Layers stack, bottom-right → <b>Wind Aloft</b></span><span class="level level-up">Level up</span>
+        <span class="where">Layers stack, bottom-right → <b>Weather</b></span><span class="level level-up">Level up</span>
         <p>Wind aloft reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead (forecasts by Open-Meteo; the sounding rows are measured from real flights).</p>
+        <p>The same <strong>Weather</strong> layer also enables the <strong>Skew-T…</strong> button in the chip's Weather section (or its own launcher button, bottom-right) opens a forecast sounding panel for the spot under the blue crosshair — centred on the map, 15% above its bottom edge; the coordinates in the panel header are that spot's. Red is the air temperature, blue its dew point, and green a thermal leaving the ground 2 °C warmer than the air: where the green line meets its dew point is the cloudbase, and if it's still warmer than the air there, cumulus grow (grey band) above it; on a blue day the green line shows where thermals stop. The column on the right is the wind at each height. Pan the map and the sounding follows the crosshair; tap 📌 in the panel to pin a spot while you look around. Pick Best match, GFS or ECMWF and step through the day's hours in the panel footer (forecasts by Open-Meteo — this one is a prediction, unlike the measured chip above).</p>
         <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Built from the last hour of real flying — a measurement, not a forecast</span></li></ul><details class="expert-fold"><summary>Station weather & image times</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground station weather fills in the surface picture; the Weather section adds Radar and Clouds image times</span></li></ul></details>
         <div class="tip"><b>Good to know:</b> it's a measurement, not a prediction. Check again once people are airborne.</div>
       </div>
@@ -335,8 +336,9 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <div class="shot-duo">
           <img src="guide/screenshots/19-wind-chip.png" alt="Wind aloft chip expanded at Bir: station weather with cloud base, a Weather section with Current and Expect sentences and a six-row Forecast table, Radar and Clouds image times, and an honest no-sounding-yet message" width="780" height="1688" loading="lazy">
           <img src="guide/screenshots/23-wind-sounding.jpg" alt="Wind aloft chip mid-day showing a real wind sounding: thermal top about 4,170 m and wind rows at 3500, 2750 and 2500 m, each built from circling aircraft" width="630" height="1280" loading="lazy">
+          <img src="guide/screenshots/32-skewt-panel.png" alt="Skew-T forecast panel: temperature (red) and dew point (blue) curves with a green thermal parcel line stopping at a 900 m thermal top on a blue day, wind arrows on the right, Best match model selected" width="452" height="442" loading="lazy">
         </div>
-        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top. Look for: the <em>Current:</em> and <em>Expect:</em> sentences in the Weather section (left), and the thermal-top row at the top of the sounding (right).</figcaption>
+        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top. Look for: the <em>Current:</em> and <em>Expect:</em> sentences in the Weather section (left), and the thermal-top row at the top of the sounding (right). The Skew-T panel (below right) is the forecast counterpart: air temperature, dew point and the day's thermal parcel for the crosshair spot.</figcaption>
       </figure>
     </div>
 
@@ -634,7 +636,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
         </div>
         <div>
           <h4>The layers stack — overlays</h4>
-          <p>Wind aloft, wind flow, thermals, clouds, rain radar, airspace, RF coverage, atmosphere, satellite labels, terrain profile, competition task, base maps.</p>
+          <p>Weather (wind aloft chip + forecast weather + Skew-T sounding), wind flow, thermals, clouds, rain radar, airspace, RF coverage, atmosphere, satellite labels, terrain profile, competition task, base maps.</p>
         </div>
         <div>
           <h4>The ☰ menu — tools</h4>

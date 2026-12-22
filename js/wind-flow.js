@@ -850,6 +850,8 @@ function ensureWindAloftChip() {
         btn.classList.toggle('collapsed', !aloftCtx.windAloftWxOpen);
         btn.setAttribute('aria-expanded', String(aloftCtx.windAloftWxOpen));
         if (aloftCtx.windAloftChipPos) applyWindAloftChipPosition(el, aloftCtx.windAloftChipPos);
+      } else if (btn.dataset.chipAction === 'skewt-open') {
+        aloftCtx.openSkewt?.();
       } else if (btn.dataset.chipAction === 'collapse') {
         setWindAloftChipCollapsed(true);
       }
@@ -1170,6 +1172,7 @@ let owmCtx = null;
 
 function windAloftOwmHtml() {
   const parts = [];
+  parts.push(`<div class="wind-aloft-chip-meta"><button type="button" class="wind-aloft-chip-station" data-chip-action="skewt-open" title="Open the forecast Skew-T sounding for the crosshair spot">📈 Skew-T sounding</button></div>`);
   const cap = s => s.charAt(0).toUpperCase() + s.slice(1);
   const windWordFor = ms => !Number.isFinite(ms) ? null
     : ms < 0.5 ? 'calm' : ms < 3.3 ? 'light' : ms < 5.5 ? 'gentle' : ms < 8 ? 'moderate' : ms < 10.7 ? 'fresh' : 'strong';
