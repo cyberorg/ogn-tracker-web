@@ -267,7 +267,13 @@ function s3dUpdateMarkerGroundSpots() {
       ? Math.hypot((spot.lat - ge.lat) * 111320, (spot.lon - ge.lon) * 111320 * Math.cos(spot.lat * Math.PI / 180))
       : Infinity;
     if (!ge || now - ge.atMs > S3D_GROUND_SPOT_ELEV_MAX_AGE_MS || movedM > S3D_GROUND_SPOT_ELEV_MAX_MOVE_M) {
-      const elev = ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
+      // Footprint max, same process as the track shadow and the airspace
+      // volume bases: the rendered terrain mesh is coarser than the point
+      // sample and overshoots on ridges, which made the dot dip under it and
+      // flicker while panning.
+      const elev = ctx.s3dTerrainFootprintMaxM
+        ? ctx.s3dTerrainFootprintMaxM(spot.lon, spot.lat)
+        : ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
       // 0 = tile not loaded yet (same convention as ground-stick markers):
       // keep the previous height, or the marker's own altitude, until DEM lands.
       const known = Number.isFinite(elev) && elev !== 0;

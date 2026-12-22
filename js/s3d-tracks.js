@@ -338,8 +338,13 @@ function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = ctx.S3D_TRACK_S
     inDir.divideScalar(inLen);
     outDir.divideScalar(outLen);
     const theta = Math.acos(Math.max(-1, Math.min(1, inDir.dot(outDir))));
-    if (theta < 0.12 || theta > 2.4) { points.push(cur.clone()); continue; }
-    const trim = Math.min(trimMeters / metersPerUnit, inLen * 0.25, outLen * 0.25);
+    // Hairpins are corners too: thermal circling is a near-reversal, and the
+    // old theta > 2.4 skip left exactly those pointy. Only a straight run is
+    // left alone now; near a full reversal the bezier is a thin sliver, so
+    // shrink the trim instead of skipping the corner.
+    if (theta < 0.12) { points.push(cur.clone()); continue; }
+    const reversalScale = Math.min(1, Math.max(0.2, (Math.PI - theta) / 0.9));
+    const trim = Math.min((trimMeters * reversalScale) / metersPerUnit, inLen * 0.25, outLen * 0.25);
     if (!(trim > 0)) { points.push(cur.clone()); continue; }
     const p0 = cur.clone().addScaledVector(inDir, -trim);
     const p2 = cur.clone().addScaledVector(outDir, trim);
@@ -358,6 +363,12 @@ function s3dRoundedCornerCurve(vecs, metersPerUnit, trimMeters = ctx.S3D_TRACK_S
   curve.userData = { rounded: true, roundedCorners, trimMeters };
   return curve;
 }
+
+// Corner trim for the 3D track curve is fixed metres, NOT pixels at the
+// current zoom: the zoom-derived trim changed the shape of historical track on
+// every zoom bucket, and (with the whole-track curve-type test) made history
+// redraw as it was panned/zoomed.
+const S3D_TRACK_CURVE_TRIM_M = 80;
 
 function s3dCurveFromPoints(points) {
   const THREE = ctx.s3dThree();
@@ -378,31 +389,21 @@ function s3dCurveFromPoints(points) {
   if (vecs.length < 2) return null;
   const ref = maplibregl.MercatorCoordinate.fromLngLat([valid[0][1], valid[0][0]]);
   const unitsPerMeter = ref.meterInMercatorCoordinateUnits?.();
-  // The simplified fixes are needed again by the caller for vario colours:
-  // hand them back on the curve instead of running Douglas-Peucker twice.
+  // The simplified fixes are needed again by the caller (ground-shadow
+  // sampling): hand them back on the curve instead of running DP twice.
   const keepValid = curve => { if (curve) curve.__validPoints = valid; return curve; };
   if (!Number.isFinite(unitsPerMeter) || unitsPerMeter <= 0) {
     return keepValid(new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5));
   }
-  const mPerUnit = 1 / unitsPerMeter;
-  const smooth = new THREE.CatmullRomCurve3(vecs, false, 'centripetal', 0.5);
-  const deviationM = s3dCurveDeviationM(smooth, vecs, mPerUnit);
-  if (deviationM <= ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M()) return keepValid(smooth);
-  const trimMeters = trackCornerTrimMeters(valid[0][0], ctx.map3d()?.getZoom?.());
-  const rounded = s3dRoundedCornerCurve(vecs, 1 / unitsPerMeter, trimMeters);
-  if (rounded) {
-    const roundedBudgetM = Math.max(ctx.S3D_TRACK_SPLINE_MAX_DEVIATION_M(), trimMeters);
-    const roundedDeviationM = s3dCurveDeviationM(rounded, vecs, 1 / unitsPerMeter, roundedBudgetM);
-    if (roundedDeviationM <= roundedBudgetM) {
-      rounded.userData.roundedFromDeviationM = deviationM;
-      rounded.userData.roundedDeviationM = roundedDeviationM;
-      rounded.userData.roundedBudgetM = roundedBudgetM;
-      return keepValid(rounded);
-    }
-  }
-  const linear = s3dPolylineCurve(vecs);
-  linear.userData.linearizedFromDeviationM = deviationM;
-  return keepValid(linear);
+  // The rounded-corner polyline is the ONLY smooth option here. It is local
+  // (each corner independent), can never overshoot the fix polyline, and is
+  // stable under appends. The old choice - CatmullRom if its whole-track
+  // deviation was within budget, else rounded, else linear - could flip on
+  // ANY rebuild (one appended fix, a replay refetch, a zoom bucket change)
+  // and visibly redraw all history at once.
+  const rounded = s3dRoundedCornerCurve(vecs, 1 / unitsPerMeter, S3D_TRACK_CURVE_TRIM_M);
+  if (rounded) return keepValid(rounded);
+  return keepValid(s3dPolylineCurve(vecs));
 }
 
 function s3dCurvePoints(points) {
@@ -499,6 +500,16 @@ function s3dVarioRgb(THREE, value, fallback) {
 // colour. Appending new fixes therefore never re-colours history (the old
 // `(i / steps) * (colors.length - 1)` mapping shifted every historical band
 // whenever the track grew).
+//
+// The match maps each ring's arc-length fraction onto the fix polyline's
+// cumulative length. Not a nearest-segment projection: on a self-overlapping
+// path (thermal circles seen from above) a ring often projects NEGATIVE on the
+// current segment, and a projection pointer froze there forever - every later
+// ring, including the rest of the thermal, inherited one cool colour. Arc
+// length is monotone by construction (the pointer only advances, zero-length
+// segments pass in one step) and still respects the actual fix spacing, which
+// is what the old uniform `(i / steps) * (colors.length - 1)` fraction got
+// wrong on Douglas-Peucker output (dense fixes in turns, sparse on straights).
 function s3dApplyVarioVertexColors(geom, steps, colors, fallbackColor, THREE, centers, fixXY) {
   if (!ctx.varioTrackMode() || !colors || colors.length < 2) return false;
   const radial = geom.parameters?.radialSegments ?? 5;
@@ -508,34 +519,17 @@ function s3dApplyVarioVertexColors(geom, steps, colors, fallbackColor, THREE, ce
   const palette = colors.map(c => s3dVarioRgb(THREE, c, fallbackColor));
   const attr = new Float32Array(count * 3);
   const n = fixXY.length / 2;
+  const cum = new Float64Array(n);
+  for (let k = 1; k < n; k++) {
+    cum[k] = cum[k - 1] + Math.hypot(fixXY[k * 2] - fixXY[(k - 1) * 2], fixXY[k * 2 + 1] - fixXY[(k - 1) * 2 + 1]);
+  }
+  const total = cum[n - 1];
   let seg = 0;
   for (let i = 0; i <= steps; i++) {
-    const x = centers[i * 3], y = centers[i * 3 + 1];
-    // Monotone match: both the rings and the fixes run along the path in
-    // order, so the segment pointer only ever advances. It must reach the
-    // LAST segment (seg < n - 2 stopped one short, leaving the final leg in
-    // the previous segment's colour), and zero-length segments (duplicate
-    // fixes) are skipped - t is always 0 on them, which used to freeze the
-    // pointer and paint every remaining ring one colour.
-    let t = 0;
-    while (seg < n - 2) {
-      const ax = fixXY[seg * 2], ay = fixXY[seg * 2 + 1];
-      const dx = fixXY[(seg + 1) * 2] - ax, dy = fixXY[(seg + 1) * 2 + 1] - ay;
-      const len2 = dx * dx + dy * dy;
-      if (len2 === 0) { seg++; continue; }
-      t = ((x - ax) * dx + (y - ay) * dy) / len2;
-      if (t > 1) { seg++; continue; }
-      break;
-    }
-    // On the last segment the loop exits without recomputing t, so project
-    // once more there instead of reusing a stale value.
-    if (seg === n - 2) {
-      const ax = fixXY[seg * 2], ay = fixXY[seg * 2 + 1];
-      const dx = fixXY[(seg + 1) * 2] - ax, dy = fixXY[(seg + 1) * 2 + 1] - ay;
-      const len2 = dx * dx + dy * dy;
-      t = len2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / len2 : 1;
-    }
-    t = Math.max(0, Math.min(1, t));
+    const target = steps > 0 ? (i / steps) * total : 0;
+    while (seg < n - 2 && cum[seg + 1] <= target) seg++;
+    const segLen = cum[seg + 1] - cum[seg];
+    const t = segLen > 0 ? Math.max(0, Math.min(1, (target - cum[seg]) / segLen)) : 0;
     // colors[k] is the colour of segment k-1 -> k, so segment `seg` is
     // colours[seg + 1]. Half a segment of offset centres the ramp: exact at
     // each segment's midpoint, continuous across fixes.
@@ -574,9 +568,13 @@ function s3dThreeSegmentSignature(seg) {
   // every DEM burst during zoom/rotate dispose+rebuild every tube, so tracks
   // flickered/vanished while tiles streamed at the new angle. DEM lift
   // refreshes on the next points/style rebuild (live appends rebuild often).
+  // The terrain zoom bucket is excluded for the same reason (Dec 22 2026):
+  // the curve no longer depends on the current zoom (fixed-metre corner trim),
+  // so a bucket change only forced rebuilds - and each rebuild re-fit the
+  // whole track, which is what made history visibly redraw while zooming.
   // Shadow toggle is part of the style key so flipping it rebuilds the tubes
   // (the ground shadow is a child of each tube mesh).
-  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${ctx.varioTrackMode() ? 1 : 0}|${ctx.s3dTerrainZoomBucket()}|${ctx.s3dMarkerSizeFactor()}|${ctx.s3dTrueScaleEnabled() ? 1 : 0}|${ctx.s3dTrackShadow() ? 1 : 0}`;
+  const styleKey = `${points?.length || 0}|${color}|${width}|${opacity}|${ctx.varioTrackMode() ? 1 : 0}|${ctx.s3dMarkerSizeFactor()}|${ctx.s3dTrueScaleEnabled() ? 1 : 0}|${ctx.s3dTrackShadow() ? 1 : 0}`;
   for (let i = 0; i < styleKey.length; i++) {
     hash = Math.imul(hash ^ styleKey.charCodeAt(i), 16777619) >>> 0;
   }
@@ -665,6 +663,11 @@ function s3dWalkGroundShadows(object, visit) {
 
 function s3dRefreshShadowTerrain() {
   if (s3dShadowUnresolved <= 0) return;
+  // Never rewrite shadow vertices mid-gesture: during a pan/zoom/rotate DEM
+  // tiles land constantly, and every terrain-version change used to re-sample
+  // and rewrite the whole shadow - visible as flicker on any interaction.
+  // The moveend render (and the 16 s retry) run this again once at rest.
+  if (ctx.cameraMovingNow?.()) return;
   const version = ctx.s3dTerrainVersion();
   if (version === s3dShadowTerrainVersion) return;
   s3dShadowTerrainVersion = version;
@@ -706,9 +709,41 @@ function s3dScheduleShadowRetry() {
   }, 16000);
 }
 
+// Shadow samples walked along the CURVE (the same smooth path as the tube),
+// not the simplified fix polyline: the old 120 m-spaced straight segments
+// between Douglas-Peucker fixes were visibly pointy at turns while the tube
+// above them was smooth.
+function s3dCurveGroundSamples(curve) {
+  const Mc = window.maplibregl?.MercatorCoordinate;
+  if (!Mc || typeof curve?.getPointAt !== 'function') return null;
+  let len = 0;
+  try { len = curve.getLength(); } catch (_) { return null; }
+  if (!(len > 0)) return null;
+  let unitsPerMeter = 0;
+  try {
+    const p0 = curve.getPointAt(0);
+    const ll0 = new Mc(p0.x, p0.y, 0).toLngLat();
+    unitsPerMeter = Mc.fromLngLat([ll0.lng, ll0.lat]).meterInMercatorCoordinateUnits();
+  } catch (_) { return null; }
+  if (!(unitsPerMeter > 0)) return null;
+  const totalM = len / unitsPerMeter;
+  const spacing = Math.max(S3D_SHADOW_SPACING_M, totalM / S3D_SHADOW_MAX_POINTS);
+  const n = Math.max(2, Math.min(S3D_SHADOW_MAX_POINTS, Math.ceil(totalM / spacing) + 1));
+  const out = [];
+  try {
+    for (let i = 0; i < n; i++) {
+      const pt = curve.getPointAt(i / (n - 1));
+      const mc = new Mc(pt.x, pt.y, pt.z);
+      const ll = mc.toLngLat();
+      out.push([ll.lng, ll.lat, mc.toAltitude()]);
+    }
+  } catch (_) { return null; }
+  return out;
+}
+
 function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
   if (!window.maplibregl?.MercatorCoordinate) return null;
-  const samples = s3dGroundShadowSamples(curve?.__validPoints);
+  const samples = s3dCurveGroundSamples(curve) || s3dGroundShadowSamples(curve?.__validPoints);
   if (samples.length < 2) return null;
   const positions = new Float32Array(samples.length * 3);
   let unresolved = 0;
@@ -849,11 +884,15 @@ function s3dReplaceThreeLines(group, segments) {
     if (!curve) continue;
     const radius = s3dLineRadius(seg.points, seg.widthPx ?? ctx.S3D_TRACK_PX());
     if (!(radius > 0)) continue;
-    // s3dCurveFromPoints already simplified these points: reuse them instead
-    // of running Douglas-Peucker a second time just for the vario colours.
-    const valid = curve.__validPoints || s3dSimplifyPoints(seg.points, 600);
+    // Vario colours come from the RAW fixes, not the simplified ones: the
+    // geometry simplification is altitude-blind (Douglas-Peucker on lat/lon),
+    // so on smooth climbs or glides it drops most fixes and each kept colour
+    // sample averages minutes of climb - a thermal followed by a glide once
+    // rendered entirely warm. Simplification stays for the tube shape only.
+    const colorFixes = fillTrackAltitudes((seg.points || [])
+      .filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1])));
     const fallback = ctx.s3dResolveColor(seg.color, ctx.THEME.accent);
-    const pointColors = s3dVarioTrackColors(valid, fallback);
+    const pointColors = s3dVarioTrackColors(colorFixes, fallback);
     const steps = Math.min(1200, Math.max(2, curve.points.length * 2));
     const geom = new THREE.TubeGeometry(curve, steps, radius, 5, false);
     const centers = new Float32Array((steps + 1) * 3);
@@ -868,9 +907,9 @@ function s3dReplaceThreeLines(group, segments) {
     // the fixes themselves instead of the ring index fraction.
     let fixXY = null;
     if (ctx.varioTrackMode() && window.maplibregl?.MercatorCoordinate) {
-      fixXY = new Float32Array(valid.length * 2);
-      for (let k = 0; k < valid.length; k++) {
-        const mc = maplibregl.MercatorCoordinate.fromLngLat([valid[k][1], valid[k][0]]);
+      fixXY = new Float32Array(colorFixes.length * 2);
+      for (let k = 0; k < colorFixes.length; k++) {
+        const mc = maplibregl.MercatorCoordinate.fromLngLat([colorFixes[k][1], colorFixes[k][0]]);
         fixXY[k * 2] = mc.x;
         fixXY[k * 2 + 1] = mc.y;
       }
