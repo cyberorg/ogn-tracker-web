@@ -9348,12 +9348,25 @@ $('btnHardRefresh')?.addEventListener('click', async (event) => {
   // cache before reloading, so one failed asset fetch afterwards left a blank,
   // dead app on mobile. Cache clearing lives in the boot-failure fallback,
   // where it is only used when the app is actually broken.
+  // A plain reload under the SAME worker just spins on a stale module mix
+  // ("Refresh does nothing"): when no controller change follows within 3 s,
+  // unregister and reload uncontrolled against the network - the next load
+  // registers a fresh worker. No cache wiping here.
+  let changed = false;
+  const onChange = () => { changed = true; };
   try {
     if ('serviceWorker' in navigator) {
+      navigator.serviceWorker.addEventListener('controllerchange', onChange);
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg) {
         await reg.update().catch(() => {});
         if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+      }
+      await new Promise(r => setTimeout(r, 3000));
+      navigator.serviceWorker.removeEventListener('controllerchange', onChange);
+      if (!changed) {
+        const regs = await navigator.serviceWorker.getRegistrations().catch(() => []);
+        await Promise.all(regs.map(r => r.unregister().catch(() => {})));
       }
     }
   } catch (_) {}
