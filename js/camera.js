@@ -121,6 +121,56 @@ export function camEyeFromCenter(centerLat, centerLng, elevation, zoom, pitchDeg
   return { lat, lng, alt };
 }
 
+// --- Climb framing guard --------------------------------------------------
+// The chase aims at a GROUND point with a shot/base pitch: the subject's
+// ALTITUDE never enters the aim, so a sustained climb walks it out of the
+// frame top - worst at replay speed, where an hour of climb passes in two
+// minutes of playback (user video Dec 22 2026). MapLibre cannot look above
+// the horizon, so flatten the pitch toward the horizon first and, only once
+// that is not enough, ease the aim elevation up toward the subject. Targets
+// are recomputed from raw geometry each apply but the STATE persists across
+// applies and moves at bounded rates: a clamp recomputed from scratch every
+// frame never accumulates (the documented framing-guard lesson).
+const CLIMB_GUARD_SAFE_DEG = 14;      // subject kept this far inside the view axis
+const CLIMB_GUARD_FLOOR_PITCH = 8;    // never flatten past this (horizon grazing)
+const CLIMB_GUARD_CUT_UP_DEG_S = 30;  // flatten rate while the subject is out
+const CLIMB_GUARD_CUT_DOWN_DEG_S = 6; // relax rate once it is back inside
+const CLIMB_GUARD_LIFT_UP_M_S = 200;  // aim-lift engage rate
+const CLIMB_GUARD_LIFT_DOWN_M_S = 40; // aim-lift release rate
+const CLIMB_GUARD_LIFT_CAP_M = 2500;  // never chase a subject farther than this
+let climbGuardCutDeg = 0, climbGuardLiftM = 0, climbGuardAtMs = 0;
+/** One rate-limited step of the climb guard. `thetaDeg` is the subject's
+ *  angle BELOW the horizon seen from the eye (negative = above it), `dvM` how
+ *  far the subject is above the eye, `horizM` their horizontal distance. */
+export function climbFrameStep(prev, inp) {
+  const st = { cut: Math.max(0, Number(prev?.cut) || 0), lift: Math.max(0, Number(prev?.lift) || 0) };
+  const dtS = Math.max(0, Math.min(0.25, Number(inp?.dtS) || 0));
+  const pitch = Number(inp?.pitch);
+  const theta = Number(inp?.thetaDeg);
+  if (!(dtS > 0) || !Number.isFinite(pitch) || !Number.isFinite(theta)) return st;
+  const safe = Number.isFinite(inp.safeDeg) ? inp.safeDeg : CLIMB_GUARD_SAFE_DEG;
+  const floor = Math.min(pitch, Number.isFinite(inp.floorDeg) ? inp.floorDeg : CLIMB_GUARD_FLOOR_PITCH);
+  const horizM = Math.max(1, Number(inp?.horizM) || 0);
+  const dvM = Math.max(0, Number(inp?.dvM) || 0);
+  const liftCapM = Math.max(500, Number(inp?.capM) || CLIMB_GUARD_LIFT_CAP_M);
+  const move = (v, target, up, down) => v + Math.max(-down * dtS, Math.min(up * dtS, target - v));
+  // Flatten until the subject sits inside the safe band above the view axis
+  // (axis `pitch` below the horizon, subject `theta`; safe needs pitch-theta<=safe).
+  const cutTarget = Math.max(0, Math.min(pitch - floor, pitch - theta - safe));
+  st.cut = move(st.cut, cutTarget, CLIMB_GUARD_CUT_UP_DEG_S, CLIMB_GUARD_CUT_DOWN_DEG_S);
+  // Still outside after the flatten? Raise the aim toward the subject: the eye
+  // rises 1:1 with the centre elevation, so the lift putting the subject on the
+  // safe edge is dv + horiz*tan(pitch - cut - safe).
+  const gapWithCut = pitch - st.cut - theta - safe;
+  let liftTarget = 0;
+  if (gapWithCut > 0 && dvM > 0) {
+    const wantRad = Math.max(-80, Math.min(80, pitch - st.cut - safe)) * Math.PI / 180;
+    liftTarget = Math.max(0, Math.min(Math.min(dvM, liftCapM), dvM + horizM * Math.tan(wantRad)));
+  }
+  st.lift = move(st.lift, liftTarget, CLIMB_GUARD_LIFT_UP_M_S, CLIMB_GUARD_LIFT_DOWN_M_S);
+  return st;
+}
+
 /** Fold a user zoom delta (wheel tick or pinch) into the FPV solved zoom. */
 export function applyFpvZoomOffset(dz) {
   fpvUserZoomOffset = Math.max(FPV_ZOOM_OFFSET_MIN, Math.min(FPV_ZOOM_OFFSET_MAX, fpvUserZoomOffset + dz));
@@ -1872,6 +1922,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
+    climbGuardCutDeg = 0; climbGuardLiftM = 0; climbGuardAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
     followCtx.suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -2061,6 +2112,34 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // overwrote, so crane shots never actually lifted.
       if (cine && Math.abs(cine.crane) > 1) {
         orientation.elevation = (Number.isFinite(orientation.elevation) ? orientation.elevation : 0) + cine.crane;
+      }
+      // Climb framing guard (see climbFrameStep): flatten the pitch and, if
+      // that is not enough, raise the aim so a climbing subject stays in
+      // frame. Runs last so it sees the final pitch/elevation of this apply.
+      if (!force && !fullTaskFrame && Number.isFinite(alt)) {
+        const zoomNow = Number(followCtx.map3d().getZoom?.()) || 0;
+        const bearingNow = Number.isFinite(orientation.bearing) ? orientation.bearing : 0;
+        const pitchBefore = Number.isFinite(orientation.pitch) ? orientation.pitch : followCtx.REPLAY_CHASE_PITCH();
+        const elevBefore = Number.isFinite(orientation.elevation) ? orientation.elevation : 0;
+        const eyeNow = followCtx.camEyeFromCenter(dest.lat, dest.lng, elevBefore, zoomNow, pitchBefore, bearingNow);
+        if (eyeNow && Number.isFinite(eyeNow.alt)) {
+          const horizM = followCtx.distMeters(eyeNow.lat, eyeNow.lng, lat, lon);
+          const thetaBelowDeg = horizM > 30 ? Math.atan2(eyeNow.alt - alt, horizM) * 180 / Math.PI : 90;
+          const nowCg = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          const dtCg = climbGuardAtMs ? Math.max(0, Math.min(0.25, (nowCg - climbGuardAtMs) / 1000)) : 0;
+          climbGuardAtMs = nowCg;
+          // The aim may lift by up to one visible ground span (same idea as
+          // the forward-lead cap): a fixed cap loses a long climb.
+          const vhCg = Number(followCtx.s3dViewportSize()?.height) || 0;
+          const mppCg = (40075016.686 * Math.max(0.05, Math.cos(lat * Math.PI / 180))) / (512 * Math.pow(2, Math.max(0, Math.min(24, zoomNow))));
+          const spanCg = vhCg > 0 ? mppCg * vhCg / Math.max(0.25, Math.sin(Math.max(8, Math.min(78, pitchBefore)) * Math.PI / 180)) : 0;
+          const liftCapM = Math.max(1500, Math.min(6000, spanCg));
+          const cg = climbFrameStep({ cut: climbGuardCutDeg, lift: climbGuardLiftM },
+            { pitch: pitchBefore, thetaDeg: thetaBelowDeg, horizM, dvM: Math.max(0, alt - eyeNow.alt), dtS: dtCg, capM: liftCapM });
+          climbGuardCutDeg = cg.cut; climbGuardLiftM = cg.lift;
+          if (climbGuardCutDeg > 0.01) orientation.pitch = Math.max(CLIMB_GUARD_FLOOR_PITCH, pitchBefore - climbGuardCutDeg);
+          if (climbGuardLiftM > 0.5) orientation.elevation = elevBefore + climbGuardLiftM;
+        }
       }
     }
     if (cine) {

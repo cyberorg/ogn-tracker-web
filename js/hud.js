@@ -226,7 +226,12 @@ export function syncWatchHud(force) {
   }
   if (!active) return;
   const now = performance.now();
-  if (!force && now - _watchHudLastMs < (ctx.windFlowHighSpec() ? 0 : 250)) return;
+  // The attitude ball above is synced on every call; this gate covers only the
+  // text readouts, which no one reads faster than ~4 Hz. The old high-spec
+  // 0 ms branch updated them every replay tick (23x/s on a phone, 28 ms per
+  // update in the field diag) for no visible gain - and on the phone the tick
+  // is the bottleneck, so only a flat gate actually cuts the cost.
+  if (!force && now - _watchHudLastMs < 250) return;
   _watchHudLastMs = now;
   let course = ctx.focusCourseRaw();
   let speedKmh = null, alt = null, agl = null, climb = focusClimbRate();

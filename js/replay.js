@@ -1830,12 +1830,19 @@ export function stopReplayPlayback() {
  */
 export function maybeLoadReplaySlice(wallNow) {
   if (G.replaySource === 'igc') {
-    if (wallNow - G.lastReplaySliceFetchAtMs < 50) return;
+    // 120 ms (~8 Hz), not 50: the tick already refreshes the focus marker and
+    // this path re-renders the field markers plus the 3D points, which cost
+    // ~25 ms per call on a phone - at 20 Hz that was half the replay tick and
+    // the camera applied only 6x/s. The marker glide loop smooths positions
+    // between refreshes, so 8 Hz is invisible.
+    if (wallNow - G.lastReplaySliceFetchAtMs < 120) return;
     G.lastReplaySliceFetchAtMs = wallNow;
     // Auto refresh: do not force the progress rebuild (explicit seeks still
     // do). Forcing bypassed both the 100 ms throttle and the unchanged-key
     // check, so every 50 ms tick cleared and rebuilt every IGC polyline.
-    loadReplaySlice(false);
+    // tickDriven also skips the duplicate focus update: the playback tick
+    // calls updateReplayFocusMarker() right before this.
+    loadReplaySlice(false, { tickDriven: true });
     return;
   }
   if (wallNow - G.lastReplaySliceFetchAtMs < G.REPLAY_SLICE_MIN_INTERVAL_MS) return;
@@ -2518,7 +2525,7 @@ export function replayDeviceKey(id) {
   return 'id:' + (G.canonicalAddress?.(raw) || raw);
 }
 
-export async function loadReplaySlice(forceProgress = true) {
+export async function loadReplaySlice(forceProgress = true, opts = {}) {
   if (!G.replayActive) return;
   const ts = G.replayTsMs
     ? Math.floor(G.replayTsMs / 1000)
@@ -2577,7 +2584,9 @@ export async function loadReplaySlice(forceProgress = true) {
     }
     G.replayGroup.eachLayer(l => { if (l._replayId && !seen.has(l._replayId)) G.replayGroup.removeLayer(l); });
     G.scheduleMarkerLabelUpdate();
-    updateReplayFocusMarker();
+    // The playback tick already updated the focus marker before calling this
+    // (tickDriven); explicit seeks/scrubs and focus loads still need it here.
+    if (!opts.tickDriven) updateReplayFocusMarker();
     G.sync3DReplayPoints();
     if (hasFocus && !G.replayChaseActive && !G.replayFpvActive) G.centerOnFollowed(false, true, 0.2, false);
     return;
