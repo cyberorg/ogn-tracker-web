@@ -22,6 +22,7 @@ const SHELL = [
   './js/measure.js',
   './js/export.js',
   './js/hud.js',
+  './js/igc-store.js',
   './js/mobile-ui.js',
   './js/s3d-map.js',
   './js/s3d-markers.js',

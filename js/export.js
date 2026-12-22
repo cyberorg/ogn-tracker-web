@@ -9,6 +9,25 @@
 
 const $ = id => document.getElementById(id);
 
+// Cover-crop source rect for a target size: the largest rect of the target's
+// aspect inside the source canvas, centred on the focus point when one is
+// given (clamped so the crop never leaves the canvas). Pure, so the framing
+// math is unit-tested without a browser.
+export function exportCropRect(srcW, srcH, outW, outH, focusX = null, focusY = null) {
+  const sw0 = Math.max(1, Number(srcW) || 1), sh0 = Math.max(1, Number(srcH) || 1);
+  const ow = Math.max(1, Number(outW) || 1), oh = Math.max(1, Number(outH) || 1);
+  const aspect = ow / oh;
+  let sw = sw0, sh = sw0 / aspect;
+  if (sh > sh0) { sh = sh0; sw = sh0 * aspect; }
+  const cx = Number.isFinite(focusX) ? Math.max(0, Math.min(sw0, focusX)) : sw0 / 2;
+  const cy = Number.isFinite(focusY) ? Math.max(0, Math.min(sh0, focusY)) : sh0 / 2;
+  return {
+    sx: Math.max(0, Math.min(sw0 - sw, cx - sw / 2)),
+    sy: Math.max(0, Math.min(sh0 - sh, cy - sh / 2)),
+    sw, sh
+  };
+}
+
 export function initExport(ctx) {
   const btn = $('replayExport');
   if (!btn) return;
@@ -34,6 +53,13 @@ export function initExport(ctx) {
       ratio: Math.max(1, Math.min(targetW / cssW, 3, budgetRatio)),
     };
   };
+  // Output size follows the device orientation at export start: 16:9
+  // (1280x720) held landscape, 9:16 (720x1280) held portrait - the two share
+  // formats. The composite is a COVER CROP of the map canvas at the target
+  // aspect, centred on the followed subject, so the subject stays in frame
+  // and nothing is ever squeezed. No upscale promise: the source canvas
+  // bounds sharpness (matching orientation gives the most pixels to fill).
+  const exportSizeForViewport = () => (window.innerHeight > window.innerWidth ? { w: 720, h: 1280 } : { w: 1280, h: 720 });
   // MP4/H.264 first: streamed MediaRecorder WebM carries no duration (players
   // show an endless slider), and plain 'video/mp4' is VP9-in-MP4 in Chrome, so
   // the avc1 variants come first and plain mp4 (e.g. Safari) after them.
@@ -69,10 +95,15 @@ export function initExport(ctx) {
   // capture (focused name tag, watch HUD, terrain profile) redrawn into the
   // composite canvas on every painted frame. UI buttons and chrome are never
   // drawn. Each painter is independent: one failing never stops the frame.
-  const exportOverlayPainter = (ctx, canvas, outW, outH) => {
+  // `cropRef` is the per-frame source rect drawn into the output; overlays are
+  // mapped through the same crop so they stay glued to what they label.
+  const exportOverlayPainter = (ctx, canvas, outW, outH, cropRef) => {
     const cssScale = () => {
       const cRect = canvas.getBoundingClientRect?.();
-      return { s: outW / Math.max(1, cRect?.width || canvas.clientWidth || outW), cRect };
+      if (!cRect) return { s: 1, ox: 0, oy: 0, cRect: null };
+      const dpr = (canvas.width || outW) / Math.max(1, cRect.width || canvas.clientWidth || outW);
+      const k = outW / Math.max(1, cropRef.sw);
+      return { s: dpr * k, ox: -cropRef.sx * k, oy: -cropRef.sy * k, cRect };
     };
     // Focused aircraft's vertical name tag: the DOM label is not part of the
     // WebGL canvas, so redraw it at the exact rect the real label occupies
@@ -81,12 +112,12 @@ export function initExport(ctx) {
       try {
         if (!ctx.replayFollowAddress()) return;
         const labelEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-label');
-        const { s, cRect } = cssScale();
+        const { s, ox, oy, cRect } = cssScale();
         if (!labelEl || !cRect) return;
         const lr = labelEl.getBoundingClientRect();
         if (!(lr.width > 0 && lr.height > 0)) return;
-        const x = (lr.left - cRect.left) * s;
-        const y = (lr.top - cRect.top) * s;
+        const x = (lr.left - cRect.left) * s + ox;
+        const y = (lr.top - cRect.top) * s + oy;
         const w = Math.max(2, lr.width * s);
         const h = Math.max(2, lr.height * s);
         if (x + w < 0 || x > outW || y > outH) return;
@@ -130,7 +161,7 @@ export function initExport(ctx) {
         const el = $('watchHud');
         if (!el || el.hidden || ctx.watchHudCollapsed()) return;
         const rect = el.getBoundingClientRect?.();
-        const { s, cRect } = cssScale();
+        const { s, ox, oy, cRect } = cssScale();
         if (!rect || !cRect || !rect.width || !rect.height) return;
         const rows = [...el.querySelectorAll('.hud-row')].map(r => {
           const k = r.querySelector('.hud-k')?.textContent?.trim() || '';
@@ -139,11 +170,13 @@ export function initExport(ctx) {
           return [k, v.replace(/[➤▲▼]/g, '').trim()];
         }).filter((row) => row && row[0] && row[1] && row[1] !== '--');
         if (!rows.length) return;
-        const x = (rect.left - cRect.left) * s;
-        const y = (rect.top - cRect.top) * s;
         const pad = 8 * s, lh = 15 * s, keyW = 36 * s;
         const textW = Math.max(0, ...rows.map(([, v]) => keyW + v.length * 6.4 * s));
         const w = Math.max(120 * s, pad * 2 + textW), h = pad * 2 + rows.length * lh;
+        // Clamped into the output: with a cropped frame the panel's CSS corner
+        // can fall outside, but the HUD is information and stays visible.
+        const x = Math.max(0, Math.min(outW - w, (rect.left - cRect.left) * s + ox));
+        const y = Math.max(0, Math.min(outH - h, (rect.top - cRect.top) * s + oy));
         ctx.save();
         ctx.fillStyle = 'rgba(10,20,30,.72)';
         ctx.strokeStyle = 'rgba(87,211,176,.35)';
@@ -170,11 +203,11 @@ export function initExport(ctx) {
         const g = ctx.profileGeom();
         if (!panel || panel.hidden || ctx.profileCollapsed() || !g) return;
         const rect = panel.getBoundingClientRect?.();
-        const { s, cRect } = cssScale();
+        const { s, ox, oy, cRect } = cssScale();
         if (!rect || !cRect || !rect.width || !rect.height) return;
-        const x = (rect.left - cRect.left) * s;
-        const y = (rect.top - cRect.top) * s;
         const w = rect.width * s, h = rect.height * s;
+        const x = Math.max(0, Math.min(outW - w, (rect.left - cRect.left) * s + ox));
+        const y = Math.max(0, Math.min(outH - h, (rect.top - cRect.top) * s + oy));
         const padX = 8 * s, padTop = 7 * s, padBottom = 7 * s;
         const plotW = Math.max(10, w - padX * 2), plotH = Math.max(10, h - padTop - padBottom);
         const span = Math.max(1, Number(g.span) || 1);
@@ -308,13 +341,27 @@ export function initExport(ctx) {
     // paint (captureStream(0) + requestFrame), so the file keeps the real
     // playback speed and a pause simply holds the last frame - a screen
     // recorder's timeline - and the UI buttons never enter it.
+    // Orientation is read once, at start: the stream's size is fixed for the
+    // recording, so rotating mid-capture keeps the starting format.
+    const size = exportSizeForViewport();
     const comp = document.createElement('canvas');
-    comp.width = Math.max(2, canvas.width || 2);
-    comp.height = Math.max(2, canvas.height || 2);
+    comp.width = size.w;
+    comp.height = size.h;
     const compCtx = comp.getContext('2d', { alpha: false });
-    const overlays = exportOverlayPainter(compCtx, canvas, comp.width, comp.height);
+    const cropRef = { sx: 0, sy: 0, sw: Math.max(1, canvas.width || 1), sh: Math.max(1, canvas.height || 1) };
+    const overlays = exportOverlayPainter(compCtx, canvas, comp.width, comp.height, cropRef);
     const drawComposite = () => {
-      try { compCtx.drawImage(canvas, 0, 0, comp.width, comp.height); } catch (_) { return false; }
+      try {
+        const cw = Math.max(1, canvas.width || 1), ch = Math.max(1, canvas.height || 1);
+        const cRect = canvas.getBoundingClientRect?.();
+        const dpr = cRect && cRect.width ? cw / cRect.width : 1;
+        const focus = ctx.focusScreenPoint?.();
+        const crop = exportCropRect(cw, ch, comp.width, comp.height,
+          focus && Number.isFinite(focus.x) ? focus.x * dpr : null,
+          focus && Number.isFinite(focus.y) ? focus.y * dpr : null);
+        cropRef.sx = crop.sx; cropRef.sy = crop.sy; cropRef.sw = crop.sw; cropRef.sh = crop.sh;
+        compCtx.drawImage(canvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, comp.width, comp.height);
+      } catch (_) { return false; }
       overlays.drawTag();
       overlays.drawHud();
       overlays.drawProfile();

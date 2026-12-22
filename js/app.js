@@ -4,7 +4,8 @@ import { decodeLiveTransport } from './live-transport.js';
 import { decodeTrackTransport } from './track-transport.js';
 import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos } from './profile.js';
 import { BUILD_ID } from './build-id.js';
-import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, setReplayMode } from './replay.js';
+import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, restoreIgcTracks, restoreIgcSession, setReplayMode } from './replay.js';
+import { igcStoreList } from './igc-store.js';
 import { initS3dVolumes, bumpS3dAirspaceDataVersion, s3dClearAirspaceGroup, s3dVolumeTerrainM, s3dAirspaceTerrainFloor, s3dVolumeRingMaxPts, s3dDensifyVolumeRing, s3dVolumeBuildBegin, s3dVolumeBuildEnd, s3dVolumeCullBounds, s3dVolumeBoundsKey, s3dLonLatInBounds, s3dVolumeBaseTubeGeom, s3dBuildVolumeRingMeshes, s3dBuildAirspaceVolumes, s3dAirspaceFcSig, sync3DAirspace } from './s3d-volumes.js';
 import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, trackMetersPerPixel, trackCornerTrimMeters, trimTrackEndByPx, s3dTrackGapPxFor, s3dLiveHeadPose, s3dTrackHeadSegment, s3dClearTrackHeads, s3dUpdateTrackHeads, s3dPointSegmentDistance, s3dCurveDeviationM, s3dPolylineCurve, s3dRoundedCornerCurve, s3dCurveFromPoints, s3dCurvePoints, s3dLineRadius, s3dResizeThreeLines, s3dVarioTrackColors, s3dVarioRgb, s3dApplyVarioVertexColors, s3dThreeSegmentSignature, s3dReplaceThreeLines, fpvTrimTrackAheadRuns, s3dSyncThreeLines, s3dSyncThreeProgress, s3dTrackPointCoords, s3dTrackLineFeature, s3dTrackLineFeatures, s3dConnectShadowToGround } from './s3d-tracks.js';
 import { initMarkers, markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
@@ -21,7 +22,7 @@ import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureL
 import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
 import { initMobileUi, rootEl, listMode, listModeDocTop, listModeExitGuard, LIST_ANIM_MS, listModeAnimTimer, LIST_HISTORY_STATE_KEY, listHistoryActive, listHistoryIgnorePop, pushListHistoryEntry, retireListHistoryEntry, clearListModeAnimTimer, enterListMode, exitListMode, isEditableTarget, syncListMode, outsideSwipe, suppressOutsideClick, suppressOutsideClickTimer, OUTSIDE_SWIPE_PX, MAP_BOTTOM_EDGE_SWIPE_PX, SUPPRESS_OUTSIDE_CLICK_MS, clearOutsideClickSuppression, suppressNextOutsideClick, triggerOutsideSwipe, finishOutsideSwipe, inPinnedChrome, chromeBackSwipe, finishChromeBackSwipe, listBackSwipe, finishListBackSwipe, sidebarSectionsEl } from './mobile-ui.js';
-import { initS3dMap, aglStationaryFromPoints, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, s3dQueryTerrainElevationStrict, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
+import { initS3dMap, s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, aglStationaryFromPoints, AGL_DEM_ZOOM, AGL_DEM_TILE_SIZE, AGL_DEM_ERROR_TTL_MS, AGL_DEM_TILE_LIMIT, aglDemTiles, S3D_TERRAIN_SAMPLE_MIN_M, S3D_TERRAIN_SAMPLE_MAX_M, S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM, s3dTerrainRefreshRaf, s3dTerrainVersion, S3D_TERRAIN_NULL_TTL_MS, S3D_GROUND_CACHE_MAX, s3dTerrainDegraded, s3dTerrainErrorNotifiedAtMs, s3dTerrainRetryTimer, s3dTerrainElevationCache, s3dGroundElevationCache, S3D_TERRAIN_REFRESH_DEBOUNCE_MS, s3dTerrainRefreshTimer, s3dQueryTerrainElevation, s3dQueryTerrainElevationStrict, aglTileCoord, aglTerrariumHeight, aglPruneTileCache, aglLoadTile, aglGroundElevation, aglGroundElevationAsync, s3dTerrainZoomBucket, s3dTerrainSingleSample, s3dTerrainSampleRadiusM, s3dTerrainMaxM, s3dTerrainFootprintMaxM, s3dRenderAltitude, s3dScheduleTerrainRefresh, s3dScheduleTerrainRefreshDebounced, s3dScheduleTerrainRetry, s3dIsDemErrorEvent, s3dMarkTerrainDegraded, s3dMarkTerrainRecovered, rawTerrainElevation, rawTerrainMaxM, invalidateTerrainSamples, cancelTerrainRetry, S3D_MERCATOR_CIRCUMFERENCE, s3dMercatorX, s3dMercatorY, s3dMercatorUnit, s3dLastMainMatrix, s3dInvalidateViewportSize, s3dViewportSize, s3dGetMainProjectionMatrix, s3dProjectMercatorWithMatrix, s3dGlobePointOnFront, s3dProject3DPoint, s3dUnprojectAtElevation, s3dUnproject3DPoint, s3dProjectGroundPoint, setMainMatrix, setup3DLayers, ensure3DMap, _ensure3DMapPromise } from './s3d-map.js';
 import { initAirspace, AIRSPACE_CLASS_GROUPS, AIRSPACE_DEFAULT_PREFS, AIRSPACE_GROUP_BY_CLASS, AIRSPACE_PREFS_STORAGE_KEY, AIRSPACE_STORAGE_KEY, SAVED_AIRSPACES_STORAGE_KEY, airspaceFilteredGeoJSON, airspacePopupHtml, airspaceFeatureColor, airspaceClassRaw, airspaceFeaturesAtLatLng, airspaceAltMeters, airspaceFeatureVisible, parseAirspaceAltToken, savedAirspaces, airspacePrefs, airspaceLayer, parseOpenAirToGeoJson, normalizeAirspaceGeoJson, deriveAirspaceName, renderAirspaceLayer, renderSavedAirspaces, syncAirspaceSettingsUI, renderAirspaceClassList, refreshAirspaceDisplay, initAirspaceSettingsUI, syncClearAirspaceButton, airspaceGroupId, airspaceGroupColor, airspaceClassEnabled, airspaceStyleFeature, airspaceVisibleFeatureCollection, getLoadedAirspaceClasses, saveSavedAirspaces, loadAirspacePrefs, saveAirspacePrefs } from './airspace.js';
 import { initPrefs, isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults } from './prefs.js';
 import { initPopups, refreshAglPopupsForAddress, refreshAglPopupsForTile, s3dUnbindPopupDetails, s3dBind2DPopupHandlers, s3dPositionPopup, s3dRepositionOpenPopups, refresh3DPopup, refresh3DPopupForAddress, s3dOpenPopupForKey, s3dCloseOffscreenPopups, forgetPopupForMarker, popupSourceStillAlive, showMessagePopup, showHashLookupMessage, raisePopupPane, syncRaisedPopupPane, popupSafeBottom, panPopupInView, centerPopupInView, centerFocusedPopupInView, keepOpenPopupAboveBar, popupRow, popupRowHtml, popup, refreshMarkerPopup, refreshOpenPopupForAddress } from './popups.js';
@@ -3618,14 +3619,39 @@ function s3dApplyReplayProgress(perSegment) {
   s3dSetData(S3D_REPLAY_PROGRESS, s3dFeatureCollection(features));
 }
 
+// Warm the replay corridor's imagery/DEM into the HTTP cache while the
+// playhead is still behind (s3dPrefetchReplayCorridor). The focused track
+// lands asynchronously after replay mode starts, so poll its identity until
+// it does; a re-focus (new track array) prefetches the new corridor too.
+// Cancelled with the replay. Best-effort - the prefetch itself is capped and
+// skipped on metered links.
+let replayCorridorTimer = null;
+function startReplayCorridorPrefetch() {
+  stopReplayCorridorPrefetch();
+  // Called repeatedly on purpose: the prefetch keys on corridor + available
+  // sources, so a base-style swap to satellite later in the replay still gets
+  // its imagery pass, and a re-focus retries with the new track.
+  replayCorridorTimer = setInterval(() => {
+    if (!replayActive) { stopReplayCorridorPrefetch(); s3dCancelReplayCorridor(); return; }
+    if (!map3dActive || map3dPaused || !replayTrackPoints?.length) return;
+    s3dPrefetchReplayCorridor(replayTrackPoints);
+  }, 2000);
+}
+function stopReplayCorridorPrefetch() {
+  if (replayCorridorTimer) { clearInterval(replayCorridorTimer); replayCorridorTimer = null; }
+}
+
 function sync3DReplayMode(on) {
   if (on) {
+    startReplayCorridorPrefetch();
     s3dClearDomMarkers('live:');
     if (map3dReady) {
       s3dSetData(S3D_TRACKS, S3D_EMPTY_FC);
       s3dBulkReset();
     }
   } else {
+    stopReplayCorridorPrefetch();
+    s3dCancelReplayCorridor();
     s3dClearDomMarkers('rpts:');
     s3dClearDomMarkers('rfocus:');
     s3dPendingProgress = null;
@@ -3666,6 +3692,8 @@ function syncAll3DData() {
     sync3DReplayPoints();
     updateReplayFocusMarker();
   } else {
+    stopReplayCorridorPrefetch();
+    s3dCancelReplayCorridor();
     s3dClearDomMarkers('rpts:');
     s3dClearDomMarkers('rfocus:');
     s3dPendingProgress = null;
@@ -8816,6 +8844,16 @@ window.addEventListener('online', () => {
   fetchLive(true);
 });
 
+// Restore IGC files remembered from a previous session (IndexedDB, see
+// igc-store.js): reloads, reconnects and app restarts keep the replay list.
+// Silent and best-effort - it never enters replay by itself.
+igcStoreList().then(records => {
+  if (!records.length) return;
+  if (!restoreIgcTracks(records)) return;
+  syncIgcReplayUi();
+  restoreIgcSession();
+}).catch(() => {});
+
 initSearch({
   $: (...a) => $(...a),
   cleanName: (...a) => cleanName(...a),
@@ -9712,6 +9750,13 @@ initExport({
   map3d: () => map3d,
   replayFollowAddress: () => replayFollowAddress,
   replayFocusLabel,
+  // Screen point (CSS px, canvas-relative) of the followed subject: centres
+  // the export crop so a portrait frame keeps the glider in it.
+  focusScreenPoint: () => {
+    const item = map3dDomMarkers?.get?.('rfocus:active');
+    if (!item || !Number.isFinite(item.s3dProjX) || !Number.isFinite(item.s3dProjY)) return null;
+    return { x: item.s3dProjX, y: item.s3dProjY };
+  },
   replayTsMs: () => replayTsMs,
   replayRafId: () => replayRafId,
   watchHudCollapsed: () => watchHudCollapsed,

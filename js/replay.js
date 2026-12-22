@@ -1,5 +1,6 @@
 import { G } from './globals.js';
 import { decodeReplayTransport } from './track-transport.js';
+import { igcStorePut, igcStoreForget } from './igc-store.js';
 import { trackStoreGet, trackStoreReset } from './track-store.js';
 
 // Non-focused replay aircraft keep a per-pilot fix array so the whole field can
@@ -1881,6 +1882,7 @@ function showReplayBufferPill(on) {
 }
 // Re-anchor the buffer (explicit seek, focus load, replay exit).
 export function noteReplaySeek(tsMs) {
+  saveIgcSession(true);
   const ts = Number(tsMs);
   replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   replayBufferHoldSinceMs = 0;
@@ -2025,6 +2027,7 @@ export function startReplayPlayback() {
     }
     updateReplaySliderFromTs();
     updateReplayTimeReadout(G.replayTsMs);
+    saveIgcSession(false);
     mark('bar');
     maybeUpdateReplayTrackLine(wallNow);
     mark('track');
@@ -2913,6 +2916,7 @@ export function syncIgcReplayUi() {
     chip.appendChild(typeWrap);
     chip.querySelector('[data-igc-act="remove"]').addEventListener('click', () => {
       G.igcTracks.delete(t.id);
+      igcStoreForget(t.id, t.filename).catch(() => {});
       if (G.replayFollowAddress === t.id) {
         const next = [...G.igcTracks.values()].find(x => x.visible);
         G.replayFollowAddress = next ? next.id : null;
@@ -2929,6 +2933,78 @@ export function syncIgcReplayUi() {
     });
     panel.appendChild(chip);
   });
+}
+
+// Replay session persistence: restored IGC tracks must be reachable again,
+// so the last IGC session (followed file, playhead, active) is kept in
+// localStorage and re-applied on boot - the files themselves live in
+// igc-store.js (IndexedDB: an IGC is far past the localStorage quota). One
+// week of age is the cutoff; a removed/renamed file simply does not match.
+const IGC_SESSION_KEY = 'ogn_igc_session';
+const IGC_SESSION_MAX_AGE_MS = 7 * 86400000;
+let igcSessionSavedAt = 0;
+
+function saveIgcSession(force) {
+  if (G.replaySource !== 'igc') return;
+  const now = Date.now();
+  if (!force && now - igcSessionSavedAt < 5000) return;
+  igcSessionSavedAt = now;
+  try {
+    const t = G.igcTracks.get(G.replayFollowAddress);
+    localStorage.setItem(IGC_SESSION_KEY, JSON.stringify({
+      followFile: t?.filename || '',
+      tsMs: Math.round(Number(G.replayTsMs) || 0),
+      active: !!G.replayActive,
+      savedAtMs: now
+    }));
+  } catch (_) {}
+}
+
+function clearIgcSession() {
+  try { localStorage.removeItem(IGC_SESSION_KEY); } catch (_) {}
+}
+
+// Re-open the remembered IGC replay (paused at the same playhead). Called at
+// boot after restoreIgcTracks(); returns whether a replay was reopened.
+export function restoreIgcSession() {
+  let s = null;
+  try { s = JSON.parse(localStorage.getItem(IGC_SESSION_KEY) || 'null'); } catch (_) {}
+  if (!s || !s.active) return false;
+  if (Date.now() - (Number(s.savedAtMs) || 0) > IGC_SESSION_MAX_AGE_MS) { clearIgcSession(); return false; }
+  const tracks = [...G.igcTracks.values()];
+  if (!tracks.length) return false;
+  const followed = s.followFile ? tracks.find(t => t.filename === s.followFile) : null;
+  G.replaySource = 'igc';
+  G.replayFollowAddress = (followed || tracks[0]).id;
+  if (Number.isFinite(s.tsMs)) G.replayTsMs = s.tsMs;
+  // Reopen paused at the remembered moment: never auto-play on boot.
+  setReplayMode(true);
+  syncIgcReplayUi();
+  return true;
+}
+
+// Rebuild the IGC tracks remembered by igc-store.js (boot restore). Silently
+// adds them to the list without entering replay or re-persisting; returns the
+// number restored. A record whose text no longer parses is skipped.
+export function restoreIgcTracks(records) {
+  if (!Array.isArray(records) || !records.length) return 0;
+  let restored = 0;
+  for (const rec of records) {
+    if (!rec || typeof rec.text !== 'string') continue;
+    try {
+      const parsed = parseIgcText(rec.text, rec.filename || '');
+      const track = buildIgcReplayTrack(parsed, G.igcTracks.size);
+      if (!track) continue;
+      let id = rec.id || track.id;
+      let n = 1;
+      while (G.igcTracks.has(id)) id = `${rec.id || track.id}-${n++}`;
+      track.id = id;
+      if (rec.color) track.color = rec.color;
+      G.igcTracks.set(track.id, track);
+      restored++;
+    } catch (_) {}
+  }
+  return restored;
 }
 
 export function syncIgcReplayWindow() {
@@ -2984,6 +3060,9 @@ export async function importIgcFiles(fileList) {
       while (G.igcTracks.has(id)) { id = `${track.id}-${n++}`; }
       track.id = id;
       G.igcTracks.set(track.id, track);
+      // Remember the file across reloads/reconnects (IndexedDB, see
+      // igc-store.js). Best-effort: storage failures never block the import.
+      igcStorePut({ id: track.id, filename: f.name, text, color: track.color, savedAtMs: Date.now() }).catch(() => {});
       if (!firstNewId) firstNewId = track.id;
       added++;
     } catch (err) {
@@ -3291,4 +3370,5 @@ export function setReplayMode(on, opts = {}) {
   }
   G.sync3DReplayMode(on);
   G.syncVarioLegend();
+  saveIgcSession(true);
 }

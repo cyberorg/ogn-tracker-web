@@ -507,6 +507,121 @@ function s3dPrefetchCoarserLevel() {
     .then(() => { if (s3dPrefetchAbort === ctl) s3dPrefetchAbort = null; });
 }
 
+// Replay corridor prefetch: a replay knows the subject's whole track up front,
+// so the levels the follow/chase camera will use can be warmed into the HTTP
+// cache while the playhead is still minutes behind. Same mechanism as the
+// parent prefetch above (opaque no-cors imagery responses populate the cache;
+// MapLibre later reuses them), driven by the track instead of a zoom-out.
+// Best-effort: capped, deduped through the shared set, aborted when the replay
+// ends or the track changes, and skipped on metered/slow links. Field pilots
+// and cine tour hops to other subjects are not covered (their tracks are not
+// all known ahead); low zooms for whole-task frames are cheap parents anyway.
+const S3D_CORRIDOR_MAX_TILES = 900;
+const S3D_CORRIDOR_CONCURRENCY = 3;
+const S3D_CORRIDOR_PAD_M = 1200;          // camera corridor half-width around the track
+const S3D_CORRIDOR_STEP_M = 400;          // track sampling for the tile walk
+const S3D_CORRIDOR_LEVELS = [13, 14, 15]; // framing zooms of the 3D follow camera
+const S3D_CORRIDOR_DEM_LEVEL = 12;        // Mapterhorn native maxzoom
+let s3dCorridorAbort = null;
+let s3dCorridorKey = '';
+let s3dCorridorJobs = { total: 0, done: 0 };
+
+function s3dCancelReplayCorridor() {
+  if (s3dCorridorAbort) { s3dCorridorAbort.abort(); s3dCorridorAbort = null; }
+  s3dCorridorKey = '';
+}
+
+const s3dCorridorTile = (level, lat, lon) => {
+  const n = 2 ** level;
+  const rad = Math.max(-85.05112878, Math.min(85.05112878, lat)) * Math.PI / 180;
+  return {
+    x: Math.min(n - 1, Math.max(0, Math.floor((lon + 180) / 360 * n))),
+    y: Math.min(n - 1, Math.max(0, Math.floor((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n)))
+  };
+};
+
+function s3dPrefetchReplayCorridor(points) {
+  const m = ctx.map3d;
+  if (!m || !ctx.map3dActive() || ctx.map3dPaused()) return;
+  if (!Array.isArray(points) || points.length < 2) return;
+  if (navigator.connection?.saveData) return;
+  const eff = navigator.connection?.effectiveType || '';
+  if (eff === 'slow-2g' || eff === '2g') return;
+  const sources = (m.getStyle?.() || {}).sources || {};
+  const imagery = sources.esri ? ctx.ESRI_SAT_TEMPLATE() : null;
+  const dem = ctx.MAP3D_DEM_URL();
+  if (!imagery && !dem) return;
+  // Same corridor + same sources -> same jobs: key on the ends, the count and
+  // which sources were available (a base-style swap to satellite later must be
+  // able to add the imagery pass; the shared dedupe set skips repeats).
+  // Track points come as {lat, lon, ...} objects (IGC) or [lat, lon, ...]
+  // arrays (server tracks): normalise once.
+  const ll = pt => Array.isArray(pt) ? { lat: pt[0], lon: pt[1] } : { lat: pt?.lat, lon: pt?.lon };
+  const first = ll(points[0]), last = ll(points[points.length - 1]);
+  const key = `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}:${imagery ? 'i' : ''}${dem ? 'd' : ''}`;
+  if (key === s3dCorridorKey) return;
+  s3dCancelReplayCorridor();
+  s3dCorridorKey = key;
+  // Decimate to a fixed spacing (local metres): a 100 km flight walks a few
+  // hundred samples, not tens of thousands of fixes.
+  const stepDeg = S3D_CORRIDOR_STEP_M / 111320;
+  const walk = [];
+  let lastPt = null;
+  for (const raw of points) {
+    const pt = ll(raw);
+    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    if (!lastPt || Math.abs(pt.lat - lastPt.lat) + Math.abs(pt.lon - lastPt.lon) >= stepDeg) { walk.push(pt); lastPt = pt; }
+  }
+  if (!walk.length) return;
+  const jobs = [];
+  const pushBox = (level, pt, urlTemplate, mode, cap) => {
+    const dLat = S3D_CORRIDOR_PAD_M / 111320;
+    const dLon = S3D_CORRIDOR_PAD_M / (111320 * Math.max(0.1, Math.cos(pt.lat * Math.PI / 180)));
+    const a = s3dCorridorTile(level, pt.lat - dLat, pt.lon - dLon);
+    const b = s3dCorridorTile(level, pt.lat + dLat, pt.lon + dLon);
+    // Mercator y DECREASES as latitude rises: normalise the box range.
+    const y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    for (let x = a.x; x <= b.x; x++) {
+      for (let y = y0; y <= y1; y++) {
+        if (jobs.length >= cap) return;
+        const tkey = `${level}/${x}/${y}`;
+        if (s3dPrefetched.has(tkey)) continue;
+        s3dPrefetched.add(tkey);
+        jobs.push({ url: urlTemplate.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode });
+      }
+    }
+  };
+  // DEM first (terrain mesh + camera elevation, cheap at z12), then imagery
+  // levels ascending - wide framings are the first warmed.
+  if (dem) for (const pt of walk) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', S3D_CORRIDOR_MAX_TILES);
+  if (imagery) {
+    for (const level of S3D_CORRIDOR_LEVELS) {
+      for (const pt of walk) {
+        if (jobs.length >= S3D_CORRIDOR_MAX_TILES) break;
+        pushBox(level, pt, imagery, 'no-cors', S3D_CORRIDOR_MAX_TILES);
+      }
+    }
+  }
+  if (s3dPrefetched.size > 8000) s3dPrefetched.clear();
+  s3dCorridorJobs = { total: jobs.length, done: 0 };
+  if (!jobs.length) return;
+  const ctl = new AbortController();
+  s3dCorridorAbort = ctl;
+  let idx = 0;
+  const conc = eff.endsWith('3g') ? 2 : S3D_CORRIDOR_CONCURRENCY;
+  const worker = async () => {
+    while (idx < jobs.length && !ctl.signal.aborted) {
+      const job = jobs[idx++];
+      try { await fetch(job.url, { signal: ctl.signal, mode: job.mode }); } catch (err) {}
+      s3dCorridorJobs.done++;
+    }
+  };
+  Promise.allSettled(Array.from({ length: Math.min(conc, jobs.length) }, worker))
+    .then(() => { if (s3dCorridorAbort === ctl) s3dCorridorAbort = null; });
+}
+
+export { s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, s3dCorridorJobs };
+
 function setup3DLayers() {
   // The initial load handler and a base-style swap can both finish after the
   // first 3D activation; add the custom sources only once per style.
