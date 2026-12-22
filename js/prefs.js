@@ -69,6 +69,7 @@ function saveMenuPrefs() {
       ['replayTimeMode']: ctx.replayTimeMode,
       varioSound: ctx.varioSoundOn(),
       ['cinematicMode']: ctx.cinematicMode(),
+      ['cineSlowmo']: ctx.cineSlowmoOn(),
       ['s3dAltitudeLine']: ctx.s3dAltitudeLine(),
       ['s3dHighContrast']: ctx.s3dHighContrast(),
       ['s3dHaloEnabled']: ctx.s3dHaloEnabled,

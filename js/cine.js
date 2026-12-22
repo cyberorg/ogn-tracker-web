@@ -350,6 +350,13 @@ let cineGaggleSmooth = 0;           // eased nearby-traffic count (raw n steps w
 let cineZoomMoveAcc = 0;            // signed zoom travelled since the last settle
 let cineZoomSettleUntilMs = 0;      // hold framing still until this paced time
 let cineLastTickMs = 0;             // paced clock of the last director tick
+let cineSlowmoMs = 0;               // eased 0..1 strength of the 1x replay speed cap
+let cineSlowmoArmed = false;        // hysteresis latch while a climb is framed
+let cineSlowmoHoldMs = 0;           // wall time spent waiting to release
+const CINE_SLOWMO_ENGAGE_MPS = 5;
+const CINE_SLOWMO_RELEASE_MPS = 2;
+const CINE_SLOWMO_RELEASE_HOLD_MS = 5000;
+const CINE_SLOWMO_EASE_MS = 800;
 let cinePacedMs = 0;                // monotonic paced clock (wall time / output frames)
 let cineLastWallMs = 0;
 let cineFramePaced = false;         // video capture: advance per output frame, not wall time
@@ -1583,6 +1590,36 @@ function cinePacedNowMs() {
 
 // Main director tick: runs every frame, advances paced clock, scores shots,
 // switches when terrain ready, eases pose with Hollywood techniques.
+// Replay slow-motion: while the framed subject climbs hard, cap the replay
+// speed at 1x (only when the user runs faster). Hysteresis: engage at 5 m/s,
+// release at 2 m/s only after 5 s below it, so thermal pauses do not pump the
+// speed. Eased both ways (0.8 s) - quick, but never abrupt.
+function cineUpdateSlowmo(climbMps, dtMs) {
+  const dt = Math.max(1, Math.min(400, dtMs || 16));
+  const enabled = !!(cineExtraCtx?.cineSlowmoEnabled?.() && cineExtraCtx?.replayActive?.());
+  const climb = Number.isFinite(climbMps) ? climbMps : 0;
+  if (enabled && !cineSlowmoArmed && climb >= CINE_SLOWMO_ENGAGE_MPS) {
+    cineSlowmoArmed = true;
+    cineSlowmoHoldMs = 0;
+  } else if (cineSlowmoArmed && climb <= CINE_SLOWMO_RELEASE_MPS) {
+    cineSlowmoHoldMs += dt;
+    if (!enabled || cineSlowmoHoldMs >= CINE_SLOWMO_RELEASE_HOLD_MS) cineSlowmoArmed = false;
+  } else if (cineSlowmoArmed) {
+    cineSlowmoHoldMs = 0; // climbing again: cancel the pending release
+  }
+  if (!enabled) cineSlowmoArmed = false;
+  const target = cineSlowmoArmed ? 1 : 0;
+  const prev = cineSlowmoMs;
+  const step = dt / CINE_SLOWMO_EASE_MS;
+  cineSlowmoMs = target > cineSlowmoMs
+    ? Math.min(target, cineSlowmoMs + step)
+    : Math.max(target, cineSlowmoMs - step);
+  if ((prev <= 0) !== (cineSlowmoMs <= 0)) cineExtraCtx?.cineSlowmoChanged?.(cineSlowmoMs > 0);
+}
+
+// 0..1 cap strength consumed by the replay tick (defs bridge as G.cineSlowmoFactor).
+export function cineSlowmoFactor() { return cineSlowmoMs; }
+
 export function cineUpdate(inp) {
   // A NaN pose would absorb through every ease below (NaN + x = NaN): recover
   // to a nominal pose instead of losing the camera for the rest of the session.
@@ -1593,6 +1630,7 @@ export function cineUpdate(inp) {
   const nowMs = cinePacedNowMs();
   const dt = cineLastTickMs ? Math.max(1, Math.min(400, nowMs - cineLastTickMs)) : 16;
   cineLastTickMs = nowMs;
+  cineUpdateSlowmo(inp?.climbMps, dt);
 
   // Turn rate follows the content clock (deg per flight second). Reset on a
   // clock jump (pause/seek, live<->replay): a jump is not a turn. A long gap
@@ -2274,6 +2312,9 @@ export function cineResetDirector() {
   cineNextScoreMs = 0;
   cineLastReason = '';
   cineLoopOrbit = null;
+  cineSlowmoArmed = false;
+  cineSlowmoHoldMs = 0;
+  if (cineSlowmoMs > 0) { cineSlowmoMs = 0; cineExtraCtx?.cineSlowmoChanged?.(false); }
   cineLastStep = { orbit: 0, pitch: 0, forwardM: 0, zoom: 0, roll: 0, dutch: 0, elevation: 0, belowM: 0, crane: 0 };
   cineZoomTargetSmooth = null;
   cineZoomLatch = null; cineZoomLatchDir = 0; cineZoomLatchAtMs = 0;

@@ -1982,7 +1982,13 @@ export function startReplayPlayback() {
     const elapsedMs = Math.min(250, Math.max(0, wallNow - G.replayLastTickMs));
     G.replayLastTickMs = wallNow;
     const prevTs = G.replayTsMs;
-    let nextTs = prevTs + elapsedMs * G.replaySpeed() * G.replayDirection;
+    // Cinematic slow-motion: the director caps the speed at 1x while the
+    // framed subject climbs hard (eased, so the drop/return is never abrupt).
+    // It only ever slows down - a 1x or slower setting is untouched.
+    let playbackSpeed = G.replaySpeed();
+    const slowmo = Math.max(0, Math.min(1, Number(G.cineSlowmoFactor?.()) || 0));
+    if (slowmo > 0 && playbackSpeed > 1) playbackSpeed = playbackSpeed - (playbackSpeed - 1) * slowmo;
+    let nextTs = prevTs + elapsedMs * playbackSpeed * G.replayDirection;
     const { start, end } = replayWindow();
     let wrapped = false;
     if (nextTs > end) { nextTs = start; wrapped = true; }
