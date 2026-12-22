@@ -97,7 +97,7 @@ export function initExport(ctx) {
   // drawn. Each painter is independent: one failing never stops the frame.
   // `cropRef` is the per-frame source rect drawn into the output; overlays are
   // mapped through the same crop so they stay glued to what they label.
-  const exportOverlayPainter = (ctx, canvas, outW, outH, cropRef) => {
+  const exportOverlayPainter = (c2d, canvas, outW, outH, cropRef) => {
     const cssScale = () => {
       const cRect = canvas.getBoundingClientRect?.();
       if (!cRect) return { s: 1, ox: 0, oy: 0, cRect: null };
@@ -112,10 +112,21 @@ export function initExport(ctx) {
       try {
         if (!ctx.replayFollowAddress()) return;
         const labelEl = document.querySelector('.ogn-3d-dom-marker.focused .glider-label');
+        const markerEl = document.querySelector('.ogn-3d-dom-marker.focused');
         const { s, ox, oy, cRect } = cssScale();
-        if (!labelEl || !cRect) return;
-        const lr = labelEl.getBoundingClientRect();
-        if (!(lr.width > 0 && lr.height > 0)) return;
+        if (!cRect) return;
+        let lr = labelEl?.getBoundingClientRect();
+        if (!(lr && lr.width > 0 && lr.height > 0)) {
+          // Label declutter/culling can leave the label unlaid-out (0x0) while
+          // the marker and its model are on screen - the tag then vanished from
+          // the recording. Anchor it above the marker box instead; the text is
+          // drawn from the name, not from the DOM.
+          const mr = markerEl?.getBoundingClientRect();
+          if (!(mr && mr.width > 0 && mr.height > 0)) return;
+          const name0 = ctx.replayFocusLabel() || ctx.replayFollowAddress() || '';
+          const tw = 18, th = Math.max(46, Math.min(150, 12 + name0.length * 6.2));
+          lr = { left: mr.left + mr.width / 2 - tw / 2, top: mr.top - th - 4, width: tw, height: th };
+        }
         const x = (lr.left - cRect.left) * s + ox;
         const y = (lr.top - cRect.top) * s + oy;
         const w = Math.max(2, lr.width * s);
@@ -123,36 +134,76 @@ export function initExport(ctx) {
         if (x + w < 0 || x > outW || y > outH) return;
         const name = ctx.replayFocusLabel() || ctx.replayFollowAddress();
         const accent = ctx.THEME.accent;
-        const markerColor = labelEl.closest('.glider-wrap')?.style.getPropertyValue('--marker-color')?.trim() || accent;
-        ctx.save();
+        const markerColor = labelEl?.closest('.glider-wrap')?.style.getPropertyValue('--marker-color')?.trim()
+          || markerEl?.querySelector('.glider-wrap')?.style.getPropertyValue('--marker-color')?.trim() || accent;
+        c2d.save();
         // Same recipe as .glider-label: 50% panel fill, focus-tinted border.
-        ctx.globalAlpha = 0.5;
-        ctx.fillStyle = ctx.THEME.panel;
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(x, y, w, h, 7 * s); else ctx.rect(x, y, w, h);
-        ctx.fill();
-        ctx.globalAlpha = 0.65;
-        ctx.strokeStyle = accent;
-        ctx.lineWidth = Math.max(1, s);
-        ctx.stroke();
-        ctx.globalAlpha = 1;
+        c2d.globalAlpha = 0.5;
+        c2d.fillStyle = ctx.THEME.panel;
+        c2d.beginPath();
+        if (c2d.roundRect) c2d.roundRect(x, y, w, h, 7 * s); else c2d.rect(x, y, w, h);
+        c2d.fill();
+        c2d.globalAlpha = 0.65;
+        c2d.strokeStyle = accent;
+        c2d.lineWidth = Math.max(1, s);
+        c2d.stroke();
+        c2d.globalAlpha = 1;
         // Marker-colored bar along the top and pointer triangle at the bottom.
-        ctx.fillStyle = markerColor;
-        if (ctx.roundRect) { ctx.beginPath(); ctx.roundRect(x, y, w, 3 * s, [7 * s, 7 * s, 0, 0]); ctx.fill(); }
-        else ctx.fillRect(x, y, w, 3 * s);
+        c2d.fillStyle = markerColor;
+        if (c2d.roundRect) { c2d.beginPath(); c2d.roundRect(x, y, w, 3 * s, [7 * s, 7 * s, 0, 0]); c2d.fill(); }
+        else c2d.fillRect(x, y, w, 3 * s);
         const cx = x + w / 2, tipY = y + h;
-        ctx.beginPath();
-        ctx.moveTo(cx - 6 * s, tipY); ctx.lineTo(cx + 6 * s, tipY); ctx.lineTo(cx, tipY + 8 * s); ctx.closePath();
-        ctx.fill();
+        c2d.beginPath();
+        c2d.moveTo(cx - 6 * s, tipY); c2d.lineTo(cx + 6 * s, tipY); c2d.lineTo(cx, tipY + 8 * s); c2d.closePath();
+        c2d.fill();
         // Name reading bottom-to-top, as the CSS writing-mode does.
-        ctx.fillStyle = '#e2e8f0';
-        ctx.font = `600 ${Math.max(8, Math.round(9 * s * 10) / 10)}px system-ui, sans-serif`;
-        ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-        ctx.save();
-        ctx.translate(cx, y + h / 2); ctx.rotate(-Math.PI / 2);
-        ctx.fillText(name, 0, 0, Math.max(10, h - 12 * s));
-        ctx.restore();
-        ctx.restore();
+        c2d.fillStyle = '#e2e8f0';
+        c2d.font = `600 ${Math.max(8, Math.round(9 * s * 10) / 10)}px system-ui, sans-serif`;
+        c2d.textAlign = 'center'; c2d.textBaseline = 'middle';
+        c2d.save();
+        c2d.translate(cx, y + h / 2); c2d.rotate(-Math.PI / 2);
+        c2d.fillText(name, 0, 0, Math.max(10, h - 12 * s));
+        c2d.restore();
+        c2d.restore();
+      } catch (_) {}
+    };
+    // Metrics line under the focused marker (the replay focus HUD): it lives
+    // in the marker DOM, so like the name tag it never reaches the WebGL
+    // canvas capture - redraw it at its real rect through the same crop map.
+    const drawFocusHud = () => {
+      try {
+        if (!ctx.replayFollowAddress()) return;
+        const lineEl = document.querySelector('.ogn-3d-dom-marker.focused .focus-hud .hud-line');
+        const markerEl = document.querySelector('.ogn-3d-dom-marker.focused');
+        const { s, ox, oy, cRect } = cssScale();
+        if (!lineEl || !cRect) return;
+        const text = (lineEl.textContent || '').trim();
+        if (!text || text === '—') return;
+        let lr = lineEl.getBoundingClientRect();
+        if (!(lr.width > 0 && lr.height > 0)) {
+          // Same unlaid-out-label case as the name tag: hang the line under the
+          // marker box.
+          const mr = markerEl?.getBoundingClientRect();
+          if (!(mr && mr.width > 0 && mr.height > 0)) return;
+          const tw = Math.max(60, Math.min(280, text.length * 6.4 + 8));
+          lr = { left: mr.left + mr.width / 2 - tw / 2, top: mr.bottom + 4, width: tw, height: 14 };
+        }
+        const w = Math.max(2, lr.width * s), h = Math.max(2, lr.height * s);
+        const x = (lr.left - cRect.left) * s + ox;
+        const y = (lr.top - cRect.top) * s + oy;
+        if (x + w < 0 || x > outW || y + h < 0 || y > outH) return;
+        c2d.save();
+        c2d.globalAlpha = 0.72;
+        c2d.fillStyle = ctx.THEME.panel;
+        c2d.beginPath();
+        if (c2d.roundRect) c2d.roundRect(x, y, w, h, 3 * s); else c2d.rect(x, y, w, h);
+        c2d.fill();
+        c2d.globalAlpha = 1;
+        c2d.fillStyle = '#cbd5e1';
+        c2d.font = `600 ${Math.max(8, Math.round(10 * s * 10) / 10)}px system-ui, sans-serif`;
+        c2d.textAlign = 'center'; c2d.textBaseline = 'middle';
+        c2d.fillText(text, x + w / 2, y + h / 2, Math.max(10, w - 6 * s));
+        c2d.restore();
       } catch (_) {}
     };
     // Watch HUD, only while it is actually on screen.
@@ -177,23 +228,23 @@ export function initExport(ctx) {
         // can fall outside, but the HUD is information and stays visible.
         const x = Math.max(0, Math.min(outW - w, (rect.left - cRect.left) * s + ox));
         const y = Math.max(0, Math.min(outH - h, (rect.top - cRect.top) * s + oy));
-        ctx.save();
-        ctx.fillStyle = 'rgba(10,20,30,.72)';
-        ctx.strokeStyle = 'rgba(87,211,176,.35)';
-        ctx.lineWidth = Math.max(1, s);
-        ctx.beginPath();
-        if (ctx.roundRect) ctx.roundRect(x, y, w, h, 5 * s); else ctx.rect(x, y, w, h);
-        ctx.fill(); ctx.stroke();
-        ctx.textBaseline = 'top';
+        c2d.save();
+        c2d.fillStyle = 'rgba(10,20,30,.72)';
+        c2d.strokeStyle = 'rgba(87,211,176,.35)';
+        c2d.lineWidth = Math.max(1, s);
+        c2d.beginPath();
+        if (c2d.roundRect) c2d.roundRect(x, y, w, h, 5 * s); else c2d.rect(x, y, w, h);
+        c2d.fill(); c2d.stroke();
+        c2d.textBaseline = 'top';
         rows.forEach(([k, v], i) => {
           const ry = y + pad + i * lh;
-          ctx.font = `600 ${Math.max(9, Math.round(11 * s))}px system-ui, sans-serif`;
-          ctx.fillStyle = '#8fa6b8';
-          ctx.fillText(k, x + pad, ry);
-          ctx.fillStyle = '#e2e8f0';
-          ctx.fillText(v, x + pad + keyW, ry);
+          c2d.font = `600 ${Math.max(9, Math.round(11 * s))}px system-ui, sans-serif`;
+          c2d.fillStyle = '#8fa6b8';
+          c2d.fillText(k, x + pad, ry);
+          c2d.fillStyle = '#e2e8f0';
+          c2d.fillText(v, x + pad + keyW, ry);
         });
-        ctx.restore();
+        c2d.restore();
       } catch (_) {}
     };
     // Terrain profile panel, only while it is on screen.
@@ -212,9 +263,9 @@ export function initExport(ctx) {
         const plotW = Math.max(10, w - padX * 2), plotH = Math.max(10, h - padTop - padBottom);
         const span = Math.max(1, Number(g.span) || 1);
         const terrain = Array.isArray(g.terrain) ? g.terrain : [];
-        ctx.save();
-        ctx.fillStyle = 'rgba(10,20,30,.78)';
-        ctx.fillRect(x, y, w, h);
+        c2d.save();
+        c2d.fillStyle = 'rgba(10,20,30,.78)';
+        c2d.fillRect(x, y, w, h);
         const pts = [];
         terrain.forEach((alt, i) => {
           if (!Number.isFinite(alt)) return;
@@ -225,25 +276,25 @@ export function initExport(ctx) {
         });
         if (pts.length > 1) {
           const baseY = y + padTop + plotH;
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-          ctx.lineTo(pts[pts.length - 1][0], baseY);
-          ctx.lineTo(pts[0][0], baseY);
-          ctx.closePath();
-          ctx.fillStyle = 'rgba(87,211,176,.20)';
-          ctx.fill();
-          ctx.beginPath();
-          ctx.moveTo(pts[0][0], pts[0][1]);
-          for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
-          ctx.strokeStyle = '#57d3b0';
-          ctx.lineWidth = Math.max(1, 1.2 * s);
-          ctx.stroke();
+          c2d.beginPath();
+          c2d.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) c2d.lineTo(pts[i][0], pts[i][1]);
+          c2d.lineTo(pts[pts.length - 1][0], baseY);
+          c2d.lineTo(pts[0][0], baseY);
+          c2d.closePath();
+          c2d.fillStyle = 'rgba(87,211,176,.20)';
+          c2d.fill();
+          c2d.beginPath();
+          c2d.moveTo(pts[0][0], pts[0][1]);
+          for (let i = 1; i < pts.length; i++) c2d.lineTo(pts[i][0], pts[i][1]);
+          c2d.strokeStyle = '#57d3b0';
+          c2d.lineWidth = Math.max(1, 1.2 * s);
+          c2d.stroke();
         }
-        ctx.restore();
+        c2d.restore();
       } catch (_) {}
     };
-    return { drawTag, drawHud, drawProfile };
+    return { drawTag, drawFocusHud, drawHud, drawProfile };
   };
   // Manual interactive capture: realtime recording of the map while the user
   // drives playback and camera freely (any 3D camera). Clicking the button
@@ -363,6 +414,7 @@ export function initExport(ctx) {
         compCtx.drawImage(canvas, crop.sx, crop.sy, crop.sw, crop.sh, 0, 0, comp.width, comp.height);
       } catch (_) { return false; }
       overlays.drawTag();
+      overlays.drawFocusHud();
       overlays.drawHud();
       overlays.drawProfile();
       return true;

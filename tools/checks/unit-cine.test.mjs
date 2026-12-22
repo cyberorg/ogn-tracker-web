@@ -1037,4 +1037,79 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   }
 }
 
+// --- clock-jump reset must not fire during normal high-speed playback -----
+// At 50x on a 4 fps phone one frame legitimately advances 12.5 s of content;
+// the old fixed 10 s threshold treated every frame as a seek, wiping the
+// thermal lock, loop phase, zoom latch and shot history (camera bounced off
+// the subject). The threshold now scales with the running step.
+{
+  cineResetDirector();
+  setCineFramePaced(true, 60);
+  setCineManualHoldMs(null);
+  const savedReplay = replayActive, savedReplayTs = replayTsMs;
+  replayActive = true; replayTsMs = 0;
+  try {
+    const drive = (contentStepS, frames) => {
+      let p;
+      const speedMps = 32 / 3.6, turnDegS = 18, r = speedMps / (turnDegS * Math.PI / 180);
+      for (let i = 0; i < frames; i++) {
+        replayTsMs += contentStepS * 1000;
+        const course = (replayTsMs / 1000 * turnDegS) % 360;
+        const rad = course * Math.PI / 180;
+        const lat = 30 + (r * Math.cos(rad)) / 111320;
+        const lon = 77.6 + (r * Math.sin(rad)) / (111320 * Math.cos(30 * Math.PI / 180));
+        p = cineUpdate({ lat, lon, altM: 1200 + replayTsMs / 1000 * 2, speedKmh: 32, climbMps: 2, course, baseZoom: 13.2 });
+      }
+      return p;
+    };
+    // 12.5 s content per frame at 4 fps pacing = 50x on a slow phone: the
+    // lock must still engage (the old 10 s threshold reset everything every
+    // frame; a speed change may cost one reset while re-baselining).
+    setCineFramePaced(true, 4);
+    cineResetDirector(); replayTsMs = 0;
+    let p = drive(12.5, 200);
+    assert.ok(p.lock > 0.5, `the thermal lock survives 12.5 s content steps (lock ${p.lock.toFixed(2)})`);
+    // A REAL seek still starts a new arc: lock drops right after a 10 min jump.
+    replayTsMs += 600000;
+    cineUpdate({ lat: 30, lon: 77.6, altM: 1200, speedKmh: 32, climbMps: 2, course: 0, baseZoom: 13.2 });
+    p = drive(12.5, 6);
+    assert.ok(p.lock < 0.5, `a genuine seek still resets the lock (lock ${p.lock.toFixed(2)})`);
+    // 1x at 60 fps: tiny per-frame blend steps must not stop the lock from
+    // ENGAGING (the snap-to-zero used to swallow the first step).
+    setCineFramePaced(true, 60);
+    cineResetDirector(); replayTsMs = 0;
+    p = drive(1 / 60, 2400);
+    assert.ok(p.lock > 0.5, `the thermal lock engages at a fast apply rate (lock ${p.lock.toFixed(2)})`);
+  } finally {
+    replayActive = savedReplay; replayTsMs = savedReplayTs;
+    setCineManualHoldMs(Infinity);
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
+
+// --- a straight cruise eventually orbits to the front --------------------
+// User request Dec 22 2026: "I don't see subject from front at all ... in
+// straight glides the camera can take a slow orbit around the subject".
+{
+  cineResetDirector();
+  setCineFramePaced(true, 24);
+  setCineManualHoldMs(Infinity);
+  const savedReplay = replayActive, savedReplayTs = replayTsMs;
+  replayActive = false; replayTsMs = 0;
+  try {
+    const seen = new Set();
+    for (let i = 0; i < 10 * 60 * 24; i++) {
+      cineUpdate({ lat: 30 + i * 1e-5, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.3, course: 90, baseZoom: 13.5 });
+      seen.add(cineButtonState().shot);
+    }
+    assert.ok(seen.has('orbit_cruise'), `a straight glide gets the cruise orbit (saw ${[...seen].join(',')})`);
+  } finally {
+    replayActive = savedReplay; replayTsMs = savedReplayTs;
+    setCineManualHoldMs(Infinity);
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
+
 console.log('unit-cine: OK');

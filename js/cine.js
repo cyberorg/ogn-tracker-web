@@ -111,6 +111,14 @@ const CINE_SHOTS = {
   // eased pose + gimbal make the turnaround smooth. Appended last so the 1-5
   // key bindings stay put.
   flyby:              { label: 'Fly By',        pitch: 72, orbit: 180, forwardM: 0, zoom: 0.3, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000 },
+  // Cruise orbit (Dec 22 2026, user request: "I don't see subject from front
+  // at all ... in straight glides the camera can take a slow orbit around the
+  // subject"): the only regularly-picked framing that circles to the FRONT -
+  // every other non-gated shot sits behind or beside the subject. Starts
+  // front-quarter so the front is on screen early, then loops slowly; loop
+  // phase carries across loop shots, so successive appearances continue the
+  // circle instead of restarting it. Straight-glide scoring only.
+  orbit_cruise:       { label: 'Cruise Orbit',   pitch: 62, orbit: 140, forwardM: 0, zoom: 0.2, belowM: 0, loop: true, slow: true, family: 'dynamic', minMs: 12000 },
 };
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
@@ -370,6 +378,7 @@ let cineLoopOrbit = null;           // unwrapped orbit angle while the orbit sho
 let cineTurnRateDegS = null;        // smoothed turn rate from the chase heading
 let cinePrevCourseDeg = null;
 let cinePrevCourseMs = 0;
+let cinePrevContentStepMs = 0;      // last accepted content step (seek-threshold scale)
 // Thermal lock (Dec 22 2026): while the subject circles in a thermal the frame
 // pivots on the thermal CORE instead of chasing the circle, and the
 // course-following bearing base freezes so the background sweeps steadily with
@@ -1434,6 +1443,9 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.lead_reverse = (replayOn() && thermalling) ? 4 : 1;
   // Fly-by needs a straight, moving subject: it approaches head-on and passes.
   scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
+  // Cruise orbit: a straight glide is the one time a slow full orbit reads
+  // well (and the only regular way the subject is seen from the FRONT).
+  scores.orbit_cruise = (!thermalling && speed > 25 && turn < 8) ? 5 : 0;
 
   // --- DYNAMIC / ACTION ---
   // Repeating the thermal orbit during one long thermal reads as a single
@@ -1693,8 +1705,17 @@ export function cineUpdate(inp) {
   // clock jump (pause/seek, live<->replay): a jump is not a turn. A long gap
   // (or a backward seek) also starts a new story arc instead of inheriting the
   // old narrative/history across a scrub.
-  const clockJump = cinePrevCourseMs &&
-    (contentNow < cinePrevCourseMs - 1000 || contentNow - cinePrevCourseMs > 10000);
+  // A forward step is a seek only when it is far beyond what playback can
+  // produce in one frame: at high replay speed on a slow device a NORMAL frame
+  // advances many seconds of content (50x at 4 fps = 12.5 s), and the fixed
+  // 10 s threshold wiped the narrative, shot history, loop phase, zoom latch
+  // and thermal lock on every frame there (user report Dec 22 2026: the camera
+  // bounced off the subject again and again at 50x on a phone). The running
+  // step adapts the threshold; it resets on a jump so repeated scrubs still
+  // register.
+  const contentStepMs = cinePrevCourseMs ? contentNow - cinePrevCourseMs : 0;
+  const clockJump = !!cinePrevCourseMs &&
+    (contentStepMs < -1000 || contentStepMs > Math.max(10000, 3 * (cinePrevContentStepMs || 0)));
   if (clockJump) {
     cinePrevCourseDeg = null; cinePrevCourseMs = 0; cineTurnRateDegS = null;
     cineLoopOrbit = null;
@@ -1710,6 +1731,10 @@ export function cineUpdate(inp) {
     // must not carry over — otherwise "opening" exits on its first tick.
     cineFirstThermal = false; cineFirstRidge = false; cineFinalGlideDetected = false;
   }
+  // The last step is always the baseline for the next threshold - including
+  // right after a jump: steady playback at a big step must re-baseline instead
+  // of jumping forever (first frame after a speed change costs one reset).
+  if (contentStepMs > 0) cinePrevContentStepMs = contentStepMs;
   const course = Number.isFinite(inp.course) ? inp.course : null;
   if (course != null && cinePrevCourseDeg != null && contentNow > cinePrevCourseMs) {
     let d = course - cinePrevCourseDeg;
@@ -1752,7 +1777,10 @@ export function cineUpdate(inp) {
   const lockWant = cineLockAccumDeg > (lockWasOn && !cineLockRearm ? CINE_LOCK_EXIT_DEG : CINE_LOCK_ENTER_DEG);
   if (cineLockAccumDeg > CINE_LOCK_ENTER_DEG) cineLockRearm = false;
   cineLockW += ((lockWant ? 1 : 0) - cineLockW) * (lockDtS > 0 ? 1 - Math.exp(-lockDtS / CINE_LOCK_BLEND_TAU_S) : 0);
-  if (cineLockW < 0.01) cineLockW = 0;
+  // Snap only while disengaging: the same clamp while ENGAGING swallowed the
+  // first step from zero (at a high apply rate it is < 0.01), so the lock
+  // could never start there.
+  if (!lockWant && cineLockW < 0.01) cineLockW = 0;
   // Core estimate: mean position over the circling window. A full circle's
   // samples average to the centre exactly, so prefer the last full turn of
   // accumulated turn; the fixed window is only a memory cap and the early-turn
@@ -2498,7 +2526,7 @@ export function cineResetDirector() {
   cineWideSinceMs = 0; cineWideSpent = false; cineWideCloseSinceMs = 0;
   cineShotHistory = [];
   cineNarrativePhase = 'opening'; cinePhaseTimer = 0;
-  cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0;
+  cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = 0; cinePrevContentStepMs = 0;
   cineLockAccumDeg = 0; cineLockSign = 0; cineLockW = 0; cineLockCore = null;
   cineLockTotalDeg = 0; cineLockRearm = false; cineLockPivot = null;
   cineLockSamples = []; cineLockSampleAtMs = 0; cineLockContentAtMs = 0;
