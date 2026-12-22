@@ -2500,7 +2500,16 @@ function syncAutoGlobeProjection(zoomVal = null) {
   }
 }
 function set3DBaseStyle(key) {
-  if (!viewCtx.MAP3D_BASE_STYLES()[key] || viewCtx.map3dBaseKey === key) return;
+  const styles = viewCtx.MAP3D_BASE_STYLES();
+  if (!styles[key]) return;
+  if (viewCtx.map3dBaseKey === key) {
+    // Re-selecting satellite must still land the vector label style: the
+    // first entry races the build with a budget and applies the raster
+    // fallback when it misses, and a same-key selection used to return
+    // early - so the upgrade could never apply at all.
+    const appliedVector = !!viewCtx.map3d()?.getStyle()?.layers?.some(l => /^satlabel-/.test(l.id));
+    if (!(key === 'satellite' && viewCtx.s3dSatVectorStyleBuilt && !appliedVector)) return;
+  }
   const seq = ++viewCtx.s3dStyleSwapSeq;
   const prevKey = viewCtx.map3dBaseKey;
   const prevStyle = viewCtx.MAP3D_BASE_STYLES()[prevKey] || viewCtx.MAP3D_BASE_STYLES().liberty;
@@ -2599,14 +2608,16 @@ function set3DBaseStyle(key) {
     }
     waitForStyle(key, true);
   };
-  if (key === 'satellite' && !viewCtx.s3dSatVectorStyleBuilt) {
-    // Upgrade sat3d labels to vector before applying; a fetch failure
-    // keeps the inline Esri raster-label fallback style.
+  if (key === 'satellite') {
+    // Upgrade sat3d labels to vector before applying; a fetch failure keeps
+    // the inline Esri raster-label fallback style. The constructed style is
+    // stored even when the budget race is lost - the fetch keeps running and
+    // a later satellite selection (same-key re-selection included, above)
+    // applies it.
     Promise.race([
-      buildSatelliteVectorStyle(),
+      buildSatelliteVectorStyle().then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; }),
       new Promise((_, reject) => setTimeout(() => reject(new Error('sat-vector budget')), viewCtx.S3D_SAT_VECTOR_BUDGET_MS())),
     ])
-      .then(constructed => { viewCtx.MAP3D_BASE_STYLES().satellite = constructed; })
       .catch(() => {})
       .finally(applyStyle);
   } else {
