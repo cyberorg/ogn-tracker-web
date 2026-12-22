@@ -512,18 +512,34 @@ function s3dApplyVarioVertexColors(geom, steps, colors, fallbackColor, THREE, ce
   for (let i = 0; i <= steps; i++) {
     const x = centers[i * 3], y = centers[i * 3 + 1];
     // Monotone match: both the rings and the fixes run along the path in
-    // order, so the segment pointer only ever advances.
+    // order, so the segment pointer only ever advances. It must reach the
+    // LAST segment (seg < n - 2 stopped one short, leaving the final leg in
+    // the previous segment's colour), and zero-length segments (duplicate
+    // fixes) are skipped - t is always 0 on them, which used to freeze the
+    // pointer and paint every remaining ring one colour.
     let t = 0;
     while (seg < n - 2) {
       const ax = fixXY[seg * 2], ay = fixXY[seg * 2 + 1];
       const dx = fixXY[(seg + 1) * 2] - ax, dy = fixXY[(seg + 1) * 2 + 1] - ay;
       const len2 = dx * dx + dy * dy;
-      t = len2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / len2 : 0;
+      if (len2 === 0) { seg++; continue; }
+      t = ((x - ax) * dx + (y - ay) * dy) / len2;
       if (t > 1) { seg++; continue; }
       break;
     }
+    // On the last segment the loop exits without recomputing t, so project
+    // once more there instead of reusing a stale value.
+    if (seg === n - 2) {
+      const ax = fixXY[seg * 2], ay = fixXY[seg * 2 + 1];
+      const dx = fixXY[(seg + 1) * 2] - ax, dy = fixXY[(seg + 1) * 2 + 1] - ay;
+      const len2 = dx * dx + dy * dy;
+      t = len2 > 0 ? ((x - ax) * dx + (y - ay) * dy) / len2 : 1;
+    }
     t = Math.max(0, Math.min(1, t));
-    const f = seg + t;
+    // colors[k] is the colour of segment k-1 -> k, so segment `seg` is
+    // colours[seg + 1]. Half a segment of offset centres the ramp: exact at
+    // each segment's midpoint, continuous across fixes.
+    const f = Math.max(0, Math.min(colors.length - 1, seg + 0.5 + t));
     const a = Math.min(colors.length - 1, Math.floor(f));
     const b = Math.min(colors.length - 1, a + 1);
     const ca = palette[a], cb = palette[b];
@@ -624,10 +640,12 @@ function s3dGroundShadowSamples(points) {
 let s3dShadowTerrainVersion = -1;
 let s3dShadowUnresolved = 0;
 
-function s3dShadowSamplePosition(sample, strict = false) {
-  const elev = strict
-    ? ctx.s3dQueryTerrainElevationStrict(sample[0], sample[1])
-    : ctx.s3dQueryTerrainElevation(sample[0], sample[1]);
+function s3dShadowSamplePosition(sample) {
+  // Footprint max, not the point sample: the rendered terrain mesh is coarser
+  // than the DEM query and overshoots on ridges, so a point-height shadow ends
+  // up half-buried under it (measured ~830 of ~1700 px visible at Bir). The
+  // airspace/task volume bases use this same footprint max + clearance process.
+  const elev = ctx.s3dTerrainFootprintMaxM(sample[0], sample[1]);
   // 0 is MapLibre's "tile not loaded yet" sentinel here, not sea level (same
   // convention as the ground-stick markers) - keep the fallback until real DEM
   // data arrives, or the shadow sits at sea level under the terrain.
@@ -659,7 +677,7 @@ function s3dRefreshShadowTerrain() {
       if (!attr) return;
       let missing = 0;
       for (let i = 0; i < ground.samples.length; i++) {
-        const pos = s3dShadowSamplePosition(ground.samples[i], true);
+        const pos = s3dShadowSamplePosition(ground.samples[i]);
         if (!pos.resolved) { missing++; continue; }
         attr.array[i * 3] = pos.x;
         attr.array[i * 3 + 1] = pos.y;

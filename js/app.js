@@ -1357,6 +1357,7 @@ initS3dTracks({
   s3dTrackShadow: () => s3dTrackShadow,
   s3dQueryTerrainElevation: (...a) => s3dQueryTerrainElevation(...a),
   s3dQueryTerrainElevationStrict: (...a) => s3dQueryTerrainElevationStrict(...a),
+  s3dTerrainFootprintMaxM: (...a) => s3dTerrainFootprintMaxM(...a),
   s3dTerrainVersion: () => s3dTerrainVersion,
   varioTrackMode: () => varioTrackMode,
   varioColor: (...a) => varioColor(...a),
