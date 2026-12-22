@@ -138,6 +138,12 @@ const CINE_POSE_KEYS = ['orbit', 'pitch', 'forwardM', 'zoom', 'roll', 'dutch', '
 // duration - most scenes should read as 10-40 s segments. 8 s base is
 // ~14 s at the relaxed pace; establishing shots keep the long end.
 const CINE_MIN_SHOT_MS = 8000;       // paced-time minimum before a shot may switch (slow mount needs settle time)
+// A manual pick is a one-shot override, not a pin - but it must last long
+// enough to actually read: the pose blend alone is ~5 s tau with per-shot rate
+// caps, so the old shot-minimum hold (8-16 s) often ended mid-move and the
+// director snapped straight back to the thermal orbit (user report Dec 22
+// 2026: "manual cycling does not seem to change it").
+const CINE_MANUAL_HOLD_MIN_MS = 30000;
 // Hard cap on one shot's hold (Dec 21 2026, user report "it goes on forever"):
 // the hysteresis margin means a strong current shot can win indefinitely in a
 // steady regime. Past this the director moves to the best OTHER shot.
@@ -1389,7 +1395,16 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
 
   // --- DYNAMIC / ACTION ---
-  scores.orbit_thermal = thermalling ? 7 + Math.min(4, gaggle.n) : 0;
+  // Repeating the thermal orbit during one long thermal reads as a single
+  // stuck scene (user report Dec 22 2026). The generic variety penalty only
+  // looks 4 shots back, so a thermal orbit that keeps winning left the camera
+  // on the same loop for most of the climb; each recent pick lowers the score
+  // further so other framings get their turn, with a floor that still keeps it
+  // in rotation for a genuinely fresh thermal.
+  const recentThermalOrbits = cineShotHistory.slice(-6).filter(s => s === 'orbit_thermal').length;
+  scores.orbit_thermal = thermalling
+    ? Math.max(2, 7 + Math.min(4, gaggle.n) - recentThermalOrbits * 2)
+    : 0;
   scores.orbit_tight = (thermalling && gaggle.n > 2) ? 6 : 0;
   scores.orbit_wide = (thermalling && gaggle.n > 0) ? 5 : 1;
   scores.thermal_entry = (climb > 1.5 && turn < 5) ? 8 : 0;
@@ -1874,19 +1889,24 @@ export function cineUpdate(inp) {
     // Fly-by: head-on approach, pass the subject, swing around, re-lock from
     // behind. One monotone sweep (smootherstep) - the eased pose and gimbal
     // slew cap turn it into a smooth turnaround, never a snap.
+    // Targets use the nearest equivalent angle: after a long looping shot the
+    // accumulated orbit can sit several turns away, and an absolute target
+    // made the camera unwind all of them (a fly-by after a thermal spun for
+    // ~a minute). Same nearest-equivalent rule as the generic branch.
+    const nearestOrbit = (target) => target + 360 * Math.round(((cinePose.orbit || 0) - target) / 360);
     const elapsed = nowMs - cineShotSinceMs;
     const tApproach = 6000 * CINE_MOTION_SCALE * pace;
     const tPass = tApproach + 8000 * CINE_MOTION_SCALE * pace;
     if (elapsed < tApproach) {
-      orbit = 180;                          // dead ahead, looking back at it
+      orbit = nearestOrbit(180);            // dead ahead, looking back at it
       zoom = (def.zoom || 0) * 0.5;
     } else if (elapsed < tPass) {
       const prog = smootherstep((elapsed - tApproach) / (tPass - tApproach));
-      orbit = 180 * (1 - prog);              // past the side-on point to behind
+      orbit = nearestOrbit(180 * (1 - prog)); // past the side-on point to behind
       // Widen through the side-on moment so the subject stays in frame.
       zoom = (def.zoom || 0) * 0.5 - 0.5 * Math.sin(Math.PI * prog);
     } else {
-      orbit = -10;                          // settled trail seat
+      orbit = nearestOrbit(-10);            // settled trail seat
       zoom = def.zoom || 0;
     }
   } else {
@@ -2300,7 +2320,7 @@ export function cineKeyCommand(key) {
 function armManualShotHold() {
   const hold = cineManualHoldOverrideMs != null && !Number.isNaN(cineManualHoldOverrideMs)
     ? cineManualHoldOverrideMs
-    : (Number(CINE_SHOTS[cineShot]?.minMs) || CINE_MIN_SHOT_MS);
+    : Math.max(CINE_MANUAL_HOLD_MIN_MS, Number(CINE_SHOTS[cineShot]?.minMs) || CINE_MIN_SHOT_MS);
   cineManualUntilMs = cinePacedMs + hold;
 }
 // Leaving cinematic: back to auto and drop per-session motion/tour state.

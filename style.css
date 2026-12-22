@@ -849,11 +849,12 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .hud-airspace[hidden]{display:none}
 .hud-sound-btn{position:absolute;top:2px;right:40px;display:flex;align-items:center;justify-content:center;gap:1px;width:36px;height:36px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);cursor:pointer}
 .hud-sound-btn:hover:not(:disabled),.hud-sound-btn:focus-visible{color:var(--text);outline:none}
+/* Small visual glyphs inside the plain 36px touch box. */
 .hud-sound-btn:disabled{opacity:.35;cursor:default}
-.hud-sound-speaker{width:15px;height:15px;flex:none}
+.hud-sound-speaker{width:11px;height:11px;flex:none}
 .hud-sound-wave{display:none}
 .hud-sound-btn.active .hud-sound-wave{display:inline}
-.hud-sound-arrows{display:flex;flex-direction:column;font-size:8px;line-height:.8}
+.hud-sound-arrows{display:flex;flex-direction:column;font-size:6px;line-height:.8}
 .hud-sound-up{color:#f87171}
 .hud-sound-down{color:#38bdf8}
 /* Collapse button mirrors the wind aloft chip's collapse control (same size,

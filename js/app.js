@@ -3753,7 +3753,23 @@ function toggle3DView() {
   }
 }
 
-window.addEventListener('resize', resize3D);
+let lastLandscapeOrientation = window.innerWidth > window.innerHeight;
+window.addEventListener('resize', () => {
+  resize3D();
+  // An orientation flip reshapes the viewport under a replay that may be
+  // paused (no playback ticks to re-frame it): the followed 3D marker can be
+  // left outside the new view and gets culled until the next camera apply.
+  // Re-frame once per flip, eased, unless the user panned manually or the
+  // cinematic director owns the camera.
+  const landscape = window.innerWidth > window.innerHeight;
+  if (landscape === lastLandscapeOrientation) return;
+  lastLandscapeOrientation = landscape;
+  if (replayActive && map3dActive && map3dReady && !followCenteringPaused && !cinematicMode) {
+    // Jump, not ease: the playback loop re-arms a camera stop every tick, so a
+    // longer ease is superseded before it lands.
+    centerOnFollowed(true, false, 0, true);
+  }
+});
 
 let lastBottomBarSpace = -1;
 let lastPopupMaxH = null;
@@ -9575,6 +9591,9 @@ document.addEventListener('keydown', event => {
   if (cinematicMode && cineKeyCommand(event.key)) {
     event.preventDefault();
     syncCineButton();
+    // Paused replay: the playback loop that applies the cine pose is not
+    // running, so a shot change would be invisible without this.
+    kickCinePreview();
     render();
     return;
   }
@@ -9948,6 +9967,28 @@ function syncCineButton() {
   btn.title = title;
   btn.setAttribute('aria-label', title);
 }
+// Bounded camera preview after a shot command. The cine pose is applied by the
+// playback/follow loop, so with the replay paused a [ ] / 0 / 1-5 press (or the
+// button hold) changed director state with nothing visible - "manual cycling
+// does not seem to change it" (user report Dec 22 2026). Run the same camera
+// apply at display rate for a short window, then stop.
+let cinePreviewRafId = null;
+let cinePreviewUntilMs = 0;
+function kickCinePreview(ms = 10000) {
+  if (!cinematicMode) return;
+  // Live: the smooth-follow loop is the camera driver; it is idempotent and
+  // keeps running while a subject is followed.
+  if (!replayActive) { ensureLiveFollowSmoothRaf(); return; }
+  cinePreviewUntilMs = Date.now() + ms;
+  if (cinePreviewRafId !== null) return;
+  const step = () => {
+    cinePreviewRafId = null;
+    if (!cinematicMode || !replayActive || replayRafId !== null || Date.now() > cinePreviewUntilMs) return;
+    if (centerOnFollowed(false, true, 0.4, false) === false) return;
+    cinePreviewRafId = requestAnimationFrame(step);
+  };
+  cinePreviewRafId = requestAnimationFrame(step);
+}
 // Touch: tap toggles cinematic mode, a ~500 ms hold cycles to the next shot
 // (same path as the [ ] keys). Holding while OFF falls through to the tap, so
 // the hold only ever means "cycle" when there is a shot to cycle. The hold
@@ -9975,6 +10016,7 @@ $('cineBtn')?.addEventListener('pointerdown', (e) => {
     if (cineKeyCommand(']')) {
       syncCineButton();
       showToast(`Cinematic shot: ${cineButtonState().label}`);
+      kickCinePreview();
       render();
     }
   }, 500);

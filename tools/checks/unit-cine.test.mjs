@@ -257,10 +257,44 @@ assert.equal(cinePitchDiversityPenalty(20, 40), 0, 'exactly the band edge is fre
     assert.equal(cineKeyCommand(']'), true);
     assert.equal(cineButtonState().auto, false, 'manual switch turns auto off');
     const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 14 };
-    // Longest shot hold is 16 s (orbit_thermal); run well past it.
-    for (let i = 0; i < 24 * 25; i++) cineUpdate({ ...inp });
-    assert.equal(cineButtonState().auto, true, 'auto resumes once the manual shot hold ends');
+    // A manual pick holds at least CINE_MANUAL_HOLD_MIN_MS (30 s paced): the
+    // pose blend alone needs ~5 s tau, so a shorter hold ended mid-move and
+    // the director snapped back (user report Dec 22 2026).
+    for (let i = 0; i < 24 * 28; i++) cineUpdate({ ...inp });
+    assert.equal(cineButtonState().auto, false, 'a manual pick still holds at 28 s');
+    for (let i = 0; i < 24 * 3; i++) cineUpdate({ ...inp });
+    assert.equal(cineButtonState().auto, true, 'auto resumes once the manual hold ends');
   } finally {
+    setCineManualHoldMs(Infinity);
+    setCineFramePaced(false);
+    cineResetDirector();
+  }
+}
+
+// --- a long thermal does not stick on the thermal orbit --------------------
+// The user report was "stuck in one scene while thermalling": the thermal
+// orbit is the highest-scoring shot in a climb, and without a repeat decay it
+// took ~42% of a steady thermal. It must stay common, but not dominant.
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(Infinity);
+  const savedReplay = replayActive, savedReplayTs = replayTsMs;
+  replayActive = false; replayTsMs = 0; // content clock = wall, so the circling registers as a turn
+  try {
+    let course = 0;
+    let orbitTicks = 0;
+    const total = 10 * 60 * 25; // ~10 min at the 24 fps frame pace
+    for (let i = 0; i < total; i++) {
+      course = (course + 1.8) % 360; // circling
+      cineUpdate({ lat: 30, lon: 77.6, altM: 1200, speedKmh: 32, climbMps: 2, course, baseZoom: 14 });
+      if (cineButtonState().shot === 'orbit_thermal') orbitTicks++;
+    }
+    const share = orbitTicks / total;
+    assert.ok(share < 0.30, `thermal orbit stays a minority of a long thermal (${(share * 100).toFixed(0)}%)`);
+    assert.ok(share > 0.08, `thermal orbit still appears in a thermal (${(share * 100).toFixed(0)}%)`);
+  } finally {
+    replayActive = savedReplay; replayTsMs = savedReplayTs;
     setCineManualHoldMs(Infinity);
     setCineFramePaced(false);
     cineResetDirector();
@@ -870,7 +904,10 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   }
   assert.ok(maxOrbit > 120, `approaches head-on (max orbit ${maxOrbit.toFixed(0)} deg)`);
   assert.ok(maxOrbit - endOrbit > 100, `passes and swings behind (end orbit ${endOrbit.toFixed(0)} deg)`);
-  assert.ok(Math.abs(endOrbit) < 25, `settles into a trail seat (end orbit ${endOrbit.toFixed(0)} deg)`);
+  // Orbit is an unwrapped angle: the seat is judged modulo full turns (a pose
+  // that entered the shot several turns away keeps that offset).
+  const endNorm = ((endOrbit + 540) % 360) - 180;
+  assert.ok(Math.abs(endNorm) < 25, `settles into a trail seat (end orbit ${endOrbit.toFixed(0)} deg = ${endNorm.toFixed(0)} normalized)`);
   assert.ok(minPassZoom < 0, `widens through the side-on pass (min zoom ${minPassZoom.toFixed(2)})`);
   assert.ok(maxStep < 1.5, `the turnaround stays smooth (max step ${maxStep.toFixed(2)} deg/frame)`);
   setCineManualHoldMs(null);

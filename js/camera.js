@@ -2305,18 +2305,35 @@ function replayLeadCameraCenter(base, course) {
   if (!lead.leadPx) return base;
   const delta = (course - bearing) * Math.PI / 180;
   const fx = Math.sin(delta), fy = -Math.cos(delta);
+  // Keep the lead point inside the viewport. Unprojecting a point near or past
+  // the horizon (subject at a viewport edge, common on the short landscape map
+  // strip) yields a ground point kilometres away - the camera then runs away
+  // from the subject and the 3D marker is culled off-screen until the next
+  // orientation change.
+  const clampLead = (x, y) => {
+    const mx = Math.max(12, width * 0.08), my = Math.max(12, height * 0.08);
+    return [Math.max(mx, Math.min(width - mx, x)), Math.max(my, Math.min(height - my, y))];
+  };
   try {
     if (use3D) {
       const p0 = replayCtx.map3d().project?.([base.lng, base.lat]);
       if (p0 && Number.isFinite(p0.x) && Number.isFinite(p0.y)) {
-        const ahead = replayCtx.map3d().unproject?.([p0.x + fx * lead.leadPx, p0.y + fy * lead.leadPx]);
+        const mx = Math.max(12, width * 0.08), my = Math.max(12, height * 0.08);
+        // No look-ahead while the subject itself is off-screen (or at the very
+        // edge): the lead point would unproject toward the horizon and the
+        // camera would chase a target that keeps running away, leaving the
+        // subject culled. Targeting the subject pulls the camera back to it.
+        if (p0.x < -mx || p0.y < -my || p0.x > width + mx || p0.y > height + my) return base;
+        const [tx, ty] = clampLead(p0.x + fx * lead.leadPx, p0.y + fy * lead.leadPx);
+        const ahead = replayCtx.map3d().unproject?.([tx, ty]);
         if (ahead && Number.isFinite(ahead.lng) && Number.isFinite(ahead.lat)) {
           return L.latLng(ahead.lat, replayCtx.s3dWrapLon(ahead.lng));
         }
       }
     }
     const cpx = replayCtx.map().latLngToContainerPoint(base);
-    const ahead = replayCtx.map().containerPointToLatLng([cpx.x + fx * lead.leadPx, cpx.y + fy * lead.leadPx]);
+    const [tx, ty] = clampLead(cpx.x + fx * lead.leadPx, cpx.y + fy * lead.leadPx);
+    const ahead = replayCtx.map().containerPointToLatLng([tx, ty]);
     if (ahead && Number.isFinite(ahead.lat) && Number.isFinite(ahead.lng)) return ahead;
   } catch (err) {}
   return base;

@@ -455,6 +455,19 @@ function s3dResizeThreeLines(zoom) {
   for (const group of Object.values(ctx.s3dArrowLayer().lines || {})) {
     for (const tube of group.children || []) rescaleTube(tube);
   }
+  // Ground shadow ribbons are not tubes, so they rescale here: same
+  // constant-screen-width scheme, from their baked base radius/zoom.
+  const rescaleShadow = (ground) => {
+    const radius = ground.baseRadius * Math.pow(2, ground.baseZoom - zoom);
+    if (!(radius > 0) || Math.abs(radius - ground.radius) / ground.radius < 1e-4) return;
+    ground.radius = radius;
+    s3dWriteShadowRibbon(ground.positions, ground.centers, ground.perp, radius, ground.samples.length);
+    ground.attr.needsUpdate = true;
+  };
+  for (const group of [ctx.s3dArrowLayer().lines?.tracks, ctx.s3dArrowLayer().lines?.replay]) {
+    s3dWalkGroundShadows(group, (obj, ground) => rescaleShadow(ground));
+  }
+  for (const bridge of s3dShadowBridges.values()) rescaleShadow(bridge);
   // Volume base tubes (task cylinders + airspace) get the same constant
   // screen-width treatment; they carry lineGeom info like track tubes.
   for (const root of [ctx.s3dArrowLayer().taskGroup, ctx.s3dArrowLayer().airspaceGroup]) {
@@ -593,6 +606,9 @@ const S3D_SHADOW_MAX_POINTS = 1500;
 const S3D_SHADOW_LIFT_M = 6;
 const S3D_SHADOW_COLOR = 0x18222c;
 const S3D_SHADOW_OPACITY = 0.55;
+// WebGL lines are always 1 px, so the shadow is drawn as a flat ribbon (two
+// vertices per sample) whose width is baked at the current zoom.
+const S3D_SHADOW_WIDTH_PX = 3;
 
 function s3dShadowLonDelta(lon0, lon1) {
   let d = lon1 - lon0;
@@ -699,12 +715,22 @@ function s3dRefreshShadowTerrain() {
       const attr = line.geometry?.getAttribute?.('position');
       if (!attr) return;
       let missing = 0;
+      // Ribbon shadow: two vertices per sample around the terrain position.
+      const { centers, perp, radius } = ground;
       for (let i = 0; i < ground.samples.length; i++) {
         const pos = s3dShadowSamplePosition(ground.samples[i]);
         if (!pos.resolved) { missing++; continue; }
-        attr.array[i * 3] = pos.x;
-        attr.array[i * 3 + 1] = pos.y;
-        attr.array[i * 3 + 2] = pos.z;
+        centers[i * 3] = pos.x;
+        centers[i * 3 + 1] = pos.y;
+        centers[i * 3 + 2] = pos.z;
+        const px = perp[i * 2] * radius, py = perp[i * 2 + 1] * radius;
+        const k = i * 6;
+        attr.array[k] = pos.x + px;
+        attr.array[k + 1] = pos.y + py;
+        attr.array[k + 2] = pos.z;
+        attr.array[k + 3] = pos.x - px;
+        attr.array[k + 4] = pos.y - py;
+        attr.array[k + 5] = pos.z;
       }
       ground.unresolved = missing;
       unresolved += missing;
@@ -762,36 +788,84 @@ function s3dCurveGroundSamples(curve) {
   return out;
 }
 
+// Per-sample unit perpendicular (XY) of the ribbon path, flat on the ground.
+function s3dShadowPerp(centers, n) {
+  const perp = new Float32Array(n * 2);
+  for (let i = 0; i < n; i++) {
+    const a = Math.max(0, i - 1) * 3, b = Math.min(n - 1, i + 1) * 3;
+    let dx = centers[b] - centers[a];
+    let dy = centers[b + 1] - centers[a + 1];
+    const len = Math.hypot(dx, dy);
+    if (len > 1e-20) { dx /= len; dy /= len; } else { dx = 1; dy = 0; }
+    perp[i * 2] = -dy;
+    perp[i * 2 + 1] = dx;
+  }
+  return perp;
+}
+
+// Two ribbon vertices (left/right of the path) per sample.
+function s3dWriteShadowRibbon(positions, centers, perp, radius, n) {
+  for (let i = 0; i < n; i++) {
+    const px = perp[i * 2] * radius, py = perp[i * 2 + 1] * radius;
+    const c = i * 3, k = i * 6;
+    positions[k] = centers[c] + px;
+    positions[k + 1] = centers[c + 1] + py;
+    positions[k + 2] = centers[c + 2];
+    positions[k + 3] = centers[c] - px;
+    positions[k + 4] = centers[c + 1] - py;
+    positions[k + 5] = centers[c + 2];
+  }
+}
+
 function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
   if (!window.maplibregl?.MercatorCoordinate) return null;
   const samples = s3dCurveGroundSamples(curve) || s3dGroundShadowSamples(curve?.__validPoints);
   if (samples.length < 2) return null;
-  const positions = new Float32Array(samples.length * 3);
+  const n = samples.length;
+  const centers = new Float32Array(n * 3);
   let unresolved = 0;
-  for (let i = 0; i < samples.length; i++) {
+  for (let i = 0; i < n; i++) {
     const pos = s3dShadowSamplePosition(samples[i]);
-    positions[i * 3] = pos.x;
-    positions[i * 3 + 1] = pos.y;
-    positions[i * 3 + 2] = pos.z;
+    centers[i * 3] = pos.x;
+    centers[i * 3 + 1] = pos.y;
+    centers[i * 3 + 2] = pos.z;
     if (!pos.resolved) unresolved++;
   }
+  const radius = s3dLineRadius([[samples[0][1], samples[0][0]]], S3D_SHADOW_WIDTH_PX);
+  if (!(radius > 0)) return null;
+  const perp = s3dShadowPerp(centers, n);
+  const positions = new Float32Array(n * 2 * 3);
+  s3dWriteShadowRibbon(positions, centers, perp, radius, n);
+  const indices = new Uint16Array((n - 1) * 6);
+  for (let i = 0; i < n - 1; i++) {
+    const k = i * 6, v = i * 2;
+    indices[k] = v; indices[k + 1] = v + 1; indices[k + 2] = v + 2;
+    indices[k + 3] = v + 1; indices[k + 4] = v + 3; indices[k + 5] = v + 2;
+  }
   const geom = new THREE.BufferGeometry();
-  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
-  const mat = new THREE.LineBasicMaterial({
+  const attr = new THREE.BufferAttribute(positions, 3);
+  geom.setAttribute('position', attr);
+  geom.setIndex(new THREE.BufferAttribute(indices, 1));
+  const mat = new THREE.MeshBasicMaterial({
     color: S3D_SHADOW_COLOR,
     transparent: true,
     opacity: Math.max(0.08, S3D_SHADOW_OPACITY * Math.max(0, Math.min(1, opacity))),
-    depthWrite: false
+    depthWrite: false,
+    side: THREE.DoubleSide
   });
-  const line = new THREE.Line(geom, mat);
-  line.renderOrder = renderOrder;
-  line.frustumCulled = false;
-  line.userData.groundShadow = { samples, unresolved };
+  const mesh = new THREE.Mesh(geom, mat);
+  mesh.renderOrder = renderOrder;
+  mesh.frustumCulled = false;
+  mesh.userData.groundShadow = {
+    samples, unresolved, centers, perp, radius, positions, attr,
+    baseRadius: radius,
+    baseZoom: ctx.map3d()?.getZoom() ?? 14
+  };
   if (unresolved) {
     s3dShadowUnresolved += unresolved;
     s3dShadowTerrainVersion = -1; // let the next frame retry with current DEM
   }
-  return line;
+  return mesh;
 }
 
 // Only the real track lines get a ground shadow - not the progress ribbon
@@ -806,13 +880,13 @@ function s3dTrackShadowGroup(group) {
 // the marker. Path samples are refreshed with the head (~5 Hz); only the final
 // vertex is re-joined to the ground spot every frame so the shadow stays
 // connected to the dot between refreshes.
-const s3dShadowBridges = new Map(); // address -> { line, positions, endIdx, capacity }
+const s3dShadowBridges = new Map(); // address -> ribbon bridge state
 
 function s3dRemoveShadowBridge(address, group) {
   const bridge = s3dShadowBridges.get(address);
   if (!bridge) return;
-  group?.remove(bridge.line);
-  ctx.s3dDisposeObject(bridge.line);
+  group?.remove(bridge.mesh);
+  ctx.s3dDisposeObject(bridge.mesh);
   s3dShadowBridges.delete(address);
 }
 
@@ -830,43 +904,65 @@ function s3dSyncShadowBridge(address, group, THREE, anchor, pose) {
   let bridge = s3dShadowBridges.get(address);
   if (!bridge || bridge.capacity < samples.length) {
     if (bridge) {
-      group.remove(bridge.line);
-      ctx.s3dDisposeObject(bridge.line);
+      group.remove(bridge.mesh);
+      ctx.s3dDisposeObject(bridge.mesh);
       s3dShadowBridges.delete(address);
     }
     const cap = Math.max(samples.length, 32);
     const geom = new THREE.BufferGeometry();
-    geom.setAttribute('position',
-      new THREE.BufferAttribute(new Float32Array(cap * 3), 3).setUsage(THREE.DynamicDrawUsage));
-    const mat = new THREE.LineBasicMaterial({
+    const positions = new Float32Array(cap * 2 * 3);
+    const attr = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
+    geom.setAttribute('position', attr);
+    const indices = new Uint16Array((cap - 1) * 6);
+    for (let i = 0; i < cap - 1; i++) {
+      const k = i * 6, v = i * 2;
+      indices[k] = v; indices[k + 1] = v + 1; indices[k + 2] = v + 2;
+      indices[k + 3] = v + 1; indices[k + 4] = v + 3; indices[k + 5] = v + 2;
+    }
+    geom.setIndex(new THREE.BufferAttribute(indices, 1));
+    const mat = new THREE.MeshBasicMaterial({
       color: S3D_SHADOW_COLOR,
       transparent: true,
       opacity: S3D_SHADOW_OPACITY * 0.8,
-      depthWrite: false
+      depthWrite: false,
+      side: THREE.DoubleSide
     });
-    const line = new THREE.Line(geom, mat);
-    line.renderOrder = -4;
-    line.frustumCulled = false;
-    group.add(line);
-    bridge = { line, positions: geom.getAttribute('position').array, endIdx: 0, capacity: cap };
+    const mesh = new THREE.Mesh(geom, mat);
+    mesh.renderOrder = -4;
+    mesh.frustumCulled = false;
+    group.add(mesh);
+    const radius = s3dLineRadius([[anchor[1], anchor[0]]], S3D_SHADOW_WIDTH_PX);
+    bridge = {
+      mesh, positions, attr,
+      centers: new Float32Array(cap * 3),
+      perp: new Float32Array(cap * 2),
+      radius,
+      baseRadius: radius,
+      baseZoom: ctx.map3d()?.getZoom() ?? 14,
+      samples: [], endIdx: 0, capacity: cap, unresolved: 0
+    };
     s3dShadowBridges.set(address, bridge);
+    mesh.userData.groundShadow = bridge;
   }
   let unresolved = 0;
   for (let i = 0; i < samples.length; i++) {
     const pos = s3dShadowSamplePosition(samples[i]);
-    bridge.positions[i * 3] = pos.x;
-    bridge.positions[i * 3 + 1] = pos.y;
-    bridge.positions[i * 3 + 2] = pos.z;
+    bridge.centers[i * 3] = pos.x;
+    bridge.centers[i * 3 + 1] = pos.y;
+    bridge.centers[i * 3 + 2] = pos.z;
     if (!pos.resolved) unresolved++;
   }
-  bridge.line.userData.groundShadow = { samples, unresolved };
+  bridge.samples = samples;
+  bridge.unresolved = unresolved;
+  bridge.perp = s3dShadowPerp(bridge.centers, samples.length);
+  s3dWriteShadowRibbon(bridge.positions, bridge.centers, bridge.perp, bridge.radius, samples.length);
   if (unresolved) {
     s3dShadowUnresolved += unresolved;
     s3dShadowTerrainVersion = -1;
   }
   bridge.endIdx = samples.length - 1;
-  bridge.line.geometry.setDrawRange(0, samples.length);
-  bridge.line.geometry.getAttribute('position').needsUpdate = true;
+  bridge.mesh.geometry.setDrawRange(0, (samples.length - 1) * 6);
+  bridge.attr.needsUpdate = true;
 }
 
 // Called per frame by the marker loop: move the bridge's last vertex onto the
@@ -876,11 +972,24 @@ function s3dConnectShadowToGround(address, lon, lat, elevation) {
   const bridge = s3dShadowBridges.get(address);
   if (!bridge || !window.maplibregl?.MercatorCoordinate) return;
   const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], elevation);
-  const i = bridge.endIdx * 3;
-  bridge.positions[i] = mc.x;
-  bridge.positions[i + 1] = mc.y;
-  bridge.positions[i + 2] = mc.z;
-  bridge.line.geometry.getAttribute('position').needsUpdate = true;
+  const i = bridge.endIdx;
+  bridge.centers[i * 3] = mc.x;
+  bridge.centers[i * 3 + 1] = mc.y;
+  bridge.centers[i * 3 + 2] = mc.z;
+  // Perpendicular for the moved head from the previous sample.
+  const p = Math.max(0, i - 1) * 3;
+  let dx = mc.x - bridge.centers[p], dy = mc.y - bridge.centers[p + 1];
+  const len = Math.hypot(dx, dy);
+  if (len > 1e-20) { dx /= len; dy /= len; } else { dx = 1; dy = 0; }
+  const px = -dy * bridge.radius, py = dx * bridge.radius;
+  const k = i * 6;
+  bridge.positions[k] = mc.x + px;
+  bridge.positions[k + 1] = mc.y + py;
+  bridge.positions[k + 2] = mc.z;
+  bridge.positions[k + 3] = mc.x - px;
+  bridge.positions[k + 4] = mc.y - py;
+  bridge.positions[k + 5] = mc.z;
+  bridge.attr.needsUpdate = true;
 }
 
 function s3dReplaceThreeLines(group, segments) {
