@@ -2131,7 +2131,12 @@ export function cineUpdate(inp) {
   // false), an urgent landing still cuts in, and the terrain gate still
   // delays the switch — identical transition side effects via the shared fn.
   const storyboardDriven = cineAuto && !!inp?.storyboardShot && !!CINE_SHOTS[inp.storyboardShot] && !urgentLanding;
-  if (storyboardDriven && inp.storyboardShot !== cineShot && (cineTerrainOk || terrainGrace)) {
+  // The storyboard is CONTENT-time (built by simulating the flight); the camera
+  // blends in WALL time. At 20x a 20 s segment passes in one second, so without
+  // this gate the shot changed every few seconds (19 switches in 90 s measured)
+  // and the pose never settled between them. Keep the normal paced minimum.
+  const storyboardSwitchReady = cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= curMinMs;
+  if (storyboardDriven && inp.storyboardShot !== cineShot && storyboardSwitchReady && (cineTerrainOk || terrainGrace)) {
     cineApplyShotSwitch(inp.storyboardShot, nowMs, null);
   }
   if (!storyboardDriven && cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&

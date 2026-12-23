@@ -1049,8 +1049,30 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   for (let i = 0; i < 72; i++) cineUpdate({ ...inp });
   assert.equal(cineButtonState().shot, manualShot, 'manual hold beats the storyboard');
   cineKeyCommand('0'); // back to auto
-  for (let i = 0; i < 72; i++) cineUpdate({ ...inp });
+  // The storyboard switch obeys the wall-paced minimum hold (a content-time
+  // storyboard would otherwise change shots every second at 20x), so run past
+  // the longest per-shot hold before expecting the storyboard shot back.
+  for (let i = 0; i < 700; i++) cineUpdate({ ...inp });
   assert.equal(cineButtonState().shot, 'godseye', 'storyboard resumes after the manual hold');
+
+  // High-speed replay: the storyboard is CONTENT-time while the camera blends
+  // in wall time. Shot switches must still obey the paced minimum hold, else
+  // at 20x the shot changes every few seconds and the pose never settles
+  // (measured 19 switches in 90 s from the real app).
+  cineResetDirector();
+  setCineFramePaced(true, 24);
+  const seq = ['godseye', 'side_profile', 'flyby', 'below_glider', 'hero_low'];
+  let switches = 0, prevShot = null;
+  for (let i = 0; i < 24 * 40; i++) {
+    const sbShot = seq[Math.floor(i / (24 * 2)) % seq.length]; // new segment every 2 s
+    cineUpdate({ lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0, course: 90, baseZoom: 14, storyboardShot: sbShot });
+    const cur = cineButtonState().shot;
+    if (prevShot && cur !== prevShot) switches++;
+    prevShot = cur;
+  }
+  assert.ok(switches <= 6, `storyboard switches are wall-paced (${switches} switches in 40 s)`);
+  setCineFramePaced(false);
+  cineResetDirector();
 
   // Registry: per-points-array storage used by the app wiring.
   const keyPts = [{ lat: 30, lon: 77.6 }];

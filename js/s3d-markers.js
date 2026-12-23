@@ -1036,6 +1036,9 @@ function sync3DReplayFocus(pos) {
   if (item) {
     item.el.classList.toggle('no-replay-fix', !!pos.noFix);
     item.el.classList.toggle('replay-interpolated', !!pos.interpolated);
+    // Read by the marker-scale pass: a gap point carries the last known speed
+    // (often 0) and must not be mistaken for a landed aircraft.
+    item._replayNoFix = !!pos.noFix;
   }
   ctx.s3dScheduleLabelUpdate();
   try { if (ctx.map3dActive()) ctx.map3d()?.triggerRepaint?.(); } catch (_) {}

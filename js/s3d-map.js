@@ -2193,7 +2193,11 @@ function s3dCreateArrowLayer() {
         const speedModel = Number(item.popupData?.speed);
         // Landed/stationary aircraft are drawn at half size in 3D so they do not
         // read as airborne traffic; ground stations keep their full marker.
-        const landedModel = type !== arrowCtx.S3D_STATION_TYPE() && !staleModel &&
+        // A replay point with no fix at the playhead carries the last known
+        // speed (often 0) - a data gap, not a landed aircraft. Halving there
+        // made the marker flicker at half size on every gap, several times a
+        // second at 20x.
+        const landedModel = type !== arrowCtx.S3D_STATION_TYPE() && !staleModel && !item._replayNoFix &&
           Number.isFinite(speedModel) && speedModel < 5;
         const landedScale = landedModel ? 0.5 : 1;
         const dimModel = staleModel ? 0.78 : 1;

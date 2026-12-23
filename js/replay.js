@@ -1939,6 +1939,9 @@ export function maybeLoadReplaySlice(wallNow) {
 let replayBufferedUntilMs = -Infinity;
 let replayBufferHoldSinceMs = 0;
 let replayBufferGaveUp = false;
+// Diagnostics: which path re-armed the buffer hold (a hold that is re-armed
+// forever never gives up and the playhead freezes).
+const replayBufferResetCounts = { seek: 0, slice: 0, wrap: 0 };
 const REPLAY_BUFFER_MAX_HOLD_MS = 5000;
 // Terrain frontier (STL preflight pattern): the playhead may not outrun the
 // DEM-ready corridor while chase/cinematic drives the 3D camera. Same bounded
@@ -2034,6 +2037,7 @@ export function noteReplaySeek(tsMs) {
   replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   replayBufferHoldSinceMs = 0;
   replayBufferGaveUp = false;
+  replayBufferResetCounts.seek++;
   terrainBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   terrainHoldSinceMs = 0;
   terrainGaveUp = false;
@@ -2119,6 +2123,25 @@ export function replayStepTiming() {
   return out;
 }
 
+// Playback-frontier state (diagnostics only): why the playhead is or is not
+// advancing - slice buffer vs terrain corridor.
+export function replayBufferState() {
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  return {
+    ts: Math.round(G.replayTsMs || 0),
+    speed: Number(G.replaySpeed?.() ?? 1),
+    bufferHoldMs: replayBufferHoldSinceMs ? Math.round(now - replayBufferHoldSinceMs) : 0,
+    bufferGaveUp: replayBufferGaveUp ? 1 : 0,
+    bufferFrontier: Number.isFinite(replayBufferedUntilMs) ? Math.round(replayBufferedUntilMs) : null,
+    terrainHoldMs: terrainHoldSinceMs ? Math.round(now - terrainHoldSinceMs) : 0,
+    terrainGaveUp: terrainGaveUp ? 1 : 0,
+    terrainFrontier: Number.isFinite(terrainBufferedUntilMs) ? Math.round(terrainBufferedUntilMs) : null,
+    resets: { ...replayBufferResetCounts },
+    lastSliceMinute: G.lastReplaySliceMinute,
+    sliceSeq: G.replaySliceSeq,
+  };
+}
+
 export function startReplayPlayback() {
   if (G.replayRafId !== null) return;
   if (!G.replayTsMs) G.replayTsMs = replayTsFromSlider();
@@ -2149,7 +2172,20 @@ export function startReplayPlayback() {
     let wrapped = false;
     if (nextTs > end) { nextTs = start; wrapped = true; }
     else if (nextTs < start) { nextTs = end; wrapped = true; }
-    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; replayBufferGaveUp = false; terrainBufferedUntilMs = nextTs; terrainHoldSinceMs = 0; terrainGaveUp = false; terrainHasAdvanced = false; }
+    if (wrapped) {
+      replayBufferResetCounts.wrap++;
+      // A wrap is a deliberate re-anchor, not a frontier stall: move the
+      // playhead now. The old code only re-armed the hold (frontier = the new
+      // ts), so at the window end every frame held with a fresh timer and the
+      // playhead never moved again (diagnosed Dec 23 2026: hundreds of wraps
+      // per second of log, effective speed 0x, "Buffering replay…" forever).
+      G.replayTsMs = nextTs;
+      replayBufferHoldSinceMs = 0;
+      replayBufferGaveUp = false;
+      terrainHoldSinceMs = 0;
+      terrainGaveUp = false;
+      terrainHasAdvanced = false;
+    }
     // Buffer frontier: hold at the current position instead of advancing into
     // a minute whose slice has not landed (never rewind - the clamp happens
     // BEFORE the move). Bounded hold, then play anyway; once the cap was spent
@@ -2836,6 +2872,7 @@ export async function loadReplaySlice(forceProgress = true, opts = {}) {
     replayBufferedUntilMs = Math.max(replayBufferedUntilMs, (Math.floor(ts / 60) + 1) * 60000);
     replayBufferGaveUp = false;
     replayBufferHoldSinceMs = 0;
+    replayBufferResetCounts.slice++;
   } catch (e) {
     // A newer scrub/focus request (or replay exit) superseded this one; its
     // abort can surface as a timeout plain Error, which is not a failure.

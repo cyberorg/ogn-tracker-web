@@ -1876,7 +1876,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // A locked frame is circling on purpose - the heading error IS the
       // circle there, not a lost subject - so the widen fades out with the lock
       // (the out-of-viewport guard below still protects a genuinely lost one).
-      const errAbs = Math.abs(gimbalErr) * (1 - lockW) / spinScale;
+      // Deliberately NOT divided by the replay speed: the pan caps are (a slow
+      // movie camera at 20x is the intent), but this is the safety re-frame -
+      // dividing it made a real 100 deg error read as 5 deg, so at 20x the
+      // widen never fired and the subject stayed outside the frame.
+      const errAbs = Math.abs(gimbalErr) * (1 - lockW);
       if (errAbs > followCtx.CINE_SUBJECT_ERR_ZOOM_IN_DEG()) followCtx.cineSubjectErrLatched = true;
       else if (errAbs < followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) followCtx.cineSubjectErrLatched = false;
       // Widen either for a big heading error or while the subject is off-frame
