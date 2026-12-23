@@ -1,6 +1,6 @@
 // Unit tests for the pure topographic-profile helpers.
 import assert from 'node:assert/strict';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos, trackProfileSeries, trackProfileDecimate, trackProfileAltAt, trackProfileColor, trackProfileExtents, trackProfileCacheKey, trackProfileAlignOffsetMs } from '../../js/profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos, trackProfileSeries, trackProfileDecimate, trackProfileAnalysis, trackProfileAltAt, trackProfileColor, trackProfileExtents, trackProfileCacheKey, trackProfileAlignOffsetMs } from '../../js/profile.js';
 
 console.log('== unit tests (topographic profile) ==');
 
@@ -140,10 +140,51 @@ console.log('== unit tests (topographic profile) ==');
 // Track profile: series normalisation from [lat, lon, alt, tsSec] points.
 {
   const pts = [[0, 0, 100, 10], [0, 0, null, 20], [0, 0, 130, 0], [0, 0, 110, 10], [0, 0, 'x', 30], null];
-  assert.deepEqual(trackProfileSeries(pts), [{ t: 0, alt: 130 }, { t: 10000, alt: 110 }]);
-  assert.deepEqual(trackProfileSeries(pts, 5000), [{ t: 5000, alt: 130 }, { t: 15000, alt: 110 }]);
+  assert.deepEqual(trackProfileSeries(pts), [{ t: 0, alt: 130, lat: 0, lon: 0 }, { t: 10000, alt: 110, lat: 0, lon: 0 }]);
+  assert.deepEqual(trackProfileSeries(pts, 5000), [{ t: 5000, alt: 130, lat: 0, lon: 0 }, { t: 15000, alt: 110, lat: 0, lon: 0 }]);
   assert.deepEqual(trackProfileSeries(null), []);
   assert.deepEqual(trackProfileSeries([]), []);
+}
+
+// Track profile analysis: circling climbs become thermal columns, sparse
+// feeds report unreliable (the panel draws no columns for them), straight
+// lift bands are counted apart from thermals.
+{
+  // A 16-point circle (100 deg per 10 s step, 2 m/s climb): one T thermal.
+  const circ = [];
+  const R = 0.0008; // ~89 m
+  for (let i = 0; i < 16; i++) {
+    const ang = i * 100 * Math.PI / 180;
+    circ.push([Math.cos(ang) * R, Math.sin(ang) * R, 1000 + i * 20, i * 10]);
+  }
+  const an = trackProfileAnalysis(trackProfileSeries(circ));
+  assert.equal(an.reliable, true);
+  assert.equal(an.thermals.length, 1);
+  assert.equal(an.thermals[0].kind, 'T');
+  assert.equal(an.stats.thermalCount, 1);
+  assert.equal(an.stats.maxAlt, 1300);
+  assert.ok(an.stats.trackKm > 1.9 && an.stats.trackKm < 2.2, `trackKm ${an.stats.trackKm}`);
+
+  // One fix a minute: stats still honest, but no columns and no thermal count.
+  const sparse = [];
+  for (let i = 0; i < 20; i++) sparse.push([0.0002 * i, 0, 1000 + i * 30, i * 60]);
+  const an2 = trackProfileAnalysis(trackProfileSeries(sparse));
+  assert.equal(an2.reliable, false);
+  assert.equal(an2.thermals.length, 0);
+  assert.equal(an2.stats.thermalCount, 0);
+  assert.equal(an2.stats.maxAlt, 1570);
+  assert.ok(an2.medianDtS > 20);
+
+  // Straight, level, fast: no thermal, but a lift band is counted.
+  const line = [];
+  for (let i = 0; i < 26; i++) line.push([0, 0.0005 * i, 1200 + i, i * 5]);
+  const an3 = trackProfileAnalysis(trackProfileSeries(line));
+  assert.equal(an3.reliable, true);
+  assert.equal(an3.thermals.length, 0);
+  assert.ok(an3.bands.length >= 1, `bands ${an3.bands.length}`);
+  assert.equal(an3.stats.liftCount, an3.bands.length);
+
+  assert.deepEqual(trackProfileAnalysis([]), { reliable: false, medianDtS: null, stats: null, thermals: [], bands: [] });
 }
 
 // Track profile: decimation keeps min/max per bucket and breaks runs at gaps.

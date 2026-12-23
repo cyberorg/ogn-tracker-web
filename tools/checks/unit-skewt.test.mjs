@@ -1,7 +1,7 @@
 // Unit tests for the Skew-T pure core (js/skewt.js): dew point from RH,
 // profile building from a proxy day payload, parcel/cloudbase maths.
 import assert from 'node:assert/strict';
-import { dewPointFromRH, buildProfile, skewtParcel, interpAt, interpWind, SKT_MODELS, SKT_LEVELS } from '../../js/skewt.js';
+import { dewPointFromRH, buildProfile, skewtParcel, skewtSnapTrigger, interpAt, interpWind, SKT_MODELS, SKT_LEVELS } from '../../js/skewt.js';
 
 console.log('== unit tests (skew-t) ==');
 
@@ -71,6 +71,29 @@ assert.equal(dewPointFromRH(null, 50), null);
   assert.equal(cu.capped, false);
   assert.ok(cu.path[0].t === 22 && cu.path[0].z === 0);
 }
+
+// Warmer trigger: each extra degree lifts the cloudbase and the top.
+{
+  const prof = [
+    { z: 0, p: 1000, t: 20, d: 10, ws: 2, wd: 270 },
+    { z: 500, p: 950, t: 13, d: 6, ws: 3, wd: 270 },
+    { z: 1000, p: 900, t: 7.5, d: 3, ws: 4, wd: 270 },
+    { z: 1500, p: 850, t: 2, d: 0, ws: 5, wd: 270 },
+    { z: 2000, p: 800, t: -3, d: -3, ws: 6, wd: 270 },
+    { z: 2500, p: 750, t: 3, d: -2, ws: 7, wd: 270 },
+    { z: 3000, p: 700, t: 2, d: -5, ws: 8, wd: 270 },
+  ];
+  const cu1 = skewtParcel(prof, 1), cu2 = skewtParcel(prof, 2), cu3 = skewtParcel(prof, 3);
+  assert.ok(cu3.base > cu2.base && cu2.base > cu1.base, `bases ${cu1.base} ${cu2.base} ${cu3.base}`);
+  assert.ok(cu3.top > cu2.top && cu2.top > cu1.top, `tops ${cu1.top} ${cu2.top} ${cu3.top}`);
+}
+
+// Preset snap on release: near a preset snaps, elsewhere keeps the 0.1° value.
+assert.equal(skewtSnapTrigger(2.1), 2);
+assert.equal(skewtSnapTrigger(2.9), 3);
+assert.equal(skewtSnapTrigger(2.6), 2.6);
+assert.equal(skewtSnapTrigger(4.4), 4.4);
+assert.equal(skewtSnapTrigger(0.97), 1);
 
 // Capped: parcel still warmer than the air at the highest level.
 {

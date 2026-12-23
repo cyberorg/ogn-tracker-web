@@ -584,7 +584,7 @@ function renderTrackProfile(force = false) {
   // stacking against the terrain panel) only changes through the events that
   // call renderTrackProfile(true) (resize, overlay toggles, panel drags), so
   // the replay tick and live appends cost a string compare + playhead move.
-  const sig = [ctx.replayActive() ? `r:${ctx.replaySource()}` : 'live', ctx.igcAlignMode?.() || '', primaryId,
+  const sig = [ctx.replayActive() ? `r:${ctx.replaySource()}` : 'live', ctx.igcAlignMode?.() || '', primaryId, ctx.unitSignature?.() || '',
     subjects.map(s => ctx.trackProfileCacheKey(s.id + '|' + (s.shift || 0), s.points)).join('|')].join('~');
   if (!force && sig === trackProfileSig) { updateTrackProfilePlayhead(); return; }
   trackProfileSig = sig;
@@ -604,7 +604,10 @@ function renderTrackProfile(force = false) {
     (window.matchMedia?.('(max-width:800px)').matches ? 84 : 110)));
 
   const cap = Math.max(400, W * 2);
-  const built = subjects.map(s => ({ subject: s, ...trackProfileCachedSeries(s, cap) }));
+  const built = subjects.map(s => {
+    const c = trackProfileCachedSeries(s, cap);
+    return { subject: s, series: c.series, runs: c.runs, cached: c };
+  });
   const primaryBuilt = built.find(b => b.subject.primary) || built[built.length - 1];
   const extents = primaryBuilt ? ctx.trackProfileExtents(built.map(b => b.series)) : null;
   if (!primaryBuilt || !extents) {
@@ -623,8 +626,21 @@ function renderTrackProfile(force = false) {
 
   const top = 10, bottom = 22;
   const { min, max, span, t0, t1 } = extents;
+  // Thermal columns + flight stats come from the full series (never the
+  // decimated one), cached on the series cache entry: recomputed only when
+  // the track state changes. Sparse feeds report reliable=false -> no columns,
+  // no thermal counts; the basic stats stay honest at any fix rate.
+  const analysis = primaryBuilt.cached.analysis ||
+    (primaryBuilt.cached.analysis = ctx.trackProfileAnalysis(primaryBuilt.series));
   const xOf = t => ((t - t0) / Math.max(1, t1 - t0)) * W;
   const yOf = alt => top + (1 - (alt - min) / span) * (H - top - bottom);
+  let columns = '';
+  if (analysis.reliable) {
+    for (const th of analysis.thermals) {
+      const x0 = xOf(th.t0), x1 = xOf(th.t1);
+      columns += `<rect class="track-profile-column" x="${x0.toFixed(1)}" y="0" width="${Math.max(1, x1 - x0).toFixed(1)}" height="${H}" fill="#f59e0b" fill-opacity="${th.kind === 'T' ? '0.16' : '0.08'}"/>`;
+    }
+  }
   let paths = '';
   for (const b of built) {
     paths += b.subject.primary
@@ -649,11 +665,29 @@ function renderTrackProfile(force = false) {
     `<circle class="track-profile-hover-dot" cx="0" cy="${top}" r="4" fill="${ctx.THEME().bg}" stroke="${ctx.THEME().text}" stroke-width="1.5"/>` +
     `</g>`;
   const lastPt = primaryBuilt.series[primaryBuilt.series.length - 1];
-  const html = `<svg class="track-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" tabindex="0" aria-label="Altitude over time for ${ctx.esc(primaryBuilt.subject.label || 'selected aircraft')} (arrow keys seek in replay)">${paths}${playhead}${hover}${labels}</svg>`;
+  const html = `<svg class="track-profile-svg" viewBox="0 0 ${W} ${H}" preserveAspectRatio="none" role="img" tabindex="0" aria-label="Altitude over time for ${ctx.esc(primaryBuilt.subject.label || 'selected aircraft')} (arrow keys seek in replay)">${columns}${paths}${playhead}${hover}${labels}</svg>`;
   if (body.innerHTML !== html) body.innerHTML = html;
 
   const others = built.length - 1;
-  const readoutDefault = `${ctx.fmtAltNoCommas(min)} – ${ctx.fmtAltNoCommas(max)}${others > 0 ? ` · +${others} more` : ''}`;
+  const st = analysis.stats;
+  const fmtDur = (s) => {
+    const m = Math.round((Number(s) || 0) / 60);
+    return m >= 60 ? `${Math.floor(m / 60)}h ${m % 60}m` : `${m}m`;
+  };
+  let readoutDefault = '';
+  if (st && st.maxAlt != null) {
+    const parts = [fmtDur(st.durationS), `max ${ctx.fmtAltNoCommas(st.maxAlt)}`];
+    if (st.trackKm >= 0.05) parts.push(`track ${ctx.fmtDistanceKm(st.trackKm)}`);
+    if (st.bestClimb > 0.1) parts.push(`best +${ctx.fmtClimb(st.bestClimb)}`);
+    if (analysis.reliable) {
+      const nt = st.thermalCount;
+      parts.push(`${nt} thermal${nt === 1 ? '' : 's'}`);
+      if (st.liftCount) parts.push(`${st.liftCount} lift`);
+    }
+    readoutDefault = parts.join(' · ') + (others > 0 ? ` · +${others} more` : '');
+  } else {
+    readoutDefault = `${ctx.fmtAltNoCommas(min)} – ${ctx.fmtAltNoCommas(max)}${others > 0 ? ` · +${others} more` : ''}`;
+  }
   if (titleEl) titleEl.textContent = primaryBuilt.subject.label || 'Track profile';
   if (readoutEl) readoutEl.textContent = readoutDefault;
   trackProfileGeom = {
@@ -765,7 +799,7 @@ function bindTrackProfilePanel() {
     const readoutEl = ctx.$('trackProfileReadout');
     if (readoutEl) {
       const climb = alt != null ? ctx.trackProfileClimbAt(geom.primary.series, t) : null;
-      readoutEl.textContent = `${ctx.HMS_FORMAT().format(t)} · ${alt != null ? ctx.fmtAltNoCommas(alt) : '--'}${climb != null ? ` · ${climb >= 0 ? '+' : ''}${climb.toFixed(1)} m/s` : ''}`;
+      readoutEl.textContent = `${ctx.HMS_FORMAT().format(t)} · ${alt != null ? ctx.fmtAltNoCommas(alt) : '--'}${climb != null ? ` · ${climb >= 0 ? '+' : ''}${ctx.fmtClimb(climb)}` : ''}`;
     }
   });
   body?.addEventListener('pointerleave', () => {

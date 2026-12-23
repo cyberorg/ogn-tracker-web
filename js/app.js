@@ -2,7 +2,7 @@
 import { G } from './globals.js';
 import { decodeLiveTransport } from './live-transport.js';
 import { decodeTrackTransport } from './track-transport.js';
-import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos, trackProfileSeries, trackProfileDecimate, trackProfileAltAt, trackProfileClimbAt, trackProfileColor, trackProfileExtents, trackProfileCacheKey, trackProfileAlignOffsetMs } from './profile.js';
+import { profileTransect, profileProject, profileScreenEndpoints, profileExtents, profileYAtAlt, profileAltAtY, profileClampAltLine, profileTerrainAt, profileClampDatumKm, profileDatumReadoutPos, trackProfileSeries, trackProfileDecimate, trackProfileAltAt, trackProfileClimbAt, trackProfileColor, trackProfileExtents, trackProfileAnalysis, trackProfileCacheKey, trackProfileAlignOffsetMs } from './profile.js';
 import { BUILD_ID } from './build-id.js';
 import { trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayStepTiming, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, replayDeviceKey, restoreIgcTracks, restoreIgcSession, setReplayMode } from './replay.js';
 import { igcStoreList } from './igc-store.js';
@@ -4201,7 +4201,10 @@ initProfileChart({
   get profileDatumSeen() { return profileDatumSeen; },
   set profileDatumSeen(v) { profileDatumSeen = v; },
   fmtDistanceKm: (...a) => fmtDistanceKm(...a),
+  fmtClimb: (...a) => fmtClimb(...a),
   useImperialDistanceUnits: (...a) => useImperialDistanceUnits(...a),
+  // Units in the render signature so a Units change repaints the labels.
+  unitSignature: () => `${altUnit}|${speedUnit}|${tempUnit}|${climbUnit}`,
   get profileReadoutMeasureCtx() { return profileReadoutMeasureCtx; },
   set profileReadoutMeasureCtx(v) { profileReadoutMeasureCtx = v; },
   get profileDatumHideTimer() { return profileDatumHideTimer; },
@@ -4229,6 +4232,7 @@ initProfileChart({
   trackProfileClimbAt: (...a) => trackProfileClimbAt(...a),
   trackProfileColor: (...a) => trackProfileColor(...a),
   trackProfileExtents: (...a) => trackProfileExtents(...a),
+  trackProfileAnalysis: (...a) => trackProfileAnalysis(...a),
   trackProfileCacheKey: (...a) => trackProfileCacheKey(...a),
   trackProfileAlignOffsetMs: (...a) => trackProfileAlignOffsetMs(...a),
 });
@@ -4270,6 +4274,8 @@ initHud({
   canonicalAddress,
   findAircraftByAddress,
   fmtAlt,
+  fmtClimb,
+  fmtWindSpeed,
   sync3DTracks,
   updateReplayProgressLine,
   airspaceFeaturesAtLatLng,

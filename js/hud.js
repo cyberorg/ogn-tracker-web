@@ -274,7 +274,7 @@ export function syncWatchHud(force) {
     const rot = hdg != null ? `rotate(${hdg - 90}deg)` : 'rotate(-90deg)';
     if (arrow.style.transform !== rot) arrow.style.transform = rot;
   }
-  set('hudSpd', Number.isFinite(speedKmh) ? `${Math.round(speedKmh)} km/h` : '--');
+  set('hudSpd', Number.isFinite(speedKmh) ? ctx.fmtWindSpeed(speedKmh) : '--');
   set('hudAlt', Number.isFinite(alt) ? ctx.fmtAlt(alt) : '--');
   set('hudAgl', Number.isFinite(agl) ? ctx.fmtAlt(agl) : '--');
   const aglEl = document.getElementById('hudAgl');
@@ -282,7 +282,7 @@ export function syncWatchHud(force) {
     aglEl.classList.toggle('warn', Number.isFinite(agl) && agl < FPV_AGL_WARN_M);
     aglEl.classList.toggle('crit', Number.isFinite(agl) && agl < FPV_AGL_CRIT_M);
   }
-  set('hudVar', Number.isFinite(climb) ? `${climb > 0 ? '+' : ''}${climb.toFixed(1)} m/s` : '--');
+  set('hudVar', Number.isFinite(climb) ? `${climb > 0 ? '+' : ''}${ctx.fmtClimb(climb)}` : '--');
   // ~30 s climb average: replay gets the fix-segment average (gap-aware), live
   // an EMA — what a pilot reads off the vario after centering a thermal.
   let avg = null;
@@ -295,7 +295,7 @@ export function syncWatchHud(force) {
     else hudAvgClimb += (climb - hudAvgClimb) * (1 - Math.exp(-dt / FPV_AVG_TAU));
     avg = hudAvgClimb;
   }
-  set('hudAvg', Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${avg.toFixed(1)} m/s` : '--');
+  set('hudAvg', Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${ctx.fmtClimb(avg)}` : '--');
   // Vario trend: slow climb baseline (EMA, τ ≈ 10 s); the arrow shows whether
   // the climb is strengthening or weakening relative to that baseline.
   const trend = document.getElementById('hudVarTrend');

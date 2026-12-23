@@ -1,6 +1,8 @@
 // Pure topographic-profile helpers. No DOM, map, or app state — node-importable
 // for unit tests. The app samples DEM heights elsewhere and passes them in.
 
+import { bearingDeg, distMeters } from './geo.js';
+
 // Great-circle interpolation between two [lat, lon] endpoints. Returns an
 // array of { lat, lon, km } sample points (km is cumulative along the line).
 export function profileTransect(a, b, count = 64) {
@@ -185,7 +187,11 @@ export function trackProfileSeries(points, shiftMs = 0) {
   let sorted = true;
   for (const p of points) {
     if (!Array.isArray(p) || !Number.isFinite(p[2]) || !Number.isFinite(p[3])) continue;
-    const q = { t: p[3] * 1000 + shift, alt: p[2] };
+    const q = {
+      t: p[3] * 1000 + shift, alt: p[2],
+      lat: Number.isFinite(p[0]) ? p[0] : null,
+      lon: Number.isFinite(p[1]) ? p[1] : null
+    };
     if (out.length && q.t < out[out.length - 1].t) sorted = false;
     out.push(q);
   }
@@ -313,6 +319,162 @@ export function trackProfileExtents(seriesList) {
     min = mid - 25; max = mid + 25;
   }
   return { min, max, span: max - min, t0, t1 };
+}
+
+// ---- Track profile analysis: thermal columns + flight stats ----------------
+// Mirrors SkyNav's replay analysis: a thermal is a circling climb (turn rate
+// 8 deg/s+) held 30 s+ averaging 0.25 m/s+, classed T when it was a real core
+// (3+ turns at 1.5 m/s, or 150 m gained at 0.6 m/s) and L otherwise; a lift
+// band is a minute without circling that held height or climbed while flying.
+// Columns and thermal counts are only trustworthy when the fixes are dense
+// enough to resolve a 30 s turn, so sparse feeds (long OGN relay gaps) come
+// back reliable=false and the panel draws no columns for them.
+export const TRACK_PROFILE_RELIABLE_DT_S = 20;
+export const TRACK_PROFILE_RELIABLE_MIN_FIXES = 8;
+
+export function trackProfileAnalysis(series) {
+  const out = { reliable: false, medianDtS: null, stats: null, thermals: [], bands: [] };
+  if (!Array.isArray(series) || series.length < 2) return out;
+  const n = series.length;
+
+  // Contiguous runs: a silence longer than the gap is never a climb or a turn.
+  const runs = [];
+  for (let s = 0, i = 1; i <= n; i++) {
+    if (i === n || series[i].t - series[i - 1].t > TRACK_PROFILE_GAP_MS) {
+      runs.push([s, i - 1]);
+      s = i;
+    }
+  }
+
+  let maxAlt = -Infinity, minAlt = Infinity, trackM = 0, fromStartM = 0, start = null, prev = null;
+  const dts = [];
+  for (const q of series) {
+    if (!Number.isFinite(q.alt) || !Number.isFinite(q.t)) continue;
+    if (q.alt > maxAlt) maxAlt = q.alt;
+    if (q.alt < minAlt) minAlt = q.alt;
+    if (prev) {
+      const dt = (q.t - prev.t) / 1000;
+      if (dt > 0 && q.t - prev.t <= TRACK_PROFILE_GAP_MS) {
+        dts.push(dt);
+        if (q.lat != null && q.lon != null && prev.lat != null && prev.lon != null) {
+          trackM += distMeters(prev.lat, prev.lon, q.lat, q.lon);
+        }
+      }
+    }
+    if (q.lat != null && q.lon != null) {
+      if (!start) start = q;
+      else fromStartM = Math.max(fromStartM, distMeters(start.lat, start.lon, q.lat, q.lon));
+    }
+    prev = q;
+  }
+  dts.sort((a, b) => a - b);
+  const medianDtS = dts.length ? dts[dts.length >> 1] : null;
+
+  // Best 30 s climb, within one run (never across a silence).
+  let bestClimb = 0;
+  for (const [a, b] of runs) {
+    let j = a;
+    for (let i = a; i <= b; i++) {
+      while (series[j].t < series[i].t - 30000) j++;
+      const d30 = (series[i].t - series[j].t) / 1000;
+      if (d30 >= 25) bestClimb = Math.max(bestClimb, (series[i].alt - series[j].alt) / d30);
+    }
+  }
+
+  out.medianDtS = medianDtS;
+  out.stats = {
+    durationS: Math.max(0, (series[n - 1].t - series[0].t) / 1000),
+    maxAlt: maxAlt > -Infinity ? maxAlt : null,
+    minAlt: minAlt < Infinity ? minAlt : null,
+    trackKm: trackM / 1000,
+    fromTakeoffKm: fromStartM / 1000,
+    bestClimb,
+    thermalCount: 0,
+    liftCount: 0
+  };
+  if (medianDtS == null || medianDtS > TRACK_PROFILE_RELIABLE_DT_S || n < TRACK_PROFILE_RELIABLE_MIN_FIXES) return out;
+  out.reliable = true;
+
+  // Course per segment and the cumulative absolute turn it adds up to.
+  const hd = new Array(n).fill(null);
+  for (let i = 1; i < n; i++) {
+    const a = series[i - 1], b = series[i];
+    if (b.t - a.t > TRACK_PROFILE_GAP_MS || a.lat == null || b.lat == null) continue;
+    if (distMeters(a.lat, a.lon, b.lat, b.lon) > 2) hd[i] = bearingDeg(a.lat, a.lon, b.lat, b.lon);
+  }
+  const cum = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    let dh = 0;
+    if (hd[i] !== null && hd[i - 1] !== null) dh = ((hd[i] - hd[i - 1] + 540) % 360) - 180;
+    cum[i] = cum[i - 1] + Math.abs(dh);
+  }
+
+  // Turn rate (deg/s) over a 10 s window, per run.
+  const turn = new Array(n).fill(0);
+  for (const [a, b] of runs) {
+    let j0 = a, j1 = a;
+    for (let i = a; i <= b; i++) {
+      while (j0 < i && series[j0].t < series[i].t - 10000) j0++;
+      if (j1 < i) j1 = i;
+      while (j1 + 1 <= b && series[j1 + 1].t <= series[i].t + 10000) j1++;
+      const dtt = (series[j1].t - series[j0].t) / 1000;
+      turn[i] = dtt > 0 ? (cum[j1] - cum[j0]) / dtt : 0;
+    }
+  }
+
+  // Circling climbs: 30 s+ of turn, positive gain, 0.25 m/s+ average.
+  for (const [a, b] of runs) {
+    let s = -1;
+    for (let i = a; i <= b + 1; i++) {
+      const on = i <= b && turn[i] >= 8;
+      if (on && s < 0) s = i;
+      if (!on && s >= 0) {
+        const e = i - 1;
+        const dur = (series[e].t - series[s].t) / 1000;
+        const gain = series[e].alt - series[s].alt;
+        const avg = dur > 0 ? gain / dur : 0;
+        if (dur >= 30 && gain > 0 && avg >= 0.25 && e - s >= 2) {
+          const turns = (cum[e] - cum[s]) / 360;
+          const kind = (turns >= 3 && avg >= 1.5) || (gain >= 150 && avg >= 0.6) ? 'T' : 'L';
+          out.thermals.push({ t0: series[s].t, t1: series[e].t, gain, avg, kind });
+        }
+        s = -1;
+      }
+    }
+  }
+
+  // Straight-line lift bands: 60 s+ without circling, holding height or
+  // climbing, at 18 km/h+ average (the same test SkyNav runs).
+  const spd = new Array(n).fill(0);
+  for (let i = 1; i < n; i++) {
+    const a = series[i - 1], b = series[i], dt = (b.t - a.t) / 1000;
+    if (dt > 0 && b.t - a.t <= TRACK_PROFILE_GAP_MS && a.lat != null && b.lat != null) {
+      spd[i] = distMeters(a.lat, a.lon, b.lat, b.lon) / dt;
+    }
+  }
+  const bands = [];
+  for (const [a, b] of runs) {
+    let bs = -1;
+    for (let i = a; i <= b + 1; i++) {
+      if (i <= b && turn[i] < 8) {
+        if (bs < 0) bs = i;
+        let k0 = i;
+        while (k0 > bs && series[i].t - series[k0 - 1].t <= 60000) k0--;
+        let sv = 0;
+        for (let q = k0; q <= i; q++) sv += spd[q];
+        sv /= Math.max(1, i - k0 + 1);
+        if (series[i].t - series[k0].t >= 57000 && series[i].alt - series[k0].alt >= -5 && sv >= 5) {
+          const last = bands.length ? bands[bands.length - 1] : null;
+          if (last && last.to >= k0 - 1) last.to = i;
+          else bands.push({ from: k0, to: i });
+        }
+      } else bs = -1;
+    }
+  }
+  out.bands = bands.map(t => ({ t0: series[t.from].t, t1: series[t.to].t }));
+  out.stats.thermalCount = out.thermals.filter(t => t.kind === 'T').length;
+  out.stats.liftCount = out.thermals.filter(t => t.kind === 'L').length + out.bands.length;
+  return out;
 }
 
 // O(1) cache key for a raw points array: appends change the length, and a

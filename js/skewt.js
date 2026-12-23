@@ -174,6 +174,8 @@ const S = {
   pending: false,
   selDate: '', selHour: 0, selHourTouched: false,
   hoverY: null, hoverRaf: 0,
+  triggerC: 2, // surface warming the thermal parcel leaves with (°C)
+  parcelDrag: null, parcelHandle: null, // drag state / last drawn handle (px + °C per px)
   el: null, canvas: null, noteEl: null, coordsEl: null, whenEl: null, hourEl: null,
   modelSel: null, pinBtn: null, rangeBtn: null, dayPrevBtn: null, dayNextBtn: null,
   crossEl: null,
@@ -297,6 +299,7 @@ function ensureSkewtDom() {
   });
 
   const cv = S.canvas;
+  cv.title = 'Drag the green dot at the surface to change how much warmer the thermal leaves the ground (double-click: back to +2 °C)';
   // Coalesce hover redraws to one per frame: pointermove can fire faster
   // than the chart can redraw on a phone.
   const scheduleDraw = () => {
@@ -321,6 +324,47 @@ function ensureSkewtDom() {
   // after the finger lifts.
   cv.addEventListener('pointerup', e => { if (e.pointerType !== 'mouse') clearHover(); });
   cv.addEventListener('pointercancel', clearHover);
+
+  // Draggable thermal trigger: grab the surface dot, drag sideways. A release
+  // snaps to +1/+2/+3 when close so the presets stay easy to hit.
+  const nearHandle = e => {
+    const h = S.parcelHandle;
+    if (!h) return false;
+    const r = cv.getBoundingClientRect();
+    const dx = e.clientX - r.left - h.x, dy = e.clientY - r.top - h.y;
+    return dx * dx + dy * dy <= 22 * 22;
+  };
+  const endParcelDrag = e => {
+    const d = S.parcelDrag;
+    if (!d || e.pointerId !== d.id) return;
+    S.parcelDrag = null;
+    S.triggerC = skewtSnapTrigger(S.triggerC);
+    cv.style.cursor = '';
+    scheduleDraw();
+  };
+  cv.addEventListener('pointerdown', e => {
+    if (!nearHandle(e)) return;
+    S.parcelDrag = { id: e.pointerId, sx: e.clientX, base: S.triggerC, kx: S.parcelHandle?.kx || 1 };
+    try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+    e.preventDefault();
+  });
+  cv.addEventListener('pointermove', e => {
+    const d = S.parcelDrag;
+    if (d && e.pointerId === d.id) {
+      const next = d.base + (e.clientX - d.sx) / Math.max(1, d.kx);
+      S.triggerC = Math.round(Math.max(SKT_TRIGGER_MIN, Math.min(SKT_TRIGGER_MAX, next)) * 10) / 10;
+      scheduleDraw();
+      return;
+    }
+    cv.style.cursor = nearHandle(e) ? 'ew-resize' : '';
+  });
+  cv.addEventListener('pointerup', endParcelDrag);
+  cv.addEventListener('pointercancel', endParcelDrag);
+  cv.addEventListener('dblclick', e => {
+    if (!nearHandle(e)) return;
+    S.triggerC = 2;
+    scheduleDraw();
+  });
   ['pointerdown', 'dblclick'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
   // Contain scroll/touch gestures inside the panel so they never trigger the
   // mobile aircraft list swipe or page scroll (same pattern as wind-aloft chip).
@@ -615,6 +659,18 @@ const SKT_C = {
   yellow: '#f5c451',
 };
 
+// Thermal parcel sensitivity: the dashed +1/+2/+3 °C fan and the drag limits.
+const SKT_TRIGGER_PRESETS = [1, 2, 3];
+const SKT_TRIGGER_MIN = 0, SKT_TRIGGER_MAX = 8;
+// A released drag snaps onto a preset when it landed close, so +1/+2/+3 stay
+// easy to hit; otherwise the free value is kept (0.1° resolution).
+export function skewtSnapTrigger(v) {
+  let best = SKT_TRIGGER_PRESETS[0];
+  for (const preset of SKT_TRIGGER_PRESETS) if (Math.abs(preset - v) < Math.abs(best - v)) best = preset;
+  if (Math.abs(best - v) <= 0.25) return best;
+  return Math.round(v * 10) / 10;
+}
+
 function mixHex(a, b, f) {
   const p = h => [parseInt(h.slice(1, 3), 16), parseInt(h.slice(3, 5), 16), parseInt(h.slice(5, 7), 16)];
   const A = p(a), B = p(b);
@@ -661,7 +717,14 @@ function skewtDraw(msg) {
   }
   const prof = idx >= 0 ? buildProfile(S.data, idx) : null;
   if (!prof) { said('No sounding for this hour from this model.'); return; }
-  const cu = skewtParcel(prof);
+  S.parcelHandle = null;
+  const trigger = S.triggerC;
+  const cu = skewtParcel(prof, trigger);
+  // Dashed guides for the presets the active trigger isn't already on.
+  const fan = SKT_TRIGGER_PRESETS
+    .filter(d => Math.abs(d - trigger) > 0.05)
+    .map(d => ({ d, cu: skewtParcel(prof, d) }))
+    .filter(f => f.cu);
   const elev = num(S.data.elevation) ?? prof[0].z;
 
   const L = 54, R = 80, T = 8, B = 18, pw = W - L - R, ph = H - T - B;
@@ -681,6 +744,7 @@ function skewtDraw(msg) {
     if (q.z <= zTop) { pts.push([q.t, up(q.z)]); if (q.d != null) pts.push([q.d, up(q.z)]); }
   });
   if (cu) cu.path.forEach(q => { if (q.z <= zTop) pts.push([q.t, up(q.z)]); });
+  fan.forEach(f => f.cu.path.forEach(q => { if (q.z <= zTop) pts.push([q.t, up(q.z)]); }));
   const lo = pw * 0.04, hi = pw * 0.96;
   const spread = k => {
     let mn = Infinity, mx = -Infinity;
@@ -726,6 +790,21 @@ function skewtDraw(msg) {
     const yTop = Y(Math.min(cu.top, zTop)), yBase = Y(Math.max(cu.base, zBot));
     if (yBase > yTop) { g.fillStyle = 'rgba(148,163,184,.20)'; g.fillRect(L, yTop, pw, yBase - yTop); }
   }
+  // Thermal parcel fan: where +1/+2/+3 °C of extra surface warmth would take
+  // the thermal. Dotted and brighter than the adiabat grid; the active parcel
+  // stays solid below.
+  g.setLineDash([2, 3]); g.lineWidth = 1.8; g.strokeStyle = C.parcel; g.globalAlpha = 0.8;
+  fan.forEach(f => {
+    g.beginPath();
+    let on = false;
+    f.cu.path.forEach(q => {
+      if (q.z > zTop) return;
+      const x = X(q.t, q.z), y = Y(q.z);
+      if (!on) { g.moveTo(x, y); on = true; } else g.lineTo(x, y);
+    });
+    g.stroke();
+  });
+  g.globalAlpha = 1; g.setLineDash([]);
   const line = (arr, col, w) => {
     g.strokeStyle = col; g.lineWidth = w; g.beginPath();
     let on = false;
@@ -752,13 +831,37 @@ function skewtDraw(msg) {
     g.fillStyle = C.panel2; g.fillRect(L + 4, y - 14, w + 6, 13);
     g.fillStyle = col; g.fillText(txt, L + 7, y - 4);
   };
+  const trigTxt = `+${+trigger.toFixed(1)}°`;
   if (cu && cu.cu) {
     mark(cu.base, C.mutedLight, `cloudbase ${fmtAlt(Math.round(cu.base / 50) * 50)}`);
-    mark(cu.top, C.muted, `cumulus top ${cu.capped ? 'above ' : ''}${fmtAlt(Math.round(cu.top / 50) * 50)}`);
+    mark(cu.top, C.muted, `cumulus top ${cu.capped ? 'above ' : ''}${fmtAlt(Math.round(cu.top / 50) * 50)} · ${trigTxt}`);
   } else if (cu) {
-    mark(cu.dryTop, C.parcel, `thermal top ${fmtAlt(Math.round(cu.dryTop / 50) * 50)} · blue`);
+    mark(cu.dryTop, C.parcel, `thermal top ${fmtAlt(Math.round(cu.dryTop / 50) * 50)} · blue · ${trigTxt}`);
   }
   g.setLineDash([]); g.font = '11px system-ui, sans-serif';
+
+  // Fan tops, stacked so neighbouring labels never overprint; a top that
+  // lands on the previous one (an inversion caps them all) is not labelled.
+  g.font = '10px system-ui, sans-serif'; g.textAlign = 'left'; g.fillStyle = C.parcel;
+  let fanLastY = -Infinity, fanLastTrue = Infinity;
+  fan.map(f => {
+    const pth = f.cu.path.filter(q => q.z <= zTop);
+    const q = pth[pth.length - 1];
+    if (!q) return null;
+    return { d: f.d, t: q.t, z: q.z, y: Y(q.z), capped: q.z >= zTop };
+  }).filter(o => o && o.y >= T && o.y <= T + ph)
+    .sort((a, b) => a.y - b.y)
+    .forEach(o => {
+      if (Math.abs(o.y - fanLastTrue) < 8) return;
+      fanLastTrue = o.y;
+      const y = Math.min(T + ph - 2, Math.max(o.y, fanLastY + 11));
+      fanLastY = y;
+      const x = Math.max(L + 2, Math.min(L + pw - 8, X(o.t, o.z) + 5));
+      g.globalAlpha = 0.8;
+      g.fillText(`+${o.d}°${o.capped ? '+' : ''} ${fmtAlt(Math.round(o.z / 50) * 50)}`, x, y + 3);
+      g.globalAlpha = 1;
+    });
+  g.font = '11px system-ui, sans-serif';
 
   // Temperature labels along the bottom.
   g.fillStyle = C.red; g.textAlign = 'center';
@@ -798,6 +901,29 @@ function skewtDraw(msg) {
   });
   g.fillStyle = C.muted; g.textAlign = 'right';
   g.fillText(sctx?.fmtWindSpeed ? sctx.fmtWindSpeed(wmax) : `${Math.round(wmax)} km/h`, wx0 + ww, H - 6);
+
+  // Draggable surface dot for the thermal trigger: drag sideways to explore,
+  // release snaps to a preset when close, double-click resets to +2.
+  if (cu) {
+    const T0 = prof[0].t + trigger, hz = prof[0].z;
+    const hx = Math.max(L + 8, Math.min(L + pw - 8, X(T0, hz))), hy = Y(hz);
+    S.parcelHandle = { x: hx, y: hy, kx };
+    g.strokeStyle = C.parcel; g.lineWidth = 1;
+    g.beginPath(); g.moveTo(hx - 13, hy); g.lineTo(hx - 8, hy); g.moveTo(hx + 8, hy); g.lineTo(hx + 13, hy); g.stroke();
+    g.beginPath(); g.arc(hx, hy, 5.5, 0, 2 * Math.PI);
+    g.fillStyle = C.parcel; g.fill();
+    g.lineWidth = 2; g.strokeStyle = C.panel; g.stroke();
+    g.beginPath(); g.arc(hx, hy, 2, 0, 2 * Math.PI); g.fillStyle = C.panel; g.fill();
+    {
+      const s = `+${+trigger.toFixed(1)}°`;
+      g.font = 'bold 10px system-ui, sans-serif'; g.textAlign = 'left';
+      const tw = g.measureText(s).width;
+      const tx = Math.min(L + pw - tw - 2, hx + 11);
+      g.fillStyle = C.panel2; g.fillRect(tx - 2, hy - 16, tw + 4, 12);
+      g.fillStyle = C.parcel; g.fillText(s, tx, hy - 6);
+      g.font = '11px system-ui, sans-serif';
+    }
+  }
 
   // Pointer-height readout.
   if (S.hoverY != null && S.hoverY >= T && S.hoverY <= T + ph) {
@@ -875,20 +1001,20 @@ function skewtDraw(msg) {
     : `Blue: thermals to ${fmtAlt(Math.round(cu.dryTop / 50) * 50)}${cu.capped ? '+' : ''}, no cumulus`) + ' · '
     : '') + `${mName} forecast`;
   if (note) {
-    note.title = 'Red: air temperature · blue: dew point · green: thermal leaving the ground 2 °C warmer than the air';
+    note.title = `Red: air temperature · blue: dew point · green: thermal leaving the ground ${+trigger.toFixed(1)} °C warmer than the air (drag the dot at the surface)`;
     note.textContent = summary;
   }
   if (S.a11yEl) {
     // Screen-reader mirror of the pointer readout (the canvas itself is opaque).
     const zHover = S.hoverY != null && S.hoverY >= T && S.hoverY <= T + ph
       ? zBot + (1 - (S.hoverY - T) / ph) * (zTop - zBot) : null;
-    let text = summary;
+    let text = `${summary} · thermal parcel +${+trigger.toFixed(1)}°`;
     if (zHover != null) {
       const bits = [`at ${fmtAlt(Math.round(zHover / 10) * 10)}`];
       const ht = interpAt(prof, zHover, 't'), hd = interpAt(prof, zHover, 'd'), hw = interpWind(prof, zHover);
-      if (ht != null) bits.push(`air ${ht.toFixed(1)} °C`);
-      if (hd != null) bits.push(`dew point ${hd.toFixed(1)} °C`);
-      if (hw) bits.push(`wind ${Math.round(hw.ws * 3.6)} km/h${hw.wd != null ? ` from ${Math.round(hw.wd)}°` : ''}`);
+      if (ht != null) bits.push(`air ${sctx?.fmtTemp ? sctx.fmtTemp(ht) : `${ht.toFixed(1)} °C`}`);
+      if (hd != null) bits.push(`dew point ${sctx?.fmtTemp ? sctx.fmtTemp(hd) : `${hd.toFixed(1)} °C`}`);
+      if (hw) bits.push(`wind ${sctx?.fmtWindSpeed ? sctx.fmtWindSpeed(hw.ws * 3.6) : `${Math.round(hw.ws * 3.6)} km/h`}${hw.wd != null ? ` from ${Math.round(hw.wd)}°` : ''}`);
       text = bits.join(', ');
     }
     if (S.a11yEl.textContent !== text) S.a11yEl.textContent = text;
