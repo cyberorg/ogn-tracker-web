@@ -897,6 +897,15 @@ function setup3DLayers() {
     id: 'ogn-3d-ground-track-line', type: 'line', source: 'ogn-3d-ground-track',
     paint: { 'line-color': '#060b11', 'line-width': 1.5, 'line-opacity': 1 }
   });
+  // Moving tail of the ground track: the body above is flushed at ~10 Hz (the
+  // worker re-indexes whole lines on every setData), so its end lagged the
+  // gliding ground dot at high replay speed. This tiny source carries only the
+  // short segment from the body's tip to the dot, refreshed per frame.
+  ctx.map3d.addSource('ogn-3d-ground-track-head', { type: 'geojson', data: ctx.S3D_EMPTY_FC() });
+  ctx.map3d.addLayer({
+    id: 'ogn-3d-ground-track-head-line', type: 'line', source: 'ogn-3d-ground-track-head',
+    paint: { 'line-color': '#060b11', 'line-width': 1.5, 'line-opacity': 1 }
+  });
   ctx.map3d.addLayer({
     id: 'ogn-3d-track-line', type: 'line', source: ctx.S3D_TRACKS(),
     paint: {
@@ -2617,16 +2626,16 @@ function buildSatelliteVectorStyle() {
       const ctrl = new AbortController();
       const timer = setTimeout(() => ctrl.abort(), viewCtx.S3D_SAT_VECTOR_FETCH_TIMEOUT_MS());
       try {
-        const res = await fetch('https://tiles.openfreemap.org/styles/dark', { signal: ctrl.signal });
-        if (!res.ok) throw new Error('OFM dark style ' + res.status);
-        const dark = await res.json();
-        const omt = dark.sources?.openmaptiles;
-        if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
         // Same extraction as the 2D label overlay (basemaps.js): one label set
         // for both views, hidden here until the Satellite Labels switch is on.
         // basemaps.js is browser-only (Leaflet global at eval) while this module
         // must stay node-importable for the unit checks, so load it lazily here.
-        const { ofmSatLabelLayers } = await import('./basemaps.js');
+        const { ofmSatLabelLayers, OFM_DARK_STYLE_URL } = await import('./basemaps.js');
+        const res = await fetch(OFM_DARK_STYLE_URL, { signal: ctrl.signal });
+        if (!res.ok) throw new Error('OFM dark style ' + res.status);
+        const dark = await res.json();
+        const omt = dark.sources?.openmaptiles;
+        if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
         const labelLayers = ofmSatLabelLayers(dark, { visibility: 'none' });
         if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
         viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);

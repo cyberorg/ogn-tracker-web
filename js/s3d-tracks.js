@@ -636,16 +636,19 @@ function s3dThreeSegmentSignature(seg) {
 const S3D_SHADOW_SPACING_M = 120;
 const S3D_SHADOW_MAX_POINTS = 1500;
 const S3D_GROUND_TRACK_SOURCE = 'ogn-3d-ground-track';
+const S3D_GROUND_TRACK_HEAD_SOURCE = 'ogn-3d-ground-track-head';
 const S3D_GROUND_TRACK_FLUSH_MS = 100;
 
 // key -> { base: [[lon,lat], ...], cumDistM, revealDist, head }. base is the
 // full path; revealDist slices it (replay playhead) and head overrides the
-// last point (gliding marker join). Both are display-only projections of the
-// same GPS path, applied at flush time.
+// moving end (gliding marker join). The body is flushed at ~10 Hz; the moving
+// end (reveal tip / head) is drawn by a separate tiny source flushed per frame
+// so the line end stays glued to the ground dot instead of stepping.
 const s3dGroundTracks = new Map();
 let s3dGroundTrackTimer = null;
 let s3dGroundTrackLastFlushMs = 0;
 let s3dGroundTrackSeq = 0;
+let s3dGroundTrackTailRaf = null;
 
 function s3dShadowLonDelta(lon0, lon1) {
   let d = lon1 - lon0;
@@ -737,6 +740,7 @@ function s3dGroundTrackSetPath(key, samples) {
   e.revealDist = null;
   e.head = null;
   s3dScheduleGroundTrackFlush();
+  s3dScheduleGroundTrackTailFlush();
   return e;
 }
 
@@ -745,7 +749,8 @@ function s3dGroundTrackSetHead(key, lon, lat) {
   if (!e || !Number.isFinite(lon) || !Number.isFinite(lat)) return;
   if (e.head && e.head[0] === lon && e.head[1] === lat) return;
   e.head = [lon, lat];
-  s3dScheduleGroundTrackFlush();
+  // The body no longer carries the head, so only the tiny tail source repaints.
+  s3dScheduleGroundTrackTailFlush();
 }
 
 function s3dGroundTrackSetReveal(key, dist) {
@@ -753,10 +758,14 @@ function s3dGroundTrackSetReveal(key, dist) {
   if (!e || !(dist >= 0)) return;
   e.revealDist = dist;
   s3dScheduleGroundTrackFlush();
+  s3dScheduleGroundTrackTailFlush();
 }
 
 function s3dGroundTrackDelete(key) {
-  if (s3dGroundTracks.delete(key)) s3dScheduleGroundTrackFlush();
+  if (s3dGroundTracks.delete(key)) {
+    s3dScheduleGroundTrackFlush();
+    s3dScheduleGroundTrackTailFlush();
+  }
 }
 
 function s3dGroundTrackClear(prefix = '') {
@@ -766,38 +775,55 @@ function s3dGroundTrackClear(prefix = '') {
     s3dGroundTracks.delete(key);
     removed = true;
   }
-  if (removed) s3dScheduleGroundTrackFlush();
+  if (removed) {
+    s3dScheduleGroundTrackFlush();
+    s3dScheduleGroundTrackTailFlush();
+  }
 }
 
-// Partial reveal: cut at the playhead distance and append the interpolated
-// tip, so the ground track ends exactly under the gliding marker between
-// flushes instead of jumping a sample at a time.
-function s3dGroundTrackRevealCoords(base, cumDistM, dist) {
-  if (!cumDistM || cumDistM.length !== base.length || !(dist > 0)) return [];
+// Partial reveal: the body stops at the last SAMPLE at or before the playhead
+// distance; the interpolated tip (and any head) is drawn by the tail source so
+// it can glide per frame without re-uploading the whole line.
+function s3dGroundTrackRevealIndex(cumDistM, dist) {
+  if (!cumDistM || !(dist > 0)) return -1;
   let lo = 0, hi = cumDistM.length - 1;
   while (lo < hi) {
     const mid = (lo + hi + 1) >> 1;
     if (cumDistM[mid] <= dist) lo = mid; else hi = mid - 1;
   }
-  const out = base.slice(0, lo + 1);
-  if (lo + 1 < base.length && cumDistM[lo + 1] > cumDistM[lo]) {
-    const t = Math.max(0, Math.min(1, (dist - cumDistM[lo]) / (cumDistM[lo + 1] - cumDistM[lo])));
-    const a = base[lo], b = base[lo + 1];
-    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
-  }
-  return out;
+  return lo;
+}
+
+function s3dGroundTrackRevealTip(base, cumDistM, dist, lo) {
+  if (!base || lo < 0 || lo + 1 >= base.length || !(cumDistM[lo + 1] > cumDistM[lo])) return null;
+  const t = Math.max(0, Math.min(1, (dist - cumDistM[lo]) / (cumDistM[lo + 1] - cumDistM[lo])));
+  const a = base[lo], b = base[lo + 1];
+  return [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
 }
 
 function s3dGroundTrackCoords(e) {
   if (!e?.base) return null;
-  let coords = e.revealDist != null
-    ? s3dGroundTrackRevealCoords(e.base, e.cumDistM, e.revealDist)
-    : e.base;
-  if (coords.length >= 2 && e.head) {
-    coords = coords.slice();
-    coords[coords.length - 1] = e.head;
+  if (e.revealDist != null) {
+    const lo = s3dGroundTrackRevealIndex(e.cumDistM, e.revealDist);
+    if (lo < 1) return null;
+    return e.base.slice(0, lo + 1);
   }
-  return coords.length >= 2 ? coords : null;
+  return e.base.length >= 2 ? e.base : null;
+}
+
+// The moving end: from the body's tip to the gliding dot (head) or the
+// interpolated reveal tip.
+function s3dGroundTrackTail(e) {
+  if (!e?.base?.length) return null;
+  const body = s3dGroundTrackCoords(e);
+  const start = body ? body[body.length - 1] : e.base[0];
+  let end = e.head;
+  if (!end && e.revealDist != null) {
+    end = s3dGroundTrackRevealTip(e.base, e.cumDistM, e.revealDist, s3dGroundTrackRevealIndex(e.cumDistM, e.revealDist));
+  }
+  if (!end) return null;
+  if (start[0] === end[0] && start[1] === end[1]) return null;
+  return [start, end];
 }
 
 // setData is not free (the worker re-indexes the line), so all mutations in a
@@ -809,6 +835,34 @@ function s3dScheduleGroundTrackFlush() {
     s3dGroundTrackTimer = null;
     s3dFlushGroundTracks();
   }, wait);
+}
+
+// The moving tail is a couple of points per track, so it can repaint every
+// frame: that is what keeps the line end glued to the gliding ground dot.
+function s3dScheduleGroundTrackTailFlush() {
+  if (s3dGroundTrackTailRaf !== null) return;
+  const run = () => { s3dGroundTrackTailRaf = null; s3dFlushGroundTrackTails(); };
+  s3dGroundTrackTailRaf = typeof requestAnimationFrame === 'function'
+    ? requestAnimationFrame(run)
+    : setTimeout(run, 16);
+}
+
+function s3dFlushGroundTrackTails() {
+  const src = ctx.map3d()?.getSource?.(S3D_GROUND_TRACK_HEAD_SOURCE);
+  if (!src?.setData) return;
+  const features = [];
+  if (ctx.s3dTrackShadow()) {
+    for (const [key, e] of s3dGroundTracks) {
+      const tail = s3dGroundTrackTail(e);
+      if (!tail) continue;
+      features.push({
+        type: 'Feature',
+        properties: { __key: key },
+        geometry: { type: 'LineString', coordinates: tail }
+      });
+    }
+  }
+  src.setData({ type: 'FeatureCollection', features });
 }
 
 let s3dGroundTrackDrawnShadow = null;
@@ -823,6 +877,7 @@ function s3dSyncGroundTrackPref() {
   s3dGroundTrackDrawnShadow = on;
   s3dGroundTrackStyleSeq = seq;
   s3dScheduleGroundTrackFlush();
+  s3dScheduleGroundTrackTailFlush();
 }
 
 function s3dFlushGroundTracks() {
@@ -844,6 +899,8 @@ function s3dFlushGroundTracks() {
     }
   }
   src.setData({ type: 'FeatureCollection', features });
+  // The body tip just moved: re-anchor the tail to it.
+  s3dScheduleGroundTrackTailFlush();
 }
 
 // Tube ground track: the curve's ground path, keyed by the tube that owns it.
@@ -885,8 +942,11 @@ function s3dSyncShadowBridge(address, anchor, pose) {
 // the map's drape puts the line on the ground.
 function s3dConnectShadowToGround(address, lon, lat) {
   const key = 'bridge:' + address;
-  if (!s3dGroundTracks.has(key)) return;
-  s3dGroundTrackSetHead(key, lon, lat);
+  if (s3dGroundTracks.has(key)) s3dGroundTrackSetHead(key, lon, lat);
+  // Unified strip: its ground track ends at the same dot, so refresh that head
+  // here too - the 90 ms head pass alone left it stepping behind the dot.
+  const strip = s3dLiveStripLast(address);
+  if (strip?.shadow) s3dGroundTrackSetHead(strip.shadow.key, lon, lat);
 }
 
 function s3dReplaceThreeLines(group, segments) {

@@ -1885,7 +1885,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         followCtx.cineSubjectErrLatched && !fullTaskFrame
           ? Math.min(followCtx.CINE_SUBJECT_ERR_ZOOM_MAX(), Math.max(0.25, (errAbs - followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) / 12))
           : 0,
-        nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame ? followCtx.CINE_FRAME_WIDEN_ZOOM() : 0);
+        nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame ? Math.min(followCtx.CINE_FRAME_WIDEN_ZOOM(), Math.max(0.5, -(cine.zoom || 0) * 0.6)) : 0);
       // No snappy zooms: widen and re-tighten at the same unhurried rate.
       const errTau = 3.0;
       followCtx.cineSubjectErrZoom += (wantErrZoom - followCtx.cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
@@ -2085,8 +2085,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
     // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
+    // Live chase keeps its jumpTo: overlapping eases lag behind the subject.
     const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
-    const ease3D = animate || isReplayCine;
+    const ease3D = isReplayCine || (animate && !(chaseActive && !force));
     const duration3D = force
       ? Math.round(panDuration * 1000)
       : (isReplayCine ? Math.round(panDuration * 400) : Math.round(panDuration * 600));
@@ -2225,64 +2226,93 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     if (cine && !fullTaskFrame) {
       const pos = followCtx.cineSubjectScreenPos(lat, lon, alt);
       const nowW = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
-      const inView = pos
-        ? (!pos.behind && pos.x >= 0 && pos.x <= pos.w && pos.y >= 0 && pos.y <= pos.h)
-        : null;
-      followCtx.cineNoteSubjectLoss(inView, nowW, {
-        pitch: Number(followCtx.map3d().getPitch?.()), zoom: Number(followCtx.map3d().getZoom?.()),
-        x: pos?.x, y: pos?.y, w: pos?.w, h: pos?.h, behind: !!pos?.behind,
-      });
+      // Loss counter (diagnostic): measured on the ACTUAL position against the
+      // real viewport, as documented. A null position is "unknown", never a loss.
       if (pos) {
-        const margin = Math.max(-pos.x, pos.x - pos.w, -pos.y, pos.y - pos.h);
-        // Recovery guard: tighter thresholds for low-angle shots (engage 10px out, widen 50px out)
+        const inView = !pos.behind && pos.x >= 0 && pos.x <= pos.w && pos.y >= 0 && pos.y <= pos.h;
+        followCtx.cineNoteSubjectLoss(inView, nowW, {
+          pitch: Number(followCtx.map3d().getPitch?.()), zoom: Number(followCtx.map3d().getZoom?.()),
+          x: pos.x, y: pos.y, w: pos.w, h: pos.h, behind: !!pos.behind,
+        });
+      } else {
+        followCtx.cineNoteSubjectLoss(null, nowW, {});
+      }
+      if (pos) {
         const isLowAngleGuard = !!(cine && cine.belowM > 0);
-        const engageMargin = isLowAngleGuard ? 10 : 20;
-        const releaseMargin = isLowAngleGuard ? -10 : -20;
-        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? releaseMargin : engageMargin);
-        // Off-frame: widen for a few seconds - a pull-back shrinks the screen
-        // offset proportionally, so it always re-frames, unlike a pitch guess.
-        // Earlier widen for low-angle shots (50px vs 80px)
-        const widenMargin = isLowAngleGuard ? -50 : -80;
-        if (margin > widenMargin) followCtx.cineFrameWidenUntilMs = nowW + 8000;
-        // Low-angle shots (belowM > 0) place the subject near the bottom of
-        // the frame by design. Enable trim for these shots with DOWN steering
-        // when subject is in lower half, so it lifts back into frame.
-        const isLowAngle = !!(cine && cine.belowM > 0);
-        // Gentle pitch trim while the subject is above OR below the frame.
-        // Above: a high pitch aims at the ground past it, so the top edge cuts
-        // it off. Below: the subject sits nearly under the camera (terrain-safe
-        // eye lift), and the bottom edge only passes the nadir at low pitch -
-        // both cases want the pitch steered DOWN at a watched rate (no sudden
-        // moves), relaxing back once the subject is inside.
-        const vertOffPx = Math.max(0, -pos.y, pos.y - pos.h);
-        const belowPx = Math.max(0, pos.y - pos.h);
-        const trimMax = belowPx > 0 ? followCtx.CINE_FRAME_TRIM_MAX_DEG() * 1.7 : followCtx.CINE_FRAME_TRIM_MAX_DEG();
-        // Anticipatory weight from the real distance to the top/bottom edge
-        // while the subject is still inside (1 at the edge, 0 from 60 px in).
-        // `vertOffPx` is clamped at 0 inside the frame, so it cannot express
-        // proximity - using it made the "anticipatory" branch fire at full
-        // strength whenever the subject was anywhere in frame, a permanent
-        // pitch bias. The weight also scales the predictive turn coupling so
-        // a comfortably centred subject gets no pitch wobble at all.
-        const edgeDistPx = Math.min(pos.y, pos.h - pos.y);
-        const proxW = vertOffPx > 0 ? 0 : Math.max(0, Math.min(1, 1 - edgeDistPx / 60));
-        const turnRate = Number.isFinite(cine?.turnRateDegS) ? cine.turnRateDegS : 0;
-        const predPitch = proxW * Math.max(-4, Math.min(4, -turnRate * 0.2));
-        // Reactive trim when outside viewport; for low-angle shots, also steer
-        // DOWN when subject is in lower half (pos.y > pos.h * 0.6) to lift it.
-        const reactive = vertOffPx > 0
-          ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, pos.h)) * 12)
-          : (isLowAngle && pos.y > pos.h * 0.6 ? -Math.min(trimMax * 0.5, 2 + (pos.y / pos.h) * 6) : 0);
-        const anticipatory = -Math.min(trimMax * 0.5, proxW * 4);
-        const trimWant = reactive + anticipatory + predPitch;
-        const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
-        followCtx.cineFrameTrimAtMs = nowW;
-        // Adaptive: trim faster when the subject is further out.
-        const distFactor = Math.min(3, 1 + Math.abs(margin) / 60);
-        const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * distFactor * (belowPx > 0 ? 2 : 1);
-        const step = trimRate * dtT;
-        followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
-        if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
+        const isIntentionalOffset = cine && Math.abs(cine.forwardM) > 1;
+        // Intentional-offset shots (Side Profile, Wide Establish, etc.) never
+        // get their authored forwardM offset defeated by a stale guard from a
+        // previous non-offset shot.
+        if (isIntentionalOffset) { followCtx.cineSubjectGuardOn = false; followCtx.cineFrameTrimDeg = 0; }
+
+        // Predictive framing (user directive Dec 23 2026): the subject's path
+        // is known (replay) or inferable from course and speed (live), so the
+        // comfortable area is held by steering on where the subject WILL be,
+        // smoothly, rather than reacting after it has left.
+        // subject.speed is m/s in replay and km/h live (see the cine input above).
+        const speedKmh = Number(followCtx.replayActive()
+          ? Number(subject?.speed) * 3.6
+          : (subject?.speed ?? subject?.gs ?? 0));
+        const speedMps = Number.isFinite(speedKmh) ? speedKmh / 3.6 : 0;
+        const courseDeg = Number(subject?.course);
+        const predTime = 1.5; // seconds ahead to predict
+        let predPos = pos;
+        let predicted = false;
+        if (followCtx.replayActive() && !tourSubj && typeof followCtx.interpolateReplayFocusPosition === 'function') {
+          // Replay: the trajectory is known up front - use the real future
+          // position instead of a straight-line extrapolation.
+          const future = followCtx.interpolateReplayFocusPosition(followCtx.replayTsMs() + predTime * 1000);
+          if (future) {
+            predPos = followCtx.cineSubjectScreenPos(future.lat, future.lon, future.alt ?? alt) || pos;
+            predicted = true;
+          }
+        }
+        if (!predicted && speedMps > 0.5 && Number.isFinite(courseDeg)) {
+          const dLat = (speedMps * predTime * Math.cos(courseDeg * Math.PI / 180)) / 111000;
+          const dLon = (speedMps * predTime * Math.sin(courseDeg * Math.PI / 180)) /
+            (111000 * Math.max(0.2, Math.cos(lat * Math.PI / 180)));
+          predPos = followCtx.cineSubjectScreenPos(lat + dLat, lon + dLon, alt) || pos;
+        }
+        const p = predPos;
+        // Comfortable area: the central 60% (20% margin all sides, same as
+        // follow). Positive = predicted OUTSIDE that area.
+        const edge = followCtx.FOLLOW_EDGE_MARGIN();
+        const deadLeft = pos.w * edge;
+        const deadRight = pos.w * (1 - edge);
+        const deadTop = pos.h * edge;
+        const deadBottom = pos.h * (1 - edge);
+        const margin = Math.max(deadLeft - p.x, p.x - deadRight, deadTop - p.y, p.y - deadBottom);
+        // Pull back before leaving: widening re-frames the subject without a
+        // pitch guess and is the gentlest correction available. Applies even to
+        // intentional-offset shots.
+        if (margin > -100) followCtx.cineFrameWidenUntilMs = nowW + 8000;
+        if (!isIntentionalOffset) {
+          // The guard engages once the prediction leaves the comfortable area
+          // and releases 40 px back inside. It drops the chase lead and the
+          // cinematic forward offset so the frame can be re-acquired.
+          followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -40 : 0);
+          // Gentle pitch trim near the vertical edge (rate-limited below):
+          // a nudge, not a snap.
+          const vertOffPx = Math.max(0, deadTop - p.y, p.y - deadBottom);
+          const belowPx = Math.max(0, p.y - deadBottom);
+          const trimMax = belowPx > 0 ? followCtx.CINE_FRAME_TRIM_MAX_DEG() * 1.7 : followCtx.CINE_FRAME_TRIM_MAX_DEG();
+          const edgeDistPx = Math.min(p.y - deadTop, deadBottom - p.y); // + = inside the comfortable area
+          const proxW = vertOffPx > 0 ? 0 : Math.max(0, Math.min(1, 1 - Math.max(0, edgeDistPx) / 100));
+          const turnRate = Number.isFinite(cine?.turnRateDegS) ? cine.turnRateDegS : 0;
+          const predPitch = proxW * Math.max(-4, Math.min(4, -turnRate * 0.2));
+          const reactive = vertOffPx > 0
+            ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, p.h)) * 12)
+            : (isLowAngleGuard && p.y > p.h * 0.6 ? -Math.min(trimMax * 0.5, 2 + (p.y / p.h) * 6) : 0);
+          const anticipatory = -Math.min(trimMax * 0.5, proxW * 4);
+          const trimWant = reactive + anticipatory + predPitch;
+          const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
+          followCtx.cineFrameTrimAtMs = nowW;
+          const distFactor = Math.min(3, 1 + Math.max(0, margin) / 60);
+          const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * distFactor * (belowPx > 0 ? 2 : 1);
+          const step = trimRate * dtT;
+          followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
+          if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
+        }
       }
     }
   }

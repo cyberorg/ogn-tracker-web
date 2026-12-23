@@ -8,6 +8,11 @@ import { measureMode, addMeasurePoint } from './measure.js';
 
 let ctx = null;
 const $ = id => document.getElementById(id);
+// Marker-motion throttle: ~30fps instead of display-refresh (~60fps). Replay
+// aircraft glide slowly; 30fps is smooth enough and cuts the per-frame
+// projection + DOM update cost nearly in half.
+let s3dLastMarkerMotionMs = 0;
+const S3D_MARKER_MOTION_INTERVAL_MS = 33;
 
 function s3dUpdateMarkerStateClasses(item) {
   if (!item?.el) return;
@@ -1470,14 +1475,22 @@ function s3dUpdateDomLabelsCollision() {
 
 function s3dScheduleMarkerMotion() {
   if (ctx.map3dPaused()) return;
-  // During replay, markers move continuously via interpolation
-  const isReplayMoving = ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.());
-  if (ctx.s3dDomMarkerSyncRaf !== null && !isReplayMoving) return;
+  // One rAF chain only. While replaying, a second call used to overwrite the
+  // pending id and start an extra self-perpetuating chain (each render event
+  // added one more) - unbounded rAF callbacks per frame.
+  if (ctx.s3dDomMarkerSyncRaf !== null) return;
+  const replayMoving = () => ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.());
+  const isReplayMoving = replayMoving();
   ctx.s3dDomMarkerSyncRaf = requestAnimationFrame(() => {
     ctx.s3dDomMarkerSyncRaf = null;
-    s3dUpdateDomMarkerPositions();
+    const moving = replayMoving();
+    const now = performance.now();
+    if (now - s3dLastMarkerMotionMs >= S3D_MARKER_MOTION_INTERVAL_MS || !moving) {
+      s3dLastMarkerMotionMs = now;
+      s3dUpdateDomMarkerPositions();
+    }
     // Re-schedule if still replaying
-    if (isReplayMoving) s3dScheduleMarkerMotion();
+    if (moving) s3dScheduleMarkerMotion();
   });
 }
 

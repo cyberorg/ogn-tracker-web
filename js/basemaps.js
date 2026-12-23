@@ -219,7 +219,7 @@ export const satelliteLayer = (() => {
 // non-interactive MapLibre GL instance mounted inside the Leaflet map and kept
 // in sync with its camera. The Satellite Labels overlay toggles it, and (like
 // sat3D) it only shows while the Satellite base layer is active.
-const OFM_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+export const OFM_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
 const MAPLIBRE_MODULE_URL = 'https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.mjs';
 const OFM_LABEL_FETCH_TIMEOUT_MS = 8000;
 const SAT_LABELS_RETRY_MS = 5 * 60000;
@@ -293,7 +293,9 @@ export const satelliteLabelsLayer = new (L.Layer.extend({
   },
   getEvents() {
     return {
-      move: this._syncCamera,
+      // Do NOT sync on every `move` — that forces MapLibre to re-render all
+      // label tiles continuously during pan/zoom. Wait until movement settles.
+      moveend: this._syncCamera,
       resize: this._onResize,
       zoomanim: this._onZoomAnim,
       zoomend: this._onZoomEnd,
@@ -322,7 +324,16 @@ export const satelliteLabelsLayer = new (L.Layer.extend({
   _syncBase() {
     this._show = !!this._map && this._map.hasLayer(satelliteLayer);
     if (this._container) this._container.style.visibility = this._show ? '' : 'hidden';
+    // Hidden labels must not keep tiles and a WebGL context alive: drop the
+    // GL instance and rebuild it on the next show (style promise + tiles are
+    // cached, so the rebuild is cheap).
+    if (!this._show) { this._dropGl(); return; }
     this._syncCamera();
+  },
+  _dropGl() {
+    if (!this._gl) return;
+    try { this._gl.remove(); } catch (_) {}
+    this._gl = null;
   },
   _onLayerChange(e) {
     if (e.layer === satelliteLayer) this._syncBase();
