@@ -30,6 +30,16 @@ function clog(string $msg): void {
 const TRACK_EXPIRE_SECONDS    = 86400; // 24 hours for flight tracks
 const TRACK_MIN_INTERVAL       = 15;    // Min seconds between track points for other types
 const TRACK_MIN_INTERVAL_GLIDER = 1;    // Max 1 track point per second for glider/hang glider/paraglider
+// Track hygiene: a fix that alternates away and back is a GPS glitch or one
+// address shared by two devices, not a flight. Same rule as the client's
+// isTrackSpike (track-enrich.js) so tracks are clean at the source.
+const TRACK_SPIKE_MAX_KMH      = 100.0; // both legs must exceed this
+const TRACK_SPIKE_MIN_LEG_M    = 40.0;  // ignore jitter-sized legs
+const TRACK_SPIKE_MIN_TURN_DEG = 150.0; // a true reversal, not a fast straight leg
+// APRS "/HHMMSSh" carries the packet's own time. It is trusted only within
+// this window of receipt: relays can be hours late (receipt is safer then) and
+// some receivers write local time instead of UTC.
+const TRACK_PACKET_TIME_MAX_SKEW_S = 600;
 const FLUSH_INTERVAL       = 1.0;   // Batch-write to SQLite every second (fresh positions reach the proxy sooner)
 const DDB_SYNC_INTERVAL    = 86400; // Refresh full DDB (and PureTrack labels) at most once a day
 const PURETRACK_LABELS_URL = 'https://puretrack.io/api/labels.json';
@@ -452,6 +462,43 @@ function is_implausible_altitude_jump(?array $prev, ?float $alt, int $ts, int $t
     $dt = max(0, $ts - (int)($prev['ts'] ?? 0));
     $allowedM = max_plausible_climb_mps($type) * $dt + ALT_JUMP_TOLERANCE_M;
     return abs($alt - (float)$prevAlt) > $allowedM;
+}
+
+/**
+ * Event time of an APRS packet: the "/HHMMSSh" field every OGN line carries,
+ * resolved against the receipt date (nearest day, so midnight rollover works).
+ * Falls back to receipt time when the field is missing or implausible - a
+ * track is never stamped with a skewed receiver clock.
+ */
+function packet_event_ts(string $line, int $now): int {
+    if (!preg_match('/\/(\d{2})(\d{2})(\d{2})h/', $line, $m)) return $now;
+    $h = (int)$m[1]; $mi = (int)$m[2]; $s = (int)$m[3];
+    if ($h > 23 || $mi > 59 || $s > 59) return $now;
+    $ts = $now - ($now % 86400) + $h * 3600 + $mi * 60 + $s;
+    if ($ts - $now > 43200) $ts -= 86400;
+    elseif ($now - $ts > 43200) $ts += 86400;
+    return abs($ts - $now) > TRACK_PACKET_TIME_MAX_SKEW_S ? $now : $ts;
+}
+
+/** True when fix $b alternates away and back between $a and $c (client rule). */
+function is_track_spike(?array $a, array $b, array $c): bool {
+    if ($a === null) return false;
+    $ab = haversine_km((float)$a['lat'], (float)$a['lon'], (float)$b['lat'], (float)$b['lon']) * 1000.0;
+    $bc = haversine_km((float)$b['lat'], (float)$b['lon'], (float)$c['lat'], (float)$c['lon']) * 1000.0;
+    if ($ab < TRACK_SPIKE_MIN_LEG_M || $bc < TRACK_SPIKE_MIN_LEG_M) return false;
+    $dtab = (int)$b['ts'] - (int)$a['ts'];
+    $dtbc = (int)$c['ts'] - (int)$b['ts'];
+    if ($dtab <= 0 || $dtbc <= 0) return false;
+    if (($ab / $dtab) * 3.6 <= TRACK_SPIKE_MAX_KMH) return false;
+    if (($bc / $dtbc) * 3.6 <= TRACK_SPIKE_MAX_KMH) return false;
+    // Turn angle at $b in a local flat frame.
+    $coslat = cos(deg2rad((float)$b['lat']));
+    $x1 = ((float)$b['lon'] - (float)$a['lon']) * $coslat; $y1 = (float)$b['lat'] - (float)$a['lat'];
+    $x2 = ((float)$c['lon'] - (float)$b['lon']) * $coslat; $y2 = (float)$c['lat'] - (float)$b['lat'];
+    $l1 = hypot($x1, $y1); $l2 = hypot($x2, $y2);
+    if (!($l1 > 0 && $l2 > 0)) return false;
+    $cos = max(-1.0, min(1.0, ($x1 * $x2 + $y1 * $y2) / ($l1 * $l2)));
+    return acos($cos) * 180.0 / M_PI >= TRACK_SPIKE_MIN_TURN_DEG;
 }
 
 function is_emergency_packet(string $line): int {
@@ -911,6 +958,7 @@ $stmtInsertTrack = $pdo->prepare('
     INSERT OR IGNORE INTO tracks (id, ts, lat, lon, alt, type)
     VALUES (:id, :ts, :lat, :lon, :alt, :type)
 ');
+$stmtDeleteTrack = $pdo->prepare('DELETE FROM tracks WHERE id = :id AND ts = :ts');
 $stmtInsertThermal = $pdo->prepare('
     INSERT OR REPLACE INTO thermals (id, ts, lat, lon, intensity)
     VALUES (:id, :ts, :lat, :lon, :intensity)
@@ -1257,6 +1305,8 @@ $thermalBatch   = [];
 $touchBatch     = [];
 $nameBatch      = [];
 $lastTrackPoint = [];
+$trackPrev      = [];  // second-newest stored track point per id (spike test)
+$trackLast      = [];  // newest stored track point per id
 $lastThermalPoint = [];
 $thermalStreak = [];
 $lastKnownPos   = [];
@@ -1578,9 +1628,34 @@ while (microtime(true) < $deadline) {
                     $logPoint = ($moved && $elapsed);
 
                     if ($logPoint) {
+                        // Stamp the packet's own time (clamped) instead of receipt:
+                        // a relayed burst compressed into a few receipt seconds
+                        // otherwise reads as an impossible flight.
+                        $fixTs = packet_event_ts($line, $now);
+                        $last = $trackLast[$id] ?? null;
+                        $inOrder = $last === null || $fixTs > (int)$last['ts'];
+                        if ($inOrder && $last !== null
+                            && is_track_spike($trackPrev[$id] ?? null, $last, ['ts' => $fixTs, 'lat' => $lat, 'lon' => $lon])) {
+                            // The middle fix alternates away and back: drop it and
+                            // keep the line whole - it may still be in this batch.
+                            $removed = false;
+                            foreach ($trackBatch as $bi => $bt) {
+                                if ($bt['id'] === $id && $bt['ts'] === $last['ts']) {
+                                    unset($trackBatch[$bi]);
+                                    $removed = true;
+                                    break;
+                                }
+                            }
+                            if (!$removed) $stmtDeleteTrack->execute([':id' => $id, ':ts' => $last['ts']]);
+                            $last = $trackPrev[$id] ?? null;
+                        }
+                        if ($inOrder) {
+                            $trackPrev[$id] = $last;
+                            $trackLast[$id] = ['ts' => $fixTs, 'lat' => $lat, 'lon' => $lon];
+                        }
                         $trackBatch[] = [
                             'id'  => $id,
-                            'ts'  => $now,
+                            'ts'  => $fixTs,
                             'lat' => $lat,
                             'lon' => $lon,
                             'alt' => $alt,

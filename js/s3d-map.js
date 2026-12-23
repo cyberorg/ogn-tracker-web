@@ -529,6 +529,8 @@ let s3dCorridorJobs = { total: 0, done: 0 };
 function s3dCancelReplayCorridor() {
   if (s3dCorridorAbort) { s3dCorridorAbort.abort(); s3dCorridorAbort = null; }
   s3dCorridorKey = '';
+  s3dCorridorBucketState = [];
+  s3dCorridorFingerprint = '';
 }
 
 const s3dCorridorTile = (level, lat, lon) => {
@@ -539,6 +541,88 @@ const s3dCorridorTile = (level, lat, lon) => {
     y: Math.min(n - 1, Math.max(0, Math.floor((1 - Math.log(Math.tan(rad) + 1 / Math.cos(rad)) / Math.PI) / 2 * n)))
   };
 };
+
+const S3D_CORRIDOR_BUCKET_MS = 120000; // content-time bucket for ready-frontier queries
+// Per-bucket fetch state for the current corridor (parallel to its buckets):
+// [{startMs, demTotal, demDone, imgTotal, imgDone}]. Reset on cancel/re-key.
+let s3dCorridorBucketState = [];
+let s3dCorridorFingerprint = '';
+
+// Decimated track walk grouped into content-time buckets. Points may be
+// {lat, lon, tsMs} objects or [lat, lon, alt, tsSec] arrays; points without
+// timestamps land in a single startMs=null bucket. Bucket = floor(ts/bucketMs).
+function corridorBuckets(points, bucketMs = S3D_CORRIDOR_BUCKET_MS) {
+  if (!Array.isArray(points)) return [];
+  const tsOf = pt => Array.isArray(pt)
+    ? (Number.isFinite(pt[3]) ? pt[3] * 1000 : null)
+    : (Number.isFinite(pt?.tsMs) ? pt.tsMs : (Number.isFinite(pt?.ts) ? pt.ts * 1000 : null));
+  const stepDeg = S3D_CORRIDOR_STEP_M / 111320;
+  const byStart = new Map();
+  let lastPt = null;
+  for (const raw of points) {
+    const pt = Array.isArray(raw) ? { lat: raw[0], lon: raw[1] } : { lat: raw?.lat, lon: raw?.lon };
+    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    if (lastPt && Math.abs(pt.lat - lastPt.lat) + Math.abs(pt.lon - lastPt.lon) < stepDeg) continue;
+    lastPt = pt;
+    const tsMs = tsOf(raw);
+    const startMs = tsMs == null ? null : Math.floor(tsMs / bucketMs) * bucketMs;
+    if (!byStart.has(startMs)) byStart.set(startMs, { startMs, pts: [] });
+    byStart.get(startMs).pts.push({ lat: pt.lat, lon: pt.lon, tsMs });
+  }
+  // Buckets span the track's whole time range even where the decimated walk
+  // has no point (tight circling: one walk point covers 400 m+ of pads, so
+  // empty buckets ride on neighbours' tiles and are ready by definition).
+  let minTs = Infinity, maxTs = -Infinity;
+  for (const raw of points) {
+    const tsMs = tsOf(raw);
+    if (tsMs != null) { if (tsMs < minTs) minTs = tsMs; if (tsMs > maxTs) maxTs = tsMs; }
+  }
+  if (Number.isFinite(minTs) && Number.isFinite(maxTs)) {
+    for (let s = Math.floor(minTs / bucketMs) * bucketMs; s <= Math.floor(maxTs / bucketMs) * bucketMs; s += bucketMs) {
+      if (!byStart.has(s)) byStart.set(s, { startMs: s, pts: [] });
+    }
+  }
+  return [...byStart.values()].sort((a, b) => (a.startMs ?? -Infinity) - (b.startMs ?? -Infinity));
+}
+
+function corridorFingerprint(points) {
+  const ll = pt => Array.isArray(pt) ? { lat: pt[0], lon: pt[1] } : { lat: pt?.lat, lon: pt?.lon };
+  const first = ll(points[0]), last = ll(points[points.length - 1]);
+  return `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}`;
+}
+
+// True when every bucket overlapping [tsMs, tsMs+aheadMs] has its DEM tiles.
+// Fingerprint mismatch (different track than the running prefetch) -> false.
+function s3dCorridorReadyAt(points, tsMs, aheadMs = S3D_CORRIDOR_BUCKET_MS) {
+  if (!Array.isArray(points) || points.length < 2 || !s3dCorridorBucketState.length) return false;
+  if (corridorFingerprint(points) !== s3dCorridorFingerprint) return false;
+  const end = tsMs + aheadMs;
+  for (const b of s3dCorridorBucketState) {
+    const overlaps = b.startMs == null || (b.startMs < end && b.startMs + S3D_CORRIDOR_BUCKET_MS > tsMs);
+    if (overlaps && b.demTotal > 0 && b.demDone < b.demTotal) return false;
+  }
+  return true;
+}
+
+// Furthest content time (ms) terrain is DEM-ready through, scanning forward
+// from tsMs: the end of the last consecutive ready bucket, or the start of
+// the first not-ready bucket (>= tsMs; tsMs itself when its bucket is not
+// ready). Fingerprint mismatch / no state -> tsMs (no advance granted).
+function s3dCorridorReadyThrough(points, tsMs) {
+  if (!Array.isArray(points) || points.length < 2 || !s3dCorridorBucketState.length) return tsMs;
+  if (corridorFingerprint(points) !== s3dCorridorFingerprint) return tsMs;
+  let through = tsMs;
+  for (const b of s3dCorridorBucketState) {
+    if (b.startMs == null) {
+      if (b.demTotal > 0 && b.demDone < b.demTotal) return through;
+      return Infinity;
+    }
+    if (b.startMs + S3D_CORRIDOR_BUCKET_MS <= tsMs) continue; // entirely behind
+    if (b.demTotal > 0 && b.demDone < b.demTotal) return b.startMs <= tsMs ? tsMs : Math.max(through, b.startMs);
+    through = Math.max(through, b.startMs + S3D_CORRIDOR_BUCKET_MS);
+  }
+  return through;
+}
 
 function s3dPrefetchReplayCorridor(points) {
   const m = ctx.map3d;
@@ -558,23 +642,21 @@ function s3dPrefetchReplayCorridor(points) {
   // arrays (server tracks): normalise once.
   const ll = pt => Array.isArray(pt) ? { lat: pt[0], lon: pt[1] } : { lat: pt?.lat, lon: pt?.lon };
   const first = ll(points[0]), last = ll(points[points.length - 1]);
-  const key = `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}:${imagery ? 'i' : ''}${dem ? 'd' : ''}`;
+  const fingerprint = `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}`;
+  // Decimate to a fixed spacing (local metres) grouped into content-time
+  // buckets: a 100 km flight walks a few hundred samples, not tens of
+  // thousands of fixes, and readiness can be queried per bucket ahead.
+  const buckets = corridorBuckets(points);
+  if (!buckets.length) return;
+  const key = `${fingerprint}:${imagery ? 'i' : ''}${dem ? 'd' : ''}:b${buckets.length}`;
   if (key === s3dCorridorKey) return;
   s3dCancelReplayCorridor();
   s3dCorridorKey = key;
-  // Decimate to a fixed spacing (local metres): a 100 km flight walks a few
-  // hundred samples, not tens of thousands of fixes.
-  const stepDeg = S3D_CORRIDOR_STEP_M / 111320;
-  const walk = [];
-  let lastPt = null;
-  for (const raw of points) {
-    const pt = ll(raw);
-    if (!Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
-    if (!lastPt || Math.abs(pt.lat - lastPt.lat) + Math.abs(pt.lon - lastPt.lon) >= stepDeg) { walk.push(pt); lastPt = pt; }
-  }
-  if (!walk.length) return;
+  s3dCorridorFingerprint = fingerprint;
+  s3dCorridorBucketState = buckets.map(b => ({ startMs: b.startMs, demTotal: 0, demDone: 0, imgTotal: 0, imgDone: 0 }));
   const jobs = [];
-  const pushBox = (level, pt, urlTemplate, mode, cap) => {
+  const pushBox = (level, pt, urlTemplate, mode, cap, bucketIdx, kind) => {
+    const st = s3dCorridorBucketState[bucketIdx];
     const dLat = S3D_CORRIDOR_PAD_M / 111320;
     const dLon = S3D_CORRIDOR_PAD_M / (111320 * Math.max(0.1, Math.cos(pt.lat * Math.PI / 180)));
     const a = s3dCorridorTile(level, pt.lat - dLat, pt.lon - dLon);
@@ -583,22 +665,28 @@ function s3dPrefetchReplayCorridor(points) {
     const y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
     for (let x = a.x; x <= b.x; x++) {
       for (let y = y0; y <= y1; y++) {
-        if (jobs.length >= cap) return;
+        // Count every examined tile BEFORE the cap check (review I9): tiles
+        // skipped at the cap must stay un-ready, never silently "done".
+        if (st) { if (kind === 'dem') st.demTotal++; else st.imgTotal++; }
+        if (jobs.length >= cap) continue;
         const tkey = `${level}/${x}/${y}`;
-        if (s3dPrefetched.has(tkey)) continue;
+        if (s3dPrefetched.has(tkey)) { if (st) { if (kind === 'dem') st.demDone++; else st.imgDone++; } continue; }
         s3dPrefetched.add(tkey);
-        jobs.push({ url: urlTemplate.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode });
+        jobs.push({ url: urlTemplate.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode, bucketIdx, kind });
       }
     }
   };
   // DEM first (terrain mesh + camera elevation, cheap at z12), then imagery
-  // levels ascending - wide framings are the first warmed.
-  if (dem) for (const pt of walk) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', S3D_CORRIDOR_MAX_TILES);
+  // levels ascending - wide framings are the first warmed. Buckets ascend in
+  // content time so the playhead's neighbourhood warms first.
+  buckets.forEach((bucket, bi) => {
+    if (dem) for (const pt of bucket.pts) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', S3D_CORRIDOR_MAX_TILES, bi, 'dem');
+  });
   if (imagery) {
     for (const level of S3D_CORRIDOR_LEVELS) {
-      for (const pt of walk) {
+      for (let bi = 0; bi < buckets.length; bi++) {
         if (jobs.length >= S3D_CORRIDOR_MAX_TILES) break;
-        pushBox(level, pt, imagery, 'no-cors', S3D_CORRIDOR_MAX_TILES);
+        for (const pt of buckets[bi].pts) pushBox(level, pt, imagery, 'no-cors', S3D_CORRIDOR_MAX_TILES, bi, 'img');
       }
     }
   }
@@ -614,13 +702,19 @@ function s3dPrefetchReplayCorridor(points) {
       const job = jobs[idx++];
       try { await fetch(job.url, { signal: ctl.signal, mode: job.mode }); } catch (err) {}
       s3dCorridorJobs.done++;
+      const st = s3dCorridorBucketState[job.bucketIdx];
+      if (st) { if (job.kind === 'dem') st.demDone++; else st.imgDone++; }
     }
   };
   Promise.allSettled(Array.from({ length: Math.min(conc, jobs.length) }, worker))
     .then(() => { if (s3dCorridorAbort === ctl) s3dCorridorAbort = null; });
 }
 
-export { s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, s3dCorridorJobs };
+export { s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, s3dCorridorJobs, corridorBuckets, s3dCorridorReadyAt, s3dCorridorReadyThrough, S3D_CORRIDOR_BUCKET_MS };
+// Diagnostics snapshot (bucket counters never otherwise leave the module).
+export function s3dCorridorDebugState() {
+  return { key: s3dCorridorKey, jobs: { ...s3dCorridorJobs }, buckets: s3dCorridorBucketState.map(b => ({ ...b })) };
+}
 
 function setup3DLayers() {
   // The initial load handler and a base-style swap can both finish after the
@@ -1103,6 +1197,7 @@ async function ensure3DMap() {
     if (s3dIsDemErrorEvent(e)) s3dMarkTerrainDegraded();
   });
   ctx.map3d.on('click', e => {
+    ctx.noteMapClick?.(e.point);
     ctx.s3dCloseTaskPopup();
     const origEvent = e?.originalEvent;
     const domTarget = origEvent?.target;
@@ -1145,15 +1240,18 @@ async function ensure3DMap() {
         if (ll) addMeasurePoint(ll.lat, ll.lng);
         return;
       }
-      const clusterId = hit.properties?.cluster_id;
-      const source = ctx.map3d.getSource(ctx.S3D_BULK());
-      if (!source || clusterId == null) return;
-      Promise.resolve(source.getClusterExpansionZoom(clusterId)).then(zoom => {
-        if (!ctx.map3d || !ctx.map3dActive()) return;
-        const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
-        const nextZoom = Number.isFinite(zoom) ? Math.min(zoom, 18) : Math.min(ctx.map3d.getZoom() + 1, 18);
-        ctx.map3d.easeTo({ center, zoom: nextZoom, duration: 300 });
-      }).catch(() => {});
+      const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
+      const curZoom = Number(ctx.map3d.getZoom());
+      // The clustered source stops clustering at S3D_BULK_CLUSTER_MAX_ZOOM and
+      // bulk mode only exits ABOVE S3D_BULK_EXIT_ZOOM, so a cluster tap has one
+      // useful destination: the first zoom past the exit, where the tapped
+      // cluster's contents are individual markers. Asking the source for the
+      // expansion zoom added a worker round-trip that can hang forever on a
+      // stale cluster id (the live source re-indexes every few seconds) - the
+      // tap was then a silent no-op - and its value is bounded by the cluster
+      // max anyway.
+      const targetZoom = Math.min(18, Math.max(curZoom + 1, ctx.S3D_BULK_EXIT_ZOOM() + 1));
+      ctx.map3d.easeTo({ center, zoom: targetZoom, duration: 300 });
       return;
     }
     if (hitLayer === 'ogn-3d-bulk-points') {

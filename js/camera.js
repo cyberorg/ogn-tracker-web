@@ -33,10 +33,15 @@ const FPV_LOOK_TAU = 0.35;           // spring-back time constant (s)
 const FPV_ZOOM_OFFSET_MIN = -4;
 const FPV_ZOOM_OFFSET_MAX = 4;
 const FPV_ZOOM_DEADBAND = 0.04;      // ignore sub-deadband solver zoom drift
-// Bank/roll: the horizon banks with the smoothed turn rate like a real cockpit.
-const FPV_BANK_FACTOR = 0.6;         // deg of roll per deg/s of turn
-const FPV_BANK_MAX_DEG = 25;
+// Bank/roll (STL pattern): roll from the heading change over a 1 s window,
+// heavily damped (delta/64, cap 11.25 deg, deadband + reversal zero below) so
+// the FPV horizon stays near level through thermals instead of coupling to
+// every turn-rate wiggle (previous: 0.6 deg roll per deg/s, cap 25 deg).
+const FPV_BANK_DELTA_WINDOW_S = 1.0;
+const FPV_ROLL_MAX_DEG = 11.25;
+const FPV_ROLL_DEADBAND_DEG = 2.0;   // course-delta (deg) below which no roll is applied
 const FPV_BANK_TAU = 1.0;
+const FPV_ROLL_DIVISOR = 64;   // deg of course-delta per deg of roll
 // Unified camera smoothing: pitch and zoom share the eye-altitude time constant.
 const FPV_CAM_TAU = 0.9;
 const FPV_CLIMB_TAU = 2.5;           // slow climb EMA behind the pitch target
@@ -57,6 +62,7 @@ let fpvSmoothClimbAtMs = 0;
 let fpvBankRollDeg = null;       // smoothed bank angle applied as camera roll
 let fpvBankRollAtMs = 0;
 let fpvBankRateSmooth = null;    // pre-smoothed turn rate feeding the bank target
+let fpvBankPrevRateSmooth = null; // previous sample's smoothed rate (reversal detection)
 let fpvLastRollDeg = 0;          // roll actually applied last frame (HUD uses it)
 const fpvTurnRateState = { rate: null, prevCourse: null, prevTsMs: null };
 let fpvLookLatched = false;      // double-tap free look: offset latches, no spring-back
@@ -192,6 +198,7 @@ export function resetFpvState() {
   fpvBankRollDeg = null;
   fpvBankRollAtMs = 0;
   fpvBankRateSmooth = null;
+  fpvBankPrevRateSmooth = null;
   fpvLastRollDeg = 0;
   fpvTurnRateState.rate = null;
   fpvTurnRateState.prevCourse = null;
@@ -433,6 +440,23 @@ function fpvTurnRateNow() {
  * right: the horizon rotates counterclockwise on screen, which is a negative
  * MapLibre roll. Flip the sign if a MapLibre build rolls the other way.
  */
+// Replay-cine desired course (Task 7): the enriched multi-segment course at
+// the playhead when available, else the chase follower's output (held-value
+// semantics preserved by the caller on null).
+export function cineDesiredCourse(enrichedCourse, fallbackCourse) {
+  if (Number.isFinite(enrichedCourse)) return enrichedCourse;
+  return Number.isFinite(fallbackCourse) ? fallbackCourse : null;
+}
+
+// STL FPV roll: heading delta over the window / 64 (deg), capped ±11.25 deg,
+// zero inside the ±11.25 deg deadband and on turn-direction reversal.
+export function fpvRollForTurn(turnRateDegS, courseDeltaDeg, prevTurnRateDegS = null) {
+  if (!Number.isFinite(courseDeltaDeg) || Math.abs(courseDeltaDeg) <= FPV_ROLL_DEADBAND_DEG) return 0;
+  if (Number.isFinite(prevTurnRateDegS) && prevTurnRateDegS !== 0 &&
+      Number.isFinite(turnRateDegS) && Math.sign(turnRateDegS) !== Math.sign(prevTurnRateDegS)) return 0;
+  return Math.max(-FPV_ROLL_MAX_DEG, Math.min(FPV_ROLL_MAX_DEG, courseDeltaDeg / FPV_ROLL_DIVISOR));
+}
+
 function fpvBankRoll() {
   const rate = fpvTurnRateNow();
   const now = performance.now();
@@ -448,8 +472,10 @@ function fpvBankRoll() {
     fpvBankRateSmooth = fpvBankRateSmooth == null ? 0 : fpvBankRateSmooth * Math.exp(-dtR / 1.2);
   }
   const effRate = fpvBankRateSmooth;
+  const prevRate = fpvBankPrevRateSmooth;
+  fpvBankPrevRateSmooth = effRate;
   const target = Number.isFinite(effRate)
-    ? Math.max(-FPV_BANK_MAX_DEG, Math.min(FPV_BANK_MAX_DEG, effRate * FPV_BANK_FACTOR))
+    ? fpvRollForTurn(effRate, effRate * FPV_BANK_DELTA_WINDOW_S, prevRate)
     : 0;
   if (!Number.isFinite(fpvBankRollDeg)) {
     fpvBankRollDeg = target;
@@ -1726,6 +1752,18 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     chaseHeading = Number.isFinite(followCtx.cineGimbalHeading) ? followCtx.cineGimbalHeading : Number(followCtx.map3d().getBearing?.());
     if (!Number.isFinite(chaseHeading)) chaseHeading = null;
   }
+  // Replay-cine desired course (Task 7): the enriched multi-segment course at
+  // the playhead — a pure function of content time, pre-smoothed at load —
+  // replaces the chase follower output as gimbal/director input. Plain chase,
+  // FPV and live keep the follower instrument byte-identical. Gaps fall back
+  // to the follower (held-value semantics above preserved).
+  let cineCourse = chaseHeading;
+  if (followCtx.cinematicMode() && followCtx.replayActive() && !fpvOnly &&
+      typeof followCtx.enrichedCourseAt === 'function' && typeof followCtx.enrichedFocusPoints === 'function') {
+    const enriched = followCtx.enrichedFocusPoints();
+    const ec = enriched ? followCtx.enrichedCourseAt(enriched, followCtx.replayTsMs()) : null;
+    cineCourse = cineDesiredCourse(ec, chaseHeading);
+  }
   // Cinematic layer: shape the chase pose only (orbit, pitch, forward lead,
   // bank, Dutch angle, elevation, zoom). It never selects a track or changes
   // the follow target, and it is skipped in FPV where the eye path owns the camera.
@@ -1741,7 +1779,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   // director (turn rate and sun framing simply skip it).
   const cine = (followCtx.cinematicMode() && use3D && chaseActive && !fpvOnly && !force)
     ? followCtx.cineUpdate({
-        course: Number.isFinite(chaseHeading) ? chaseHeading : null,
+        course: Number.isFinite(cineCourse) ? cineCourse : null,
         lat, lon,
         altM: Number.isFinite(alt) ? alt : null,
         speedKmh: tourSubj
@@ -1754,6 +1792,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         fullTaskZoom: tourSubj?.fitZoom,
         baseZoom: followCtx.cineBaseZoom,
         tourSubject: !!tourSubj,
+        // Storyboard (focused replay only): segment shot at the playhead, a
+        // pure function of content time. Tour subjects stay reactive.
+        storyboardShot: tourSubj ? null : (typeof followCtx.cineStoryboardShotAt === 'function' ? followCtx.cineStoryboardShotAt() : null),
         tourVisit: tourSubj?.kind === 'visit',
         tourTravel: Number(tourSubj?.travelWeight) || 0,
         travelBox: tourSubj?.travelBox || null
@@ -1788,7 +1829,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0);
       const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace / spinScale;
       const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace / spinScale;
-      const gimbalTargetRaw = ((chaseHeading % 360) + 360) % 360;
+      const gimbalTargetRaw = ((Number.isFinite(cineCourse) ? cineCourse : chaseHeading) % 360 + 360) % 360;
       const dtTarget = Math.max(0, Math.min(0.25, (nowW - (followCtx.cineGimbalTargetAtMs || nowW)) / 1000));
       followCtx.cineGimbalTargetAtMs = nowW;
       const prevTargetSm = followCtx.cineGimbalTargetSm;
@@ -1846,7 +1887,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           : 0,
         nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame ? followCtx.CINE_FRAME_WIDEN_ZOOM() : 0);
       // No snappy zooms: widen and re-tighten at the same unhurried rate.
-      const errTau = 1.6;
+      const errTau = 3.0;
       followCtx.cineSubjectErrZoom += (wantErrZoom - followCtx.cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
       if (Math.abs(followCtx.cineSubjectErrZoom) < 0.01) followCtx.cineSubjectErrZoom = 0;
       chaseHeading = followCtx.cineGimbalHeading;
@@ -2191,31 +2232,52 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       });
       if (pos) {
         const margin = Math.max(-pos.x, pos.x - pos.w, -pos.y, pos.y - pos.h);
-        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -20 : 60);
+        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -20 : 20);
         // Off-frame: widen for a few seconds - a pull-back shrinks the screen
         // offset proportionally, so it always re-frames, unlike a pitch guess.
-        if (margin > 0) followCtx.cineFrameWidenUntilMs = nowW + 4000;
+        if (margin > -80) followCtx.cineFrameWidenUntilMs = nowW + 8000;
+        // Low-angle shots (belowM > 0) place the subject near the bottom of
+        // the frame by design; the pitch trim fights them and pushes the
+        // subject further out. Skip the trim for those shots.
+        const isLowAngle = !!(cine && cine.belowM > 0);
         // Gentle pitch trim while the subject is above OR below the frame.
         // Above: a high pitch aims at the ground past it, so the top edge cuts
         // it off. Below: the subject sits nearly under the camera (terrain-safe
         // eye lift), and the bottom edge only passes the nadir at low pitch -
         // both cases want the pitch steered DOWN at a watched rate (no sudden
         // moves), relaxing back once the subject is inside.
+        if (!isLowAngle) {
         const vertOffPx = Math.max(0, -pos.y, pos.y - pos.h);
-        // Below the frame the subject is nearly under the camera (the eye sits
-        // tens of km up at replay zoom), so recovery needs a low pitch: steer
-        // harder the further out it is, but keep it watched - no sudden moves.
         const belowPx = Math.max(0, pos.y - pos.h);
         const trimMax = belowPx > 0 ? followCtx.CINE_FRAME_TRIM_MAX_DEG() * 1.7 : followCtx.CINE_FRAME_TRIM_MAX_DEG();
-        const trimWant = vertOffPx > 0
+        // Anticipatory weight from the real distance to the top/bottom edge
+        // while the subject is still inside (1 at the edge, 0 from 60 px in).
+        // `vertOffPx` is clamped at 0 inside the frame, so it cannot express
+        // proximity - using it made the "anticipatory" branch fire at full
+        // strength whenever the subject was anywhere in frame, a permanent
+        // pitch bias. The weight also scales the predictive turn coupling so
+        // a comfortably centred subject gets no pitch wobble at all.
+        const edgeDistPx = Math.min(pos.y, pos.h - pos.y);
+        const proxW = vertOffPx > 0 ? 0 : Math.max(0, Math.min(1, 1 - edgeDistPx / 60));
+        const turnRate = Number.isFinite(cine?.turnRateDegS) ? cine.turnRateDegS : 0;
+        const predPitch = proxW * Math.max(-4, Math.min(4, -turnRate * 0.2));
+        const reactive = vertOffPx > 0
           ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, pos.h)) * 12)
           : 0;
+        const anticipatory = -Math.min(trimMax * 0.5, proxW * 4);
+        const trimWant = reactive + anticipatory + predPitch;
         const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
         followCtx.cineFrameTrimAtMs = nowW;
-        const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * (belowPx > 0 ? 3 : 1);
+        // Adaptive: trim faster when the subject is further out.
+        const distFactor = Math.min(3, 1 + Math.abs(margin) / 60);
+        const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * distFactor * (belowPx > 0 ? 2 : 1);
         const step = trimRate * dtT;
         followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
         if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
+        } else {
+          followCtx.cineFrameTrimDeg = 0;
+          followCtx.cineFrameTrimAtMs = nowW;
+        }
       }
     }
   }

@@ -111,7 +111,7 @@ function updateUrlHash(force = false) {
     let replaySuffix = '';
     if ((serverReplay || compServerId) && Number.isFinite(ctx.replayTsMs()) && ctx.replayTsMs() > 0) {
       const cam = ctx.replayCameraModeName();
-      replaySuffix = `,${Math.floor(ctx.replayTsMs() / 1000)},${ctx.replayRangeIndex},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
+      replaySuffix = `,${Math.floor(ctx.replayTsMs() / 1000)},${ctx.replayRangeIndex()},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
     }
     if (compServerId) {
       replaySuffix = replaySuffix

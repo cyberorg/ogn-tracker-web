@@ -1,6 +1,7 @@
 // Tracks: loading/parsing track payloads, the 2D track layer, vario colouring and
 // per-aircraft track lifecycle (add/recolor/remove/clear). Extracted from app.js
 // Dec 21 2026. Live state stays in app.js and is reached through ctx accessors.
+import { filterTrackSpikes, splitTrackOnImpossibleLegs, repairTrackReversals } from './track-enrich.js';
 
 let ctx = null;
 
@@ -143,11 +144,16 @@ function buildTrackLayer(points, flatColor) {
   // Fold parked/ground GPS jitter runs to their centroid for drawing only.
   const smooth = roundedTrackPoints(ctx.collapseStationaryRunsForDisplay(points));
   const pane = ctx.trackPaneName();
-  const segments = splitTrackSegments(smooth);
+  // Never draw across a physically impossible leg (interleaved foreign
+  // positions under one address): split there, keeping both fragments.
+  // Reversal vertices are repaired onto the chord first, so ordinary jitter
+  // never fragments the line.
+  const segments = splitTrackSegments(smooth)
+    .flatMap(seg => splitTrackOnImpossibleLegs(repairTrackReversals(seg)));
   const polylineOpts = { pane, color: flatColor, weight: 2, opacity: 0.9, interactive: false };
   if (!ctx.varioTrackMode()) {
     if (segments.length <= 1) {
-      return L.polyline(smooth.map(p => [p[0], p[1]]), polylineOpts);
+      return L.polyline((segments[0] || smooth).map(p => [p[0], p[1]]), polylineOpts);
     }
     const grp = L.layerGroup();
     for (const segment of segments) {
@@ -156,7 +162,9 @@ function buildTrackLayer(points, flatColor) {
     return grp;
   }
   const grp = L.layerGroup();
-  for (const layer of varioPolylineRuns(smooth, { ...polylineOpts, weight: 2.5, opacity: 0.92 })) layer.addTo(grp);
+  for (const segment of segments) {
+    for (const layer of varioPolylineRuns(segment, { ...polylineOpts, weight: 2.5, opacity: 0.92 })) layer.addTo(grp);
+  }
   return grp;
 }
 function redrawAllTracks() {
@@ -408,6 +416,9 @@ async function loadTrack(address) {
       const data = await readTrackPayload(buildTrackQuery(address), { timeoutMs: ctx.PROXY_TIMEOUT_MS().fullTrack });
       points = Array.isArray(data.points) ? data.points : [];
     }
+    // Fold isolated position spikes before anything compares/renders the
+    // track: they read as impossible direction changes (see filterTrackSpikes).
+    points = filterTrackSpikes(points);
     const current = ctx.selectedTracks().get(address);
     if (!current || current.reqId !== reqId) return false;
 
@@ -505,7 +516,9 @@ async function fetchFullTrackPoints(address) {
     `ogn-proxy.php?track=1&id=${encodeURIComponent(address)}&window=86400&full=1`,
     { cache: 'no-store', timeoutMs: ctx.PROXY_TIMEOUT_MS().fullTrack }
   );
-  return Array.isArray(data.points) ? data.points : [];
+  // Fold isolated position spikes (GPS glitches / one address on two devices):
+  // they render as impossible direction changes.
+  return Array.isArray(data.points) ? filterTrackSpikes(data.points) : [];
 }
 function recolorTrack(address) {
   const entry = ctx.selectedTracks().get(address);

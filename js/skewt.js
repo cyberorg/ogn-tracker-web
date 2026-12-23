@@ -148,10 +148,11 @@ export function interpWind(profile, z) {
 
 // ---------------------------------------------------------------------------
 // Panel UI. State is module-local; app.js reaches it through initSkewt(ctx)
-// getters (probeLatLng = ground under the crosshair screen point,
-// probeRatio = crosshair fraction from the top, overlayEnabled = the renamed
-// Weather layer, syncLauncher for the collapsed launcher button) and the
-// exported open/sync/refresh functions.
+// getters (probeLatLng(norm) = ground under a crosshair fraction of #mapWrap,
+// probeRatio = default crosshair fraction from the top, overlayEnabled = the
+// renamed Weather layer, syncLauncher for the collapsed launcher button) and
+// the exported open/sync/refresh functions. Map clicks re-aim the crosshair
+// via skewtSetCrosshair (app.js forwards them from both maps).
 // ---------------------------------------------------------------------------
 
 let sctx = null;
@@ -161,6 +162,7 @@ const S = {
   big: false,
   collapsed: true,
   pos: null,
+  cross: null, // {x, y} fractions of #mapWrap when the user clicked a spot
   pin: null, // {lat, lon} precise crosshair point when pinned
   lat: null, lon: null, // precise probe point behind the current fetch
   data: null,
@@ -176,6 +178,9 @@ const S = {
   hoverY: null, hoverRaf: 0,
   triggerC: 2, // surface warming the thermal parcel leaves with (°C)
   parcelDrag: null, parcelHandle: null, // drag state / last drawn handle (px + °C per px)
+  zoom: null, // {lo, hi} altitude view when zoomed into the chart (null = default range)
+  geom: null, // last drawn plot geometry, shared by the zoom/pan gestures
+  pan: null, pinch: null, touches: new Map(),
   el: null, canvas: null, noteEl: null, coordsEl: null, whenEl: null, hourEl: null,
   modelSel: null, pinBtn: null, rangeBtn: null, dayPrevBtn: null, dayNextBtn: null,
   crossEl: null,
@@ -207,6 +212,10 @@ const probeRatio = () => {
   const r = Number(sctx?.probeRatio?.());
   return Number.isFinite(r) && r > 0.3 && r < 0.95 ? r : 0.85;
 };
+// Crosshair position as fractions of #mapWrap: the clicked spot once the user
+// aimed it, else the default (centred, kept clear of the bottom bar). The
+// crosshair CSS, the probe unprojection and the panel placement share this.
+const crossNorm = () => S.cross || { x: 0.5, y: probeRatio() };
 // Local offset for a date, not "now": on DST-change days the day window sent
 // to the proxy is the one the selected date actually has.
 const tzForDate = dateStr => -new Date(dateStr + 'T12:00:00').getTimezoneOffset();
@@ -217,7 +226,7 @@ const CHEV_DOWN = '<svg viewBox="0 0 24 24" width="14" height="14" fill="none" s
 
 function currentPt() {
   if (S.pin) return S.pin;
-  try { return sctx?.probeLatLng?.() || null; } catch (e) { return null; }
+  try { return sctx?.probeLatLng?.(crossNorm()) || null; } catch (e) { return null; }
 }
 
 function ensureSkewtDom() {
@@ -279,6 +288,7 @@ function ensureSkewtDom() {
   S.rangeBtn.addEventListener('click', () => {
     S.big = !S.big;
     lsSet(LS_BIG, S.big ? '1' : '0');
+    S.zoom = null;
     updateRangeBtn();
     skewtDraw();
   });
@@ -299,7 +309,7 @@ function ensureSkewtDom() {
   });
 
   const cv = S.canvas;
-  cv.title = 'Drag the green dot at the surface to change how much warmer the thermal leaves the ground (double-click: back to +2 °C)';
+  cv.title = 'Drag the green dot at the surface to change how much warmer the thermal leaves the ground (double-click near it: back to +2 °C) · scroll or pinch: zoom · drag: pan · double-click elsewhere: reset zoom';
   // Coalesce hover redraws to one per frame: pointermove can fire faster
   // than the chart can redraw on a phone.
   const scheduleDraw = () => {
@@ -356,14 +366,100 @@ function ensureSkewtDom() {
       scheduleDraw();
       return;
     }
-    cv.style.cursor = nearHandle(e) ? 'ew-resize' : '';
+    cv.style.cursor = nearHandle(e) ? 'ew-resize' : (S.pan ? 'grabbing' : (S.zoom ? 'grab' : ''));
   });
   cv.addEventListener('pointerup', endParcelDrag);
   cv.addEventListener('pointercancel', endParcelDrag);
+
+  // Height zoom: wheel over the chart, two-finger pinch, and drag-to-pan while
+  // zoomed. The altitude under the pointer stays put while the span changes;
+  // double-click away from the trigger dot resets to the full range.
+  const canvasY = e => e.clientY - cv.getBoundingClientRect().top;
+  const altAtY = y => {
+    const gg = S.geom;
+    if (!gg) return null;
+    const f = Math.max(0, Math.min(1, (y - gg.T) / gg.ph));
+    return gg.zBot + (1 - f) * (gg.zTop - gg.zBot);
+  };
+  const baseView = () => (S.zoom ? { ...S.zoom } : (S.geom ? { lo: S.geom.zBot, hi: S.geom.zTop } : null));
+  const zoomedRange = (base, factor, anchorAlt) => {
+    const gg = S.geom;
+    if (!gg || !base || !Number.isFinite(factor)) return null;
+    const maxSpan = gg.limitHi - gg.limitLo;
+    const span = base.hi - base.lo;
+    if (!(span > 0) || !(maxSpan > 0)) return null;
+    const nSpan = Math.max(SKT_ZOOM_MIN_M, Math.min(maxSpan, span * factor));
+    const anchor = Math.max(gg.limitLo, Math.min(gg.limitHi, Number.isFinite(anchorAlt) ? anchorAlt : (base.lo + base.hi) / 2));
+    let lo = anchor - (anchor - base.lo) * (nSpan / span);
+    let hi = lo + nSpan;
+    if (lo < gg.limitLo) { lo = gg.limitLo; hi = lo + nSpan; }
+    if (hi > gg.limitHi) { hi = gg.limitHi; lo = hi - nSpan; }
+    // Fully zoomed out = the default range, so drop the override.
+    return hi - lo >= maxSpan - 1 ? null : { lo, hi };
+  };
+  cv.addEventListener('wheel', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    S.zoom = zoomedRange(baseView(), Math.exp((e.deltaY || 0) * 0.0016), altAtY(canvasY(e)));
+    skewtDraw();
+  }, { passive: false });
+  const pinchDist = () => {
+    const [a, b] = [...S.touches.values()];
+    return a && b ? Math.hypot(a.x - b.x, a.y - b.y) : 0;
+  };
+  cv.addEventListener('pointerdown', e => {
+    if (e.pointerType !== 'mouse') {
+      S.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      if (S.touches.size === 2) {
+        // A second finger: the pinch owns the gesture, not the dot/pan.
+        S.parcelDrag = null;
+        S.pan = null;
+        const [a, b] = [...S.touches.values()];
+        S.pinch = {
+          d0: Math.max(1, pinchDist()), base: baseView(),
+          anchor: altAtY((a.y + b.y) / 2 - cv.getBoundingClientRect().top),
+        };
+        return;
+      }
+    }
+    if (S.pinch || S.touches.size > 1) return;
+    if (!nearHandle(e) && S.zoom && S.geom && e.button === 0) {
+      S.pan = { id: e.pointerId, y0: canvasY(e), view: { ...S.zoom } };
+      try { cv.setPointerCapture(e.pointerId); } catch (err) {}
+      cv.style.cursor = 'grabbing';
+    }
+  });
+  cv.addEventListener('pointermove', e => {
+    if (S.touches.has(e.pointerId)) S.touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (S.pinch && S.touches.size === 2) {
+      S.zoom = zoomedRange(S.pinch.base, S.pinch.d0 / Math.max(1, pinchDist()), S.pinch.anchor);
+      skewtDraw();
+      return;
+    }
+    if (!S.pan || e.pointerId !== S.pan.id || !S.geom) return;
+    const span = S.pan.view.hi - S.pan.view.lo;
+    const k = span / Math.max(1, S.geom.ph);
+    const lo = Math.max(S.geom.limitLo, Math.min(S.geom.limitHi - span, S.pan.view.lo + (canvasY(e) - S.pan.y0) * k));
+    S.zoom = { lo, hi: lo + span };
+    skewtDraw();
+  });
+  const endZoomGesture = e => {
+    S.touches.delete(e.pointerId);
+    if (S.touches.size < 2) S.pinch = null;
+    if (S.pan && e.pointerId === S.pan.id) {
+      S.pan = null;
+      cv.style.cursor = S.zoom ? 'grab' : '';
+    }
+  };
+  cv.addEventListener('pointerup', endZoomGesture);
+  cv.addEventListener('pointercancel', endZoomGesture);
   cv.addEventListener('dblclick', e => {
-    if (!nearHandle(e)) return;
-    S.triggerC = 2;
-    scheduleDraw();
+    if (nearHandle(e)) {
+      S.triggerC = 2;
+      scheduleDraw();
+      return;
+    }
+    if (S.zoom) { S.zoom = null; skewtDraw(); }
   });
   ['pointerdown', 'dblclick'].forEach(ev => el.addEventListener(ev, e => e.stopPropagation()));
   // Contain scroll/touch gestures inside the panel so they never trigger the
@@ -439,17 +535,23 @@ function applySkewtPos() {
     el.style.bottom = 'auto';
     el.style.transform = 'none';
   } else {
-    // Default: above the crosshair point, horizontally centred.
-    el.style.left = '50%';
-    el.style.bottom = `calc(${((1 - probeRatio()) * 100).toFixed(2)}% + 18px)`;
-    el.style.top = 'auto';
-    el.style.transform = 'translateX(-50%)';
-    const wr = wrap.getBoundingClientRect();
-    const r = el.getBoundingClientRect();
-    if (r.height && r.top - wr.top < 52 && wr.height > 52) {
-      el.style.top = '52px';
-      el.style.bottom = 'auto';
+    // Default: above the crosshair point, horizontally centred on it and
+    // clamped into the map; below it when there is no room above.
+    const n = crossNorm();
+    const W = wrap.clientWidth, H = wrap.clientHeight;
+    const elW = el.offsetWidth, elH = el.offsetHeight;
+    const cx = n.x * W, cy = n.y * H;
+    const left = Math.max(4, Math.min(W - elW - 4, cx - elW / 2));
+    const maxBottom = Math.max(4, H - 52 - elH);
+    let bottom = (H - cy) + 18;
+    if (bottom > maxBottom) {
+      const below = H - cy - elH - 18;
+      bottom = below >= 4 ? below : maxBottom;
     }
+    el.style.left = `${Math.round(left)}px`;
+    el.style.bottom = `${Math.round(Math.max(4, bottom))}px`;
+    el.style.top = 'auto';
+    el.style.transform = 'none';
   }
 }
 
@@ -489,7 +591,12 @@ function updateChrome() {
   if (S.crossEl) {
     const show = !!(S.el && !S.el.hidden && !S.pin && sctx?.overlayEnabled?.());
     S.crossEl.hidden = !show;
-    if (show) S.crossEl.style.bottom = `${((1 - probeRatio()) * 100).toFixed(2)}%`;
+    if (show) {
+      const n = crossNorm();
+      const l = `${(n.x * 100).toFixed(2)}%`, b = `${((1 - n.y) * 100).toFixed(2)}%`;
+      if (memo.crossL !== l) { memo.crossL = l; S.crossEl.style.left = l; }
+      if (memo.crossB !== b) { memo.crossB = b; S.crossEl.style.bottom = b; }
+    }
   }
 }
 
@@ -507,6 +614,32 @@ function togglePin() {
     updateChrome();
     skewtFetch(S.pin);
   }
+}
+
+// Re-aim the crosshair at a map click (fractions of #mapWrap, forwarded by
+// app.js from the 2D map and the 3D canvas). Ignored while the panel is
+// closed, the Weather layer is off, or the spot is pinned (the pin freezes
+// it; the 📌 button is the way back to following clicks).
+export function skewtSetCrosshair(norm) {
+  if (!sctx || S.collapsed || S.pin || !S.el || S.el.hidden) return;
+  if (!sctx.overlayEnabled?.()) return;
+  const x = Math.max(0, Math.min(1, Number(norm?.x)));
+  const y = Math.max(0, Math.min(1, Number(norm?.y)));
+  if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+  S.cross = { x, y };
+  updateChrome();
+  // The panel deliberately stays where it is: it is a draggable window and
+  // only positions itself against the crosshair when it opens or resizes.
+  // Clicks can only land outside the panel, so the crosshair never ends up
+  // under it this way.
+  const pt = currentPt();
+  if (!pt || pt.lat == null) return;
+  const bucket = bucketOf(pt);
+  if (bucket === S.fetchedBucket) return;
+  S.lastBucket = bucket;
+  S.lastChangeMs = Date.now();
+  S.pending = false;
+  skewtFetch(pt);
 }
 
 export function syncSkewtPanel() {
@@ -662,6 +795,8 @@ const SKT_C = {
 // Thermal parcel sensitivity: the dashed +1/+2/+3 °C fan and the drag limits.
 const SKT_TRIGGER_PRESETS = [1, 2, 3];
 const SKT_TRIGGER_MIN = 0, SKT_TRIGGER_MAX = 8;
+// Tightest altitude span the chart can be zoomed into.
+const SKT_ZOOM_MIN_M = 300;
 // A released drag snaps onto a preset when it landed close, so +1/+2/+3 stay
 // easy to hit; otherwise the free value is kept (0.1° resolution).
 export function skewtSnapTrigger(v) {
@@ -729,22 +864,39 @@ function skewtDraw(msg) {
 
   const L = 54, R = 80, T = 8, B = 18, pw = W - L - R, ph = H - T - B;
   if (pw < 90 || ph < 90) { said('Panel too narrow for the chart.'); return; }
-  const zBot = Math.max(0, Math.floor((elev - 100) / 500) * 500);
   const zTopData = prof[prof.length - 1].z;
-  let zTop = S.big ? Math.min(13000, Math.ceil(zTopData / 1000) * 1000)
-    : Math.min(5000, Math.max(zBot + 1500, 5000));
-  if (zTop <= zBot + 500) zTop = zBot + 1500;
+  let zDefTop = S.big ? Math.min(13000, Math.ceil(zTopData / 1000) * 1000)
+    : Math.min(5000, Math.max(elev + 1500, 5000));
+  if (zDefTop <= elev + 500) zDefTop = elev + 1500;
+  // The chart starts exactly at the ground: no blank band below the surface.
+  // A zoomed view (wheel/pinch) narrows the band; it is clamped into the
+  // profile and into the default range so zooming out lands back on it.
+  const zLimit = Math.max(elev + 500, Math.min(zDefTop, zTopData));
+  let zBot = elev, zTop = zDefTop;
+  if (S.zoom) {
+    const span = Math.max(SKT_ZOOM_MIN_M, Math.min(zLimit - elev, S.zoom.hi - S.zoom.lo));
+    zBot = Math.max(elev, Math.min(S.zoom.lo, zLimit - span));
+    zTop = zBot + span;
+  }
+  S.geom = { T, ph, zBot, zTop, limitLo: elev, limitHi: zLimit };
   const Y = z => T + ph * (1 - (z - zBot) / (zTop - zBot));
   // Skew: isotherms lean ~45° where the chart is wide enough, flatter when
   // narrow so the curves still spread out. Temperature scale auto-fits.
   const sk = Math.min(1, 0.75 * pw / ph);
   const up = z => sk * (ph - (Y(z) - T));
   const pts = [];
+  const inView = z => z >= zBot && z <= zTop;
   prof.forEach(q => {
-    if (q.z <= zTop) { pts.push([q.t, up(q.z)]); if (q.d != null) pts.push([q.d, up(q.z)]); }
+    if (inView(q.z)) { pts.push([q.t, up(q.z)]); if (q.d != null) pts.push([q.d, up(q.z)]); }
   });
-  if (cu) cu.path.forEach(q => { if (q.z <= zTop) pts.push([q.t, up(q.z)]); });
-  fan.forEach(f => f.cu.path.forEach(q => { if (q.z <= zTop) pts.push([q.t, up(q.z)]); }));
+  if (cu) cu.path.forEach(q => { if (inView(q.z)) pts.push([q.t, up(q.z)]); });
+  fan.forEach(f => f.cu.path.forEach(q => { if (inView(q.z)) pts.push([q.t, up(q.z)]); }));
+  if (pts.length < 2) {
+    // A zoomed band between sparse levels: keep the axes from collapsing.
+    const tb = interpAt(prof, zBot, 't') ?? prof[0].t;
+    const tt = interpAt(prof, zTop, 't') ?? tb;
+    pts.push([tb, up(zBot)], [tt, up(zTop)]);
+  }
   const lo = pw * 0.04, hi = pw * 0.96;
   const spread = k => {
     let mn = Infinity, mx = -Infinity;
@@ -878,7 +1030,7 @@ function skewtDraw(msg) {
   g.lineWidth = 2.4;
   let prev = null;
   prof.forEach(q => {
-    if (q.ws == null || q.z > zTop + 1) { prev = null; return; }
+    if (q.ws == null || q.z > zTop + 1 || q.z < zBot - 1) { prev = null; return; }
     const x = wx0 + Math.min(1, q.ws * 3.6 / wmax) * ww, y = Y(q.z);
     if (prev) {
       g.strokeStyle = windColor((q.ws + (inRange.find(r => r.z === prev[2])?.ws ?? q.ws)) / 2);
@@ -903,8 +1055,9 @@ function skewtDraw(msg) {
   g.fillText(sctx?.fmtWindSpeed ? sctx.fmtWindSpeed(wmax) : `${Math.round(wmax)} km/h`, wx0 + ww, H - 6);
 
   // Draggable surface dot for the thermal trigger: drag sideways to explore,
-  // release snaps to a preset when close, double-click resets to +2.
-  if (cu) {
+  // release snaps to a preset when close, double-click resets to +2. It sits at
+  // the ground, so it is only drawn while the ground is inside the view.
+  if (cu && prof[0].z >= zBot && prof[0].z <= zTop) {
     const T0 = prof[0].t + trigger, hz = prof[0].z;
     const hx = Math.max(L + 8, Math.min(L + pw - 8, X(T0, hz))), hy = Y(hz);
     S.parcelHandle = { x: hx, y: hy, kx };

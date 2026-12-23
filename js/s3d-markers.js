@@ -84,7 +84,18 @@ function s3dUpdateDomMarkerPosition(item) {
     return;
   }
   let px, py;
-  const pos = s3dEffectiveMarkerPos(item);
+  // Replay field markers: interpolate position from the track every frame so
+  // they glide smoothly instead of stepping at the playback-loop rate.
+  let pos = s3dEffectiveMarkerPos(item);
+  if (ctx.replayActive() && item._replayId != null && ctx.replayFieldTracks && typeof ctx.interpolateTrackPointsAt === 'function') {
+    const pts = ctx.replayFieldTracks().get(String(item._replayId).toLowerCase());
+    if (pts?.length) {
+      const ip = ctx.interpolateTrackPointsAt(pts, ctx.replayTsMs(), { skipMetrics: true });
+      if (ip && Number.isFinite(ip.lat) && Number.isFinite(ip.lon)) {
+        pos = { lat: ip.lat, lon: ip.lon, alt: Number.isFinite(ip.alt) ? ip.alt : pos.alt };
+      }
+    }
+  }
   // Ground pictograms (car/walker) stick to the terrain surface: never
   // float at the reported altitude or the terrain-clearance lift. The
   // WebGL-layer cached projection is altitude-based, so bypass it here.
@@ -184,7 +195,7 @@ function s3dUpdateDomMarkerPositions() {
 const S3D_GROUND_SPOT_PX = 7;
 // Same lift as the track ground shadow (S3D_SHADOW_LIFT_M in s3d-tracks.js)
 // so the shadow's head meets the dot exactly.
-const S3D_GROUND_SPOT_LIFT_M = 6;
+const S3D_GROUND_SPOT_LIFT_M = 12;
 const S3D_GROUND_SPOT_ELEV_MAX_AGE_MS = 1000;
 const S3D_GROUND_SPOT_ELEV_MAX_MOVE_M = 300;
 
@@ -222,13 +233,10 @@ function ensureMarkerGroundSpots() {
     sizeAttenuation: false,
     vertexColors: true,
     map: s3dGroundSpotTexture(THREE),
-    transparent: true,
-    opacity: 0.8,
-    alphaTest: 0.05,
+    transparent: false,
+    opacity: 1.0,
+    alphaTest: 0.1,
     depthWrite: false,
-    // Always on top, like the DOM ground-stick markers: the dot sits 6 m over
-    // the terrain, which is inside the depth precision at distance, so depth
-    // testing made it pop in and out while the camera moved.
     depthTest: false
   });
   const pts = new THREE.Points(s3dGroundSpotGeometry(THREE, cap), mat);
@@ -274,13 +282,37 @@ function s3dUpdateMarkerGroundSpots() {
       // Footprint max, same process as the track shadow and the airspace
       // volume bases: the rendered terrain mesh is coarser than the point
       // sample and overshoots on ridges, which made the dot dip under it and
-      // flicker while panning.
-      const elev = ctx.s3dTerrainFootprintMaxM
-        ? ctx.s3dTerrainFootprintMaxM(spot.lon, spot.lat)
-        : ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
-      // 0 = tile not loaded yet (same convention as ground-stick markers):
-      // keep the previous height, or the marker's own altitude, until DEM lands.
-      const known = Number.isFinite(elev) && elev !== 0;
+      // flicker while panning. Sampled from the zoom-independent z12 cache
+      // (fixed 90 m taps) like the shadow/tube centres — the live footprint
+      // query follows DEM LOD, so the dot's height (and projected position)
+      // shifted on every zoom change. Live query remains the fallback until
+      // a z12 tile has loaded.
+      let elev = null, resolved = 0, total = 0;
+      if (typeof ctx.aglGroundElevation === 'function') {
+        const dLat = 90 / 111320;
+        const dLon = 90 / (111320 * Math.max(0.2, Math.cos(spot.lat * Math.PI / 180)));
+        for (const [lng, lat] of [
+          [spot.lon, spot.lat],
+          [spot.lon + dLon, spot.lat], [spot.lon - dLon, spot.lat],
+          [spot.lon, spot.lat + dLat], [spot.lon, spot.lat - dLat],
+        ]) {
+          total++;
+          const e = ctx.aglGroundElevation(lng, lat);
+          // 0 from the z12 cache is real sea-level ground (null = missing tile).
+          if (Number.isFinite(e)) { resolved++; elev = elev == null ? e : Math.max(elev, e); }
+        }
+      }
+      // Fall back to the footprint query when z12 samples are partial/missing
+      // so the spot never under-reports the terrain height.
+      if (resolved < total || elev == null) {
+        const fb = ctx.s3dTerrainFootprintMaxM
+          ? ctx.s3dTerrainFootprintMaxM(spot.lon, spot.lat)
+          : ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
+        if (Number.isFinite(fb) && fb !== 0) elev = elev == null ? fb : Math.max(elev, fb);
+      }
+      // A finite z12 sample is trusted even at 0 (sea level); the live query
+      // uses 0 for "tile not loaded", so it never counts as known.
+      const known = resolved > 0 && Number.isFinite(elev);
       const fallback = ge ? ge.value : (Number.isFinite(spot.alt) ? spot.alt : 0);
       ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: known ? elev : fallback };
       item._groundElev = ge;
@@ -898,7 +930,7 @@ function sync3DReplayPoints() {
     // Replay markers carry their own class so the always-on label rule can
     // target them without touching the shared show-name/collision logic.
     const rpItem = ctx.map3dDomMarkers().get(key);
-    if (rpItem) rpItem.el.classList.add('s3d-replay-point');
+    if (rpItem) { rpItem.el.classList.add('s3d-replay-point'); rpItem._replayId = p.id; }
   }
   for (const [key, item] of [...ctx.map3dDomMarkers().entries()]) {
     if (key.startsWith('rpts:') && !seen.has(key)) {

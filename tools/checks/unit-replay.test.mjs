@@ -178,5 +178,40 @@ t('replayDeviceKey: a longer hex id is never truncated', () =>
 t('replayDeviceKey: feeder ids keep their own key', () =>
   assert.equal(replayDeviceKey('air6999_9749x'), 'id:air6999_9749x'));
 
+// --- enriched focus points (Task 2: WeakMap cache over G.replayTrackPoints) -
+t('enrichedFocusPoints: enriches array-form focus track, identity-cached', () => {
+  const pts = [];
+  for (let i = 0; i < 15; i++) pts.push([30, 77.6 + i * 0.0001, 1200, 1700000000 + i]);
+  G.replayTrackPoints = pts;
+  const { enrichedFocusPoints } = m;
+  const a = enrichedFocusPoints();
+  assert.ok(a && a.length === 15 && Math.abs(((a[7].courseDeg - 90 + 540) % 360) - 180) < 2, 'course ~90');
+  assert.equal(enrichedFocusPoints(), a, 'same array -> same enriched reference');
+  G.replayTrackPoints = [];
+  assert.equal(enrichedFocusPoints(), null, 'empty -> null');
+  G.replayTrackPoints = pts;
+});
+
+// --- terrain frontier hold decision (Task 4, pure) --------------------------
+t('terrainHoldDecision: play/hold/give-up/seek-reset semantics', () => {
+  const { terrainHoldDecision } = m;
+  const base = { frontierMs: 100000, maxHoldMs: 4000 };
+  // before frontier -> play, state cleared (even if previously gave up)
+  assert.deepEqual(terrainHoldDecision({ ...base, nextTs: 50000, holdSinceMs: 999, nowMs: 2000, gaveUp: true }),
+    { hold: false, holdSinceMs: 0, gaveUp: false });
+  // at frontier, first encounter -> hold, stamp now
+  assert.deepEqual(terrainHoldDecision({ ...base, nextTs: 100000, holdSinceMs: 0, nowMs: 2000, gaveUp: false }),
+    { hold: true, holdSinceMs: 2000, gaveUp: false });
+  // within max hold -> still hold, stamp preserved
+  assert.deepEqual(terrainHoldDecision({ ...base, nextTs: 110000, holdSinceMs: 2000, nowMs: 5000, gaveUp: false }),
+    { hold: true, holdSinceMs: 2000, gaveUp: false });
+  // beyond max hold -> play anyway, gaveUp latched
+  assert.deepEqual(terrainHoldDecision({ ...base, nextTs: 110000, holdSinceMs: 2000, nowMs: 6001, gaveUp: false }),
+    { hold: false, holdSinceMs: 2000, gaveUp: true });
+  // gaveUp latched -> play without re-holding
+  assert.deepEqual(terrainHoldDecision({ ...base, nextTs: 110000, holdSinceMs: 2000, nowMs: 100000, gaveUp: true }),
+    { hold: false, holdSinceMs: 2000, gaveUp: true });
+});
+
 console.log(`unit-replay: ${ok}/${n} passed`);
 process.exit(ok === n ? 0 : 1);

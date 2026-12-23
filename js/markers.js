@@ -2,6 +2,7 @@
 // Dec 21 2026. initMarkers(ctx) receives getters for the live map/marker state;
 // the label state is exported back into app.js for the rest of the app (and
 // the eval-based G bridge, which resolves imported bindings by name).
+import { trimTrackSpikeTail } from './track-enrich.js';
 
 const $ = id => document.getElementById(id);
 
@@ -1040,6 +1041,9 @@ function syncLiveMarkers(visible, keep, now) {
             Math.floor(a.receivedAtMs / 1000),
           ];
           trackEntry.points.push(fix);
+          // Online spike check: the appended point closes one trio - drop the
+          // middle point when it alternated away and back (see isTrackSpike).
+          trimTrackSpikeTail(trackEntry.points);
           const cutoffSec = liveCtx.trackWindowCutoffSec(now, key);
           let trimmed = 0;
           while (trackEntry.points.length > liveCtx.LIVE_TRACK_MAX_POINTS() ||

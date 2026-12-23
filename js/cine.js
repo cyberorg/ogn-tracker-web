@@ -46,6 +46,7 @@ export function initCinematic(c) { ctx = c || {}; }
 // Live bindings from the app, read through getters so they never go stale.
 const replayOn = () => !!ctx.getReplayActive?.();
 const replayPts = () => ctx.getReplayPoints?.() || [];
+const replayTrackPts = () => ctx.getReplayTrackPoints?.() || replayPts();
 const liveAircraftList = () => ctx.getAircraft?.() || [];
 const mapInstance = () => ctx.getMap3d?.() || null;
 
@@ -55,62 +56,38 @@ const mapInstance = () => ctx.getMap3d?.() || null;
 const CINE_SHOTS = {
   // ESTABLISHING / ENVIRONMENTAL
   wide_establishing:  { label: 'Wide Establish', pitch: 40, orbit: -30, forwardM: 250, zoom: -2, belowM: 0, crane: 1.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
-  ridge_reveal:       { label: 'Ridge Reveal',   pitch: 45, orbit: -45, forwardM: 180, zoom: -1, belowM: 0, crane: 0.8, reveal: true, family: 'establishing', tauS: 1.3 },
-  valley_sweep:       { label: 'Valley Sweep',   pitch: 38, orbit: 90, forwardM: 120, zoom: -0.5, belowM: 0, family: 'establishing', minMs: 14000, tauS: 1.4 },
-  cloud_street:       { label: 'Cloud Street',   pitch: 34, orbit: -20, forwardM: 150, zoom: -0.8, belowM: 0, crane: 2.5, family: 'establishing', minMs: 14000, tauS: 1.4 },
-  godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, static: true, family: 'establishing' },
+  godseye:            { label: "God's Eye",      pitch: 10, orbit: 0, forwardM: 400, zoom: -3, belowM: 0, spiral: true, family: 'establishing', minMs: 15000 },
 
   // INTIMATE / CHARACTER
   // Pitch is MapLibre pitch: low = looking down, high = level with the subject
   // (85 is almost horizontal). The action shots sit high so the aircraft and
   // gaggles are framed air-to-air, not from above (user directive).
   trail_classic:      { label: 'Trail Classic',  pitch: 60, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, family: 'intimate' },
-  trail_tight:        { label: 'Trail Tight',    pitch: 66, orbit: 0, forwardM: -30, zoom: 1.5, belowM: 0, family: 'intimate', minMs: 6000 },
-  side_profile:       { label: 'Side Profile',   pitch: 78, orbit: -85, forwardM: -80, zoom: 1.2, belowM: 0, family: 'intimate' },
-  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 1.0, belowM: 70, lowAngle: true, family: 'intimate' },
-  over_shoulder:      { label: 'Over Shoulder',  pitch: 64, orbit: -110, forwardM: -40, zoom: 1, belowM: 0, dutch: -3, family: 'intimate' },
-  lead_approach:      { label: 'Lead Approach',  pitch: 56, orbit: 160, forwardM: 60, zoom: 0.5, belowM: 0, family: 'dynamic' },
-  lead_reverse:       { label: 'Lead Reverse',   pitch: 54, orbit: 170, forwardM: 80, zoom: 0.3, belowM: 0, pullback: true, family: 'dynamic' },
+  side_profile:       { label: 'Side Profile',   pitch: 78, orbit: -85, forwardM: -80, zoom: 0.8, belowM: 0, family: 'intimate' },
+  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 0.0, belowM: 70, lowAngle: true, family: 'intimate' },
+  lead_approach:      { label: 'Lead Approach',  pitch: 56, orbit: 160, forwardM: 30, zoom: 0.5, belowM: 0, family: 'dynamic' },
 
   // DYNAMIC / ACTION
-  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 76, orbit: -35, forwardM: 0, zoom: 1.8, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 12000 },
-  orbit_tight:        { label: 'Tight Orbit',    pitch: 78, orbit: -40, forwardM: -10, zoom: 2.5, belowM: 0, loop: true, fast: true, family: 'dynamic', minMs: 12000 },
-  orbit_wide:         { label: 'Wide Orbit',     pitch: 76, orbit: -20, forwardM: 40, zoom: 1, belowM: 0, loop: true, slow: true, formation: true, family: 'gaggle', minMs: 14000 },
-  thermal_entry:      { label: 'Thermal Entry',  pitch: 70, orbit: -10, forwardM: -20, zoom: 0.8, belowM: 0, pushIn: true, family: 'dynamic' },
-  thermal_exit:       { label: 'Thermal Exit',   pitch: 64, orbit: 20, forwardM: 30, zoom: -0.5, belowM: 0, pullback: true, widen: true, family: 'dynamic' },
-  ridge_hug:          { label: 'Ridge Hug',      pitch: 30, orbit: -80, forwardM: -50, zoom: 1.5, belowM: 50, lowAngle: true, terrainFollow: true, family: 'dynamic', minMs: 5000, tauS: 0.9 },
+  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 76, orbit: -35, forwardM: 0, zoom: 0.8, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 12000 },
 
   // DRAMATIC / STYLIZED
-  below_glider:       { label: 'Below Glider',   pitch: 12, orbit: -25, forwardM: 0, zoom: 0.4, belowM: 90, lowAngle: true, family: 'dramatic' },
-  silhouette:         { label: 'Silhouette',     pitch: 8, orbit: 180, forwardM: 50, zoom: 0.4, belowM: 120, backlit: true, family: 'dramatic' },
-  dutch_tension:      { label: 'Dutch Tension',  pitch: 50, orbit: 45, forwardM: -30, zoom: 1.2, belowM: 0, dutch: 12, family: 'dramatic' },
-  vertigo_dolly:      { label: 'Vertigo Dolly',  pitch: 52, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, dollyZoom: true, family: 'dramatic' },
-  crash_zoom:         { label: 'Crash Zoom',     pitch: 58, orbit: 0, forwardM: -40, zoom: 3, belowM: 0, snapZoom: true, family: 'dramatic', minMs: 5000, tauS: 0.8 },
-  whip_pan:           { label: 'Whip Pan',       pitch: 45, orbit: 90, forwardM: 0, zoom: 0.5, belowM: 0, fastPan: true, family: 'dramatic', minMs: 5000, tauS: 0.8 },
+  below_glider:       { label: 'Below Glider',   pitch: 12, orbit: -25, forwardM: 0, zoom: -0.5, belowM: 90, lowAngle: true, family: 'dramatic' },
+  wingtip:            { label: 'Wingtip Chase', pitch: 70, orbit: -95, forwardM: -5, zoom: 1.5, belowM: 0, family: 'intimate', minMs: 8000 },
+  wingtip_orbit:      { label: 'Wingtip Orbit',  pitch: 68, orbit: -95, forwardM: -5, zoom: 2, belowM: 0, wingtipOrbit: true, family: 'intimate', minMs: 12000 },
+  thermal_stack:      { label: 'Thermal Stack', pitch: 60, orbit: -45, forwardM: 200, zoom: -1, belowM: 0, gaggleAware: true, formation: true, family: 'gaggle', minMs: 14000 },
+  ridge_soar:         { label: 'Ridge Soar',    pitch: 35, orbit: -80, forwardM: -50, zoom: 1.5, belowM: 50, lowAngle: true, terrainFollow: true, family: 'dynamic', minMs: 5000, tauS: 0.9 },
+  flyby:              { label: 'Fly By',        pitch: 72, orbit: 180, forwardM: 0, zoom: 0.3, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000 },
 
   // GAGGLE / FORMATION
-  gaggle_wide:        { label: 'Gaggle Wide',    pitch: 68, orbit: -35, forwardM: 200, zoom: -1, belowM: 0, crane: 1, formation: true, family: 'gaggle' },
-  gaggle_tight:       { label: 'Gaggle Tight',   pitch: 78, orbit: -15, forwardM: 50, zoom: 1.5, belowM: 0, formation: true, family: 'gaggle' },
-  gaggle_lead:        { label: 'Gaggle Lead',    pitch: 74, orbit: 165, forwardM: 80, zoom: 0.3, belowM: 0, formation: true, family: 'gaggle' },
-  gaggle_side:        { label: 'Gaggle Side',    pitch: 76, orbit: -90, forwardM: -60, zoom: 1.2, belowM: 0, formation: true, family: 'gaggle' },
 
   // LANDING / FINALE
-  landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 60, zoom: 0.8, belowM: 0, family: 'landing', minMs: 4000, tauS: 0.6 },
-  flare_close:        { label: 'Flare Close',    pitch: 10, orbit: -10, forwardM: -10, zoom: 2.5, belowM: 30, lowAngle: true, slow: true, family: 'landing', minMs: 4000, tauS: 0.6 },
-  touchdown:          { label: 'Touchdown',      pitch: 5, orbit: 0, forwardM: 0, zoom: 3, belowM: 10, lowAngle: true, static: true, family: 'landing', minMs: 4000, tauS: 0.6 },
-  victory_orbit:      { label: 'Victory Orbit',  pitch: 76, orbit: -45, forwardM: 20, zoom: 1.5, belowM: 0, loop: true, crane: 0.5, family: 'landing' },
+  landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 30, zoom: 0.8, belowM: 0, family: 'landing', minMs: 4000, tauS: 0.6 },
 
   // INTIMATE DETAILS
-  wing_tip:           { label: 'Wing Tip',       pitch: 62, orbit: -95, forwardM: -5, zoom: 3.5, belowM: 0, family: 'detail' },
-  pilot_pov:          { label: 'Pilot POV',      pitch: 64, orbit: -100, forwardM: -15, zoom: 2.8, belowM: 0, family: 'detail' },
-  instrument:         { label: 'Instrument',     pitch: 66, orbit: -5, forwardM: -20, zoom: 4, belowM: 0, family: 'detail' },
-  cloud_base:         { label: 'Cloud Base',     pitch: 76, orbit: 0, forwardM: 20, zoom: 2, belowM: 300, family: 'establishing' },
-  sun_burst:          { label: 'Sun Burst',      pitch: 15, orbit: 180, forwardM: 30, zoom: 1.5, belowM: 150, backlit: true, flare: true, family: 'dramatic' },
   // Fly-by (Dec 21 2026, user request): approach head-on, pass the subject,
   // then swing around and re-lock from behind. Phased in cineUpdate; the
   // eased pose + gimbal make the turnaround smooth. Appended last so the 1-5
   // key bindings stay put.
-  flyby:              { label: 'Fly By',        pitch: 72, orbit: 180, forwardM: 0, zoom: 0.3, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000 },
   // Cruise orbit (Dec 22 2026, user request: "I don't see subject from front
   // at all ... in straight glides the camera can take a slow orbit around the
   // subject"): the only regularly-picked framing that circles to the FRONT -
@@ -118,7 +95,6 @@ const CINE_SHOTS = {
   // front-quarter so the front is on screen early, then loops slowly; loop
   // phase carries across loop shots, so successive appearances continue the
   // circle instead of restarting it. Straight-glide scoring only.
-  orbit_cruise:       { label: 'Cruise Orbit',   pitch: 62, orbit: 140, forwardM: 0, zoom: 0.2, belowM: 0, loop: true, slow: true, family: 'dynamic', minMs: 12000 },
 };
 
 const CINE_SHOT_IDS = Object.keys(CINE_SHOTS);
@@ -155,7 +131,7 @@ const CINE_MANUAL_HOLD_MIN_MS = 30000;
 // Hard cap on one shot's hold (Dec 21 2026, user report "it goes on forever"):
 // the hysteresis margin means a strong current shot can win indefinitely in a
 // steady regime. Past this the director moves to the best OTHER shot.
-const CINE_MAX_SHOT_MS = 45000;
+const CINE_MAX_SHOT_MS = 22500;
 // Viewing-direction contrast (Dec 21 2026, user report "mostly top views"): a
 // candidate within this pitch band of the current shot reads as the same
 // camera elevation - two top-downs in a row feel like one endless map view
@@ -186,7 +162,7 @@ const CINE_RELAXED_PACE = 1.8;
 function cineShotPace(def) {
   if (!def) return 1;
   if (def.family === 'landing') return 1; // the flare is a real-time event
-  if (def.fast || def.fastPan || def.snapZoom || def.dollyZoom || def.terrainFollow || def.flyby) return 1;
+  if (def.fast || def.fastPan || def.snapZoom || def.dollyZoom || def.terrainFollow || def.flyby || def.wingtipOrbit) return 1;
   return CINE_RELAXED_PACE;
 }
 // Hysteresis on the composed zoom target: accept a new target when it keeps
@@ -263,8 +239,8 @@ const CINE_ZOOM_LATCH_FORCE = 0.8;     // ...unless the move is this large (zoom
 // Settle-on-subject: after a zoom move lands, hold the framing still before
 // the next zoom move or scene change - 5 s when the move was inward (tight on
 // the subject), 2 s when it was outward (wide). User directive Dec 19 2026.
-const CINE_ZOOM_SETTLE_IN_MS = 5000;
-const CINE_ZOOM_SETTLE_OUT_MS = 2000;
+const CINE_ZOOM_SETTLE_IN_MS = 8000;
+const CINE_ZOOM_SETTLE_OUT_MS = 4000;
 // Continuous camera: a slow sway/breathing layer rides on top of every shot so
 // the camera never comes to rest. Incommensurate periods keep a simultaneous
 // standstill rare, and all sines start at zero so entering cinematic never pops.
@@ -341,7 +317,7 @@ const CINE_TOUR_STILL_M = 60;              // a subject moving less than this...
 const CINE_TOUR_STILL_MS = 5000;           // ...for this long counts as parked (user: move on within 5 s)
 const CINE_TOUR_STUCK_MS = 120000;         // parked subjects are skipped this long
 const CINE_DOWN_HOLD_MS = 5000;            // sustained slow speed before a subject counts as down
-const CINE_TERRAIN_GRACE_MS = 20000;       // change shots anyway after this DEM wait
+const CINE_TERRAIN_GRACE_MS = 30000;       // change shots anyway after this DEM wait (STL hysteresis value)
 
 let cineShot = 'trail_classic';     // current shot id
 let cineAuto = true;                // auto director; manual pin turns it off
@@ -1432,24 +1408,16 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // wide_establishing used to open at 8 and, with the opening-phase +3, beat
   // every air-to-air shot for minutes (user report: mostly top views).
   scores.wide_establishing = (cineNarrativePhase === 'opening') ? 5 : 2;
-  scores.ridge_reveal = ridge ? 9 : 0;
-  scores.valley_sweep = (agl > 800 && speed > 30 && !thermalling) ? 6 : 1;
-  scores.cloud_street = (nearCloudBase && climb > 1) ? 4 : 0;
   scores.godseye = (cineNarrativePhase === 'opening' && agl > 1500) ? 5 : 1;
 
   // --- INTIMATE / CHARACTER ---
   scores.trail_classic = 4 + (speed > 40 ? 1 : 0);
-  scores.trail_tight = (speed > 50 && !thermalling) ? 5 : 1;
   scores.side_profile = (!thermalling && speed > 25) ? 6 : 1;
   scores.hero_low = (speed > 30 && agl < 500) ? 6 : 1;
-  scores.over_shoulder = (turn > 10) ? 4 : 1;
   scores.lead_approach = (replayOn() && speed > 40) ? 5 : 2;
-  scores.lead_reverse = (replayOn() && thermalling) ? 4 : 1;
   // Fly-by needs a straight, moving subject: it approaches head-on and passes.
-  scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
   // Cruise orbit: a straight glide is the one time a slow full orbit reads
   // well (and the only regular way the subject is seen from the FRONT).
-  scores.orbit_cruise = (!thermalling && speed > 25 && turn < 8) ? 5 : 0;
 
   // --- DYNAMIC / ACTION ---
   // Repeating the thermal orbit during one long thermal reads as a single
@@ -1462,38 +1430,21 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.orbit_thermal = thermalling
     ? Math.max(2, 7 + Math.min(4, gaggle.n) - recentThermalOrbits * 2)
     : 0;
-  scores.orbit_tight = (thermalling && gaggle.n > 2) ? 6 : 0;
-  scores.orbit_wide = (thermalling && gaggle.n > 0) ? 5 : 1;
-  scores.thermal_entry = (climb > 1.5 && turn < 5) ? 8 : 0;
-  scores.thermal_exit = (thermalling && climb < 1 && turn > 10) ? 7 : 0;
-  scores.ridge_hug = ridge && speed > 30 ? 9 : 0;
 
   // --- DRAMATIC / STYLIZED ---
   scores.below_glider = (agl > 300 && speed > 25) ? 5 : 1;
-  scores.silhouette = (goldenHour && agl > 500) ? 6 : 0;
-  scores.dutch_tension = (turn > 20 || (thermalling && climb > 3)) ? 5 : 0;
-  scores.vertigo_dolly = (replayOn() && speed > 60) ? 4 : 0;
-  scores.crash_zoom = (replayOn() && speed > 80) ? 3 : 0;
-  scores.whip_pan = (turn > 25) ? 4 : 0;
+  scores.wingtip = (speed > 30 && !thermalling) ? 5 : 1;
+  scores.wingtip_orbit = (!thermalling && speed > 25 && turn < 12) ? 5 : 0;
+  scores.thermal_stack = (thermalling && gaggle.n > 2) ? 7 : 0;
+  scores.ridge_soar = (ridge && speed > 30) ? 9 : 0;
+  scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
 
   // --- GAGGLE / FORMATION ---
-  scores.gaggle_wide = (isGaggle && agl > 800) ? 8 : 0;
-  scores.gaggle_tight = (isGaggle && agl < 1500) ? 6 : 0;
-  scores.gaggle_lead = (isGaggle && replayOn()) ? 6 : 0;
-  scores.gaggle_side = (isGaggle && speed > 20) ? 5 : 0;
 
   // --- LANDING / FINALE ---
   scores.landing_approach = landing ? 10 : 0;
-  scores.flare_close = (agl < 50 && speed < 15 && descending) ? 10 : 0;
-  scores.touchdown = (agl < 10 && speed < 8) ? 10 : 0;
-  scores.victory_orbit = (agl < 50 && cineNarrativePhase === 'resolution') ? 7 : 0;
 
   // --- INTIMATE DETAILS ---
-  scores.wing_tip = (replayOn() && speed > 40) ? 4 : 0;
-  scores.pilot_pov = (replayOn() && thermalling) ? 4 : 0;
-  scores.instrument = (replayOn() && turn > 15) ? 3 : 0;
-  scores.cloud_base = (nearCloudBase && climb > 1) ? 5 : 0;
-  scores.sun_burst = (goldenHour && agl > 500) ? 5 : 0;
 
   // Variety penalty: don't repeat recent shots.
   const recent = cineShotHistory.slice(-4);
@@ -1537,8 +1488,6 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
 
   // Gaggle visit: favour shots that circle the group.
   if (inp.tourVisit) {
-    scores.orbit_wide += 2;
-    scores.gaggle_side += 2;
     scores.side_profile += 1;
   }
 
@@ -1546,21 +1495,18 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // leading gaggle (orbit_wide frames the group centroid and loops at ~7 deg/s
   // — the deliberate slow orbit; the variety penalty keeps it occasional).
   if (inp.tourSubject && !inp.tourVisit && gaggle.n > 1) {
-    scores.orbit_wide += 2.5;
+    // (gaggle orbit shot removed)
   }
 
   // Tour travel: the framed centre is gliding to the next subject, so tight
   // detail shots would cut mid-pan. Hold a transitional wide/medium angle.
-  if (Number(inp.tourTravel) > 0.5) {
-    for (const id of ['wing_tip', 'instrument', 'crash_zoom', 'pilot_pov']) scores[id] = (scores[id] || 0) - 4;
-  }
+  // (detail shots removed; no-op)
 
   // Tour: the camera is a slow gimbal mount on a helicopter. Frantic snap
   // shots (whip pan, crash zoom) read as sudden turns and quick fly-aways,
   // so they are suppressed while the tour owns the subject.
   if (inp.tourSubject) {
-    scores.whip_pan = 0;
-    scores.crash_zoom = 0;
+    // (frantic snap shots removed)
   }
 
   // Whole-task establishing frame: the pose is deliberately wide for the full
@@ -1568,38 +1514,28 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // forced entry pan accidentally suppressed these for its 4.2 s; make the
   // suppression explicit for the whole frame.
   if (inp.fullTask) {
-    for (const id of ['wing_tip', 'instrument', 'crash_zoom', 'pilot_pov']) scores[id] = (scores[id] || 0) - 4;
+    // (detail shots removed; no-op)
   }
 
   // Final glide escalation.
   if (finalGlide) {
     scores.lead_approach += 2;
     scores.hero_low += 2;
-    scores.ridge_hug += 1;
-    scores.trail_tight += 1;
   }
 
   // Narrative phase bonuses
   if (cineNarrativePhase === 'opening') {
     scores.wide_establishing += 3;
     scores.godseye += 2;
-    scores.ridge_reveal += 2;
   } else if (cineNarrativePhase === 'development') {
     scores.trail_classic += 1;
     scores.side_profile += 1;
     scores.orbit_thermal += 1;
   } else if (cineNarrativePhase === 'climax') {
     scores.hero_low += 2;
-    scores.ridge_hug += 2;
-    scores.dutch_tension += 2;
-    scores.vertigo_dolly += 2;
-    scores.orbit_tight += 2;
-    scores.gaggle_tight += 2;
   } else if (cineNarrativePhase === 'resolution') {
     scores.landing_approach += 3;
-    scores.victory_orbit += 3;
     scores.wide_establishing += 1;
-    scores.silhouette += 2;
   }
 
   // Top-down is rationed (user directive): god's eye at most once per 5 min.
@@ -1635,13 +1571,295 @@ function cinePickBestShot(scoreObj, nowMs, forceSwitch = false) {
 function cinePickReason(shot, s) {
   const def = CINE_SHOTS[shot] || {};
   if (def.family === 'landing' || s.landing) return 'landing';
-  if (s.ridge && (shot === 'ridge_hug' || shot === 'ridge_reveal')) return 'ridge';
+  if (s.ridge && shot === 'ridge_hug') return 'ridge';
   if (s.gaggle?.n > 1 && def.family === 'gaggle') return 'gaggle';
-  if (s.goldenHour && (shot === 'silhouette' || shot === 'sun_burst')) return 'golden_hour';
+  if (s.goldenHour && shot === 'below_glider') return 'golden_hour';
   if (s.finalGlide && (shot === 'lead_approach' || shot === 'hero_low')) return 'final_glide';
   const curFamily = CINE_SHOTS[cineShot]?.family;
   if (curFamily && def.family && def.family !== curFamily) return 'variety';
   return 'score';
+}
+
+// Shared shot-switch side effects (auto scoring and storyboard playback must
+// transition identically). No UI call here: the app refreshes the button from
+// its own 1 s sync. (Calling app.js's syncCineButton from this module threw
+// and killed the camera rAF loop on every shot change.)
+function cineApplyShotSwitch(newShot, nowMs, scoreObj) {
+  cineLastReason = scoreObj ? cinePickReason(newShot, scoreObj) : 'storyboard';
+  if (newShot === 'godseye') cineLastGodseyeMs = nowMs; // start the 5 min ration
+  const newDef = CINE_SHOTS[newShot];
+  const wasLooping = CINE_SHOTS[cineShot]?.loop;
+  const willLoop = newDef?.loop;
+  // Post-dramatic cooldown: after a dramatic shot, bias away from dramatic
+  // for 2 shot cycles to create breathing room.
+  if (newDef?.family === 'dramatic') {
+    cineDramaticCooldown = 2;
+  } else if (cineDramaticCooldown > 0) {
+    cineDramaticCooldown--;
+  }
+  // Preserve loop phase when transitioning between looping shots:
+  // cinePose.orbit already has drift applied; capture clean base instead.
+  if (!(wasLooping && willLoop)) {
+    cineLoopOrbit = null;
+  }
+  cineVertigoActive = false;
+  cineWhipActive = false;
+  // A shot switch re-arms the zoom hysteresis: the new shot's framing may
+  // legitimately reverse the previous move at once.
+  cineZoomLatch = null; cineZoomLatchDir = 0; cineZoomLatchAtMs = 0;
+  cineShot = newShot;
+  cineShotSinceMs = nowMs;
+  cineShotHistory.push(cineShot);
+  if (cineShotHistory.length > 12) cineShotHistory.shift();
+}
+
+// --- Storyboard (replay precompute, STL pattern) ---------------------------
+// For a replay focus track whose whole flight is known up front, run the
+// director's scoring once over content time and record shot segments. Playback
+// then consumes segments as a pure function of the playhead (deterministic
+// under scrub/speed), while pose easing stays wall-paced. Focused subject
+// only in v1: tour subjects remain reactive. ?cineStoryboard=0 disables.
+const CINE_STORYBOARD_DISABLED = (() => {
+  try { return new URLSearchParams(globalThis.location?.search || '').get('cineStoryboard') === '0'; }
+  catch (_) { return false; }
+})();
+const STORYBOARD_SAMPLE_MS = 1000;
+const STORYBOARD_MAX_SAMPLES = 21600;
+const cineStoryboards = new WeakMap();
+export function cineSetStoryboardFor(points, sb) {
+  if (points && typeof points === 'object') cineStoryboards.set(points, sb || null);
+}
+export function cineStoryboardFor(points) {
+  return (points && typeof points === 'object') ? (cineStoryboards.get(points) || null) : null;
+}
+// Segment covering content time tsMs (clamped to the first segment before it).
+export function cineStoryboardAt(sb, tsMs) {
+  if (!sb || !Array.isArray(sb.segments) || !sb.segments.length || !Number.isFinite(tsMs)) return null;
+  const segs = sb.segments;
+  let lo = 0, hi = segs.length - 1;
+  if (tsMs <= segs[0].tMs) return segs[0];
+  while (lo + 1 < hi) { const mid = (lo + hi) >> 1; if (segs[mid].tMs <= tsMs) lo = mid; else hi = mid; }
+  return segs[lo + 1] && segs[lo + 1].tMs <= tsMs ? segs[lo + 1] : segs[lo];
+}
+// Snapshot/restore of all director state the builder sim touches, so building
+// a storyboard can never destroy a live/pinned session (review I1/I2: the
+// bare resets also poisoned the godseye ration with content-epoch time).
+function cineSnapshotDirector() {
+  return {
+    cineShot, cineShotSinceMs, cineAuto, cineManualUntilMs, cineManualBlendUntilMs,
+    cineNextScoreMs, cineLastReason, cineLastGodseyeMs, cineShotHistory: [...cineShotHistory],
+    cineLoopOrbit, cineVertigoActive, cineVertigoBaseForward,
+    cineWhipActive, cineWhipBaseOrbit, cineWhipDelta, cineWhipDir,
+    cineZoomLatch, cineZoomLatchDir, cineZoomLatchAtMs, cineZoomTargetSmooth,
+    cineZoomMoveAcc, cineZoomSettleUntilMs, cineGaggleSmooth,
+    cineWideSinceMs, cineWideSpent, cineWideCloseSinceMs, cineDramaticCooldown,
+    cineNarrativePhase, cinePhaseTimer, cineFirstThermal, cineFirstRidge, cineFinalGlideDetected,
+    cineTurnRateDegS, cinePrevCourseDeg, cinePrevCourseMs, cinePrevContentStepMs,
+    cineLockW, cineLockAccumDeg, cineLockSign, cineLockTotalDeg, cineLockRearm,
+    cineLockPivot, cineLockCore, cineLockSamples: [...cineLockSamples], cineLockSampleAtMs, cineLockContentAtMs,
+    cineTerrainOk, cineTerrainCheckAtMs, cineTerrainBlockedSinceMs, cineLastLanding,
+    cineSunCached, cineSunCheckAtMs, cineSunContentMs, cineGaggle: { ...cineGaggle },
+    cineDownSince: new Map(cineDownSince), cineDownCache: new Map(cineDownCache),
+    cineStuckUntil: new Map(cineStuckUntil), cineRecordLandedCache: new Map(cineRecordLandedCache),
+    cineRidgeCache: { ...cineRidgeCache }, cineTerrainHereCache: { ...cineTerrainHereCache },
+    cineReplayPointIndex: { ...cineReplayPointIndex }, cineCandCache: { ...cineCandCache },
+    cineDriftScale, cinePoseBaseOrbit, cinePose: { ...cinePose }, cineLastStep: { ...cineLastStep },
+    cinePacedMs, cineLastWallMs, cineLastTickMs,
+    cineSlowmoArmed, cineSlowmoHoldMs, cineSlowmoMs,
+    cineSubjectLostCount, cineSubjectLastLoss,
+    cineTour: { ...cineTour }, cineTourOrder: { ...cineTourOrder }, cineSelectionPool,
+  };
+}
+function cineRestoreDirector(s) {
+  cineShot = s.cineShot; cineShotSinceMs = s.cineShotSinceMs; cineAuto = s.cineAuto;
+  cineManualUntilMs = s.cineManualUntilMs; cineManualBlendUntilMs = s.cineManualBlendUntilMs;
+  cineNextScoreMs = s.cineNextScoreMs; cineLastReason = s.cineLastReason; cineLastGodseyeMs = s.cineLastGodseyeMs;
+  cineShotHistory = s.cineShotHistory;
+  cineLoopOrbit = s.cineLoopOrbit; cineVertigoActive = s.cineVertigoActive; cineVertigoBaseForward = s.cineVertigoBaseForward;
+  cineWhipActive = s.cineWhipActive; cineWhipBaseOrbit = s.cineWhipBaseOrbit; cineWhipDelta = s.cineWhipDelta; cineWhipDir = s.cineWhipDir;
+  cineZoomLatch = s.cineZoomLatch; cineZoomLatchDir = s.cineZoomLatchDir; cineZoomLatchAtMs = s.cineZoomLatchAtMs;
+  cineZoomTargetSmooth = s.cineZoomTargetSmooth; cineZoomMoveAcc = s.cineZoomMoveAcc;
+  cineZoomSettleUntilMs = s.cineZoomSettleUntilMs; cineGaggleSmooth = s.cineGaggleSmooth;
+  cineWideSinceMs = s.cineWideSinceMs; cineWideSpent = s.cineWideSpent; cineWideCloseSinceMs = s.cineWideCloseSinceMs;
+  cineDramaticCooldown = s.cineDramaticCooldown;
+  cineNarrativePhase = s.cineNarrativePhase; cinePhaseTimer = s.cinePhaseTimer;
+  cineFirstThermal = s.cineFirstThermal; cineFirstRidge = s.cineFirstRidge; cineFinalGlideDetected = s.cineFinalGlideDetected;
+  cineTurnRateDegS = s.cineTurnRateDegS; cinePrevCourseDeg = s.cinePrevCourseDeg;
+  cinePrevCourseMs = s.cinePrevCourseMs; cinePrevContentStepMs = s.cinePrevContentStepMs;
+  cineLockW = s.cineLockW; cineLockAccumDeg = s.cineLockAccumDeg; cineLockSign = s.cineLockSign;
+  cineLockTotalDeg = s.cineLockTotalDeg; cineLockRearm = s.cineLockRearm;
+  cineLockPivot = s.cineLockPivot; cineLockCore = s.cineLockCore; cineLockSamples = s.cineLockSamples;
+  cineLockSampleAtMs = s.cineLockSampleAtMs; cineLockContentAtMs = s.cineLockContentAtMs;
+  cineTerrainOk = s.cineTerrainOk; cineTerrainCheckAtMs = s.cineTerrainCheckAtMs; cineTerrainBlockedSinceMs = s.cineTerrainBlockedSinceMs;
+  cineLastLanding = s.cineLastLanding;
+  cineSunCached = s.cineSunCached; cineSunCheckAtMs = s.cineSunCheckAtMs; cineSunContentMs = s.cineSunContentMs;
+  cineGaggle = s.cineGaggle;
+  cineDownSince = s.cineDownSince; cineDownCache = s.cineDownCache; cineStuckUntil = s.cineStuckUntil;
+  cineRecordLandedCache = s.cineRecordLandedCache;
+  cineRidgeCache = s.cineRidgeCache; cineTerrainHereCache = s.cineTerrainHereCache;
+  cineReplayPointIndex = s.cineReplayPointIndex; cineCandCache = s.cineCandCache;
+  cineDriftScale = s.cineDriftScale; cinePoseBaseOrbit = s.cinePoseBaseOrbit;
+  cinePose = s.cinePose; cineLastStep = s.cineLastStep;
+  cinePacedMs = s.cinePacedMs; cineLastWallMs = s.cineLastWallMs; cineLastTickMs = s.cineLastTickMs;
+  cineSlowmoArmed = s.cineSlowmoArmed; cineSlowmoHoldMs = s.cineSlowmoHoldMs; cineSlowmoMs = s.cineSlowmoMs;
+  cineSubjectLostCount = s.cineSubjectLostCount; cineSubjectLastLoss = s.cineSubjectLastLoss;
+  cineTour = s.cineTour; cineTourOrder = s.cineTourOrder; cineSelectionPool = s.cineSelectionPool;
+}
+
+// Build shot segments by simulating the scoring path over enriched samples in
+// content time. Director state is snapshotted and restored around the sim.
+// signals: {terrainReadyAt(tsMs, sample), aglAt(tsMs, sample), baseZoom}.
+export function buildCineStoryboard(samples, signals = {}) {
+  if (CINE_STORYBOARD_DISABLED) return null;
+  if (!Array.isArray(samples) || samples.length < 2) return null;
+  const tStart = samples[0].tsMs, tEnd = samples[samples.length - 1].tsMs;
+  if (!Number.isFinite(tStart) || !Number.isFinite(tEnd) || tEnd <= tStart) return null;
+  const stepMs = Math.max(STORYBOARD_SAMPLE_MS, Math.ceil(((tEnd - tStart) / STORYBOARD_MAX_SAMPLES) / 1000) * 1000);
+  const directorSnap = cineSnapshotDirector();
+  cineResetDirector();
+  cineShot = 'trail_classic';
+  cineShotSinceMs = 0;
+  const segments = [];
+  const milestones = { firstThermalMs: null, firstRidgeMs: null, finalGlideMs: null };
+  let prevTs = null, prevCourse = null, prevCum = null;
+  let lockAcc = 0, lockSign = 0, lockW = 0, lockRearm = false;
+  let curSeg = null;
+  let targetTs = tStart;
+  for (const s of samples) {
+    if (!Number.isFinite(s.tsMs) || s.tsMs < targetTs) continue;
+    const ts = s.tsMs;
+    const dtMs = prevTs == null ? stepMs : Math.max(1, ts - prevTs);
+    targetTs = ts + stepMs;
+    const course = Number.isFinite(s.courseDeg) ? s.courseDeg : null;
+    if (course != null && prevCourse != null && prevTs != null && ts > prevTs) {
+      const d = ((course - prevCourse + 540) % 360) - 180;
+      const raw = Math.max(-90, Math.min(90, d / Math.max(0.001, (ts - prevTs) / 1000)));
+      cineTurnRateDegS = cineTurnRateDegS == null ? raw : cineTurnRateDegS + (raw - cineTurnRateDegS) * 0.3;
+    }
+    if (course != null) prevCourse = course;
+    let speedKmh = Number.isFinite(s.speedKmh) ? s.speedKmh : 40;
+    if (prevCum != null && Number.isFinite(s.cumDistM) && prevTs != null && ts > prevTs) {
+      speedKmh = Math.max(0, (s.cumDistM - prevCum) / ((ts - prevTs) / 1000) * 3.6);
+    }
+    if (Number.isFinite(s.cumDistM)) prevCum = s.cumDistM;
+    const altM = Number.isFinite(s.altSmM) ? s.altSmM : s.alt;
+    const aglM = signals.aglAt ? signals.aglAt(ts, s)
+      : (Number.isFinite(s.aglM) ? s.aglM : (Number.isFinite(altM) ? Math.max(0, altM) : 0));
+    const inp = {
+      lat: s.lat, lon: s.lon, course, altM,
+      speedKmh, climbMps: Number.isFinite(s.climbMps) ? s.climbMps : 0,
+      baseZoom: signals.baseZoom ?? 13,
+    };
+    cineSunCached = cineSunPosition(s.lat, s.lon, ts);
+    cineSunContentMs = ts;
+    cineUpdateNarrativePhase(inp, Math.min(dtMs, stepMs), aglM, ts);
+    if (milestones.firstThermalMs == null && cineFirstThermal) milestones.firstThermalMs = ts;
+    if (milestones.firstRidgeMs == null && cineFirstRidge) milestones.firstRidgeMs = ts;
+    if (milestones.finalGlideMs == null && cineFinalGlideDetected) milestones.finalGlideMs = ts;
+    // Thermal-lock accumulator (mirrors cineUpdate, content clock).
+    const lockDtS = prevTs == null ? 0 : Math.max(0, Math.min(1, (ts - prevTs) / 1000));
+    const turnNow = Math.abs(cineTurnRateDegS || 0);
+    if (lockDtS > 0) {
+      if (turnNow > CINE_LOCK_TURN_MIN_DEG_S) {
+        const sign = Math.sign(cineTurnRateDegS || 0);
+        if (lockSign && sign !== lockSign) { lockAcc = 0; lockRearm = true; }
+        lockSign = sign;
+        lockAcc = Math.min(720, lockAcc + turnNow * lockDtS);
+      } else {
+        lockAcc = Math.max(0, lockAcc - CINE_LOCK_DECAY_DEG_S * lockDtS);
+        if (lockAcc === 0) lockSign = 0;
+      }
+    }
+    const lockWant = lockAcc > (lockW >= 0.5 && !lockRearm ? CINE_LOCK_EXIT_DEG : CINE_LOCK_ENTER_DEG);
+    if (lockAcc > CINE_LOCK_ENTER_DEG) lockRearm = false;
+    lockW += ((lockWant ? 1 : 0) - lockW) * (lockDtS > 0 ? 1 - Math.exp(-lockDtS / CINE_LOCK_BLEND_TAU_S) : 0);
+    if (!lockWant && lockW < 0.01) lockW = 0;
+    // Shot switching (mirrors the auto block in cineUpdate).
+    const flight = cineFlightState(inp, aglM);
+    const urgentLanding = flight.landing && CINE_SHOTS[cineShot]?.family !== 'landing';
+    const curDef = CINE_SHOTS[cineShot];
+    // Paced min hold, clamped to the unpaced hard cap (mirror of cineUpdate).
+    const curMinMs = Math.min(CINE_MAX_SHOT_MS, (Number(curDef?.minMs) || CINE_MIN_SHOT_MS) * cineShotPace(curDef));
+    const maxedOut = cineShotSinceMs > 0 && ts - cineShotSinceMs >= CINE_MAX_SHOT_MS &&
+      curDef?.family !== 'landing' && !urgentLanding;
+    const terrainOk = signals.terrainReadyAt ? signals.terrainReadyAt(ts, s) !== false : true;
+    if (terrainOk && ts >= cineNextScoreMs &&
+        (cineShotSinceMs === 0 || ts - cineShotSinceMs >= curMinMs || urgentLanding || maxedOut)) {
+      cineNextScoreMs = ts + CINE_SCORE_INTERVAL_MS;
+      const gaggle = flight.thermalling ? cineNearbyTraffic(s.lat, s.lon, altM, ts) : { n: 0 };
+      const scoreObj = cineScoreShots(inp, ts, aglM, gaggle);
+      const pick = cinePickBestShot(scoreObj, ts, maxedOut);
+      if (pick.shot !== cineShot) cineApplyShotSwitch(pick.shot, ts, scoreObj);
+    }
+    if (cineShotSinceMs === 0) cineShotSinceMs = ts;
+    if (!curSeg || curSeg.shotId !== cineShot) {
+      curSeg = {
+        tMs: ts, shotId: cineShot, phase: cineNarrativePhase, lockW: +lockW.toFixed(3),
+        milestones: { thermal: !!cineFirstThermal, ridge: !!cineFirstRidge, finalGlide: !!cineFinalGlideDetected },
+      };
+      segments.push(curSeg);
+    } else {
+      curSeg.lockW = +lockW.toFixed(3);
+    }
+    prevTs = ts;
+  }
+  cineRestoreDirector(directorSnap);
+  return segments.length ? { segments, milestones, stepMs } : null;
+}
+// Seed the director as-of a content-time seek target from a storyboard:
+// shot/phase/milestones/lock from the segment, pose at the shot's nominal
+// framing (orbit unwrapped to the nearest equivalent so loop phase survives),
+// shot age backdated in paced time. Returns false when no segment applies.
+export function cineSeekTo(contentMs, sb) {
+  if (!sb || !Number.isFinite(contentMs)) return false;
+  const seg = cineStoryboardAt(sb, contentMs);
+  const def = seg && CINE_SHOTS[seg.shotId];
+  if (!seg || !def) return false;
+  const pnow = cinePacedNowMs();
+  // Milestones/phase/lock are as-of the segment in both cases. During an
+  // active manual hold the pin, shot and pose belong to the manual shot —
+  // seeding only the story state keeps the override intact (review I4).
+  // cinePrevContentStepMs is deliberately NOT reset: zeroing it disarmed the
+  // adaptive clockJump baseline, so the second 12.5 s step at 50x wiped the
+  // seed (review I3).
+  cineFirstThermal = !!seg.milestones?.thermal;
+  cineFirstRidge = !!seg.milestones?.ridge;
+  cineFinalGlideDetected = !!seg.milestones?.finalGlide;
+  cineNarrativePhase = seg.phase || 'opening';
+  cinePhaseTimer = 0;
+  cineLockW = Number.isFinite(seg.lockW) ? seg.lockW : 0;
+  cineLockAccumDeg = 0; cineLockSign = 0; cineLockCore = null;
+  cineLockTotalDeg = 0; cineLockRearm = false; cineLockPivot = null;
+  cineLockSamples = []; cineLockSampleAtMs = 0; cineLockContentAtMs = contentMs;
+  cineTurnRateDegS = null; cinePrevCourseDeg = null; cinePrevCourseMs = contentMs;
+  // Seed the adaptive clockJump baseline at the worst documented steady step
+  // (50x at 4 fps = 12.5 s/frame): with a 0 baseline the first post-seek tick
+  // itself trips the jump detector and wipes this seed. Reactive (non-
+  // storyboard) seeks still trip detection beyond ~37 s.
+  if (!(cinePrevContentStepMs >= 12500)) cinePrevContentStepMs = 12500;
+  const manualHeld = !cineAuto && cineManualUntilMs && pnow < cineManualUntilMs;
+  if (manualHeld) return true;
+  cineAuto = true;
+  cineManualUntilMs = 0;
+  cineShot = seg.shotId;
+  cineShotSinceMs = Math.max(0, pnow - Math.max(0, contentMs - seg.tMs));
+  cineShotHistory = [seg.shotId];
+  // NOTE: the pose itself is deliberately NOT teleported to the segment's
+  // nominal framing — that snapped bearing/pitch/zoom by up to ~100° in one
+  // frame on scrub (probe-verified). The capped easeTo travels from the
+  // current pose to the segment shot's pose over the following frames; only
+  // the step-accumulator memory is cleared so the travel starts clean.
+  cinePose.gaggle = null;
+  cineLastStep = { orbit: 0, pitch: 0, forwardM: 0, zoom: 0, roll: 0, dutch: 0, elevation: 0, belowM: 0, crane: 0 };
+  cineZoomTargetSmooth = null;
+  cineZoomLatch = null; cineZoomLatchDir = 0; cineZoomLatchAtMs = 0; cineZoomSettleUntilMs = 0;
+  cineLoopOrbit = null; cineVertigoActive = false; cineWhipActive = false;
+  return true;
+}
+// Seek entry for the app/replay wiring: storyboard of the current focus track.
+export function cineSeekToStoryboard(contentMs) {
+  const sb = cineStoryboardFor(replayTrackPts());
+  return sb ? cineSeekTo(contentMs, sb) : false;
 }
 
 // Paced clock for camera moves and shot changes: wall time normally, output
@@ -1890,7 +2108,9 @@ export function cineUpdate(inp) {
   // it): re-scoring must never reset it, or those moves restarted every window.
   // Per-shot hold times and an urgent landing cut can override the default hold.
   const curDef = CINE_SHOTS[cineShot];
-  const curMinMs = (Number(curDef?.minMs) || CINE_MIN_SHOT_MS) * cineShotPace(curDef);
+  // The min hold is paced but the hard cap is not: a slow shot's paced min
+  // can exceed the cap, so clamp the min to it (the cap would win anyway).
+  const curMinMs = Math.min(CINE_MAX_SHOT_MS, (Number(curDef?.minMs) || CINE_MIN_SHOT_MS) * cineShotPace(curDef));
   const urgentLanding = landing && curDef?.family !== 'landing';
   // Hard cap: a scene never runs forever. Past CINE_MAX_SHOT_MS the director
   // moves to the best OTHER shot regardless of the hysteresis margin (which
@@ -1898,43 +2118,21 @@ export function cineUpdate(inp) {
   // is exempt - it is a real-time event, not a scene.
   const maxedOut = cineShotSinceMs > 0 && nowMs - cineShotSinceMs >= CINE_MAX_SHOT_MS &&
     curDef?.family !== 'landing' && !urgentLanding;
-  if (cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&
+  // Storyboard (replay precompute): the shot is a pure function of content
+  // time, supplied per tick as inp.storyboardShot. Manual holds win (cineAuto
+  // false), an urgent landing still cuts in, and the terrain gate still
+  // delays the switch — identical transition side effects via the shared fn.
+  const storyboardDriven = cineAuto && !!inp?.storyboardShot && !!CINE_SHOTS[inp.storyboardShot] && !urgentLanding;
+  if (storyboardDriven && inp.storyboardShot !== cineShot && (cineTerrainOk || terrainGrace)) {
+    cineApplyShotSwitch(inp.storyboardShot, nowMs, null);
+  }
+  if (!storyboardDriven && cineAuto && (cineTerrainOk || terrainGrace) && nowMs >= cineNextScoreMs &&
       (urgentLanding || nowMs >= cineZoomSettleUntilMs) &&
       (cineShotSinceMs === 0 || nowMs - cineShotSinceMs >= curMinMs || urgentLanding || maxedOut)) {
     cineNextScoreMs = nowMs + CINE_SCORE_INTERVAL_MS;
     const scoreObj = cineScoreShots(inp, nowMs, aglM, gaggle);
     const pick = cinePickBestShot(scoreObj, nowMs, maxedOut);
-    if (pick.shot !== cineShot) {
-      cineLastReason = cinePickReason(pick.shot, scoreObj);
-      if (pick.shot === 'godseye') cineLastGodseyeMs = nowMs; // start the 5 min ration
-      const newDef = CINE_SHOTS[pick.shot];
-      const wasLooping = CINE_SHOTS[cineShot]?.loop;
-      const willLoop = newDef?.loop;
-      // Post-dramatic cooldown: after a dramatic shot, bias away from dramatic
-      // for 2 shot cycles to create breathing room.
-      if (newDef?.family === 'dramatic') {
-        cineDramaticCooldown = 2;
-      } else if (cineDramaticCooldown > 0) {
-        cineDramaticCooldown--;
-      }
-      // Preserve loop phase when transitioning between looping shots:
-      // cinePose.orbit already has drift applied; capture clean base instead.
-      if (!(wasLooping && willLoop)) {
-        cineLoopOrbit = null;
-      }
-      cineVertigoActive = false;
-      cineWhipActive = false;
-      // A shot switch re-arms the zoom hysteresis: the new shot's framing may
-      // legitimately reverse the previous move at once.
-      cineZoomLatch = null; cineZoomLatchDir = 0; cineZoomLatchAtMs = 0;
-      cineShot = pick.shot;
-      cineShotSinceMs = nowMs;
-      cineShotHistory.push(cineShot);
-      if (cineShotHistory.length > 12) cineShotHistory.shift();
-      // No UI call here: the app refreshes the button from its own 1 s sync.
-      // (Calling app.js's syncCineButton from this module threw and killed
-      // the camera rAF loop on every shot change.)
-    }
+    if (pick.shot !== cineShot) cineApplyShotSwitch(pick.shot, nowMs, scoreObj);
   }
   if (cineShotSinceMs === 0) cineShotSinceMs = nowMs;
 
@@ -1943,7 +2141,7 @@ export function cineUpdate(inp) {
   // Loop/dolly/whip state belongs to one shot: clear it whenever the current
   // shot does not use it, or returning to a loop resumes a stale unwrapped
   // angle (the old code only cleared in the final else branch).
-  if (!def.loop) cineLoopOrbit = null;
+  if (!def.loop && !def.spiral) cineLoopOrbit = null;
   if (!def.dollyZoom) cineVertigoActive = false;
   if (!def.fastPan) cineWhipActive = false;
   let pitch = def.pitch, forwardM = def.forwardM, zoom = def.zoom || 0;
@@ -1969,7 +2167,7 @@ export function cineUpdate(inp) {
   const holdW = (1 - restW) * (1 - cineLockW);
 
   // Per-shot dynamic behavior
-  if (def.loop) {
+  if (def.loop || def.spiral) {
     // Continuous orbit around subject (thermal, gaggle, victory).
     // Use a clean base (cinePoseBaseOrbit) that excludes drift, so loop phase
     // stays stable across shot changes and doesn't accumulate drift offset.
@@ -1980,9 +2178,21 @@ export function cineUpdate(inp) {
         : cinePose.orbit;
       cineLoopOrbit = base;
     }
-    const loopSpeed = (def.fast ? 540 : def.slow ? 270 : 360) / (CINE_LOOP_SEC * pace);
+    const loopSpeed = def.spiral
+      ? 720 / (30 * CINE_MOTION_SCALE * pace)   // slow continuous orbit
+      : (def.fast ? 540 : def.slow ? 270 : 360) / (CINE_LOOP_SEC * pace);
     cineLoopOrbit += loopSpeed * (dt / 1000);
     orbit = cineLoopOrbit;
+    // Spiral descent: pitch rises and zoom tightens over the shot's own age,
+    // not the loop phase. Phase-derived turns wrap 1 -> 0 and stepped pitch
+    // 35 -> 10 / zoom 0 -> -3 in one frame; the eased pose slid back down for
+    // seconds every wrap. Shot age is monotone and re-arms on every switch.
+    if (def.spiral) {
+      const k = Math.max(0, Math.min(1, (nowMs - cineShotSinceMs) / (CINE_MAX_SHOT_MS * 0.85)));
+      const e = k * k * (3 - 2 * k);
+      pitch = def.pitch + e * 25;   // 10 -> 35 deg
+      zoom = def.zoom + e * 3;      // -3 -> 0
+    }
     // Zoom breathes with orbit (elliptical path: close on one side, wide on
     // other), fading with the rest so a long orbit settles instead of pumping.
     zoom += holdW * Math.cos((orbit * Math.PI) / 180) * (def.gaggleAware ? 1.5 : def.fast ? 0.5 : 1.2);
@@ -2078,6 +2288,37 @@ export function cineUpdate(inp) {
       orbit = nearestOrbit(-10);            // settled trail seat
       zoom = def.zoom || 0;
     }
+  } else if (def.wingtipOrbit) {
+    // Wingtip orbit: start at one wingtip, pull back, fly around the
+    // aircraft, come in on the other wingtip. Banks into the curve.
+    const nearestOrbit = (target) => target + 360 * Math.round(((cinePose.orbit || 0) - target) / 360);
+    const elapsed = nowMs - cineShotSinceMs;
+    // Phases fit inside CINE_MAX_SHOT_MS (2.5+5.5+2.5 s base = 21 s at the
+    // action pace) so the full pull-back/orbit/approach arc can actually play.
+    const tPull = 2500 * CINE_MOTION_SCALE * pace;
+    const tOrbit = tPull + 5500 * CINE_MOTION_SCALE * pace;
+    const tApproach = tOrbit + 2500 * CINE_MOTION_SCALE * pace;
+    if (elapsed < tPull) {
+      const prog = smootherstep(elapsed / tPull);
+      orbit = nearestOrbit(-95 + 40 * prog);   // start at left wingtip, pull back
+      zoom = (def.zoom || 0) - 1.5 * prog;     // pull back
+      flybyBankDeg = 0;
+    } else if (elapsed < tOrbit) {
+      const prog = (elapsed - tPull) / (tOrbit - tPull);
+      const orbitProg = smootherstep(prog);
+      orbit = nearestOrbit(-95 + 190 * orbitProg); // -95 -> +95 (fly around)
+      zoom = (def.zoom || 0) - 1.5 + 0.5 * Math.sin(Math.PI * prog); // breathe
+      flybyBankDeg = -Math.sin(Math.PI * prog) * 6; // bank into the curve
+    } else if (elapsed < tApproach) {
+      const prog = smootherstep((elapsed - tOrbit) / (tApproach - tOrbit));
+      orbit = nearestOrbit(55 + 40 * prog);     // approach right wingtip
+      zoom = (def.zoom || 0) - 1.0 + 1.5 * prog; // tighten in
+      flybyBankDeg = Math.sin(Math.PI * (1 - prog)) * 4; // ease out bank
+    } else {
+      orbit = nearestOrbit(95);                 // settled at right wingtip
+      zoom = def.zoom || 0;
+      flybyBankDeg = 0;
+    }
   } else {
     // Nearest equivalent angle so leaving a loop never unwinds hundreds of degrees.
     orbit = def.orbit + 360 * Math.round((cinePose.orbit - def.orbit) / 360);
@@ -2087,7 +2328,7 @@ export function cineUpdate(inp) {
   // cached sun position; orbit is heading-relative so the sun bearing is
   // converted into the same frame inside the helper. Not on the fly-by: its
   // head-on angle is the whole shot.
-  if (!def.backlit && !def.flyby && cineSunCached && !def.static) {
+  if (!def.backlit && !def.flyby && !def.wingtipOrbit && cineSunCached && !def.static) {
     orbit += cineSunSideOffset(cineSunCached.bearingDeg, course, orbit);
   }
 
@@ -2127,7 +2368,7 @@ export function cineUpdate(inp) {
   // is slightly emphasised - the locked orbit IS the shot.
   rollTarget = Math.max(-CINE_BANK_MAX_DEG, Math.min(CINE_BANK_MAX_DEG,
     (cineTurnRateDegS || 0) * CINE_BANK_GAIN)) * (1 - cineLockW);
-  if (def.loop) rollTarget += CINE_BANK_LOOP_DEG * (def.slow ? 0.6 : def.fast ? 1.3 : 1) * (1 + 0.35 * cineLockW);
+  if (def.loop || def.spiral) rollTarget += CINE_BANK_LOOP_DEG * (def.slow ? 0.6 : def.fast ? 1.3 : 1) * (1 + 0.35 * cineLockW);
   if (def.formation) rollTarget *= 0.7; // a gaggle in frame reads better flatter
   if (def.lowAngle) rollTarget *= 0.6; // less roll when low
   rollTarget += flybyBankDeg;
@@ -2445,7 +2686,8 @@ export function cineUpdate(inp) {
     // course-following gimbal step down (frozen base while locked), `core` is
     // the pivot the frame should hold.
     lock: cineLockW,
-    loop: !!def.loop,
+    turnRateDegS: cineTurnRateDegS,
+    loop: !!(def.loop || def.spiral),
     core: cineLockW > 0 && (cineLockPivot || cineLockCore)
       ? { lat: (cineLockPivot || cineLockCore).lat, lon: (cineLockPivot || cineLockCore).lon }
       : null

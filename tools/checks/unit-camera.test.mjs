@@ -9,7 +9,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { climbFrameStep } = await import('file://' + resolve(repo, 'js', 'camera.js'));
+const { climbFrameStep, cineDesiredCourse, fpvRollForTurn } = await import('file://' + resolve(repo, 'js', 'camera.js'));
 
 const SAFE = 14, PITCH = 60, FLOOR = 8, HORIZ = 1500;
 const rad = d => d * Math.PI / 180;
@@ -83,6 +83,28 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
 {
   const st = climbFrameStep({ cut: 3, lift: 100 }, { pitch: PITCH, thetaDeg: -20, horizM: HORIZ, dvM: 500, dtS: 0 });
   assert.deepEqual(st, { cut: 3, lift: 100 });
+}
+
+// --- 5) cine desired course: enriched wins, fallback holds, gaps hold last ---
+{
+  assert.equal(cineDesiredCourse(90, 45), 90, 'enriched course wins over follower');
+  assert.equal(cineDesiredCourse(null, 45), 45, 'gap in enriched data falls back to follower');
+  assert.equal(cineDesiredCourse(NaN, 45), 45, 'NaN enriched falls back');
+  assert.equal(cineDesiredCourse(null, null), null, 'both missing -> null (caller holds last)');
+  assert.equal(cineDesiredCourse(undefined, undefined), null, 'undefined both -> null');
+}
+
+// --- 6) FPV roll (STL pattern): heading delta / 64, deadband, reversal zero ---
+{
+  assert.equal(fpvRollForTurn(0, 0, 0), 0, 'no turn -> level horizon');
+  assert.equal(fpvRollForTurn(20, 1, 20), 0, 'delta inside the 2deg deadband -> 0');
+  const r20 = fpvRollForTurn(20, 20, 20);
+  assert.ok(Math.abs(r20) < 1 && r20 > 0, `steady 20deg/s turn banks <1deg (got ${r20.toFixed(2)})`);
+  assert.ok(Math.abs(fpvRollForTurn(18, -180, 18)) <= 11.25, 'roll capped at 11.25deg');
+  assert.ok(fpvRollForTurn(18, 180, 18) > 0, 'right turn banks right');
+  assert.ok(fpvRollForTurn(-18, -180, -18) < 0, 'left turn banks left');
+  assert.equal(fpvRollForTurn(-18, 20, 18), 0, 'turn reversal zeroes the roll sample');
+  assert.equal(fpvRollForTurn(NaN, NaN, null), 0, 'NaN inputs -> level');
 }
 
 console.log('camera climb guard: all assertions passed');

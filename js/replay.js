@@ -1,4 +1,5 @@
 import { G } from './globals.js';
+import { enrichTrackPoints, enrichedCourseAt, filterTrackSpikes } from './track-enrich.js';
 import { decodeReplayTransport } from './track-transport.js';
 import { igcStorePut, igcStoreForget } from './igc-store.js';
 import { trackStoreGet, trackStoreReset } from './track-store.js';
@@ -13,7 +14,7 @@ const REPLAY_FIELD_CONCURRENCY = 6;
 // loading starts sooner and memory stays bounded while scrubbing.
 const REPLAY_FIELD_CHUNK_SEC = 1800;
 const REPLAY_FIELD_MAX_CHUNKS = 8; // per pilot, ~4 hours of history
-const replayFieldTracks = new Map();
+export const replayFieldTracks = new Map();
 const replayFieldChunks = new Map(); // id -> kept chunk indexes (oldest first)
 // Chunks currently being fetched. Keyed per chunk (not a single flag) so a
 // forward jump starts immediately instead of queueing behind a slow batch for
@@ -822,6 +823,72 @@ export function replayCourseAt(tsSec) {
   return course0;
 }
 
+// Enriched focused track (track-enrich.js): smoothed course/climb/cumDist
+// precomputed once per points-array identity. Camera consumers only; HUD and
+// scoring keep reading the raw replayTrackPoints.
+const enrichedFocusByPoints = new WeakMap();
+// Per-point terrain elevations filled in behind the corridor frontier
+// (Task 4): parallel to the points array, nulls until sampled.
+let enrichedGroundPts = null;
+let enrichedGroundArr = null;
+let enrichedGroundNextIdx = 0;
+let enrichedGroundFillInFlight = false;
+function enrichedGroundFor(pts) {
+  if (enrichedGroundPts !== pts) {
+    enrichedGroundPts = pts;
+    enrichedGroundArr = new Array(pts.length).fill(null);
+    enrichedGroundNextIdx = 0;
+  }
+  return enrichedGroundArr;
+}
+export function enrichedFocusPoints() {
+  const pts = G.replayTrackPoints;
+  if (!Array.isArray(pts) || pts.length < 2) return null;
+  let enriched = enrichedFocusByPoints.get(pts);
+  if (!enriched) {
+    const ground = enrichedGroundPts === pts ? enrichedGroundArr : null;
+    enriched = enrichTrackPoints(pts, ground ? { groundAltM: ground } : {});
+    enrichedFocusByPoints.set(pts, enriched);
+  }
+  return enriched;
+}
+export { enrichedCourseAt };
+// Best-effort ground fill up to content time throughMs (terrain-ready range):
+// time-sliced (<=120 samples per call), never blocks playback.
+async function fillEnrichedGround(throughMs) {
+  if (enrichedGroundFillInFlight || typeof G.aglGroundElevationAsync !== 'function') return;
+  const pts = G.replayTrackPoints;
+  if (!Array.isArray(pts) || !pts.length) return;
+  const arr = enrichedGroundFor(pts);
+  enrichedGroundFillInFlight = true;
+  try {
+    let filled = 0;
+    while (enrichedGroundNextIdx < pts.length && filled < 120) {
+      const i = enrichedGroundNextIdx;
+      const p = pts[i];
+      const tsMs = Array.isArray(p) ? p[3] * 1000 : p?.tsMs;
+      if (Number.isFinite(tsMs) && tsMs > throughMs) break;
+      enrichedGroundNextIdx = i + 1;
+      const lat = Array.isArray(p) ? p[0] : p?.lat, lon = Array.isArray(p) ? p[1] : p?.lon;
+      if (Number.isFinite(lat) && Number.isFinite(lon)) {
+        const g = await G.aglGroundElevationAsync(lon, lat);
+        if (Number.isFinite(g)) {
+          arr[i] = g;
+          // Patch the cached enrichment in place: deleting the cache entry
+          // forced a full synchronous re-enrich on the next camera tick for
+          // every batch (review I7).
+          const enr = enrichedFocusByPoints.get(pts);
+          if (enr && enr[i]) {
+            enr[i].groundAltM = g;
+            enr[i].aglM = Number.isFinite(enr[i].alt) ? enr[i].alt - g : null;
+          }
+        }
+      }
+      filled++;
+    }
+  } catch (_) { /* best effort */ } finally { enrichedGroundFillInFlight = false; }
+}
+
 /**
  * Interpolate the focused replay G.aircraft between recorded fixes. Recording
  * gaps are bridged at constant progress, so the G.aircraft reaches the next fix
@@ -1406,8 +1473,8 @@ export function replayFocusFallbackPosition() {
 let replayFieldTickEmaMs = 0;
 let replayFieldTickLastWallMs = 0;
 const REPLAY_FIELD_TICK_FAST_MS = 4;
-const REPLAY_FIELD_TICK_MIN_MS = 50;
-const REPLAY_FIELD_TICK_MAX_MS = 200;
+const REPLAY_FIELD_TICK_MIN_MS = 16;
+const REPLAY_FIELD_TICK_MAX_MS = 50;
 function maybeUpdateReplayFieldMarkers(opts) {
   if (opts?.throttled && replayFieldTickEmaMs > REPLAY_FIELD_TICK_FAST_MS) {
     const interval = Math.max(REPLAY_FIELD_TICK_MIN_MS,
@@ -1650,7 +1717,9 @@ function mergeReplayFieldChunk(id, chunk, pts) {
     kept.sort((a, b) => a[3] - b[3]);
     const dedup = [];
     for (const p of kept) if (!dedup.length || p[3] !== dedup[dedup.length - 1][3]) dedup.push(p);
-    kept = dedup;
+    // Display-only spike fold (never touches scoring, which reads
+    // replayAllPoints): a merged timeline can interleave foreign positions.
+    kept = filterTrackSpikes(dedup);
   }
   replayFieldTracks.set(id, kept);
 }
@@ -1823,6 +1892,10 @@ export function stopReplayPlayback() {
   }
   G.replayLastTickMs = 0;
   G.replayLastPanAtMs = 0;
+  terrainHoldSinceMs = 0;
+  terrainGaveUp = false;
+  terrainHasAdvanced = false;
+  showReplayBufferPill(false);
   G.stopVarioAudio?.();
   G.$('replayPlay').textContent = '▶';
   G.$('replayPlay').setAttribute('aria-label', 'Play replay');
@@ -1867,6 +1940,66 @@ let replayBufferedUntilMs = -Infinity;
 let replayBufferHoldSinceMs = 0;
 let replayBufferGaveUp = false;
 const REPLAY_BUFFER_MAX_HOLD_MS = 5000;
+// Terrain frontier (STL preflight pattern): the playhead may not outrun the
+// DEM-ready corridor while chase/cinematic drives the 3D camera. Same bounded
+// hold semantics as the slice frontier above; the pre-first-advance hold is
+// the shorter preflight timeout. ?replayPreflight=0 disables the whole gate
+// (corridor prefetch still runs). Live/2D/plain-follow never gate.
+let terrainBufferedUntilMs = -Infinity;
+let terrainHoldSinceMs = 0;
+let terrainGaveUp = false;
+let terrainHasAdvanced = false;
+let terrainFrontierAtMs = 0;
+const REPLAY_PREFLIGHT_TIMEOUT_MS = 4000;
+const REPLAY_PREFLIGHT_DISABLED = (() => {
+  try { return new URLSearchParams(globalThis.location?.search || '').get('replayPreflight') === '0'; }
+  catch (_) { return false; }
+})();
+export function terrainHoldDecision(s) {
+  if (s.nextTs < s.frontierMs) return { hold: false, holdSinceMs: 0, gaveUp: false };
+  if (s.gaveUp) return { hold: false, holdSinceMs: s.holdSinceMs, gaveUp: true };
+  if (!s.holdSinceMs) return { hold: true, holdSinceMs: s.nowMs, gaveUp: false };
+  if (s.nowMs - s.holdSinceMs < s.maxHoldMs) return { hold: true, holdSinceMs: s.holdSinceMs, gaveUp: false };
+  return { hold: false, holdSinceMs: s.holdSinceMs, gaveUp: true };
+}
+function terrainGateActive() {
+  if (REPLAY_PREFLIGHT_DISABLED) return false;
+  // Mirror the corridor prefetch guards: on saveData/2g the prefetch never
+  // runs, so the frontier could never advance and every entry/seek would pay
+  // the full preflight hold for nothing (review I8).
+  const conn = typeof navigator !== 'undefined' ? navigator.connection : null;
+  if (conn?.saveData || conn?.effectiveType === 'slow-2g' || conn?.effectiveType === '2g') return false;
+  return G.map3dActive && (G.cinematicMode || G.replayChaseActive);
+}
+function updateTerrainFrontier(wallNow) {
+  if (wallNow - terrainFrontierAtMs < 1000) return;
+  terrainFrontierAtMs = wallNow;
+  if (!terrainGateActive()) return;
+  const through = G.s3dCorridorReadyThrough?.(G.replayTrackPoints, G.replayTsMs);
+  if (through > terrainBufferedUntilMs) {
+    terrainBufferedUntilMs = through;
+    fillEnrichedGround(through === Infinity ? Infinity : through);
+  }
+}
+function advanceReplayTo(nextTs, wallNow) {
+  if (!terrainGateActive()) {
+    terrainHoldSinceMs = 0; terrainGaveUp = false;
+    G.replayTsMs = nextTs;
+    return true;
+  }
+  const d = terrainHoldDecision({
+    nextTs, frontierMs: terrainBufferedUntilMs, holdSinceMs: terrainHoldSinceMs,
+    nowMs: wallNow, gaveUp: terrainGaveUp,
+    maxHoldMs: terrainHasAdvanced ? REPLAY_BUFFER_MAX_HOLD_MS : REPLAY_PREFLIGHT_TIMEOUT_MS,
+  });
+  terrainHoldSinceMs = d.holdSinceMs;
+  terrainGaveUp = d.gaveUp;
+  if (d.hold) { showReplayBufferPill(true, 'Loading terrain…'); return false; }
+  terrainHasAdvanced = true;
+  showReplayBufferPill(false);
+  G.replayTsMs = nextTs;
+  return true;
+}
 // A response body can stall after the fetch itself resolved; proxyFetch's
 // timeout only covers the fetch. Race the body read so a hung slice rejects
 // into the retry path instead of wedging the playback frontier forever.
@@ -1878,8 +2011,9 @@ function replayBodyWithTimeout(promise, ms) {
   ]);
 }
 let replayBufferPillEl = null;
-function showReplayBufferPill(on) {
+function showReplayBufferPill(on, title) {
   if (!on) { if (replayBufferPillEl) replayBufferPillEl.hidden = true; return; }
+  if (title && replayBufferPillEl) replayBufferPillEl.title = title;
   if (!replayBufferPillEl) {
     // Thin vertical charge bar hugging the replay bar's left edge (styled in
     // style.css): visible at a glance, takes no horizontal room on a phone.
@@ -1900,6 +2034,13 @@ export function noteReplaySeek(tsMs) {
   replayBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
   replayBufferHoldSinceMs = 0;
   replayBufferGaveUp = false;
+  terrainBufferedUntilMs = Number.isFinite(ts) ? ts : -Infinity;
+  terrainHoldSinceMs = 0;
+  terrainGaveUp = false;
+  terrainHasAdvanced = false;
+  // Storyboard seek seeding (single choke point: slider, keyboard and
+  // track-profile seeks all funnel through noteReplaySeek).
+  if (Number.isFinite(ts)) G.cineSeekToStoryboard?.(ts);
   replayPrefetchDone.clear();
   showReplayBufferPill(false);
 }
@@ -2008,34 +2149,35 @@ export function startReplayPlayback() {
     let wrapped = false;
     if (nextTs > end) { nextTs = start; wrapped = true; }
     else if (nextTs < start) { nextTs = end; wrapped = true; }
-    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; replayBufferGaveUp = false; }
+    if (wrapped) { replayBufferedUntilMs = nextTs; replayBufferHoldSinceMs = 0; replayBufferGaveUp = false; terrainBufferedUntilMs = nextTs; terrainHoldSinceMs = 0; terrainGaveUp = false; terrainHasAdvanced = false; }
     // Buffer frontier: hold at the current position instead of advancing into
     // a minute whose slice has not landed (never rewind - the clamp happens
     // BEFORE the move). Bounded hold, then play anyway; once the cap was spent
     // for a stalled frontier, keep playing (and keep warming ahead) instead of
     // re-holding in 5 s chunks - a hung request used to freeze the replay that
     // way. The hold is re-armed when a slice lands, on seek, and on wrap.
+    updateTerrainFrontier(wallNow);
     if (G.replaySource !== 'igc' && nextTs >= replayBufferedUntilMs) {
       if (replayBufferGaveUp) {
         showReplayBufferPill(false);
-        G.replayTsMs = nextTs;
+        advanceReplayTo(nextTs, wallNow);
         prefetchReplaySlices(wallNow);
       } else {
         if (!replayBufferHoldSinceMs) replayBufferHoldSinceMs = wallNow;
         if (wallNow - replayBufferHoldSinceMs < REPLAY_BUFFER_MAX_HOLD_MS) {
-          showReplayBufferPill(true);
+          showReplayBufferPill(true, 'Buffering replay…');
           maybeLoadReplaySlice(wallNow);
         } else {
           replayBufferGaveUp = true;
           showReplayBufferPill(false);
-          G.replayTsMs = nextTs;
+          advanceReplayTo(nextTs, wallNow);
         }
       }
     } else {
       replayBufferGaveUp = false;
       replayBufferHoldSinceMs = 0;
       showReplayBufferPill(false);
-      G.replayTsMs = nextTs;
+      advanceReplayTo(nextTs, wallNow);
       prefetchReplaySlices(wallNow);
     }
     updateReplaySliderFromTs();
@@ -2433,6 +2575,9 @@ export function maybeUpdateReplayTrackLine(wallNow) {
   // The head glide is per frame (a 2-point segment), independent of the body
   // cadence below - that is what keeps the line tip on the marker.
   glideReplayProgressHead();
+  // Same bridge for the 3D progress ribbon: move its clipped tip per frame
+  // while the strip body only rebuilds at the throttled cadence.
+  G.s3dUpdateReplayStripTip?.(G.replayTsMs);
   // The signature filters the whole focus track and rebuilds the render
   // segments: O(track) work that only changes on data/window/zoom edits, not
   // per frame. Recompute at ~10 Hz; the progress line still updates below.
@@ -2512,7 +2657,9 @@ export async function loadReplayTrack() {
     const track = G.igcTracks.get(G.replayFollowAddress);
     if (!track) return;
     G.replayTrackSegments = track.segments || computeReplayTrackSegments(track.points, true);
-    G.replayTrackPoints = track.points.slice();
+    // Display-only spike fold: the imported file is untouched, only the
+    // replay drawing drops impossible alternations.
+    G.replayTrackPoints = filterTrackSpikes(track.points.slice());
     G.replayRenderSegments = computeReplayRenderSegments(G.replayTrackPoints);
     updateReplayTrackLine();
     syncReplayTrackUi();
@@ -2547,6 +2694,9 @@ export async function loadReplayTrack() {
         .sort((a, b) => a[3] - b[3]);
     }
     clearReplayFetchIssue();
+    // Display-only spike fold (scoring uses replayAllPoints, untouched):
+    // interleaved foreign positions made the marker flip back and forth.
+    fixes = filterTrackSpikes(fixes);
     G.replayTrackSegments = computeReplayTrackSegments(fixes, true);
     G.replayTrackPoints = G.replayTrackSegments.flatMap(s => s.points);
     G.replayRenderSegments = computeReplayRenderSegments(G.replayTrackPoints);
