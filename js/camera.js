@@ -2084,10 +2084,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // replay keeps a shorter duration so the animation lands before its next
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
-    const ease3D = animate && !(chaseActive && !force);
+    // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
+    const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
+    const ease3D = animate || isReplayCine;
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : Math.round(panDuration * 600);
+      : (isReplayCine ? Math.round(panDuration * 400) : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
       if (!(followCtx.replayPanGestureActive && ccOnlyActive)) {
@@ -2232,13 +2234,19 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       });
       if (pos) {
         const margin = Math.max(-pos.x, pos.x - pos.w, -pos.y, pos.y - pos.h);
-        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -20 : 20);
+        // Recovery guard: tighter thresholds for low-angle shots (engage 10px out, widen 50px out)
+        const isLowAngleGuard = !!(cine && cine.belowM > 0);
+        const engageMargin = isLowAngleGuard ? 10 : 20;
+        const releaseMargin = isLowAngleGuard ? -10 : -20;
+        followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? releaseMargin : engageMargin);
         // Off-frame: widen for a few seconds - a pull-back shrinks the screen
         // offset proportionally, so it always re-frames, unlike a pitch guess.
-        if (margin > -80) followCtx.cineFrameWidenUntilMs = nowW + 8000;
+        // Earlier widen for low-angle shots (50px vs 80px)
+        const widenMargin = isLowAngleGuard ? -50 : -80;
+        if (margin > widenMargin) followCtx.cineFrameWidenUntilMs = nowW + 8000;
         // Low-angle shots (belowM > 0) place the subject near the bottom of
-        // the frame by design; the pitch trim fights them and pushes the
-        // subject further out. Skip the trim for those shots.
+        // the frame by design. Enable trim for these shots with DOWN steering
+        // when subject is in lower half, so it lifts back into frame.
         const isLowAngle = !!(cine && cine.belowM > 0);
         // Gentle pitch trim while the subject is above OR below the frame.
         // Above: a high pitch aims at the ground past it, so the top edge cuts
@@ -2246,7 +2254,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // eye lift), and the bottom edge only passes the nadir at low pitch -
         // both cases want the pitch steered DOWN at a watched rate (no sudden
         // moves), relaxing back once the subject is inside.
-        if (!isLowAngle) {
         const vertOffPx = Math.max(0, -pos.y, pos.y - pos.h);
         const belowPx = Math.max(0, pos.y - pos.h);
         const trimMax = belowPx > 0 ? followCtx.CINE_FRAME_TRIM_MAX_DEG() * 1.7 : followCtx.CINE_FRAME_TRIM_MAX_DEG();
@@ -2261,9 +2268,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const proxW = vertOffPx > 0 ? 0 : Math.max(0, Math.min(1, 1 - edgeDistPx / 60));
         const turnRate = Number.isFinite(cine?.turnRateDegS) ? cine.turnRateDegS : 0;
         const predPitch = proxW * Math.max(-4, Math.min(4, -turnRate * 0.2));
+        // Reactive trim when outside viewport; for low-angle shots, also steer
+        // DOWN when subject is in lower half (pos.y > pos.h * 0.6) to lift it.
         const reactive = vertOffPx > 0
           ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, pos.h)) * 12)
-          : 0;
+          : (isLowAngle && pos.y > pos.h * 0.6 ? -Math.min(trimMax * 0.5, 2 + (pos.y / pos.h) * 6) : 0);
         const anticipatory = -Math.min(trimMax * 0.5, proxW * 4);
         const trimWant = reactive + anticipatory + predPitch;
         const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
@@ -2274,10 +2283,6 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const step = trimRate * dtT;
         followCtx.cineFrameTrimDeg += Math.max(-step, Math.min(step, trimWant - followCtx.cineFrameTrimDeg));
         if (Math.abs(followCtx.cineFrameTrimDeg) < 0.05) followCtx.cineFrameTrimDeg = 0;
-        } else {
-          followCtx.cineFrameTrimDeg = 0;
-          followCtx.cineFrameTrimAtMs = nowW;
-        }
       }
     }
   }

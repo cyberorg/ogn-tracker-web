@@ -143,6 +143,12 @@ export function cinePitchDiversityPenalty(fromPitchDeg, toPitchDeg) {
   if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
   return Math.abs(a - b) < CINE_PITCH_DIVERSITY_DEG ? -CINE_PITCH_DIVERSITY_PENALTY : 0;
 }
+// Orbit diversity: penalize candidates at similar orbit angle to current shot
+// so the director alternates front/side/behind views instead of staying behind.
+const CINE_ORBIT_DIVERSITY_DEG = 25;
+const CINE_ORBIT_DIVERSITY_PENALTY = 2;
+// Wide budget: clear when latched zoom target <= this (pose asymptotes)
+const CINE_WIDE_CLEAR_ZOOM = 13.5;
 // Long-hold camera language (pgpilot promo reference, Dec 19 2026): the good
 // cinematic feel is ONE deliberate monotone move per idea, held ~30 s, then a
 // real settle. Shorter holds read as restless re-framing.
@@ -287,7 +293,6 @@ const CINE_WIDE_MAX_ESTABLISHING_MS = 14000;
 // The wide budget is director-wide and sticky (Dec 21 2026): only a genuinely
 // close framing, held this long, clears it again. Re-entering a wide-ish shot
 // must not re-arm it (that pumped the dolly out/in on every shot ping-pong).
-const CINE_WIDE_CLEAR_ZOOM = 14.5;
 const CINE_WIDE_CLEAR_MS = 3000;
 // Top-down punctuation is rationed (user directive): the god's-eye shot at
 // most once per 5 minutes. Not reset by cineResetDirector: the ration spans
@@ -1396,7 +1401,8 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   const { aglM: agl, climb, speed, thermalling, descending, landing, finalGlide } = cineFlightState(inp, aglM);
   const turn = Math.abs(cineTurnRateDegS || 0);
   const ridge = cineRidgeAhead(inp.lat, inp.lon, inp.course, speed, nowMs);
-  const gaggle = gaggleArg || { n: 0 };
+  // Use eased gaggle count (cineGaggleSmooth) to prevent pitch jog from raw count steps
+  const gaggle = { n: cineGaggleSmooth };
   const isGaggle = gaggle.n > 1;
   const nearCloudBase = agl > 2000 && climb > 0.5;
   const light = cineLightBucket(cineSunCached?.elevDeg);
@@ -1414,7 +1420,7 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   scores.trail_classic = 4 + (speed > 40 ? 1 : 0);
   scores.side_profile = (!thermalling && speed > 25) ? 6 : 1;
   scores.hero_low = (speed > 30 && agl < 500) ? 6 : 1;
-  scores.lead_approach = (replayOn() && speed > 40) ? 5 : 2;
+  scores.lead_approach = (speed > 35) ? 5 : 2;
   // Fly-by needs a straight, moving subject: it approaches head-on and passes.
   // Cruise orbit: a straight glide is the one time a slow full orbit reads
   // well (and the only regular way the subject is seen from the FRONT).
@@ -1428,16 +1434,18 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
   // in rotation for a genuinely fresh thermal.
   const recentThermalOrbits = cineShotHistory.slice(-6).filter(s => s === 'orbit_thermal').length;
   scores.orbit_thermal = thermalling
-    ? Math.max(2, 7 + Math.min(4, gaggle.n) - recentThermalOrbits * 2)
+    ? Math.max(1, 7 + Math.min(4, gaggle.n) - recentThermalOrbits * 3)
     : 0;
 
   // --- DRAMATIC / STYLIZED ---
-  scores.below_glider = (agl > 300 && speed > 25) ? 5 : 1;
+  scores.below_glider = (agl > 300 && speed > 25) ? 6 : 1;
   scores.wingtip = (speed > 30 && !thermalling) ? 5 : 1;
   scores.wingtip_orbit = (!thermalling && speed > 25 && turn < 12) ? 5 : 0;
   scores.thermal_stack = (thermalling && gaggle.n > 2) ? 7 : 0;
   scores.ridge_soar = (ridge && speed > 30) ? 9 : 0;
-  scores.flyby = (!thermalling && speed > 30 && turn < 8) ? 4 : 0;
+  scores.flyby = (!thermalling && speed > 25 && turn < 12) ? 6 : 0;
+  // Cruise orbit: front-quarter orbit on straight or gentle glides (turn < 15)
+  scores.orbit_cruise = (!thermalling && speed > 25 && turn < 15) ? 5 : 0;
 
   // --- GAGGLE / FORMATION ---
 
@@ -1482,7 +1490,7 @@ function cineScoreShots(inp, nowMs, aglM, gaggleArg) {
       const o = Number(CINE_SHOTS[id]?.orbit);
       if (!Number.isFinite(o)) continue;
       const diff = Math.abs(((o - curOrbit + 540) % 360) - 180);
-      if (diff < 25) scores[id] = (scores[id] || 0) - 2;
+      if (diff < CINE_ORBIT_DIVERSITY_DEG) scores[id] = (scores[id] || 0) - CINE_ORBIT_DIVERSITY_PENALTY;
     }
   }
 
@@ -2484,8 +2492,10 @@ export function cineUpdate(inp) {
     // Sticky, director-wide budget: re-entering a wide-ish shot does not
     // re-arm it. Only a genuinely close framing, held for a few seconds,
     // clears it (a close shot is the proof the camera really came in).
+    // Judge on the latched zoom target (stable), not the eased pose (asymptotes).
     const absZoom = Number.isFinite(inp.baseZoom) ? inp.baseZoom + zoom : null;
-    if (absZoom != null && absZoom >= CINE_WIDE_CLEAR_ZOOM) {
+    const latchZoom = cineZoomLatch != null ? cineZoomLatch : absZoom;
+    if (latchZoom != null && latchZoom >= CINE_WIDE_CLEAR_ZOOM) {
       if (!cineWideCloseSinceMs) cineWideCloseSinceMs = nowMs;
       if (nowMs - cineWideCloseSinceMs >= CINE_WIDE_CLEAR_MS) { cineWideSinceMs = 0; cineWideSpent = false; }
     } else {
@@ -3033,3 +3043,10 @@ export function initCineExtra(c) {
 }
 
 export { cineTraceSummary, cineButtonUiState };
+
+// Tuning constants for external diagnostics/debugging
+export const CINE_TUNING = {
+  ORBIT_DIVERSITY_DEG: CINE_ORBIT_DIVERSITY_DEG,
+  ORBIT_DIVERSITY_PENALTY: CINE_ORBIT_DIVERSITY_PENALTY,
+  WIDE_CLEAR_ZOOM: CINE_WIDE_CLEAR_ZOOM,
+};

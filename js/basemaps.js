@@ -214,9 +214,189 @@ export const satelliteLayer = (() => {
   });
   return new EsriFallbackTiles({ maxZoom: 18, attribution: 'Tiles &copy; Esri' });
 })();
-export const satelliteLabelsLayer = L.tileLayer('https://services.arcgisonline.com/ArcGIS/rest/services/Reference/World_Boundaries_and_Places/MapServer/tile/{z}/{y}/{x}', {
-  maxZoom: 18, attribution: 'Labels &copy; Esri'
-});
+// 2D satellite labels. Leaflet cannot place vector text labels, so the same
+// OpenFreeMap vector layers sat3D renders are drawn by a transparent,
+// non-interactive MapLibre GL instance mounted inside the Leaflet map and kept
+// in sync with its camera. The Satellite Labels overlay toggles it, and (like
+// sat3D) it only shows while the Satellite base layer is active.
+const OFM_DARK_STYLE_URL = 'https://tiles.openfreemap.org/styles/dark';
+const MAPLIBRE_MODULE_URL = 'https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.mjs';
+const OFM_LABEL_FETCH_TIMEOUT_MS = 8000;
+const SAT_LABELS_RETRY_MS = 5 * 60000;
+
+// Shared with the sat3D style builder (s3d-map.js): OFM's dark style carries
+// the label set. Keep symbol layers and boundaries, prefix the ids, and put
+// text in white over a dark halo so both views render identical labels.
+export function ofmSatLabelLayers(darkStyle, { visibility = 'none' } = {}) {
+  const layers = [];
+  for (const src of darkStyle?.layers || []) {
+    if (src.type !== 'symbol' && !/boundary/.test(src.id || '')) continue;
+    const l = JSON.parse(JSON.stringify(src));
+    l.id = 'satlabel-' + l.id;
+    l.layout = { ...(l.layout || {}), visibility };
+    if (l.type === 'symbol' && l.layout['text-field']) {
+      l.paint = { 'text-color': '#f4f6f8', 'text-halo-color': 'rgba(0,0,0,0.8)', 'text-halo-width': 1.4, 'text-halo-blur': 0.3 };
+    }
+    layers.push(l);
+  }
+  return layers;
+}
+
+let mapLibrePromise = null;
+function loadMapLibre() {
+  if (window.maplibregl) return Promise.resolve(window.maplibregl);
+  if (!mapLibrePromise) {
+    // Same module URL the 3D loader uses, so both share one module instance.
+    mapLibrePromise = import(MAPLIBRE_MODULE_URL)
+      .then(m => window.maplibregl || (window.maplibregl = m.default || m))
+      .catch(err => { mapLibrePromise = null; throw err; });
+  }
+  return mapLibrePromise;
+}
+
+let ofmLabelStylePromise = null;
+function loadOfmLabelStyle() {
+  if (!ofmLabelStylePromise) {
+    const ctrl = new AbortController();
+    const timer = setTimeout(() => ctrl.abort(), OFM_LABEL_FETCH_TIMEOUT_MS);
+    ofmLabelStylePromise = fetch(OFM_DARK_STYLE_URL, { signal: ctrl.signal })
+      .then(res => {
+        if (!res.ok) throw new Error('OFM dark style ' + res.status);
+        return res.json();
+      })
+      .then(dark => {
+        const omt = dark.sources?.openmaptiles;
+        const layers = ofmSatLabelLayers(dark, { visibility: 'visible' });
+        if (!omt?.url || !layers.length) throw new Error('OFM dark style shape');
+        return { glyphs: dark.glyphs, sprite: dark.sprite, source: omt, layers };
+      })
+      .catch(err => { ofmLabelStylePromise = null; throw err; })
+      .finally(() => clearTimeout(timer));
+  }
+  return ofmLabelStylePromise;
+}
+
+export const satelliteLabelsLayer = new (L.Layer.extend({
+  onAdd(map) {
+    this._map = map;
+    let pane = map.getPane('satLabelsPane');
+    if (!pane) {
+      pane = map.createPane('satLabelsPane');
+      // Above the raster imagery (tilePane 200), below overlays/tracks/markers.
+      pane.style.zIndex = 250;
+    }
+    this._container = L.DomUtil.create('div', 'sat-vector-labels', pane);
+    this._container.setAttribute('aria-hidden', 'true');
+    this._syncSize();
+    this._syncPaneOffset();
+    this._syncBase();
+  },
+  getEvents() {
+    return {
+      move: this._syncCamera,
+      resize: this._onResize,
+      zoomanim: this._onZoomAnim,
+      zoomend: this._onZoomEnd,
+      layeradd: this._onLayerChange,
+      layerremove: this._onLayerChange
+    };
+  },
+  onRemove() {
+    try { this._gl?.remove(); } catch (_) {}
+    this._gl = null;
+    this._container?.remove();
+    this._container = null;
+    this._map = null;
+  },
+  _syncSize() {
+    const size = this._map.getSize();
+    this._container.style.width = size.x + 'px';
+    this._container.style.height = size.y + 'px';
+  },
+  _syncPaneOffset() {
+    // The pane lives inside Leaflet's transformed map pane; translate the GL
+    // container back so its viewport matches the visible map viewport.
+    const panePos = this._map.containerPointToLayerPoint([0, 0]).multiplyBy(-1);
+    this._container.style.transform = `translate3d(${-panePos.x}px, ${-panePos.y}px, 0)`;
+  },
+  _syncBase() {
+    this._show = !!this._map && this._map.hasLayer(satelliteLayer);
+    if (this._container) this._container.style.visibility = this._show ? '' : 'hidden';
+    this._syncCamera();
+  },
+  _onLayerChange(e) {
+    if (e.layer === satelliteLayer) this._syncBase();
+  },
+  // In 3D the Leaflet map pane is hidden (view3d) but still moved by the 3D
+  // camera; syncing the invisible GL overlay then would double the render and
+  // tile work. The pane offset is re-synced on the next 2D move/resize.
+  _leafletVisible() {
+    const wrap = this._map?.getContainer?.().closest?.('.map-wrap');
+    return !wrap || !wrap.classList.contains('view3d');
+  },
+  _syncCamera() {
+    if (!this._map || !this._container) return;
+    if (!this._show || !this._leafletVisible()) return;
+    this._syncPaneOffset();
+    this._ensureGl();
+    if (!this._gl) return;
+    const c = this._map.getCenter();
+    this._gl.jumpTo({ center: [c.lng, c.lat], zoom: this._map.getZoom() - 1 });
+  },
+  _onResize() {
+    if (!this._map || !this._container) return;
+    this._syncSize();
+    this._gl?.resize();
+    this._syncCamera();
+  },
+  _onZoomAnim() {
+    // Leaflet animates zoom inside layer containers; the GL overlay would sit
+    // at the old zoom until zoomend, so hide it for the animation.
+    if (this._container) this._container.style.visibility = 'hidden';
+  },
+  _onZoomEnd() {
+    if (!this._container) return;
+    this._container.style.visibility = this._show ? '' : 'hidden';
+    this._syncCamera();
+  },
+  _ensureGl() {
+    if (this._gl || this._glLoading || !this._show || !this._map) return;
+    if (this._glFailedAtMs && Date.now() - this._glFailedAtMs < SAT_LABELS_RETRY_MS) return;
+    const map = this._map;
+    this._glLoading = true;
+    loadMapLibre()
+      .then(maplibregl => loadOfmLabelStyle().then(labels => ({ maplibregl, labels })))
+      .then(({ maplibregl, labels }) => {
+        this._glLoading = false;
+        if (this._map !== map || !this._container) return;
+        const c = map.getCenter();
+        this._gl = new maplibregl.Map({
+          container: this._container,
+          style: {
+            version: 8,
+            glyphs: labels.glyphs,
+            ...(labels.sprite ? { sprite: labels.sprite } : {}),
+            sources: { openmaptiles: labels.source },
+            layers: labels.layers
+          },
+          center: [c.lng, c.lat],
+          // MapLibre's world is 512px at z0, Leaflet's 256px: one zoom less
+          // keeps the labels at the same scale as the 2D imagery.
+          zoom: map.getZoom() - 1,
+          interactive: false,
+          attributionControl: false,
+          fadeDuration: 0
+        });
+        this._gl.on('error', e => console.warn('Satellite label layer error:', e?.error?.message || e?.error || e));
+        this._syncCamera();
+      })
+      .catch(err => {
+        this._glLoading = false;
+        this._glFailedAtMs = Date.now();
+        console.warn('Satellite vector labels unavailable:', err);
+      });
+  }
+}))();
 export const osmLayer = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
   maxZoom: 18, attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
 });

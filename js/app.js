@@ -1628,6 +1628,8 @@ initS3dMarkers({
   replayActive: () => replayActive,
   followChaseActive: () => followChaseActive,
   followFpvActive: () => followFpvActive,
+  replayChaseActive: () => replayChaseActive,
+  cinematicMode: () => cinematicMode,
   followedAddress: () => followedAddress,
   activeTrackAddress: () => activeTrackAddress,
   selectedTracks: () => selectedTracks,

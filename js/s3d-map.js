@@ -888,10 +888,14 @@ function setup3DLayers() {
   // (a native line over lng/lat only - no altitude sampling, so it cannot move
   // with zoom/pan or DEM LOD changes). Fed from s3d-tracks.js; kept below the
   // track lines.
+  // Colour: the old Three.js shadow was a ShaderMaterial writing LINEAR-space
+  // values into an sRGB framebuffer, so its declared #2a3a4a displayed as
+  // #060b11 (near-black navy). MapLibre composites in sRGB, so the literal
+  // value is used here to keep the exact previous on-screen colour.
   ctx.map3d.addSource('ogn-3d-ground-track', { type: 'geojson', data: ctx.S3D_EMPTY_FC() });
   ctx.map3d.addLayer({
     id: 'ogn-3d-ground-track-line', type: 'line', source: 'ogn-3d-ground-track',
-    paint: { 'line-color': '#2a3a4a', 'line-width': 1.5, 'line-opacity': 0.9 }
+    paint: { 'line-color': '#060b11', 'line-width': 1.5, 'line-opacity': 1 }
   });
   ctx.map3d.addLayer({
     id: 'ogn-3d-track-line', type: 'line', source: ctx.S3D_TRACKS(),
@@ -2618,18 +2622,12 @@ function buildSatelliteVectorStyle() {
         const dark = await res.json();
         const omt = dark.sources?.openmaptiles;
         if (!omt?.url || !Array.isArray(dark.layers)) throw new Error('OFM dark style shape');
-        const labelLayers = [];
-        for (const src of dark.layers) {
-          if (src.type !== 'symbol' && !/boundary/.test(src.id || '')) continue;
-          const l = JSON.parse(JSON.stringify(src));
-          l.id = 'satlabel-' + l.id;
-          l.layout = { ...(l.layout || {}), visibility: 'none' };
-          // White text on a dark halo reads over imagery (Forsyth-style hybrid).
-          if (l.type === 'symbol' && l.layout['text-field']) {
-            l.paint = { 'text-color': '#f4f6f8', 'text-halo-color': 'rgba(0,0,0,0.8)', 'text-halo-width': 1.4, 'text-halo-blur': 0.3 };
-          }
-          labelLayers.push(l);
-        }
+        // Same extraction as the 2D label overlay (basemaps.js): one label set
+        // for both views, hidden here until the Satellite Labels switch is on.
+        // basemaps.js is browser-only (Leaflet global at eval) while this module
+        // must stay node-importable for the unit checks, so load it lazily here.
+        const { ofmSatLabelLayers } = await import('./basemaps.js');
+        const labelLayers = ofmSatLabelLayers(dark, { visibility: 'none' });
         if (!labelLayers.length) throw new Error('OFM dark style has no label layers');
         viewCtx.s3dSatLabelLayerIds = labelLayers.map(l => l.id);
         viewCtx.s3dSatVectorStyleBuilt = true;

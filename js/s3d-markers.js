@@ -1469,10 +1469,15 @@ function s3dUpdateDomLabelsCollision() {
 }
 
 function s3dScheduleMarkerMotion() {
-  if (ctx.map3dPaused() || ctx.s3dDomMarkerSyncRaf !== null) return;
+  if (ctx.map3dPaused()) return;
+  // During replay, markers move continuously via interpolation
+  const isReplayMoving = ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.());
+  if (ctx.s3dDomMarkerSyncRaf !== null && !isReplayMoving) return;
   ctx.s3dDomMarkerSyncRaf = requestAnimationFrame(() => {
     ctx.s3dDomMarkerSyncRaf = null;
     s3dUpdateDomMarkerPositions();
+    // Re-schedule if still replaying
+    if (isReplayMoving) s3dScheduleMarkerMotion();
   });
 }
 

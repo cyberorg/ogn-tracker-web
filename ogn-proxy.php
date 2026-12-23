@@ -1610,15 +1610,22 @@ if (isset($_GET['track']) && $_GET['track'] === '1') {
 
         $total = count($points);
         if (!$full && $total > 1500) {
-            $step = (int)ceil($total / 1500);
-            $thinned = [];
-            for ($i = 0; $i < $total; $i += $step) {
-                $thinned[] = $points[$i];
+            // 1500 points per hour of ACTUAL flight time (from point timestamps)
+            $firstTs = $points[0][3] ?? $now;
+            $lastTs  = $points[$total - 1][3] ?? $now;
+            $flightHours = max(1, ($lastTs - $firstTs) / 3600);
+            $maxPoints = 1500 * $flightHours;
+            if ($total > $maxPoints) {
+                $step = (int)ceil($total / $maxPoints);
+                $thinned = [];
+                for ($i = 0; $i < $total; $i += $step) {
+                    $thinned[] = $points[$i];
+                }
+                if ($thinned[count($thinned) - 1][3] !== $points[$total - 1][3]) {
+                    $thinned[] = $points[$total - 1];
+                }
+                $points = $thinned;
             }
-            if ($thinned[count($thinned) - 1][3] !== $points[$total - 1][3]) {
-                $thinned[] = $points[$total - 1];
-            }
-            $points = $thinned;
         }
 
         $json = json_encode([
@@ -1784,11 +1791,18 @@ if ($binaryTracksMulti || $binaryTrackOne) {
             if ((isset($fmIds) && count($fmIds) > 1) || preg_match('/^fly\d+_[a-z0-9]+x$/i', $id)) $points = resample_points_1hz($points);
             $total = count($points);
             if (!$full && $total > 1500) {
-                $stepPx = (int)ceil($total / 1500);
-                $thinned = [];
-                for ($i = 0; $i < $total; $i += $stepPx) $thinned[] = $points[$i];
-                if ($thinned[count($thinned) - 1][3] !== $points[$total - 1][3]) $thinned[] = $points[$total - 1];
-                $points = $thinned;
+                // 1500 points per hour of ACTUAL flight time (from point timestamps)
+                $firstTs = $points[0][3] ?? $now;
+                $lastTs  = $points[$total - 1][3] ?? $now;
+                $flightHours = max(1, ($lastTs - $firstTs) / 3600);
+                $maxPoints = 1500 * $flightHours;
+                if ($total > $maxPoints) {
+                    $stepPx = (int)ceil($total / $maxPoints);
+                    $thinned = [];
+                    for ($i = 0; $i < $total; $i += $stepPx) $thinned[] = $points[$i];
+                    if ($thinned[count($thinned) - 1][3] !== $points[$total - 1][3]) $thinned[] = $points[$total - 1];
+                    $points = $thinned;
+                }
             }
 
             $keyframes = [];

@@ -162,6 +162,7 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .map-wrap{position:relative;height:100%;width:100%;min-height:0}
 #map{height:100%;width:100%;background:#dce5e8;touch-action:none}
 #map .leaflet-marker-icon,#map .leaflet-marker-shadow,#map .marker-cluster,#map .ogn-cluster,#map .leaflet-marker-icon *,#map .ogn-cluster *{touch-action:none}
+.sat-vector-labels{position:absolute;left:0;top:0;pointer-events:none}
 .map-wrap.has-bottom-bar #map{height:calc(100% - var(--bottom-bar-space,0px))}
 #map3d{position:absolute;inset:0;width:100%;height:100%;z-index:400;background:var(--bg);touch-action:none}
 #map3d[hidden]{display:none!important}
@@ -779,7 +780,8 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
   #mapFilterToggle,
   #btnCycleSavedLocation,
   #btnToolbarMenu,
-  #compReplayTop10
+  #compReplayTop10,
+  #varioLegend
 ){display:none!important}
 .map-filter-control{position:absolute;top:var(--edge-gutter);left:var(--edge-gutter);z-index:var(--overlay-z);color:var(--text)}
 .map-filter-toggle{position:relative;width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--line);border-radius:7px 0 0 7px;box-shadow:0 1px 5px #0009;color:var(--text);font-size:18px;line-height:1;cursor:pointer}
