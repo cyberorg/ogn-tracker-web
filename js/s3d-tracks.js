@@ -3,7 +3,7 @@
 // Extracted from app.js Dec 21 2026. initS3dTracks(ctx) receives getters for
 // the live 3D/map state and shared helpers; render state stays in app.js.
 
-import { enrichTrackPoints, replayLineStripPlan, replayLineVertexCountAt, replayLineDistAt, replayStripSignature, smoothStripPoints, splitTrackOnImpossibleLegs, repairTrackReversals } from './track-enrich.js';
+import { enrichTrackPoints, replayLineStripPlan, replayLineVertexCountAt, replayLineDistAt, replayStripSignature, smoothStripPoints, splitTrackOnImpossibleLegs, repairTrackReversals, dropHairpinApexes } from './track-enrich.js';
 
 let ctx = null;
 
@@ -1519,7 +1519,7 @@ function s3dEnsureReplayLineStrip(enriched) {
   // pan/zoom; the previous rounded-curve + s3dRenderAltitude build sampled
   // terrain lift at build-time zoom/DEM state and rebuilt on signature
   // changes, both of which read as shape-changing-while-panning).
-  const smoothed = s3dDedupeStripPoints(smoothStripPoints(plan.pts));
+  const smoothed = s3dDedupeStripPoints(smoothStripPoints(dropHairpinApexes(plan.pts)));
   if (smoothed.length < 2) return null;
   const drawPlan = {
     tsMs: Float64Array.from(smoothed.map(p => p.tsMs)),
@@ -1665,7 +1665,7 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
   const enriched = enrichTrackPoints(points);
   const plan = replayLineStripPlan(enriched);
   if (!plan) return null;
-  const smoothed = s3dDedupeStripPoints(smoothStripPoints(plan.pts));
+  const smoothed = s3dDedupeStripPoints(smoothStripPoints(dropHairpinApexes(plan.pts)));
   if (smoothed.length < 2) return null;
   const drawPlan = {
     tsMs: Float64Array.from(smoothed.map(p => p.tsMs)),

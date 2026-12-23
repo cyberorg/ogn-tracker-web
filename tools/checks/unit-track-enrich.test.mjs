@@ -9,7 +9,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { enrichTrackPoints, enrichedCourseAt, filterTrackSpikes, trimTrackSpikeTail, isTrackSpike, splitTrackOnImpossibleLegs, repairTrackReversals } = await import(`file://${repo}/js/track-enrich.js`);
+const { enrichTrackPoints, enrichedCourseAt, filterTrackSpikes, trimTrackSpikeTail, isTrackSpike, splitTrackOnImpossibleLegs, repairTrackReversals, dropHairpinApexes } = await import(`file://${repo}/js/track-enrich.js`);
 
 const wrap180 = d => ((d + 540) % 360) - 180;
 const finiteOrNull = v => v === null || Number.isFinite(v);
@@ -268,6 +268,30 @@ const finiteOrNull = v => v === null || Number.isFinite(v);
   assert.equal(obj[1].lat, 30.01, 'object input not mutated');
   // Repaired tracks no longer fragment: the repaired polyline splits 0 times.
   assert.equal(splitTrackOnImpossibleLegs(repairTrackReversals([A, B, C])).length, 1, 'no fragment after repair');
+}
+
+// (hairpin apexes) A short leave-and-return vertex is dropped before Chaikin
+// (which cannot remove a 180° reversal); a real U-turn keeps its apex.
+{
+  const T = 1700000000;
+  const pt = (lat, lon, t) => [lat, lon, 1000, T + t];
+  // ~20 m out and back: jitter-scale hairpin.
+  const hair = [pt(30, 77.6, 0), pt(30.0002, 77.6, 1), pt(30, 77.60001, 2), pt(30.0001, 77.60002, 3)];
+  const out = dropHairpinApexes(hair);
+  assert.ok(out.length < hair.length, 'hairpin apex dropped');
+  assert.equal(out[0], hair[0]);
+  assert.equal(out[out.length - 1], hair[hair.length - 1]);
+  assert.equal(hair.length, 4, 'input not mutated');
+  // A real U-turn: 300 m out and back keeps its apex.
+  const uTurn = [pt(30, 77.6, 0), pt(30.0027, 77.6, 30), pt(30, 77.6001, 60)];
+  assert.equal(dropHairpinApexes(uTurn), uTurn, 'long U-turn untouched');
+  // Thermal circle untouched (turns are ~30°, not reversals).
+  const circle = [];
+  for (let i = 0; i < 20; i++) circle.push(pt(30 + 0.0003 * Math.cos(i), 77.6 + 0.0003 * Math.sin(i), i));
+  assert.equal(dropHairpinApexes(circle), circle, 'thermal circle untouched');
+  // Object form.
+  const obj = [{ lat: 30, lon: 77.6, tsMs: T }, { lat: 30.0002, lon: 77.6, tsMs: T + 1 }, { lat: 30, lon: 77.60001, tsMs: T + 2 }];
+  assert.equal(dropHairpinApexes(obj).length, 2, 'object-form hairpin apex dropped');
 }
 
 console.log('unit-track-enrich: all assertions passed');

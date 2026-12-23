@@ -303,6 +303,34 @@ export function replayStripSignature(points) {
   return `${points.length}:${f.tsMs}:${l.tsMs}:${f.lat.toFixed(5)},${f.lon.toFixed(5)}:${l.lat.toFixed(5)},${l.lon.toFixed(5)}`;
 }
 
+// Chaikin cannot remove a hairpin: for A-B-A the two cut points P=(3A+B)/4 and
+// Q=(B+3A)/4 still lie on opposite sides of B, so the smoothed ribbon keeps an
+// exact 180° reversal (only shrinking it until dedupe re-merges it). A vertex
+// that leaves and comes straight back within jitter range is GPS noise, so it
+// is dropped before smoothing. Both legs AND the closing chord must be short:
+// a real U-turn (a 180° reversal over hundreds of metres) keeps its apex.
+export const HAIRPIN_MAX_LEG_M = 150;
+export const HAIRPIN_MIN_TURN_DEG = 165;
+export function dropHairpinApexes(points, opts = {}) {
+  if (!Array.isArray(points) || points.length < 3) return points;
+  const maxLeg = opts.maxLegM ?? HAIRPIN_MAX_LEG_M;
+  const minTurn = opts.minTurnDeg ?? HAIRPIN_MIN_TURN_DEG;
+  const out = [points[0]];
+  let dropped = false;
+  for (let i = 1; i + 1 < points.length; i++) {
+    const a = out[out.length - 1], b = points[i], c = points[i + 1];
+    if (trackTurnDeg(a, b, c) >= minTurn) {
+      const ab = distMeters(a[0] ?? a.lat, a[1] ?? a.lon, b[0] ?? b.lat, b[1] ?? b.lon);
+      const bc = distMeters(b[0] ?? b.lat, b[1] ?? b.lon, c[0] ?? c.lat, c[1] ?? c.lon);
+      const ac = distMeters(a[0] ?? a.lat, a[1] ?? a.lon, c[0] ?? c.lat, c[1] ?? c.lon);
+      if (ab <= maxLeg && bc <= maxLeg && ac <= maxLeg) { dropped = true; continue; }
+    }
+    out.push(b);
+  }
+  out.push(points[points.length - 1]);
+  return dropped ? out : points;
+}
+
 // Chaikin corner-cutting smoothing for line rendering: sparse fixes joined
 // straight read as jagged zigzags, and the tube curve's fixed 80 m trim is
 // invisible on 300-600 m legs. Three Chaikin passes (25% cuts) turn them into
