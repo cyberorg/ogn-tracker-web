@@ -1885,7 +1885,14 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         followCtx.cineSubjectErrLatched && !fullTaskFrame
           ? Math.min(followCtx.CINE_SUBJECT_ERR_ZOOM_MAX(), Math.max(0.25, (errAbs - followCtx.CINE_SUBJECT_ERR_ZOOM_OUT_DEG()) / 12))
           : 0,
-        nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame ? Math.min(followCtx.CINE_FRAME_WIDEN_ZOOM(), Math.max(0.5, -(cine.zoom || 0) * 0.6)) : 0);
+        nowW < followCtx.cineFrameWidenUntilMs && !fullTaskFrame
+          // While the subject is out of the comfortable area, the pull-back is
+          // the guaranteed re-frame: use the full widen instead of the reduced
+          // shot-zoom-aware one.
+          ? (followCtx.cineSubjectGuardOn
+            ? followCtx.CINE_FRAME_WIDEN_ZOOM()
+            : Math.min(followCtx.CINE_FRAME_WIDEN_ZOOM(), Math.max(0.5, -(cine.zoom || 0) * 0.6)))
+          : 0);
       // No snappy zooms: widen and re-tighten at the same unhurried rate.
       const errTau = 3.0;
       followCtx.cineSubjectErrZoom += (wantErrZoom - followCtx.cineSubjectErrZoom) * (1 - Math.exp(-dtTarget / errTau));
@@ -2167,7 +2174,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // Climb framing guard (see climbFrameStep): flatten the pitch and, if
       // that is not enough, raise the aim so a climbing subject stays in
       // frame. Runs last so it sees the final pitch/elevation of this apply.
-      if (!force && !fullTaskFrame && Number.isFinite(alt)) {
+      // Skipped in cinematic mode: it flattens toward top-down whenever the
+      // subject is above the eye (which below/offset shots do on purpose), so
+      // every scene collapsed to the same top view with the aircraft at the
+      // screen bottom. The director has its own subject-keeping (gimbal,
+      // widen, trim); this guard stays a plain-chase instrument.
+      if (!force && !fullTaskFrame && !cine && Number.isFinite(alt)) {
         const zoomNow = Number(followCtx.map3d().getZoom?.()) || 0;
         const bearingNow = Number.isFinite(orientation.bearing) ? orientation.bearing : 0;
         const pitchBefore = Number.isFinite(orientation.pitch) ? orientation.pitch : followCtx.REPLAY_CHASE_PITCH();
@@ -2287,10 +2299,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // intentional-offset shots.
         if (margin > -100) followCtx.cineFrameWidenUntilMs = nowW + 8000;
         if (!isIntentionalOffset) {
-          // The guard engages once the prediction leaves the comfortable area
-          // and releases 40 px back inside. It drops the chase lead and the
-          // cinematic forward offset so the frame can be re-acquired.
-          followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -40 : 0);
+          // The guard engages just before the prediction leaves the
+          // comfortable area (20 px inside) and releases 40 px back inside.
+          // It drops the chase lead and cinematic forward offset so the frame
+          // can be re-acquired.
+          followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -40 : -20);
           // Gentle pitch trim near the vertical edge (rate-limited below):
           // a nudge, not a snap.
           const vertOffPx = Math.max(0, deadTop - p.y, p.y - deadBottom);
@@ -2303,7 +2316,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           const reactive = vertOffPx > 0
             ? -Math.min(trimMax, 4 + (vertOffPx / Math.max(1, p.h)) * 12)
             : (isLowAngleGuard && p.y > p.h * 0.6 ? -Math.min(trimMax * 0.5, 2 + (p.y / p.h) * 6) : 0);
-          const anticipatory = -Math.min(trimMax * 0.5, proxW * 4);
+          // Anticipate only while the subject is actually closing on an edge:
+          // a constant bias whenever it sits near one just fought the shot.
+          const closing = vertOffPx > 0 ||
+            (p.y < deadTop && p.y < pos.y) || (p.y > deadBottom && p.y > pos.y);
+          const anticipatory = closing ? -Math.min(trimMax * 0.5, proxW * 4) : 0;
           const trimWant = reactive + anticipatory + predPitch;
           const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
           followCtx.cineFrameTrimAtMs = nowW;
