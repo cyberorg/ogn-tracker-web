@@ -213,7 +213,7 @@ function s3dClearTrackHeads() {
     ctx.s3dDisposeObject(head.mesh);
   }
   ctx.s3dTrackHeads().clear();
-  for (const address of [...s3dShadowBridges.keys()]) s3dRemoveShadowBridge(address, group);
+  s3dGroundTrackClear('bridge:');
 }
 
 function s3dUpdateTrackHeads() {
@@ -240,20 +240,19 @@ function s3dUpdateTrackHeads() {
       const head0 = ctx.s3dTrackHeads().get(address);
       if (head0) { group.remove(head0.mesh); ctx.s3dDisposeObject(head0.mesh); ctx.s3dTrackHeads().delete(address); }
       s3dUpdateLiveStripTail(liveStrip, seg ? seg[1] : null);
-      // The strip's ground shadow connects through its own head instead of
-      // the tube bridge: cap the reveal at the dot and move the cap sample
-      // onto it, so the ground track glides with the marker in both
+      // The strip's ground track connects through its own head: the last
+      // segment stretches onto the dot, so it glides with the marker in both
       // directions and never draws past it.
-      s3dRemoveShadowBridge(address, group);
+      s3dRemoveShadowBridge(address);
       if (pose) s3dSyncStripShadowHead(liveStrip, pose.lon, pose.lat);
       seen.add(address);
       changed = true;
       continue;
     }
-    // The ground shadow follows the gliding head all the way to the ground
+    // The ground track follows the gliding head all the way to the ground
     // spot under the marker (not just to the gap-trimmed tube end).
-    if (seg) s3dSyncShadowBridge(address, group, THREE, anchor, pose);
-    else s3dRemoveShadowBridge(address, group);
+    if (seg) s3dSyncShadowBridge(address, anchor, pose);
+    else s3dRemoveShadowBridge(address);
     if (!seg) continue;
     seen.add(address);
     const color = entry.color || ctx.THEME.accent;
@@ -279,9 +278,10 @@ function s3dUpdateTrackHeads() {
   // Same sweep for ground bridges: a deselected track is no longer visited by
   // the loop above, so its bridge used to linger in the scene until a full
   // clear (replay exit, tracks hidden, FPV...).
-  for (const address of [...s3dShadowBridges.keys()]) {
-    if (seen.has(address)) continue;
-    s3dRemoveShadowBridge(address, group);
+  for (const key of [...s3dGroundTracks.keys()]) {
+    if (!key.startsWith('bridge:')) continue;
+    if (seen.has(key.slice(7))) continue;
+    s3dGroundTrackDelete(key);
     changed = true;
   }
   if (changed) {
@@ -472,9 +472,6 @@ function s3dLineRadius(points, widthPx) {
 
 function s3dResizeThreeLines(zoom) {
   if (!ctx.s3dArrowLayer() || !Number.isFinite(zoom)) return;
-  // Cheap when nothing changed (one integer compare): drops track shadows onto
-  // freshly loaded terrain without waiting for a tube rebuild.
-  s3dRefreshShadowTerrain();
   // Rebuilt tubes already bake in the current zoom. Skip the per-ring rescan
   // unless the camera zoom actually changed since the last resize.
   if (ctx.s3dArrowLayer().lastLineZoom === zoom) return;
@@ -504,12 +501,6 @@ function s3dResizeThreeLines(zoom) {
   for (const group of Object.values(ctx.s3dArrowLayer().lines || {})) {
     for (const tube of group.children || []) rescaleTube(tube);
   }
-  // Ground shadow ribbons are screen-space now: only their resolution
-  // uniform depends on the viewport, so a zoom/resize just refreshes it.
-  for (const group of [ctx.s3dArrowLayer().lines?.tracks, ctx.s3dArrowLayer().lines?.replay, ctx.s3dArrowLayer().lines?.progress]) {
-    s3dWalkGroundShadows(group, (obj) => s3dRefreshShadowUniforms(obj));
-  }
-  for (const bridge of s3dShadowBridges.values()) s3dRefreshShadowUniforms(bridge.mesh);
   // Volume base tubes (task cylinders + airspace) get the same constant
   // screen-width treatment; they carry lineGeom info like track tubes.
   for (const root of [ctx.s3dArrowLayer().taskGroup, ctx.s3dArrowLayer().airspaceGroup]) {
@@ -637,24 +628,24 @@ function s3dThreeSegmentSignature(seg) {
   return hash.toString(36);
 }
 
-// Ground shadow under a 3D track: the same path clamped onto the terrain and
-// drawn as a cheap unlit line (flyxc's trick - it draws its track a second time
-// on an on-the-ground layer). Terrain comes from the shared cached
-// s3dQueryTerrainElevation; the path is densified so long simplified legs
-// follow ridges/valleys instead of cutting straight through them.
+// Ground track (the track's "shadow"): the path drawn ON the terrain by
+// MapLibre itself as a native line layer - the same drape as the task course
+// line. It carries only lng/lat, never an altitude we sampled ourselves, so it
+// is exactly at its GPS coordinates and cannot move with zoom/pan, DEM LOD
+// changes or terrain version bursts.
 const S3D_SHADOW_SPACING_M = 120;
 const S3D_SHADOW_MAX_POINTS = 1500;
-// Sit slightly above the terrain mesh to avoid z-fighting with it.
-const S3D_SHADOW_LIFT_M = 6;
-const S3D_SHADOW_COLOR = 0x2a3a4a;   // slightly lighter than original
-// WebGL lines are always 1 px, so the shadow is drawn as a flat ribbon (two
-// vertices per sample) whose width is baked at the current zoom.
-const S3D_SHADOW_WIDTH_PX = 1.5;
-// Opaque-pass layering (depthTest is off for all of it): ground shadows below
-// the ground spot dots (-4), which stay below track lines (-3..-1) and marker
-// models (>=0). Shadows sharing -4 with the dots let the later-created shadow
-// material paint over the dot.
-const S3D_GROUND_SHADOW_ORDER = -5;
+const S3D_GROUND_TRACK_SOURCE = 'ogn-3d-ground-track';
+const S3D_GROUND_TRACK_FLUSH_MS = 100;
+
+// key -> { base: [[lon,lat], ...], cumDistM, revealDist, head }. base is the
+// full path; revealDist slices it (replay playhead) and head overrides the
+// last point (gliding marker join). Both are display-only projections of the
+// same GPS path, applied at flush time.
+const s3dGroundTracks = new Map();
+let s3dGroundTrackTimer = null;
+let s3dGroundTrackLastFlushMs = 0;
+let s3dGroundTrackSeq = 0;
 
 function s3dShadowLonDelta(lon0, lon1) {
   let d = lon1 - lon0;
@@ -668,9 +659,8 @@ function s3dShadowLegMeters(a, b) {
   return Math.hypot(s3dShadowLonDelta(a[1], b[1]) * cosLat * 111320, (b[0] - a[0]) * 111320);
 }
 
-// points: [lat, lon, alt?] fixes. Returns [lon, lat, fallbackAlt] samples; the
-// fallback (the track's own altitude) is used while DEM tiles are missing so
-// the shadow sits at the track instead of being buried at sea level.
+// points: [lat, lon, alt?] fixes. Returns [lon, lat, fallbackAlt] samples at a
+// bounded spacing along the polyline.
 function s3dGroundShadowSamples(points) {
   const valid = (points || []).filter(p => Array.isArray(p) && Number.isFinite(p[0]) && Number.isFinite(p[1]));
   if (valid.length < 2) return [];
@@ -690,150 +680,6 @@ function s3dGroundShadowSamples(points) {
     }
   }
   return out;
-}
-
-// Terrain-aware shadow refresh: the tube signature deliberately excludes the
-// terrain version (a DEM burst must not rebuild every tube), so a shadow built
-// before its DEM tiles landed would stay at its fallback altitude forever.
-// Re-sample the stored points in place instead - no tube rebuild - whenever
-// the terrain version changes and some shadow sample is still unresolved.
-let s3dShadowTerrainVersion = -1;
-let s3dShadowStableVersion = -1;
-let s3dShadowStableSinceMs = 0;
-let s3dShadowUnresolved = 0;
-// Re-drape only after the terrain version has been stable this long. DEM
-// tiles land continuously while the camera moves (pan/zoom/rotate, and the
-// cinematic director, whose per-frame jumpTo never registers as "moving"), and
-// every version bump used to rewrite every shadow vertex - that rewrite is the
-// flicker. At rest the repair runs once and stops.
-const S3D_SHADOW_REPAIR_SETTLE_MS = 1500;
-
-function s3dShadowSamplePosition(sample) {
-  // Footprint max, not the point sample: the rendered terrain mesh is coarser
-  // than the DEM query and overshoots on ridges, so a point-height shadow ends
-  // up half-buried under it (measured ~830 of ~1700 px visible at Bir). The
-  // airspace/task volume bases use this same footprint max + clearance process.
-  // The footprint is sampled from the zoom-independent z12 cache (fixed 90 m
-  // taps): the live footprint query follows DEM LOD, so the shadow reshaped
-  // and flickered on every zoom/pan as tiles refined, and exact point height
-  // alone sinks under the coarse low-zoom mesh. Live query is only the
-  // fallback until a z12 tile has loaded.
-  let elev = null;
-  let trusted = false;
-  if (typeof ctx.aglGroundElevation === 'function') {
-    const dLat = 90 / 111320;
-    const dLon = 90 / (111320 * Math.max(0.2, Math.cos(sample[1] * Math.PI / 180)));
-    for (const [lng, lat] of [
-      [sample[0], sample[1]],
-      [sample[0] + dLon, sample[1]], [sample[0] - dLon, sample[1]],
-      [sample[0], sample[1] + dLat], [sample[0], sample[1] - dLat],
-    ]) {
-      const e = ctx.aglGroundElevation(lng, lat);
-      // The z12 cache returns null for a missing tile, so a 0 here is real
-      // sea-level ground (Schiphol reads ~0 m) - only the live fallback below
-      // uses 0 as its "tile not loaded" sentinel.
-      if (Number.isFinite(e)) {
-        trusted = true;
-        elev = elev == null ? e : Math.max(elev, e);
-      }
-    }
-  }
-  if (elev == null) {
-    const fb = ctx.s3dTerrainFootprintMaxM(sample[0], sample[1]);
-    if (Number.isFinite(fb) && fb !== 0) { elev = fb; trusted = true; }
-  }
-  // 0 is MapLibre's "tile not loaded yet" sentinel for the live query, not sea
-  // level (same convention as the ground-stick markers) - keep the fallback
-  // until real DEM data arrives, or the shadow sits at sea level under the
-  // terrain.
-  const resolved = trusted && Number.isFinite(elev);
-  const mc = maplibregl.MercatorCoordinate.fromLngLat([sample[0], sample[1]],
-    (resolved ? elev : sample[2]) + S3D_SHADOW_LIFT_M);
-  return { x: mc.x, y: mc.y, z: mc.z, resolved };
-}
-
-function s3dWalkGroundShadows(object, visit) {
-  for (const child of object?.children || []) {
-    const ground = child.userData?.groundShadow;
-    if (ground) visit(child, ground);
-    if (child.children?.length) s3dWalkGroundShadows(child, visit);
-  }
-}
-
-let s3dShadowLastRewriteMs = 0;
-function s3dRefreshShadowTerrain() {
-  if (s3dShadowUnresolved <= 0) return;
-  // No mid-gesture block any more: samples now come from the zoom-independent
-  // z12 cache, so a rewrite during pan/zoom only ever moves a sample from its
-  // fallback altitude to its stable ground height (once). Blocking here left
-  // unresolved samples sitting at track altitude — coincident with the track
-  // ribbon, flickering — for the whole gesture (user report Dec 23 2026).
-  // While anything is unresolved, re-sample on a 500 ms throttle even when
-  // the MapLibre terrain version has not changed (z12 tile loads do not bump
-  // it), so shadows settle promptly instead of on the 16 s retry.
-  const version = ctx.s3dTerrainVersion();
-  if (version === s3dShadowTerrainVersion && s3dShadowUnresolved <= 0) return;
-  const now = performance.now();
-  if (version !== s3dShadowStableVersion) {
-    s3dShadowStableVersion = version;
-    s3dShadowStableSinceMs = now;
-    // Re-render once the settle window has passed even if the map is idle.
-    if (s3dShadowRetryTimer === null) {
-      s3dShadowRetryTimer = setTimeout(() => {
-        s3dShadowRetryTimer = null;
-        try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
-      }, S3D_SHADOW_REPAIR_SETTLE_MS + 100);
-    }
-    return;
-  }
-  if (now - s3dShadowStableSinceMs < S3D_SHADOW_REPAIR_SETTLE_MS) return;
-  if (s3dShadowUnresolved > 0 && now - s3dShadowLastRewriteMs < 500) return;
-  s3dShadowLastRewriteMs = now;
-  s3dShadowTerrainVersion = version;
-  const lines = ctx.s3dArrowLayer()?.lines;
-  if (!lines) return;
-  let unresolved = 0;
-  for (const group of [lines.tracks, lines.replay, lines.progress]) {
-    s3dWalkGroundShadows(group, (line, ground) => {
-      if (ground.frozen) return;
-      const attr = line.geometry?.getAttribute?.('position');
-      if (!attr) return;
-      let missing = 0;
-      // Ribbon shadow: two vertices per sample around the terrain position.
-      const { centers } = ground;
-      for (let i = 0; i < ground.samples.length; i++) {
-        const pos = s3dShadowSamplePosition(ground.samples[i]);
-        if (!pos.resolved) { missing++; continue; }
-        centers[i * 3] = pos.x;
-        centers[i * 3 + 1] = pos.y;
-        centers[i * 3 + 2] = pos.z;
-      }
-      // Attributes follow the centres: vertex positions and segment directions.
-      s3dFillShadowRibbon(attr.array, ground.nexts, centers, ground.samples.length);
-      ground.unresolved = missing;
-      unresolved += missing;
-      if (ground.freezeOnResolve && missing === 0) ground.frozen = true;
-      attr.needsUpdate = true;
-      ground.nextAttr.needsUpdate = true;
-    });
-  }
-  s3dShadowUnresolved = unresolved;
-  if (unresolved > 0) s3dScheduleShadowRetry();
-}
-
-// Null terrain queries are cached for 15 s (S3D_TERRAIN_NULL_TTL_MS), so a
-// re-sample right after a DEM burst can still see the cached miss. Retry once
-// past that TTL while anything is unresolved.
-let s3dShadowRetryTimer = null;
-function s3dScheduleShadowRetry() {
-  if (s3dShadowRetryTimer !== null) return;
-  s3dShadowRetryTimer = setTimeout(() => {
-    s3dShadowRetryTimer = null;
-    if (s3dShadowUnresolved <= 0) return;
-    s3dShadowTerrainVersion = -1;
-    s3dShadowStableVersion = -1;
-    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
-  }, 16000);
 }
 
 // Shadow samples walked along the CURVE (the same smooth path as the tube),
@@ -868,164 +714,145 @@ function s3dCurveGroundSamples(curve) {
   return out;
 }
 
-// Per-sample unit perpendicular (XY) of the ribbon path, flat on the ground.
-function s3dCreateTrackShadow(curve, THREE, renderOrder, opacity = 1) {
-  if (!window.maplibregl?.MercatorCoordinate) return null;
-  const samples = s3dCurveGroundSamples(curve) || s3dGroundShadowSamples(curve?.__validPoints);
-  return s3dShadowMeshFromSamples(samples, THREE, renderOrder, opacity);
-}
-// Ground shadows are SCREEN-SPACE ribbons: the 1.5 px width is expanded in the
-// vertex shader from the projected centre line, never baked into world-space
-// coordinates. A world-space offset stored in Float32 Mercator positions
-// collapsed the ribbon to zero width once the offset fell below one float32
-// ulp (all segments at z16+), and the constant-width rescale it needed went
-// 16x wrong whenever a mesh was built around a zoom change (baseZoom stale).
-function s3dShadowMaterial(THREE) {
-  return new THREE.ShaderMaterial({
-    uniforms: {
-      uColor: { value: new THREE.Color(S3D_SHADOW_COLOR) },
-      uOpacity: { value: 1 },
-      uWidthPx: { value: S3D_SHADOW_WIDTH_PX },
-      uResolution: { value: new THREE.Vector2(1, 1) },
-    },
-    vertexShader: [
-      'attribute vec3 aNext;',
-      'attribute float aSide;',
-      'uniform float uWidthPx;',
-      'uniform vec2 uResolution;',
-      'void main() {',
-      '  vec4 clip = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
-      '  vec4 clipNext = projectionMatrix * modelViewMatrix * vec4(aNext, 1.0);',
-      '  vec2 dirPx = (clipNext.xy / clipNext.w - clip.xy / clip.w) * uResolution;',
-      '  float len = length(dirPx);',
-      '  vec2 dir = len > 1e-6 ? dirPx / len : vec2(1.0, 0.0);',
-      '  vec2 perp = vec2(-dir.y, dir.x);',
-      '  vec2 offNdc = perp * uWidthPx / uResolution;',
-      '  gl_Position = clip + vec4(offNdc * aSide * clip.w, 0.0, 0.0);',
-      '}',
-    ].join('\n'),
-    fragmentShader: [
-      'uniform vec3 uColor;',
-      'uniform float uOpacity;',
-      'void main() { gl_FragColor = vec4(uColor, uOpacity); }',
-    ].join('\n'),
-    // Opaque pass + no depth write + negative renderOrder: terrain depth
-    // still occludes, markers and track lines draw over it by order.
-    transparent: false,
-    depthWrite: false,
-    depthTest: false,
-    side: THREE.DoubleSide,
-  });
+function s3dGroundTrackEntry(key) {
+  let e = s3dGroundTracks.get(key);
+  if (!e) {
+    e = { base: null, cumDistM: null, revealDist: null, head: null };
+    s3dGroundTracks.set(key, e);
+  }
+  return e;
 }
 
-// Fill the ribbon attributes: two vertices per centre (aSide -1/+1) and the
-// next centre for the segment direction (previous for the last sample).
-function s3dFillShadowRibbon(positions, nexts, centers, n) {
-  for (let i = 0; i < n; i++) {
-    const ni = i + 1 < n ? i + 1 : Math.max(0, i - 1);
-    const c = i * 3;
-    for (let s = 0; s < 2; s++) {
-      const k = (i * 2 + s) * 3;
-      positions[k] = centers[c];
-      positions[k + 1] = centers[c + 1];
-      positions[k + 2] = centers[c + 2];
-      nexts[k] = centers[ni * 3];
-      nexts[k + 1] = centers[ni * 3 + 1];
-      nexts[k + 2] = centers[ni * 3 + 2];
-    }
-  }
-}
-
-function s3dRefreshShadowUniforms(mesh) {
-  const u = mesh?.material?.uniforms;
-  if (!u?.uResolution) return;
-  const cvs = ctx.map3d()?.getCanvas?.();
-  if (!cvs || !(cvs.width > 0) || !(cvs.height > 0)) return;
-  u.uResolution.value.set(cvs.width, cvs.height);
-  const pr = cvs.width / Math.max(1, cvs.clientWidth || cvs.width);
-  u.uWidthPx.value = S3D_SHADOW_WIDTH_PX * pr;
-}
-
-// Shadow ribbon from ground samples [[lon, lat, fallbackAlt], ...] (shared by
-// tubes and the unified line strips in both live and replay modes).
-function s3dShadowMeshFromSamples(samples, THREE, renderOrder, opacity = 1, opts = {}) {
-  if (!window.maplibregl?.MercatorCoordinate) return null;
-  if (!samples || samples.length < 2) return null;
-  const n = samples.length;
-  const centers = new Float32Array(n * 3);
-  let unresolved = 0;
-  const resolvedZ = new Float32Array(n);
-  const isResolved = new Uint8Array(n);
-  for (let i = 0; i < n; i++) {
-    const pos = s3dShadowSamplePosition(samples[i]);
-    centers[i * 3] = pos.x;
-    centers[i * 3 + 1] = pos.y;
-    resolvedZ[i] = pos.z;
-    isResolved[i] = pos.resolved ? 1 : 0;
-    if (!pos.resolved) unresolved++;
-  }
-  // Unresolved samples (DEM not loaded yet) would sit at the TRACK altitude,
-  // i.e. exactly under the track line - at high zoom the shadow then reads as
-  // "disappeared"/"touching the track line high up". Hold the nearest
-  // resolved ground height instead; the retry loop re-drapes when tiles land.
-  let prevZ = null;
-  for (let i = 0; i < n; i++) {
-    if (isResolved[i]) prevZ = resolvedZ[i];
-    else if (prevZ != null) resolvedZ[i] = prevZ;
-  }
-  let nextZ = null;
-  for (let i = n - 1; i >= 0; i--) {
-    if (isResolved[i]) nextZ = resolvedZ[i];
-    else if (nextZ != null) resolvedZ[i] = nextZ;
-  }
-  for (let i = 0; i < n; i++) centers[i * 3 + 2] = resolvedZ[i];
-  const radius = s3dLineRadius([[samples[0][1], samples[0][0]]], S3D_SHADOW_WIDTH_PX);
-  if (!(radius > 0)) return null;
-  const positions = new Float32Array(n * 2 * 3);
-  const nexts = new Float32Array(n * 2 * 3);
-  const sides = new Float32Array(n * 2);
-  for (let i = 0; i < n; i++) { sides[i * 2] = -1; sides[i * 2 + 1] = 1; }
-  s3dFillShadowRibbon(positions, nexts, centers, n);
-  const indices = new Uint16Array((n - 1) * 6);
-  for (let i = 0; i < n - 1; i++) {
-    const k = i * 6, v = i * 2;
-    indices[k] = v; indices[k + 1] = v + 1; indices[k + 2] = v + 2;
-    indices[k + 3] = v + 1; indices[k + 4] = v + 3; indices[k + 5] = v + 2;
-  }
-  const geom = new THREE.BufferGeometry();
-  const attr = new THREE.BufferAttribute(positions, 3);
-  const nextAttr = new THREE.BufferAttribute(nexts, 3);
-  geom.setAttribute('position', attr);
-  geom.setAttribute('aNext', nextAttr);
-  geom.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
-  geom.setIndex(new THREE.BufferAttribute(indices, 1));
-  const mat = s3dShadowMaterial(THREE);
-  mat.uniforms.uOpacity.value = opacity;
-  const mesh = new THREE.Mesh(geom, mat);
-  mesh.renderOrder = renderOrder;
-  mesh.frustumCulled = false;
-  s3dRefreshShadowUniforms(mesh);
-  // Cumulative distance per sample: strip shadows reveal by DISTANCE at the
-  // playhead, and the samples are only approximately uniform (each polyline
-  // leg is split into ceil(legM/spacing) even steps), so an index fraction
-  // would drift from the true tip. s3dShadowLegMeters takes [lat, lon].
-  const cumDistM = new Float32Array(n);
-  for (let i = 1; i < n; i++) {
-    cumDistM[i] = cumDistM[i - 1] + s3dShadowLegMeters(
+// Register a shadow path (samples are [lon, lat, ...]). Resets the reveal and
+// head projections - callers re-apply them right after.
+function s3dGroundTrackSetPath(key, samples) {
+  if (!samples || samples.length < 2) { s3dGroundTrackDelete(key); return null; }
+  const e = s3dGroundTrackEntry(key);
+  e.base = samples.map(s => [s[0], s[1]]);
+  e.cumDistM = new Float32Array(samples.length);
+  for (let i = 1; i < samples.length; i++) {
+    e.cumDistM[i] = e.cumDistM[i - 1] + s3dShadowLegMeters(
       [samples[i - 1][1], samples[i - 1][0]], [samples[i][1], samples[i][0]]);
   }
-  mesh.userData.groundShadow = {
-    samples, unresolved, centers, positions, attr, nexts, nextAttr, cumDistM,
-    // Strip shadows freeze once every sample resolves from the z12 cache:
-    // after that their centres never rewrite again (no refresh churn).
-    freezeOnResolve: !!opts.freezeOnResolve,
-    frozen: false,
-  };
-  if (unresolved) {
-    s3dShadowUnresolved += unresolved;
-    s3dShadowTerrainVersion = -1; // let the next frame retry with current DEM
+  e.revealDist = null;
+  e.head = null;
+  s3dScheduleGroundTrackFlush();
+  return e;
+}
+
+function s3dGroundTrackSetHead(key, lon, lat) {
+  const e = s3dGroundTracks.get(key);
+  if (!e || !Number.isFinite(lon) || !Number.isFinite(lat)) return;
+  if (e.head && e.head[0] === lon && e.head[1] === lat) return;
+  e.head = [lon, lat];
+  s3dScheduleGroundTrackFlush();
+}
+
+function s3dGroundTrackSetReveal(key, dist) {
+  const e = s3dGroundTracks.get(key);
+  if (!e || !(dist >= 0)) return;
+  e.revealDist = dist;
+  s3dScheduleGroundTrackFlush();
+}
+
+function s3dGroundTrackDelete(key) {
+  if (s3dGroundTracks.delete(key)) s3dScheduleGroundTrackFlush();
+}
+
+function s3dGroundTrackClear(prefix = '') {
+  let removed = false;
+  for (const key of [...s3dGroundTracks.keys()]) {
+    if (prefix && !key.startsWith(prefix)) continue;
+    s3dGroundTracks.delete(key);
+    removed = true;
   }
-  return mesh;
+  if (removed) s3dScheduleGroundTrackFlush();
+}
+
+// Partial reveal: cut at the playhead distance and append the interpolated
+// tip, so the ground track ends exactly under the gliding marker between
+// flushes instead of jumping a sample at a time.
+function s3dGroundTrackRevealCoords(base, cumDistM, dist) {
+  if (!cumDistM || cumDistM.length !== base.length || !(dist > 0)) return [];
+  let lo = 0, hi = cumDistM.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi + 1) >> 1;
+    if (cumDistM[mid] <= dist) lo = mid; else hi = mid - 1;
+  }
+  const out = base.slice(0, lo + 1);
+  if (lo + 1 < base.length && cumDistM[lo + 1] > cumDistM[lo]) {
+    const t = Math.max(0, Math.min(1, (dist - cumDistM[lo]) / (cumDistM[lo + 1] - cumDistM[lo])));
+    const a = base[lo], b = base[lo + 1];
+    out.push([a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t]);
+  }
+  return out;
+}
+
+function s3dGroundTrackCoords(e) {
+  if (!e?.base) return null;
+  let coords = e.revealDist != null
+    ? s3dGroundTrackRevealCoords(e.base, e.cumDistM, e.revealDist)
+    : e.base;
+  if (coords.length >= 2 && e.head) {
+    coords = coords.slice();
+    coords[coords.length - 1] = e.head;
+  }
+  return coords.length >= 2 ? coords : null;
+}
+
+// setData is not free (the worker re-indexes the line), so all mutations in a
+// burst coalesce into one flush per S3D_GROUND_TRACK_FLUSH_MS.
+function s3dScheduleGroundTrackFlush() {
+  if (s3dGroundTrackTimer !== null) return;
+  const wait = Math.max(0, S3D_GROUND_TRACK_FLUSH_MS - (performance.now() - s3dGroundTrackLastFlushMs));
+  s3dGroundTrackTimer = setTimeout(() => {
+    s3dGroundTrackTimer = null;
+    s3dFlushGroundTracks();
+  }, wait);
+}
+
+let s3dGroundTrackDrawnShadow = null;
+let s3dGroundTrackStyleSeq = -1;
+// The shadow preference suppresses drawing without dropping the entries, and a
+// base-style swap recreates the source empty: both must repaint from the
+// entries alone (nothing else about them changes).
+function s3dSyncGroundTrackPref() {
+  const on = !!ctx.s3dTrackShadow();
+  const seq = typeof ctx.s3dStyleSwapSeq === 'function' ? ctx.s3dStyleSwapSeq() : 0;
+  if (s3dGroundTrackDrawnShadow === on && s3dGroundTrackStyleSeq === seq) return;
+  s3dGroundTrackDrawnShadow = on;
+  s3dGroundTrackStyleSeq = seq;
+  s3dScheduleGroundTrackFlush();
+}
+
+function s3dFlushGroundTracks() {
+  s3dGroundTrackLastFlushMs = performance.now();
+  const src = ctx.map3d()?.getSource?.(S3D_GROUND_TRACK_SOURCE);
+  if (!src?.setData) return;
+  const on = !!ctx.s3dTrackShadow();
+  s3dGroundTrackDrawnShadow = on;
+  const features = [];
+  if (on) {
+    for (const [key, e] of s3dGroundTracks) {
+      const coords = s3dGroundTrackCoords(e);
+      if (!coords) continue;
+      features.push({
+        type: 'Feature',
+        properties: { __key: key },
+        geometry: { type: 'LineString', coordinates: coords }
+      });
+    }
+  }
+  src.setData({ type: 'FeatureCollection', features });
+}
+
+// Tube ground track: the curve's ground path, keyed by the tube that owns it.
+function s3dCreateTrackShadow(curve, key) {
+  if (!ctx.s3dTrackShadow()) return null;
+  const samples = s3dCurveGroundSamples(curve) || s3dGroundShadowSamples(curve?.__validPoints);
+  if (!samples || samples.length < 2) { s3dGroundTrackDelete(key); return null; }
+  s3dGroundTrackSetPath(key, samples);
+  return { key };
 }
 
 // Only the real track lines get a ground shadow - not the progress ribbon
@@ -1036,122 +863,30 @@ function s3dTrackShadowGroup(group) {
   return !!lines && (group === lines.tracks || group === lines.replay);
 }
 
-// Shadow head: joins the last tube shadow point to the gliding ground spot of
-// the marker. Path samples are refreshed with the head (~5 Hz); only the final
-// vertex is re-joined to the ground spot every frame so the shadow stays
-// connected to the dot between refreshes.
-const s3dShadowBridges = new Map(); // address -> ribbon bridge state
-
-function s3dRemoveShadowBridge(address, group) {
-  const bridge = s3dShadowBridges.get(address);
-  if (!bridge) return;
-  group?.remove(bridge.mesh);
-  ctx.s3dDisposeObject(bridge.mesh);
-  s3dShadowBridges.delete(address);
+// Head bridge (tube mode): joins the tube's ground track to the gliding
+// ground spot. Two coordinates; the last one is refreshed per head pass.
+function s3dRemoveShadowBridge(address) {
+  s3dGroundTrackDelete('bridge:' + address);
 }
 
-function s3dSyncShadowBridge(address, group, THREE, anchor, pose) {
-  if (!ctx.s3dTrackShadow() || !anchor || !pose || !window.maplibregl?.MercatorCoordinate) {
-    s3dRemoveShadowBridge(address, group);
+function s3dSyncShadowBridge(address, anchor, pose) {
+  if (!ctx.s3dTrackShadow() || !anchor || !pose ||
+      !Number.isFinite(anchor[0]) || !Number.isFinite(anchor[1]) ||
+      !Number.isFinite(pose.lat) || !Number.isFinite(pose.lon)) {
+    s3dRemoveShadowBridge(address);
     return;
   }
-  const endAlt = Number.isFinite(pose.alt) ? pose.alt : anchor[2];
-  const samples = s3dGroundShadowSamples([anchor, [pose.lat, pose.lon, endAlt]]);
-  if (samples.length < 2) {
-    s3dRemoveShadowBridge(address, group);
-    return;
-  }
-  let bridge = s3dShadowBridges.get(address);
-  if (!bridge || bridge.capacity < samples.length) {
-    if (bridge) {
-      group.remove(bridge.mesh);
-      ctx.s3dDisposeObject(bridge.mesh);
-      s3dShadowBridges.delete(address);
-    }
-    const cap = Math.max(samples.length, 32);
-    const geom = new THREE.BufferGeometry();
-    const positions = new Float32Array(cap * 2 * 3);
-    const nexts = new Float32Array(cap * 2 * 3);
-    const sides = new Float32Array(cap * 2);
-    for (let i = 0; i < cap; i++) { sides[i * 2] = -1; sides[i * 2 + 1] = 1; }
-    const attr = new THREE.BufferAttribute(positions, 3).setUsage(THREE.DynamicDrawUsage);
-    const nextAttr = new THREE.BufferAttribute(nexts, 3).setUsage(THREE.DynamicDrawUsage);
-    geom.setAttribute('position', attr);
-    geom.setAttribute('aNext', nextAttr);
-    geom.setAttribute('aSide', new THREE.BufferAttribute(sides, 1));
-    const indices = new Uint16Array((cap - 1) * 6);
-    for (let i = 0; i < cap - 1; i++) {
-      const k = i * 6, v = i * 2;
-      indices[k] = v; indices[k + 1] = v + 1; indices[k + 2] = v + 2;
-      indices[k + 3] = v + 1; indices[k + 4] = v + 3; indices[k + 5] = v + 2;
-    }
-    geom.setIndex(new THREE.BufferAttribute(indices, 1));
-    // Same opaque-pass layering as the path shadow: always over terrain
-    // (never buried), under markers and track lines via renderOrder. A
-    // transparent bridge drew in the transparent pass, i.e. after the
-    // opaque markers, and could paint over them.
-    const mat = s3dShadowMaterial(THREE);
-    const mesh = new THREE.Mesh(geom, mat);
-    mesh.renderOrder = S3D_GROUND_SHADOW_ORDER;
-    mesh.frustumCulled = false;
-    s3dRefreshShadowUniforms(mesh);
-    group.add(mesh);
-    bridge = {
-      mesh, positions, attr, nexts, nextAttr,
-      centers: new Float32Array(cap * 3),
-      samples: [], endIdx: 0, capacity: cap, unresolved: 0
-    };
-    s3dShadowBridges.set(address, bridge);
-    mesh.userData.groundShadow = bridge;
-  }
-  let unresolved = 0;
-  for (let i = 0; i < samples.length; i++) {
-    const pos = s3dShadowSamplePosition(samples[i]);
-    bridge.centers[i * 3] = pos.x;
-    bridge.centers[i * 3 + 1] = pos.y;
-    bridge.centers[i * 3 + 2] = pos.z;
-    if (!pos.resolved) unresolved++;
-  }
-  bridge.samples = samples;
-  bridge.unresolved = unresolved;
-  s3dFillShadowRibbon(bridge.positions, bridge.nexts, bridge.centers, samples.length);
-  if (unresolved) {
-    s3dShadowUnresolved += unresolved;
-    s3dShadowTerrainVersion = -1;
-  }
-  bridge.endIdx = samples.length - 1;
-  bridge.mesh.geometry.setDrawRange(0, (samples.length - 1) * 6);
-  bridge.attr.needsUpdate = true;
-  bridge.nextAttr.needsUpdate = true;
+  s3dGroundTrackSetPath('bridge:' + address, [[anchor[1], anchor[0]], [pose.lon, pose.lat]]);
 }
 
-// Called per frame by the marker loop: move the bridge's last vertex onto the
+// Called per frame by the marker loop: keep the head bridge joined to the
 // gliding ground spot (address keys of the head/anchor maps and of `live:`
-// markers are both canonical, so they match directly).
-function s3dConnectShadowToGround(address, lon, lat, elevation) {
-  const bridge = s3dShadowBridges.get(address);
-  if (!bridge || !window.maplibregl?.MercatorCoordinate) return;
-  const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], elevation);
-  const i = bridge.endIdx;
-  bridge.centers[i * 3] = mc.x;
-  bridge.centers[i * 3 + 1] = mc.y;
-  bridge.centers[i * 3 + 2] = mc.z;
-  // Attributes follow the moved head: its two vertices, and the segment
-  // before it now ends here.
-  const k = i * 6;
-  for (let v = 0; v < 2; v++) {
-    bridge.positions[k + v * 3] = mc.x;
-    bridge.positions[k + v * 3 + 1] = mc.y;
-    bridge.positions[k + v * 3 + 2] = mc.z;
-    if (i > 0) {
-      const p = (i - 1) * 2 + v;
-      bridge.nexts[p * 3] = mc.x;
-      bridge.nexts[p * 3 + 1] = mc.y;
-      bridge.nexts[p * 3 + 2] = mc.z;
-    }
-  }
-  bridge.attr.needsUpdate = true;
-  bridge.nextAttr.needsUpdate = true;
+// markers are both canonical, so they match directly). Only lng/lat change -
+// the map's drape puts the line on the ground.
+function s3dConnectShadowToGround(address, lon, lat) {
+  const key = 'bridge:' + address;
+  if (!s3dGroundTracks.has(key)) return;
+  s3dGroundTrackSetHead(key, lon, lat);
 }
 
 function s3dReplaceThreeLines(group, segments) {
@@ -1166,6 +901,7 @@ function s3dReplaceThreeLines(group, segments) {
   const wanted = new Set(desired.map(d => d.sig));
   for (const [sig, tube] of cache) {
     if (wanted.has(sig)) continue;
+    if (tube.userData.groundTrackKey) s3dGroundTrackDelete(tube.userData.groundTrackKey);
     group.remove(tube);
     ctx.s3dDisposeObject(tube);
     cache.delete(sig);
@@ -1238,8 +974,8 @@ function s3dReplaceThreeLines(group, segments) {
     tube.userData.tubeSig = sig;
     tube.frustumCulled = false;
     if (ctx.s3dTrackShadow() && s3dTrackShadowGroup(group)) {
-      const shadow = s3dCreateTrackShadow(curve, THREE, S3D_GROUND_SHADOW_ORDER, opacity);
-      if (shadow) tube.add(shadow);
+      const shadow = s3dCreateTrackShadow(curve, `tube:${++s3dGroundTrackSeq}`);
+      if (shadow) tube.userData.groundTrackKey = shadow.key;
     }
     group.add(tube);
     cache.set(sig, tube);
@@ -1283,6 +1019,7 @@ function fpvTrimTrackAheadRuns(points, focus, aheadM = 40) {
 
 function s3dSyncThreeLines() {
   if (!ctx.s3dArrowLayer()?.lines) return;
+  s3dSyncGroundTrackPref();
   if (!ctx.tracksVisible()) {
     s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.tracks, []);
     s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.replay, []);
@@ -1390,6 +1127,7 @@ const REPLAY_LINE_DISABLED = (() => {
 })();
 let replayLineStrip = null;
 function s3dClearReplayLineStrip() {
+  s3dGroundTrackDelete('replay');
   if (!replayLineStrip) return;
   const group = ctx.s3dArrowLayer()?.lines?.progress;
   if (group && replayLineStrip.mesh) {
@@ -1549,8 +1287,8 @@ function s3dEnsureReplayLineStrip(enriched) {
   mesh.userData.replayStrip = true;
   let shadow = null;
   if (ctx.s3dTrackShadow()) {
-    shadow = s3dShadowMeshFromSamples(s3dGroundShadowSamples(arrayPts), THREE, S3D_GROUND_SHADOW_ORDER, 1, { depthTest: false, freezeOnResolve: true });
-    if (shadow) mesh.add(shadow);
+    const samples = s3dGroundShadowSamples(arrayPts);
+    if (s3dGroundTrackSetPath('replay', samples)) shadow = { key: 'replay' };
   }
   group.add(mesh);
   replayLineStrip = { mesh, sig, plan: drawPlan, shadow };
@@ -1570,23 +1308,10 @@ function s3dUpdateReplayStripTip(tsMs) {
   const d = replayLineDistAt(strip.plan, tsMs);
   if (d != null) strip.mesh.material.uniforms.uCurrentDist.value = d;
   strip.mesh.visible = count >= 2;
-  // The ground shadow reveals by the SAME distance, not by vertex fraction:
+  // The ground track reveals by the SAME distance, not by vertex fraction:
   // strip vertices are stride-decimated and unevenly spaced, so a vertex
   // fraction put the shadow up to kilometres ahead of the tip on real tracks.
-  if (strip.shadow) {
-    const cum = strip.shadow.userData.groundShadow?.cumDistM;
-    let seg = 0;
-    if (cum?.length && d != null) {
-      let lo = 0, hi = cum.length - 1;
-      while (lo < hi) {
-        const mid = (lo + hi + 1) >> 1;
-        if (cum[mid] <= d) lo = mid; else hi = mid - 1;
-      }
-      seg = lo;
-    }
-    strip.shadow.geometry.setDrawRange(0, seg * 6);
-    strip.shadow.visible = count >= 2 && seg > 0;
-  }
+  if (strip.shadow && d != null) s3dGroundTrackSetReveal(strip.shadow.key, d);
   return true;
 }
 function s3dUpdateReplayLineStrip(enriched, tsMs) {
@@ -1603,9 +1328,6 @@ function s3dRefreshStripUniforms(mesh) {
     const pr = cvs.width / Math.max(1, cvs.clientWidth || cvs.width);
     mesh.material.uniforms.uWidthPx.value = REPLAY_STRIP_WIDTH_CSS_PX * pr;
   }
-  // The ground shadow child shares the same pixel ratio.
-  const shadow = mesh.children?.find(c => c.userData?.groundShadow);
-  if (shadow) s3dRefreshShadowUniforms(shadow);
 }
 
 // --- Live line strips (unified ribbon rendering, Dec 23 2026) --------------
@@ -1638,6 +1360,7 @@ function s3dClearLiveLineStrips() {
     ctx.s3dDisposeObject(strip.mesh);
   }
   liveLineStrips.clear();
+  s3dGroundTrackClear('live:');
 }
 function s3dLiveStripSignature(address, segIndex, segCount, points, color) {
   if (!Array.isArray(points) || points.length < 2) return null;
@@ -1660,6 +1383,7 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
     group.remove(existing.mesh);
     ctx.s3dDisposeObject(existing.mesh);
     liveLineStrips.delete(key);
+    if (existing.shadow) s3dGroundTrackDelete(existing.shadow.key);
   }
   const fallback = ctx.s3dResolveColor(color, ctx.THEME.accent);
   const enriched = enrichTrackPoints(points);
@@ -1691,8 +1415,8 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
   s3dRefreshStripUniforms(mesh);
   let shadow = null;
   if (ctx.s3dTrackShadow()) {
-    shadow = s3dShadowMeshFromSamples(s3dGroundShadowSamples(arrayPts), THREE, S3D_GROUND_SHADOW_ORDER, 1, { depthTest: false, freezeOnResolve: true });
-    if (shadow) mesh.add(shadow);
+    const samples = s3dGroundShadowSamples(arrayPts);
+    if (s3dGroundTrackSetPath('live:' + key, samples)) shadow = { key: 'live:' + key };
   }
   group.add(mesh);
   mesh.material.uniforms.uCurrentDist.value = drawPlan.cumDistM[drawPlan.count - 1];
@@ -1742,6 +1466,7 @@ function s3dEnsureLiveLineStrip(address, entry) {
     group.remove(rec.mesh);
     ctx.s3dDisposeObject(rec.mesh);
     liveLineStrips.delete(key);
+    if (rec.shadow) s3dGroundTrackDelete(rec.shadow.key);
   }
   return last;
 }
@@ -1764,57 +1489,14 @@ function s3dUpdateLiveStripTail(strip, pt) {
   pos.needsUpdate = true;
   nxt.needsUpdate = true;
 }
-// Strip shadow head: the shadow is static geometry, so between rebuilds it
-// ends wherever the last fix left it - behind the gliding dot, or ahead of a
-// frozen one. Every head pass caps the reveal at the sample nearest the dot
-// and moves that sample onto it, so the ground track always ends exactly at
-// the ground spot and glides with it (the tube bridge does the same for tubes).
-const S3D_SHADOW_HEAD_WINDOW = 64;   // samples searched backward from the end
-const S3D_SHADOW_HEAD_SNAP_M = 40;
+// Strip ground-track head: the path is static, so between rebuilds it ends
+// where the last fix left it - behind the gliding dot, or ahead of a frozen
+// one. Stretch its last segment onto the dot so the ground track always ends
+// at the ground spot and glides with it (the tube bridge does the same for
+// tubes). The drape puts the line on the ground; only lng/lat change here.
 function s3dSyncStripShadowHead(strip, lon, lat) {
-  const shadow = strip?.shadow;
-  const g = shadow?.userData?.groundShadow;
-  const attr = shadow?.geometry?.getAttribute?.('position');
-  if (!g?.centers || !attr || !window.maplibregl?.MercatorCoordinate) return;
-  if (!Number.isFinite(lon) || !Number.isFinite(lat)) return;
-  const n = g.samples.length;
-  if (n < 2) return;
-  const cosLat = Math.cos(lat * Math.PI / 180);
-  let best = Infinity, bestI = n - 1;
-  const maxBack = Math.min(n - 1, S3D_SHADOW_HEAD_WINDOW);
-  for (let k = 0; k <= maxBack; k++) {
-    const i = n - 1 - k;
-    const s = g.samples[i];
-    const d = Math.hypot((s[0] - lon) * cosLat * 111320, (s[1] - lat) * 111320);
-    if (d < best) { best = d; bestI = i; }
-    if (d <= S3D_SHADOW_HEAD_SNAP_M) break;
-  }
-  // Only trim when the dot is actually on the drawn part of the shadow;
-  // otherwise keep the full reveal and stretch the last segment to the dot.
-  const cap = best <= S3D_SHADOW_HEAD_SNAP_M ? bestI : n - 1;
-  const c = g.centers;
-  const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], 0);
-  c[cap * 3] = mc.x;
-  c[cap * 3 + 1] = mc.y;
-  // Take the ground height at the DOT, not from the old sample: a head moved
-  // far along a stale shadow kept the old terrain height and left the ground
-  // track floating up at the track line.
-  const elev = typeof ctx.aglGroundElevation === 'function' ? ctx.aglGroundElevation(lon, lat) : null;
-  if (Number.isFinite(elev) && elev !== 0) {
-    const z = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], elev + S3D_SHADOW_LIFT_M).z;
-    if (Number.isFinite(z)) c[cap * 3 + 2] = z;
-  }
-  // Attributes follow the centre: both head vertices sit on it, and the
-  // segment before the head now ends there.
-  attr.setXYZ(cap * 2, c[cap * 3], c[cap * 3 + 1], c[cap * 3 + 2]);
-  attr.setXYZ(cap * 2 + 1, c[cap * 3], c[cap * 3 + 1], c[cap * 3 + 2]);
-  attr.needsUpdate = true;
-  if (cap > 0 && g.nextAttr) {
-    g.nextAttr.setXYZ((cap - 1) * 2, c[cap * 3], c[cap * 3 + 1], c[cap * 3 + 2]);
-    g.nextAttr.setXYZ((cap - 1) * 2 + 1, c[cap * 3], c[cap * 3 + 1], c[cap * 3 + 2]);
-    g.nextAttr.needsUpdate = true;
-  }
-  shadow.geometry.setDrawRange(0, cap * 6);
+  if (!strip?.shadow?.key) return;
+  s3dGroundTrackSetHead(strip.shadow.key, lon, lat);
 }
 // Sync live strips for the selected set. Returns true when strip rendering
 // handled the live branch (caller skips tube building).
@@ -1835,7 +1517,7 @@ function s3dSyncLiveLineStrips() {
     // Shadow head is normally driven by the 90 ms head pass, but the marker
     // glide loop stops when nothing moves - a stationary aircraft would keep
     // a shadow ending at the last rebuild forever. Sync it here on every sync
-    // too (cheap: one cap index + two vertices).
+    // too (cheap: one coordinate).
     const pose = s3dLiveHeadPose(address);
     if (pose) s3dSyncStripShadowHead(strip, pose.lon, pose.lat);
     s3dRefreshStripUniforms(strip.mesh);
@@ -1846,6 +1528,7 @@ function s3dSyncLiveLineStrips() {
     lines.tracks.remove(strip.mesh);
     ctx.s3dDisposeObject(strip.mesh);
     liveLineStrips.delete(key);
+    if (strip.shadow) s3dGroundTrackDelete(strip.shadow.key);
   }
   s3dReplaceThreeLines(lines.tracks, []);
   s3dReplaceThreeLines(lines.replay, []);

@@ -1370,6 +1370,9 @@ initS3dTracks({
   S3D_MARKER_CLEARANCE_M: () => S3D_MARKER_CLEARANCE_M,
   s3dRenderAltitude: (...a) => s3dRenderAltitude(...a),
   s3dTrackShadow: () => s3dTrackShadow,
+  // A base-style swap recreates the 3D style: the ground-track source comes
+  // back empty, so its flush must run again even when nothing else changed.
+  s3dStyleSwapSeq: () => s3dStyleSwapSeq,
   s3dQueryTerrainElevation: (...a) => s3dQueryTerrainElevation(...a),
   s3dQueryTerrainElevationStrict: (...a) => s3dQueryTerrainElevationStrict(...a),
   s3dTerrainFootprintMaxM: (...a) => s3dTerrainFootprintMaxM(...a),

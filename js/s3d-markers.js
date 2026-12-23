@@ -193,8 +193,8 @@ function s3dUpdateDomMarkerPositions() {
 // per-frame setData -> render -> sync loop is exactly what pinned the
 // renderer once, so the smooth loop deliberately never touches it.
 const S3D_GROUND_SPOT_PX = 7;
-// Same lift as the track ground shadow (S3D_SHADOW_LIFT_M in s3d-tracks.js)
-// so the shadow's head meets the dot exactly.
+// The ground track is draped on the terrain by MapLibre itself; the dot keeps
+// a small lift so it reads as a spot sitting on that line, not inside it.
 const S3D_GROUND_SPOT_LIFT_M = 12;
 const S3D_GROUND_SPOT_ELEV_MAX_AGE_MS = 1000;
 const S3D_GROUND_SPOT_ELEV_MAX_MOVE_M = 300;
@@ -332,8 +332,9 @@ function s3dUpdateMarkerGroundSpots() {
     colAttr.array[i * 3] = rgb[0];
     colAttr.array[i * 3 + 1] = rgb[1];
     colAttr.array[i * 3 + 2] = rgb[2];
-    // Keep the track shadow's head joined to the moving ground spot.
-    if (key.startsWith('live:')) ctx.s3dConnectShadowToGround?.(key.slice(5), spot.lon, spot.lat, elevation);
+    // Keep the track ground bridge joined to the moving ground spot (the
+    // ground track is draped by the map; only its lng/lat follows the dot).
+    if (key.startsWith('live:')) ctx.s3dConnectShadowToGround?.(key.slice(5), spot.lon, spot.lat);
     i++;
   }
   pts.geometry.setDrawRange(0, i);

@@ -884,6 +884,15 @@ function setup3DLayers() {
       'line-dasharray': [3, 3]
     }
   });
+  // Ground track: the track path drawn ON the terrain by MapLibre's own drape
+  // (a native line over lng/lat only - no altitude sampling, so it cannot move
+  // with zoom/pan or DEM LOD changes). Fed from s3d-tracks.js; kept below the
+  // track lines.
+  ctx.map3d.addSource('ogn-3d-ground-track', { type: 'geojson', data: ctx.S3D_EMPTY_FC() });
+  ctx.map3d.addLayer({
+    id: 'ogn-3d-ground-track-line', type: 'line', source: 'ogn-3d-ground-track',
+    paint: { 'line-color': '#2a3a4a', 'line-width': 1.5, 'line-opacity': 0.9 }
+  });
   ctx.map3d.addLayer({
     id: 'ogn-3d-track-line', type: 'line', source: ctx.S3D_TRACKS(),
     paint: {
