@@ -3115,7 +3115,6 @@ function cineButtonUiState() {
       }
     } catch (_) { tourReady = true; } // never hide on doubt
   }
-  const show = !!((subjectOk || selectionReady || tourReady) && mapOk);
   // FPV is excluded: the eye path owns the camera there, the director is skipped.
   const chaseRunning = cineExtraCtx.replayActive()
     ? (!!cineExtraCtx.replayFollowAddress() && !!cineExtraCtx.replayChaseActive() && !cineExtraCtx.replayFpvActive())
@@ -3126,6 +3125,10 @@ function cineButtonUiState() {
   // must stay unlit until that tap actually starts the chase.
   const tourRunning = cineExtraCtx.cinematicMode() && !following && (cineExtraCtx.cineSelectionPoolActive() || tourReady);
   const running = !!cineExtraCtx.cinematicMode() && (chaseRunning || tourRunning);
+  // Always show while running: a subject that momentarily has no fix (replay
+  // gap), gets pruned, or a paused map must never strand the user with no
+  // exit tap (Dec 24 2026 report: button disappeared mid-cine).
+  const show = running || !!((subjectOk || selectionReady || tourReady) && mapOk);
   return { show, running };
 }
 

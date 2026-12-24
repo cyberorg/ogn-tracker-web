@@ -534,11 +534,120 @@ function sync3DSatLabels() {
 function ensureMarkerSmoothRaf() {
   if (liveCtx.markerSmoothRaf != null) return;
   let lastMarkerRepaintMs = 0;
+  let boundRenderMap = null;
+  let lastRenderStepMs = 0;
+    const smooth3dOne = (item, nowMs, markChanged) => {
+      if (!item) return false;
+      if (item._s3dTargetLat == null && !item._liveExtrap) return false;
+      const now = nowMs;
+      // The followed aircraft is animated by liveFollowSmooth (dead reckoning)
+      // and drawn straight from it by the WebGL render. Easing the DOM item to
+      // the raw packet target here fought that render: the halo/name/HUD was
+      // written at the packet position and snapped back on the next frame.
+      // Drop the packet-easing target and let the follow tick own the position.
+      if (liveCtx.isFollowedLiveMarker(item)) {
+        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+        item._s3dSmoothStart = null;
+        item._liveExtrap = null;
+        item.el.classList.remove('s3d-extrapolated');
+        if (markChanged) markChanged(item);
+        return false;
+      }
+      if (item._liveExtrap) {
+        const beforeLat = item.lat, beforeLon = item.lon, beforeAlt = item.alt;
+        const pose = liveCtx.s3dStepLiveExtrapolation(item, now);
+        let poseChanged = false;
+        if (pose) {
+          item.lat = pose.lat;
+          item.lon = pose.lon;
+          if (pose.alt != null) item.alt = pose.alt;
+          poseChanged = item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt;
+          if (poseChanged && markChanged) markChanged(item);
+          item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
+          // The custom-layer render re-projects every marker each frame. Only
+          // position the DOM here when that loop is not running (2D/paused),
+          // otherwise this would double the per-frame matrix projections.
+          if (!liveCtx.map3dActive() || liveCtx.map3dPaused()) {
+            item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+            liveCtx.s3dUpdateDomMarkerPosition(item);
+          }
+        }
+        return poseChanged;
+      }
+      let dLat = item._s3dTargetLat - item.lat;
+      let dLon = item._s3dTargetLon - item.lon;
+      if (dLon > 180) dLon -= 360; if (dLon < -180) dLon += 360;
+      const dist = Math.hypot(dLat, dLon * Math.cos(item.lat * Math.PI / 180));
+      if (!Number.isFinite(dist) || dist > 0.05) {
+        item.lat = item._s3dTargetLat; item.lon = item._s3dTargetLon;
+        if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
+        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+        item._s3dSmoothStart = null;
+        item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+        liveCtx.s3dUpdateDomMarkerPosition(item);
+        if (markChanged) markChanged(item);
+        return true;
+      }
+      if (dist < 0.00001) {
+        item.lat = item._s3dTargetLat; item.lon = item._s3dTargetLon;
+        if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
+        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
+        item._s3dSmoothStart = null;
+        item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+        liveCtx.s3dUpdateDomMarkerPosition(item);
+        if (markChanged) markChanged(item);
+        return true;
+      }
+      const dt = Math.max(16, now - (item._s3dSmoothStart || now));
+      item._s3dSmoothStart = now;
+      const alpha = 1 - Math.exp(-dt / 350);
+      item.lat = item.lat + dLat * alpha;
+      item.lon = item.lon + dLon * alpha;
+      if (item._s3dTargetAlt != null && Number.isFinite(item.alt)) item.alt = item.alt + (item._s3dTargetAlt - item.alt) * alpha;
+      else if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
+      item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+      liveCtx.s3dUpdateDomMarkerPosition(item);
+      if (markChanged) markChanged(item);
+      return true;
+    };
+  // Render-locked 3D marker stepping (Dec 24 2026): extrapolators step once
+  // per MapLibre render so displayed marker motion advances in one even step
+  // per frame, in phase with the camera (see ensureLiveFollowSmoothRaf).
+  // The rAF loop below remains as heartbeat/fallback (2D markers, paused or
+  // stalled renders) and skips 3D stepping while renders drive it.
+  const on3dRender = () => {
+    if (boundRenderMap !== liveCtx.map3d() || !liveCtx.map3dActive() || liveCtx.map3dPaused()) return;
+    const nowMs = performance.now();
+    lastRenderStepMs = nowMs;
+    const markers3d = liveCtx.map3dDomMarkers();
+    if (!markers3d) return;
+    let changed = false;
+    for (const item of markers3d.values()) {
+      if (item && typeof item.key === 'string' && item.key.startsWith('live:') && smooth3dOne(item, nowMs, null)) changed = true;
+    }
+    // Tube heads ride the same clock (self-throttled internally).
+    liveCtx.s3dUpdateTrackHeads();
+    if (changed && nowMs - lastMarkerRepaintMs >= 100) {
+      lastMarkerRepaintMs = nowMs;
+      try { liveCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
+    }
+  };
   const step = () => {
     liveCtx.markerSmoothRaf = null;
     let any = false;
     let needRepaint = false;
     const now = performance.now();
+    // Keep the render binding on the current map instance (recreated maps on
+    // context-loss recovery lose listeners).
+    {
+      const curMap = liveCtx.map3dActive() ? liveCtx.map3d() : null;
+      if (curMap !== boundRenderMap) {
+        if (boundRenderMap) { try { boundRenderMap.off?.('render', on3dRender); } catch (_) {} boundRenderMap = null; }
+        if (curMap && typeof curMap.on === 'function') {
+          try { curMap.on('render', on3dRender); boundRenderMap = curMap; } catch (_) {}
+        }
+      }
+    }
     // Only visible movers may request a repaint: off-screen markers still
     // step their extrapolator (the loop stays alive via `any`) but must not
     // force full-scene repaints while the camera sits still — the next
@@ -674,83 +783,19 @@ function ensureMarkerSmoothRaf() {
       }
       any = true;
     };
-    const smooth3dOne = (item) => {
-      if (!item) return;
-      if (item._s3dTargetLat == null && !item._liveExtrap) return;
-      // The followed aircraft is animated by liveFollowSmooth (dead reckoning)
-      // and drawn straight from it by the WebGL render. Easing the DOM item to
-      // the raw packet target here fought that render: the halo/name/HUD was
-      // written at the packet position and snapped back on the next frame.
-      // Drop the packet-easing target and let the follow tick own the position.
-      if (liveCtx.isFollowedLiveMarker(item)) {
-        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
-        item._s3dSmoothStart = null;
-        item._liveExtrap = null;
-        item.el.classList.remove('s3d-extrapolated');
-        repaintIfVisible(item);
-        return;
-      }
-      if (item._liveExtrap) {
-        const beforeLat = item.lat, beforeLon = item.lon, beforeAlt = item.alt;
-        const pose = liveCtx.s3dStepLiveExtrapolation(item, now);
-        if (pose) {
-          item.lat = pose.lat;
-          item.lon = pose.lon;
-          if (pose.alt != null) item.alt = pose.alt;
-          const poseChanged = item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt;
-          if (poseChanged) { any = true; repaintIfVisible(item); }
-          item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
-          // The custom-layer render re-projects every marker each frame. Only
-          // position the DOM here when that loop is not running (2D/paused),
-          // otherwise this would double the per-frame matrix projections.
-          if (!liveCtx.map3dActive() || liveCtx.map3dPaused()) {
-            item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-            liveCtx.s3dUpdateDomMarkerPosition(item);
-          }
-        }
-        return;
-      }
-      let dLat = item._s3dTargetLat - item.lat;
-      let dLon = item._s3dTargetLon - item.lon;
-      if (dLon > 180) dLon -= 360; if (dLon < -180) dLon += 360;
-      const dist = Math.hypot(dLat, dLon * Math.cos(item.lat * Math.PI / 180));
-      if (!Number.isFinite(dist) || dist > 0.05) {
-        item.lat = item._s3dTargetLat; item.lon = item._s3dTargetLon;
-        if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
-        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
-        item._s3dSmoothStart = null;
-        item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-        liveCtx.s3dUpdateDomMarkerPosition(item);
-        repaintIfVisible(item);
-        return;
-      }
-      if (dist < 0.00001) {
-        item.lat = item._s3dTargetLat; item.lon = item._s3dTargetLon;
-        if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
-        item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
-        item._s3dSmoothStart = null;
-        item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-        liveCtx.s3dUpdateDomMarkerPosition(item);
-        repaintIfVisible(item);
-        return;
-      }
-      const dt = Math.max(16, now - (item._s3dSmoothStart || now));
-      item._s3dSmoothStart = now;
-      const alpha = 1 - Math.exp(-dt / 350);
-      item.lat = item.lat + dLat * alpha;
-      item.lon = item.lon + dLon * alpha;
-      if (item._s3dTargetAlt != null && Number.isFinite(item.alt)) item.alt = item.alt + (item._s3dTargetAlt - item.alt) * alpha;
-      else if (item._s3dTargetAlt != null) item.alt = item._s3dTargetAlt;
-      item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-      liveCtx.s3dUpdateDomMarkerPosition(item);
-      repaintIfVisible(item);
-      any = true;
-    };
     for (const m of liveCtx.markers().values()) smoothOne(m);
     for (const m of liveCtx.searchResultMarkers().values()) smoothOne(m);
     if (typeof liveCtx.map3dDomMarkers() !== 'undefined' && liveCtx.map3dDomMarkers()) {
+      const renderDriven = !!(boundRenderMap && boundRenderMap === liveCtx.map3d() && liveCtx.map3dActive() && !liveCtx.map3dPaused() && now - lastRenderStepMs < 150);
       for (const item of liveCtx.map3dDomMarkers().values()) {
-        if (item && typeof item.key === 'string' && item.key.startsWith('live:')) smooth3dOne(item);
+        if (!item || typeof item.key !== 'string' || !item.key.startsWith('live:')) continue;
+        if (renderDriven) {
+          // Stepped by on3dRender; keep the heartbeat alive while extrapolating
+          // 3D markers exist so binding/fallback checks continue.
+          if (item._liveExtrap && !liveCtx.isFollowedLiveMarker(item)) any = true;
+          continue;
+        }
+        smooth3dOne(item, now, (it) => { any = true; repaintIfVisible(it); });
       }
     }
     // Keep the 3D tube heads attached to their gliding markers (self-throttled;
@@ -770,6 +815,7 @@ function ensureMarkerSmoothRaf() {
       try { liveCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
     }
     if (any) liveCtx.markerSmoothRaf = requestAnimationFrame(step);
+    else if (boundRenderMap) { try { boundRenderMap.off?.('render', on3dRender); } catch (_) {} boundRenderMap = null; }
   };
   liveCtx.markerSmoothRaf = requestAnimationFrame(step);
 }

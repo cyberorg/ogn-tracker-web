@@ -1559,19 +1559,40 @@ function liveFollowDisplayPos(addr) {
   }
   return null;
 }
+let liveFollowDriveSession = 0;
+let liveFollowStopSession = null;
+let liveFollowBoundMap = null;
+let liveFollowRenderHandler = null;
+function unbindLiveFollowRender() {
+  if (liveFollowBoundMap && liveFollowRenderHandler) {
+    try { liveFollowBoundMap.off?.('render', liveFollowRenderHandler); } catch (_) {}
+  }
+  liveFollowBoundMap = null;
+  liveFollowRenderHandler = null;
+}
 function ensureLiveFollowSmoothRaf() {
   if (followCtx.liveFollowSmoothRaf != null) return;
+  const session = ++liveFollowDriveSession;
   let lastCamMs = 0;
   let lastLineMs = 0;
   let lastFollowRepaintMs = 0;
-  const tick = (nowMs) => {
-    followCtx.liveFollowSmoothRaf = null;
+  let lastDriveMs = 0;
+  const alive = () => session === liveFollowDriveSession;
+  const stopSession = () => {
+    if (!alive()) return;
+    liveFollowDriveSession++;
+    unbindLiveFollowRender();
+    if (liveFollowStopSession === stopSession) liveFollowStopSession = null;
+    if (followCtx.liveFollowSmoothRaf != null) { cancelAnimationFrame(followCtx.liveFollowSmoothRaf); followCtx.liveFollowSmoothRaf = null; }
+  };
+  liveFollowStopSession = stopSession;
+  // One drive = step the dead-reckoned pose + apply the camera for the NEXT
+  // rendered frame. Returns false when the loop must stop (replay started or
+  // nothing followed).
+  const drive = (nowMs) => {
     // Cinematic auto-subject tour: drive the camera with nothing followed.
     if (!followCtx.followedAddress() && followCtx.cinematicMode() && !followCtx.replayActive() && (followCtx.activeTask()?.() || followCtx.cineSelectionPoolActive())) {
-      if (!followCtx.map3dActive() || !followCtx.map3dReady() || followCtx.map3dPaused()) {
-        followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
-        return;
-      }
+      if (!followCtx.map3dActive() || !followCtx.map3dReady() || followCtx.map3dPaused()) return true;
       if (nowMs - lastCamMs >= 16) {
         lastCamMs = nowMs;
         centerOnFollowed(false, true, 0.28, false);
@@ -1583,10 +1604,9 @@ function ensureLiveFollowSmoothRaf() {
         try { followCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
       }
       followCtx.syncWatchHud();
-      followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
-      return;
+      return true;
     }
-    if (followCtx.replayActive() || !followCtx.followedAddress()) { followCtx.liveFollowSmooth = null; return; }
+    if (followCtx.replayActive() || !followCtx.followedAddress()) { followCtx.liveFollowSmooth = null; return false; }
     const smoothed = stepLiveFollowSmooth(nowMs);
     // Keep the DOM marker item's own lat/lon in step with the dead-reckoned
     // state so hit testing, popups and the ground spot agree with the model,
@@ -1599,12 +1619,9 @@ function ensureLiveFollowSmoothRaf() {
         if (smoothed.alt != null) followItem.alt = smoothed.alt;
       }
     }
-    // 3D map is hidden/paused (2D mode or mobile list). Keep rAF alive so we
-    // resume smoothly, but skip camera/track work until unpaused.
-    if (followCtx.map3dActive() && followCtx.map3dPaused()) {
-      followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
-      return;
-    }
+    // 3D map is hidden/paused (2D mode or mobile list). Keep driving the pose
+    // (heartbeat cadence below) so we resume smoothly, but skip camera work.
+    if (followCtx.map3dActive() && followCtx.map3dPaused()) return true;
     // Dead reckoning advances even when camera centring is paused (manual pan).
     // Keep requesting frames so the WebGL model and its DOM overlay still glide
     // instead of freezing between live packets — throttled to ~10 fps like
@@ -1640,11 +1657,46 @@ function ensureLiveFollowSmoothRaf() {
     }
     // Instrument HUD (FPV/CC/follow) rides the same tick; throttled internally.
     followCtx.syncWatchHud();
-    followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+    return true;
+  };
+  // Render-locked driving (Dec 24 2026): step + apply from the MapLibre
+  // 'render' event so pose stepping and camera jumpTo land exactly one frame
+  // before display, every frame. Previously the rAF tick and the render loop
+  // ran on independent phases: sometimes a render showed the tick's fresh
+  // pose, sometimes the previous tick's, sometimes two applies coalesced into
+  // one displayed step — the 0-step/double-step judder seen in pan AND in
+  // marker movement (both traces, Dec 24 2026). The rAF below is now only a
+  // heartbeat/fallback for when no render arrives (stall, 2D, paused).
+  const onRender = () => {
+    if (!alive()) return;
+    const nowMs = performance.now();
+    lastDriveMs = nowMs;
+    if (!drive(nowMs)) stopSession();
+  };
+  const bindMap = () => {
+    const m = followCtx.map3d();
+    if (m === liveFollowBoundMap) return;
+    unbindLiveFollowRender();
+    if (m && typeof m.on === 'function') {
+      try { m.on('render', onRender); liveFollowBoundMap = m; liveFollowRenderHandler = onRender; } catch (_) {}
+    }
+  };
+  const tick = (nowMs) => {
+    followCtx.liveFollowSmoothRaf = null;
+    if (!alive()) return;
+    bindMap();
+    const stallMs = (followCtx.map3dActive() && followCtx.map3dReady() && !followCtx.map3dPaused()) ? 120 : 0;
+    if (nowMs - lastDriveMs >= stallMs) {
+      lastDriveMs = nowMs;
+      if (!drive(nowMs)) { stopSession(); return; }
+    }
+    if (alive()) followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
   };
   followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
+  bindMap();
 }
 function stopLiveFollowSmoothRaf() {
+  if (liveFollowStopSession) { const stop = liveFollowStopSession; liveFollowStopSession = null; stop(); return; }
   if (followCtx.liveFollowSmoothRaf != null) { cancelAnimationFrame(followCtx.liveFollowSmoothRaf); followCtx.liveFollowSmoothRaf = null; }
 }
 function chaseCourseForMode() {

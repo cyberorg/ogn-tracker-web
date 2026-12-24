@@ -781,7 +781,13 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
   #btnCycleSavedLocation,
   #btnToolbarMenu,
   #compReplayTop10,
-  #varioLegend
+  #varioLegend,
+  #profileLauncher,
+  #trackProfileLauncher,
+  #skewtLauncher,
+  #windAloftChipLauncher,
+  #compReplayTop10Launcher,
+  .leaflet-control-watch-hud
 ){display:none!important}
 .map-filter-control{position:absolute;top:var(--edge-gutter);left:var(--edge-gutter);z-index:var(--overlay-z);color:var(--text)}
 .map-filter-toggle{position:relative;width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--line);border-radius:7px 0 0 7px;box-shadow:0 1px 5px #0009;color:var(--text);font-size:18px;line-height:1;cursor:pointer}

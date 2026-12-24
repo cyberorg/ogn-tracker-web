@@ -10441,26 +10441,41 @@ $('cineBtn')?.addEventListener('click', () => {
     cineBaseZoom = null;
   }
   // Cinematic is a chase layer: turning it on enters chase when plain follow
-  // (or FPV) is active, so the toggle always has a visible effect. With
-  // nothing followed, a user selection supplies the subject: one aircraft is
-  // followed; several in view are all handed to the tour (it rotates through
-  // them). Otherwise a competition field is toured by the director itself.
+  // (or FPV) is active, so the toggle always has a visible effect. A manual
+  // user selection supplies the subject and wins over a stale earlier follow
+  // of a different aircraft: one aircraft is followed; several in view with
+  // nothing followed are all handed to the tour (it rotates through them).
+  // Otherwise a competition field is toured by the director itself.
   if (cinematicMode) {
     try {
-      const sel = ((replayActive && !replayFollowAddress) || (!replayActive && !followedAddress))
-        ? cineSelectedAircraft()
-        : [];
+      const nothingFollowed = replayActive ? !replayFollowAddress : !followedAddress;
+      const sel = cineSelectedAircraft();
       // Camera range = the current viewport: pool every subject only when all
       // of them are in view, otherwise film the closest one alone.
-      if (sel.length >= 2 && sel.every(o => o.inView)) {
+      if (nothingFollowed && sel.length >= 2 && sel.every(o => o.inView)) {
         cinePoolReplayMode = replayActive;
         setCineSelectionSubjects(sel.map(o => o.addr));
         if (replayActive) centerOnFollowed(false, true, 0.3, false);
       } else if (sel.length >= 1) {
         setCineSelectionSubjects(null);
         cinePoolReplayMode = null;
-        if (replayActive) focusReplayAircraft(sel[0].addr);
-        else toggleFollow(sel[0].addr);
+        // A manual selection wins over a stale earlier follow of a different
+        // aircraft (Dec 24 2026 report: cine filmed the followed aircraft
+        // instead of the selected one). The target is the most recently
+        // selected aircraft (activeTrackAddress), not merely the nearest to
+        // centre: following implicitly track-selects the followed aircraft
+        // and centres it, so nearest-to-centre would keep the stale follow.
+        // Same aircraft: keep the follow as-is (toggleFollow would toggle it OFF).
+        const activeKey = activeTrackAddress ? String(canonicalAddress(activeTrackAddress) || activeTrackAddress).toLowerCase() : '';
+        const chosen = sel.find(o => String(canonicalAddress(o.addr) || o.addr).toLowerCase() === activeKey) || sel[0];
+        const currentFollow = replayActive ? replayFollowAddress : followedAddress;
+        const sameFollow = !!currentFollow &&
+          String(canonicalAddress(chosen.addr) || chosen.addr).toLowerCase() ===
+          String(canonicalAddress(currentFollow) || currentFollow).toLowerCase();
+        if (!sameFollow) {
+          if (replayActive) focusReplayAircraft(chosen.addr);
+          else toggleFollow(chosen.addr);
+        }
       }
       if (replayActive) { if (replayFollowAddress && !replayChaseActive) setReplayChase(true); }
       else if (followedAddress) { if (!followChaseActive) setFollowChase(true); }
