@@ -51,7 +51,7 @@ const distMeters = (lat1, lon1, lat2, lon2) => {
 
 const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced, cineNoteSubjectLoss,
-  setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs,
+  setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs, cineReplayUnsafeShot,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis, cineLatchZoomTarget, cineCurrentPace,
   cinePitchDiversityPenalty,
   buildCineStoryboard, cineStoryboardAt, cineSeekTo, cineSetStoryboardFor, cineStoryboardFor, cineSeekToStoryboard
@@ -499,8 +499,17 @@ recordLandedAddr = '';
 {
   cineResetDirector();
   setCineFramePaced(true);
+  // Hold the pin for the whole window: with the real 30 s hold the auto
+  // director resumes mid-test and may pick a true loop shot, whose unwrapped
+  // orbit accumulates hundreds of degrees (the 120 s window then measures
+  // the thermal loop, not the arc). Time-of-day dependent - golden hour
+  // scoring made it deterministic-fail in the morning (Dec 24 2026).
+  setCineManualHoldMs(Infinity);
   assert.ok(pinShot('orbit_arc'), 'orbit_arc is pinnable');
   const inp = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12 };
+  // Let the pose settle into the arc first (entry transit from whatever
+  // unwrapped orbit earlier sections left behind is not the sweep).
+  for (let i = 0; i < 24 * 12; i++) cineUpdate({ ...inp });
   let minO = Infinity, maxO = -Infinity, reversals = 0, prevO = null, prevDir = 0;
   for (let i = 0; i < 24 * 120; i++) {
     const o = cineUpdate({ ...inp }).orbit;
@@ -513,9 +522,11 @@ recordLandedAddr = '';
     prevO = o;
   }
   // The sweep is bounded by the arc span (a full loop would run away by
-  // hundreds of degrees over two minutes), and it turns around.
-  assert.ok(maxO - minO <= 150, `arc stays bounded (${(maxO - minO).toFixed(0)} deg over 120 s)`);
+  // hundreds of degrees over two minutes), and it turns around. Bound:
+  // 2*70 arc + up to 60 of golden-hour sun-side nudge swing.
+  assert.ok(maxO - minO <= 205, `arc stays bounded (${(maxO - minO).toFixed(0)} deg over 120 s)`);
   assert.ok(reversals >= 1, `arc reverses direction (${reversals} reversals)`);
+  setCineManualHoldMs(null);
   setCineFramePaced(false);
 }
 
@@ -1156,6 +1167,87 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   }
   replayActive = savedReplay; replayTsMs = savedReplayTs;
   stubTrackPoints = [];
+}
+
+// --- Director return exposes pitchTarget/fastPan for the camera layer ---
+{
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(Infinity);
+  assert.ok(pinShot('below_glider'), 'below_glider pinnable for pose fields');
+  const pose = cineUpdate({ lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12 });
+  assert.equal(pose.pitchTarget, 78, 'pitchTarget carries the def pitch');
+  assert.equal(pose.fastPan, false, 'below_glider is not fastPan');
+  assert.ok(Number.isFinite(pose.shotAgeMs) && pose.shotAgeMs >= 0, 'shotAgeMs present');
+  assert.ok(pinShot('orbit_thermal'), 'orbit_thermal pinnable for pose fields');
+  assert.equal(cineUpdate({ lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12 }).fastPan, true, 'loop shots are fastPan');
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+}
+
+// --- High-replay scene gate: fast-panning scenes are not selected >=10x ---
+{
+  assert.equal(cineReplayUnsafeShot('orbit_thermal', 50), true, 'loop shot unsafe at 50x');
+  assert.equal(cineReplayUnsafeShot('flyby', 50), true, 'flyby unsafe at 50x');
+  assert.equal(cineReplayUnsafeShot('godseye', 50), true, 'spiral unsafe at 50x');
+  assert.equal(cineReplayUnsafeShot('trail_classic', 50), false, 'trail safe at 50x');
+  assert.equal(cineReplayUnsafeShot('orbit_thermal', 5), false, 'loop safe below 10x');
+  assert.equal(cineReplayUnsafeShot('lead_approach', 50), true, 'lead_approach unsafe at 50x (measured 55.8%)');
+  assert.equal(cineReplayUnsafeShot('lead_approach', 20), false, 'lead_approach safe at 20x (measured 100%)');
+  cineResetDirector();
+  setCineFramePaced(true);
+  const inpFast = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12, replaySpeed: 50 };
+  const seen = new Set();
+  for (let i = 0; i < 24 * 60; i++) {
+    cineUpdate({ ...inpFast });
+    seen.add(cineButtonState().shot);
+  }
+  for (const id of seen) assert.ok(!cineReplayUnsafeShot(id, 50), `auto never selects unsafe shot ${id} at 50x`);
+  // A carryover unsafe current shot is switched away from immediately.
+  cineResetDirector();
+  setCineFramePaced(true);
+  setCineManualHoldMs(Infinity);
+  assert.ok(pinShot('lead_approach'), 'lead pinnable for carryover test');
+  cineKeyCommand('0'); // back to auto while sitting in lead_approach
+  cineUpdate({ ...inpFast });
+  assert.equal(cineButtonState().shot, 'trail_classic', 'unsafe carryover shot switches away at 50x');
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+}
+
+// --- Transition segments: bounded orbit rate + flexible end, warp at replay ---
+{
+  const inpT = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12 };
+  function measureTransition(extra) {
+    cineResetDirector();
+    setCineFramePaced(true, 24);
+    setCineManualHoldMs(Infinity);
+    assert.ok(pinShot('trail_classic'), 'trail pinnable for transition test');
+    for (let i = 0; i < 24 * 20; i++) cineUpdate({ ...inpT, ...extra });
+    assert.ok(pinShot('side_profile'), 'side_profile pinnable for transition test');
+    let maxStep = 0, prevO = null, endTick = Infinity;
+    for (let i = 0; i < 24 * 30; i++) {
+      const pose = cineUpdate({ ...inpT, ...extra });
+      if (prevO != null) {
+        const d = Math.abs(((pose.orbit - prevO + 540) % 360) - 180);
+        if (d > maxStep) maxStep = d;
+      }
+      prevO = pose.orbit;
+      if (!pose.transition) { endTick = i; break; }
+    }
+    setCineManualHoldMs(null);
+    setCineFramePaced(false);
+    cineResetDirector();
+    return { maxStep, endTick };
+  }
+  const normal = measureTransition({});
+  assert.ok(Number.isFinite(normal.endTick), 'transition segment ends');
+  assert.ok(normal.maxStep < 2.2, `transition orbit step accel-limited (${normal.maxStep.toFixed(2)} deg/tick at 24fps)`);
+  const warped = measureTransition({ replaySpeed: 25 });
+  assert.ok(Number.isFinite(warped.endTick), 'warped transition ends');
+  assert.ok(warped.endTick < normal.endTick * 0.65, `replay warp shortens transition in wall time (${warped.endTick} vs ${normal.endTick} ticks)`);
 }
 
 console.log('unit-cine: OK');

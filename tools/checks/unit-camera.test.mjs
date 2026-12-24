@@ -9,7 +9,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { climbFrameStep, cineDesiredCourse, fpvRollForTurn } = await import('file://' + resolve(repo, 'js', 'camera.js'));
+const { climbFrameStep, cineDesiredCourse, fpvRollForTurn, cineCenterShiftM, cineMinSubjectDistanceM, cineReplayZoomOutLevels, cineGimbalVelocityStep, cineGimbalPredOffsetM, cineEyeLiftStep, cineZoomSmoothStep, cineShiftSlewStep } = await import('file://' + resolve(repo, 'js', 'camera.js'));
 
 const SAFE = 14, PITCH = 60, FLOOR = 8, HORIZ = 1500;
 const rad = d => d * Math.PI / 180;
@@ -107,4 +107,115 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
   assert.equal(fpvRollForTurn(NaN, NaN, null), 0, 'NaN inputs -> level');
 }
 
-console.log('camera climb guard: all assertions passed');
+// --- 7) Eye-aware centre shift solver (cineCenterShiftM) ---
+{
+  // Reference geometry: portrait 637px, VFOV 36.87, lat -44, zoom 12.2.
+  // D = distPx*mpp ~ 954 * 11.97 ~ 11.4km (recomputed loosely below).
+  const base = { zoom: 12.2, latDeg: -44, viewportH: 637, fovDeg: 36.87 };
+  const D = (0.5 / Math.tan((36.87 * Math.PI / 180) / 2)) * 637
+    * (40075016.686 * Math.cos(-44 * Math.PI / 180)) / (512 * Math.pow(2, 12.2));
+  // Eye above subject: shift == (subjectAlt - Ec) * tan(P) exactly.
+  {
+    const s = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 60 });
+    const eyeAlt = 1000 + D * Math.cos(60 * Math.PI / 180);
+    assert.ok(eyeAlt > 3000, 'precondition: eye above subject');
+    assert.ok(Math.abs(s - 2000 * Math.tan(Math.PI / 3)) < 60, `centred shift == (A-Ec)tanP (got ${s.toFixed(0)})`);
+  }
+  {
+    const s = cineCenterShiftM({ ...base, subjectAltM: 2500, centerElevationM: 800, pitchDeg: 55 });
+    assert.ok(Math.abs(s - 1700 * Math.tan(55 * Math.PI / 180)) < 60, `pitch55 centred shift (got ${s.toFixed(0)})`);
+  }
+  // Eye below subject at pitch 78 (the Dec 24 wave-flight regime): the
+  // centred solution is behind the eye, so the solver must put the subject
+  // far AHEAD of the eye (large/negative shift), subject >=600m ahead.
+  {
+    const s = cineCenterShiftM({ ...base, subjectAltM: 5500, centerElevationM: 800, pitchDeg: 78 });
+    const H = D * Math.sin(78 * Math.PI / 180);
+    const eyeAlt = 800 + D * Math.cos(78 * Math.PI / 180);
+    assert.ok(eyeAlt < 5500, 'precondition: eye below subject');
+    assert.ok(s < -15000, `below-eye shift far backward (got ${s.toFixed(0)})`);
+    const dx = H - s;
+    assert.ok(dx >= 600, 'subject kept ahead of the eye');
+    // Resulting screen offset: elevation angle of subject + axis depression
+    // must stay inside the viewport half-FOV (~18.4deg).
+    const theta = Math.atan2(5500 - eyeAlt, dx) * 180 / Math.PI;
+    const beta = theta + (90 - 78);
+    assert.ok(beta <= 18.4, `subject inside viewport top (beta ${beta.toFixed(1)}deg)`);
+  }
+  // Eye just above subject (within the 50m margin band): keep >=600m ahead.
+  {
+    const eyeAlt = 800 + D * Math.cos(60 * Math.PI / 180);
+    const s = cineCenterShiftM({ ...base, subjectAltM: eyeAlt - 25, centerElevationM: 800, pitchDeg: 60 });
+    const H = D * Math.sin(60 * Math.PI / 180);
+    assert.ok(H - s >= 4500 - 1e-9, `margin band keeps subject >=4500m ahead (dx ${(H - s).toFixed(0)})`);
+  }
+  // Speed-adaptive minimum distance: 90 s of travel, clamped [2000, 9000].
+  assert.equal(cineMinSubjectDistanceM(55), 4950, '55 m/s -> ~5 km');
+  assert.equal(cineMinSubjectDistanceM(10), 2000, 'slow: 2 km floor');
+  assert.equal(cineMinSubjectDistanceM(500), 9000, 'fast: 9 km cap');
+  assert.equal(cineMinSubjectDistanceM(NaN), 4500, 'unknown speed: legacy 4.5 km');
+  // Replay scaling: sqrt(speed) on the base distance, 20 km cap.
+  assert.equal(cineMinSubjectDistanceM(55, 50), 20000, 'fast replay: 20 km cap');
+  assert.ok(Math.abs(cineMinSubjectDistanceM(20, 20) - 2000 * Math.sqrt(20)) < 1, '20 m/s at 20x scales by sqrt');
+  assert.equal(cineMinSubjectDistanceM(55, 1), 4950, '1x unchanged');
+  // Replay zoom-out levels: fast-pan scenes pull back more.
+  assert.equal(cineReplayZoomOutLevels(true, 5), 0, 'below 10x: no zoom-out');
+  assert.ok(Math.abs(cineReplayZoomOutLevels(true, 20) - 0.9) < 1e-9, 'fast-pan 20x: 0.9 levels');
+  assert.ok(Math.abs(cineReplayZoomOutLevels(true, 50) - Math.min(2.2, Math.log2(5) * 0.9)) < 1e-9, 'fast-pan 50x: capped curve');
+  assert.ok(Math.abs(cineReplayZoomOutLevels(false, 50) - Math.log2(5) * 0.45) < 1e-9, 'normal 50x: half the pull-back');
+  // Centred branch with a small natural margin (eye ~370 m above a 3 km
+  // subject at pitch 78: dx ~1.7 km) is raised toward the adaptive
+  // distance for a fast subject, framing-capped; a slow subject keeps
+  // the centred dx when it already exceeds its (smaller) floor.
+  {
+    const sFast = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 55 });
+    const sSlow = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 10 });
+    const H = D * Math.sin(78 * Math.PI / 180);
+    assert.ok(Math.abs((H - sFast) - 4950) < 150, `fast centred dx raised to ~5km (dx ${(H - sFast).toFixed(0)})`);
+    assert.ok(H - sSlow >= 2000 - 1e-9 && H - sSlow < 4950, `slow centred dx at its 2km floor (dx ${(H - sSlow).toFixed(0)})`);
+  }
+  // Garbage in: null out (caller falls back to the legacy shift).
+  assert.equal(cineCenterShiftM(null), null, 'null input');
+  assert.equal(cineCenterShiftM({ ...base, subjectAltM: NaN, centerElevationM: 800, pitchDeg: 60 }), null, 'NaN subject alt');
+  assert.equal(cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: undefined, pitchDeg: 60 }), null, 'missing elevation');
+  assert.equal(cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 800, pitchDeg: 60, viewportH: 0 }), null, 'zero viewport');
+}
+
+// --- 8) Gimbal feedforward + eye-lift helpers ---
+{
+  // Velocity EMA converges to a steady ramp; garbage dt holds state.
+  let v = { eastMps: 0, northMps: 0 };
+  for (let i = 0; i < 200; i++) v = cineGimbalVelocityStep(v.eastMps, v.northMps, 2000, -1000, 0.1);
+  assert.ok(Math.abs(v.eastMps - 2000) < 5 && Math.abs(v.northMps + 1000) < 5, `velocity EMA converges (${v.eastMps.toFixed(0)},${v.northMps.toFixed(0)})`);
+  assert.deepEqual(cineGimbalVelocityStep(100, -50, 9999, 9999, 0), { eastMps: 100, northMps: -50 }, 'zero dt holds');
+  const clampedV = cineGimbalVelocityStep(0, 0, 99999, -99999, 1);
+  assert.ok(Math.abs(clampedV.eastMps) <= 4000 && Math.abs(clampedV.northMps) <= 4000, 'velocity clamped to 4000 m/s');
+  // Pred offset = vel*tau, magnitude clamped to 3000m.
+  const p1 = cineGimbalPredOffsetM(2000, 0, 0.9);
+  assert.ok(Math.abs(p1.eastM - 1800) < 1e-9 && p1.northM === 0, `pred = vel*tau (got ${p1.eastM})`);
+  const p2 = cineGimbalPredOffsetM(4000, 4000, 0.9);
+  assert.ok(Math.abs(Math.hypot(p2.eastM, p2.northM) - 3000) < 1e-9, 'pred clamped to 3000m');
+  assert.deepEqual(cineGimbalPredOffsetM(0, 0, 0.9), { eastM: 0, northM: 0 }, 'no velocity: no prediction');
+  // Eye-lift slew: 300 m/s both directions, never negative from a 0 want.
+  assert.ok(Math.abs(cineEyeLiftStep(0, 2000, 1) - 300) < 1e-9, 'lift slews up at 300 m/s');
+  assert.ok(Math.abs(cineEyeLiftStep(2000, 0, 1) - 1700) < 1e-9, 'lift slews down at 300 m/s');
+  assert.equal(cineEyeLiftStep(500, 2000, 0), 500, 'zero dt holds lift');
+  assert.equal(cineEyeLiftStep(0, -100, 1), 0, 'negative want clamps to 0');
+}
+
+// --- 9) Zoom smoothing + shift slew helpers ---
+{
+  // Zoom ease converges without overshoot; zero dt holds; snap threshold.
+  let z = 10;
+  for (let i = 0; i < 200; i++) z = cineZoomSmoothStep(z, 12, 0.1);
+  assert.ok(Math.abs(z - 12) < 0.01, `zoom ease converges (${z.toFixed(3)})`);
+  assert.equal(cineZoomSmoothStep(10, 12, 0), 10, 'zero dt holds zoom');
+  assert.ok(Math.abs(cineZoomSmoothStep(11.9995, 12, 0.016) - 12) < 1e-9, 'snap threshold lands exact');
+  // Shift slew: 3000 m/s both directions, null prev adopts target.
+  assert.equal(cineShiftSlewStep(0, 10000, 1), 3000, 'slew up at 3000 m/s');
+  assert.equal(cineShiftSlewStep(0, -10000, 1), -3000, 'slew down at 3000 m/s');
+  assert.equal(cineShiftSlewStep(null, 5000, 0.016), 5000, 'null prev adopts target');
+  assert.equal(cineShiftSlewStep(100, 200, 0), 200, 'zero dt adopts target');
+}
+
+console.log('camera climb guard + centre-shift solver + gimbal/eye-lift/zoom/shift helpers: all assertions passed');

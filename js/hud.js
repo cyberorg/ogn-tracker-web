@@ -37,8 +37,6 @@ const FPV_AIRSPACE_LOOKAHEAD_S = [30, 90];
 const FPV_AIRSPACE_ALT_MARGIN_M = 50;
 const FPV_VARIO_SOUND_KEY = 'ogn_fpv_vario_sound_v1';
 
-let fpvClimbTrendEma = null;     // slow climb baseline for the HUD trend arrow
-let fpvClimbTrendAtMs = 0;
 let hudAvgClimb = null;          // ~30 s climb average for the HUD AVG row
 let hudAvgClimbAtMs = 0;
 export let hudVarioSoundOn = false;     // live vario beeper toggle (HUD button; any live camera mode)
@@ -296,24 +294,15 @@ export function syncWatchHud(force) {
     avg = hudAvgClimb;
   }
   set('hudAvg', Number.isFinite(avg) ? `${avg > 0 ? '+' : ''}${ctx.fmtClimb(avg)}` : '--');
-  // Vario trend: slow climb baseline (EMA, τ ≈ 10 s); the arrow shows whether
-  // the climb is strengthening or weakening relative to that baseline.
+  // Vario arrow: ABSOLUTE climb/sink direction (Dec 24 2026). The previous
+  // trend-vs-10s-EMA arrow showed ▲ during weakening sink and ▼ during
+  // weakening climb, contradicting the VAR number beside it (user report).
   const trend = document.getElementById('hudVarTrend');
   if (trend) {
-    if (Number.isFinite(climb)) {
-      const dt = Math.min(2, Math.max(0.05, (now - (fpvClimbTrendAtMs || now)) / 1000));
-      fpvClimbTrendAtMs = now;
-      if (!Number.isFinite(fpvClimbTrendEma)) fpvClimbTrendEma = climb;
-      else fpvClimbTrendEma += (climb - fpvClimbTrendEma) * (1 - Math.exp(-dt / 10));
-      const d = climb - fpvClimbTrendEma;
-      const mark = d > 0.15 ? '▲' : d < -0.15 ? '▼' : '';
-      if (trend.textContent !== mark) trend.textContent = mark;
-      trend.classList.toggle('up', d > 0.15);
-      trend.classList.toggle('down', d < -0.15);
-    } else {
-      if (trend.textContent !== '') trend.textContent = '';
-      trend.classList.remove('up', 'down');
-    }
+    const mark = Number.isFinite(climb) ? (climb > 0.15 ? '▲' : climb < -0.15 ? '▼' : '') : '';
+    if (trend.textContent !== mark) trend.textContent = mark;
+    trend.classList.toggle('up', Number.isFinite(climb) && climb > 0.15);
+    trend.classList.toggle('down', Number.isFinite(climb) && climb < -0.15);
   }
   hudAirspaceWarning();
 }
@@ -640,8 +629,6 @@ export function stopVarioAudio() {
 export function resetHudClimbState() {
   hudAvgClimb = null;
   hudAvgClimbAtMs = 0;
-  fpvClimbTrendEma = null;
-  fpvClimbTrendAtMs = 0;
 }
 
 export function initHud(c) {

@@ -17,7 +17,7 @@ import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BAS
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 import { initMapControls, mapFullscreenControl, mapIsFullscreen, exitMapFullscreen, toggleMapFullscreen, syncFullscreenControlsButton, toggleFullscreenControls, syncMapFullscreenUi, LocateControl, ResetCameraControl, FullscreenControl, FULLSCREEN_ICON, RESTORE_FULLSCREEN_ICON, FS_CONTROLS_ICON } from './map-controls.js';
 import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSavedLocation, updateSavedLocationCycleButton, bookmarks, savedLocationCycleIndex, BOOKMARKS_STORAGE_KEY } from './bookmarks.js';
-import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, camProbeNote, resetChaseTerrainState, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
+import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, cineCenterShiftM, cineShiftSlewStep, camProbeNote, resetChaseTerrainState, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
 import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureLine, measureMarkers, measure3dLayer, measure3dLine, measure3dDots, measure3dDrag, measureLayer, MEASURE_CLEAR_HTML, measureIcon, ensureMeasure3DElements, syncMeasureCursor, setMeasurePopupDetached, syncMarkerPopupHandlersForMeasure, positionMeasure3D, startMeasure3DDrag, syncMeasure3DDots, clearMeasure, syncMeasureSelection, selectMeasurePoint, measureElevationAt, measureAltitudeDelta, updateMeasureReadout, nudgeMeasurePoint, renderMeasure, addMeasurePoint, setMeasureMode } from './measure.js';
 import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
@@ -3158,12 +3158,13 @@ function s3dPopupPane() {
 
 
 
+let s3dShiftSlewM = null, s3dShiftSlewAtMs = 0;  // solved-shift slew state (camera dest path only)
 // MapLibre's map center is the ground point under the middle of the viewport.
 // A pitched camera puts an elevated aircraft above that point, so following the
 // ground coordinate alone leaves the marker off-centre. Return the ground
 // coordinate that places the aircraft's rendered altitude at the viewport
 // centre; callers in 2D keep using the plain lat/lon.
-function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null, pitchOverride = null) {
+function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null, pitchOverride = null, zoomOverride = null, speedMps = null, replaySpeed = null) {
   if (!map3dReady || !map3d || !Number.isFinite(lng) || !Number.isFinite(lat)) return null;
   try {
     // When looking along bearing B with pitch P, a point at altitude above
@@ -3176,8 +3177,58 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
     const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(map3d.getPitch?.()) || 0);
     const pitchRad = (pitchDeg * Math.PI) / 180;
     const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(map3d.getBearing?.()) || 0);
-    const shiftM = Math.min(9000, deltaAltM * Math.tan(Math.min(pitchRad, (75 * Math.PI) / 180)));
-    if (!(shiftM > 0)) return L.latLng(lat, lng);
+    let shiftM = Math.min(9000, deltaAltM * Math.tan(Math.min(pitchRad, (75 * Math.PI) / 180)));
+    // Eye-aware solver (camera.js): use the previous tick's applied centre
+    // elevation (ccChaseElevation is smoothed, so one tick of lag is fine)
+    // and the TARGET zoom when the caller has one. Falls back to the legacy
+    // capped shift above whenever the solver cannot run.
+    try {
+      const ecPrev = Number(map3d.getCenterElevation?.());
+      const zoomNow = Number.isFinite(zoomOverride) ? zoomOverride : Number(map3d.getZoom?.());
+      const fovDeg = (() => { try { const fv = map3d.getVerticalFieldOfView?.(); return Number.isFinite(fv) && fv > 0 ? fv : 36.87; } catch (_) { return 36.87; } })();
+      const vhNow = s3dViewportSize().height;
+      const solveAt = (ec) => cineCenterShiftM({
+        subjectAltM: elevation, centerElevationM: ec, pitchDeg,
+        zoom: zoomNow, latDeg: lat, viewportH: vhNow, fovDeg, speedMps, replaySpeed,
+      });
+      let solved = solveAt(ecPrev);
+      if (Number.isFinite(solved)) {
+        // One fixed-point iteration: the elevation ccChaseElevation will
+        // apply belongs to the CANDIDATE centre, not the previous one. A
+        // dest left behind the subject in a valley otherwise keeps Ec low,
+        // the eye below the subject, and the solver stuck on its top-anchor
+        // branch forever. Estimate Ec at the candidate (terrain there plus
+        // the current lift above terrain at the current centre) and re-solve.
+        const cand = stationRangePointKm(lat, lng, bearingDeg, solved / 1000);
+        if (cand && Number.isFinite(cand[0]) && Number.isFinite(cand[1])) {
+          const terrCand = rawTerrainMaxM(s3dWrapLon(cand[1]), cand[0]);
+          const curC = map3d.getCenter?.();
+          const terrCur = curC ? rawTerrainMaxM(curC.lng, curC.lat) : null;
+          const liftEst = (Number.isFinite(ecPrev) && Number.isFinite(terrCur))
+            ? Math.max(0, Math.min(1800, ecPrev - terrCur)) : 0;
+          if (Number.isFinite(terrCand)) {
+            const solved2 = solveAt(terrCand + liftEst);
+            if (Number.isFinite(solved2)) solved = solved2;
+          }
+        }
+        shiftM = solved;
+      }
+    } catch (err) {}
+    // Shift slew (Dec 24 2026): on the camera-dest path (pitchOverride
+    // present) limit how fast the solved shift can change (3000 m/s) so
+    // dest does not swing km/s during orbit/pitch transitions - that swing
+    // churned tile streaming and outran the gimbal ease (centre-velocity
+    // spikes in axis traces). One-off focus calls (no pitchOverride) and
+    // long gaps (pause/seek) pass through unslewed.
+    if (Number.isFinite(pitchOverride)) {
+      const nowSlew = performance.now();
+      const rawDtSlew = s3dShiftSlewAtMs ? (nowSlew - s3dShiftSlewAtMs) / 1000 : 0;
+      s3dShiftSlewAtMs = nowSlew;
+      if (s3dShiftSlewM == null || rawDtSlew > 1) s3dShiftSlewM = shiftM;
+      else s3dShiftSlewM = cineShiftSlewStep(s3dShiftSlewM, shiftM, Math.max(0, Math.min(0.5, rawDtSlew)));
+      shiftM = s3dShiftSlewM;
+    }
+    if (!Number.isFinite(shiftM)) return L.latLng(lat, lng);
     const [shiftedLat, shiftedLon] = stationRangePointKm(lat, lng, bearingDeg, shiftM / 1000);
     if (Number.isFinite(shiftedLat) && Number.isFinite(shiftedLon)) {
       return L.latLng(shiftedLat, s3dWrapLon(shiftedLon));

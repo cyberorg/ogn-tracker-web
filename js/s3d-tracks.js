@@ -195,14 +195,25 @@ function s3dTrackHeadSegment(end, pose, gapPx) {
     : (ctx.map3d()?.getZoom?.() ?? ctx.map()?.getZoom?.() ?? 12);
   const gapM = trackMetersPerPixel(pose.lat, zoom) * gapPx;
   const d = ctx.distMeters(end[0], end[1], pose.lat, pose.lon);
-  if (!(d > gapM + 1)) return null; // marker at (or behind) the tube end: nothing to extend
-  const t = (d - gapM) / d;
+  if (!(d > 1)) return null;
+  // Trimmed lead (Dec 24 2026 correction): the endpoint stays short of the
+  // pose - it must NOT connect to the aircraft. Full gap trim when the
+  // marker is well past the anchor; as the pose approaches the anchor the
+  // trim eases to half the gap so the lead keeps a minimum 40 m stub
+  // instead of retracting to zero and flashing away at every fix (the
+  // previous stretch-to-pose attempt connected to the aircraft - reverted).
+  const MIN_LEAD_M = 40;
+  const trimM = Math.max(gapM * 0.5, Math.min(gapM, d - MIN_LEAD_M));
+  // Lead length can go slightly negative when the pose is inside the trim
+  // zone: the endpoint then sits behind the anchor (over the strip itself,
+  // invisible seam) instead of the segment vanishing - capped at 60 m back.
+  const frac = Math.max(d - trimM, -60) / d;
   const alt = (Number.isFinite(end[2]) && Number.isFinite(pose.alt))
-    ? end[2] + (pose.alt - end[2]) * t
+    ? end[2] + (pose.alt - end[2]) * frac
     : end[2];
   return [
     [end[0], end[1], end[2]],
-    [end[0] + (pose.lat - end[0]) * t, end[1] + (pose.lon - end[1]) * t, alt]
+    [end[0] + (pose.lat - end[0]) * frac, end[1] + (pose.lon - end[1]) * frac, alt]
   ];
 }
 
@@ -253,7 +264,9 @@ function s3dUpdateTrackHeads() {
     // spot under the marker (not just to the gap-trimmed tube end).
     if (seg) s3dSyncShadowBridge(address, anchor, pose);
     else s3dRemoveShadowBridge(address);
-    if (!seg) continue;
+    // Tube fallback: keep the last head mesh instead of deleting it when the
+    // marker is inside the gap (same flash as the strip tail had).
+    if (!seg) { if (ctx.s3dTrackHeads().has(address)) seen.add(address); continue; }
     seen.add(address);
     const color = entry.color || ctx.THEME.accent;
     const sig = `${seg[1][0].toFixed(5)}|${seg[1][1].toFixed(5)}|${(seg[1][2] ?? 0).toFixed(0)}|${color}`;
@@ -1491,6 +1504,14 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
     homeLL: [lastPt.lat, lastPt.lon, Number.isFinite(lastPt.alt) ? lastPt.alt : 0],
   };
   liveLineStrips.set(key, rec);
+  // Start the tail at the trimmed lead endpoint, not the anchor, so a
+  // rebuild (every new fix) never shows a retracted lead until the next
+  // 90 ms head pass - that gap was the visible flash.
+  try {
+    const poseNow = s3dLiveHeadPose(address);
+    const segNow = poseNow ? s3dTrackHeadSegment(rec.homeLL, poseNow, s3dTrackGapPxFor(address)) : null;
+    if (segNow) s3dUpdateLiveStripTail(rec, segNow[1]);
+  } catch (_) {}
   return rec;
 }
 // One strip per track segment, with the same preprocessing as the tube/2D

@@ -145,6 +145,8 @@ const CLIMB_GUARD_LIFT_UP_M_S = 200;  // aim-lift engage rate
 const CLIMB_GUARD_LIFT_DOWN_M_S = 40; // aim-lift release rate
 const CLIMB_GUARD_LIFT_CAP_M = 2500;  // never chase a subject farther than this
 let climbGuardCutDeg = 0, climbGuardLiftM = 0, climbGuardAtMs = 0;
+let cineEyeLiftM = 0, cineEyeLiftAtMs = 0;  // subject-relative eye lift (see eye-lift lever below)
+let cineZoomSmooth = null, cineZoomSmoothAtMs = 0;  // eased applied zoom (see dolly zoom below)
 /** One rate-limited step of the climb guard. `thetaDeg` is the subject's
  *  angle BELOW the horizon seen from the eye (negative = above it), `dvM` how
  *  far the subject is above the eye, `horizM` their horizontal distance. */
@@ -1661,6 +1663,132 @@ function chaseCourseForMode() {
   }
   return null;
 }
+// Minimum eye-to-subject distance, speed-adaptive (Dec 24 2026, user
+// directive): ~90 s of travel at the subject's speed, clamped [2000, 9000] m.
+// At 200 km/h (55 m/s) that is ~5 km; the previous fixed 2 km floor passed
+// the subject in ~2 s of angular travel and the camera chased point-blank.
+export function cineMinSubjectDistanceM(speedMps, replaySpeed = 1) {
+  const base = Number.isFinite(speedMps) ? Math.max(2000, Math.min(9000, speedMps * 90)) : 4500;
+  const rsp = Number.isFinite(replaySpeed) ? Math.max(1, replaySpeed) : 1;
+  return Math.max(2000, Math.min(20000, base * Math.sqrt(rsp)));
+}
+// Replay zoom-out (Dec 24 2026, user directive): at high replay speed pull
+// the framing zoom back - more in fast-panning scenes - so the subject's
+// angular travel across the frame slows enough for the (deliberately
+// slow) pan caps to hold it. Pure; locked by unit-camera.
+export function cineReplayZoomOutLevels(fastPan, replaySpeed) {
+  const rsp = Number(replaySpeed);
+  if (!Number.isFinite(rsp) || rsp < 10) return 0;
+  const k = fastPan ? 0.9 : 0.45;
+  const cap = fastPan ? 2.2 : 1.2;
+  return Math.min(cap, Math.log2(rsp / 10) * k);
+}
+// Eye-aware centre-shift solver (Dec 24 2026, replaces the servo attempt):
+// the old shift `(subjectAlt - terrainAtSubject) * tan(pitch)` (capped
+// 75deg/9000m) ignores the centre elevation the chase elevation channel
+// actually applies, so at high AGL/high pitch the eye ends up BELOW the
+// subject and the on-axis shift places the subject behind the eye (42-90%
+// of frames in the Dec 24 traces). This solver uses the intended centre
+// elevation and the eye model in camEyeFromCenter (same D from zoom/FOV):
+// eyeAlt = Ec + D*cos(P), eye behind centre by H = D*sin(P). If the eye is
+// above the subject, the subject can sit on the axis ahead of the eye
+// (shift == (subjectAlt - Ec)*tan(P), the old formula with Ec in place of
+// terrain-at-subject). If the eye is at/below the subject, no centred
+// solution exists ahead of the eye: aim the subject at a top-of-frame
+// anchor (elevation angle just above the eye horizon) instead, which keeps
+// it visible at high pitch where the axis is near-horizontal. Returns the
+// along-bearing centre shift in metres (negative = centre behind the
+// subject ground point), or null when inputs are unusable (caller falls
+// back to the legacy capped shift). Pure; locked by unit-camera.
+export function cineCenterShiftM(inp) {
+  const subjectAltM = Number(inp?.subjectAltM);
+  const centerElevationM = Number(inp?.centerElevationM);
+  const pitchDeg = Number(inp?.pitchDeg);
+  const zoom = Number(inp?.zoom);
+  const latDeg = Number(inp?.latDeg);
+  const viewportH = Number(inp?.viewportH);
+  const fovDeg = Number.isFinite(inp?.fovDeg) && inp.fovDeg > 0 ? inp.fovDeg : 36.87;
+  if (![subjectAltM, centerElevationM, pitchDeg, zoom, latDeg, viewportH].every(Number.isFinite) || viewportH <= 0) return null;
+  const P = Math.max(1, Math.min(85, pitchDeg));
+  const pRad = P * Math.PI / 180;
+  const distPx = (0.5 / Math.tan((fovDeg * Math.PI / 180) / 2)) * viewportH;
+  const mpp = (40075016.686 * Math.max(0.01, Math.cos(latDeg * Math.PI / 180))) / (512 * Math.pow(2, Math.max(0, Math.min(24, zoom))));
+  const D = distPx * mpp;
+  if (!(D > 0) || !Number.isFinite(D)) return null;
+  const H = D * Math.sin(pRad);
+  const eyeAltM = centerElevationM + D * Math.cos(pRad);
+  const dxMinM = cineMinSubjectDistanceM(Number(inp?.speedMps), Number(inp?.replaySpeed));
+  let dxM;
+  if (eyeAltM > subjectAltM + 50) {
+    dxM = (eyeAltM - subjectAltM) * Math.tan(pRad);
+    if (dxM < dxMinM) {
+      // Raise the eye-to-subject distance toward dxMinM, but never so far
+      // that the subject leaves the viewport top (angle above axis <= ~16deg).
+      const slackDeg = Math.max(2, (90 - P) - 16);
+      const dxMaxFrame = (eyeAltM - subjectAltM) / Math.tan(slackDeg * Math.PI / 180);
+      dxM = Math.min(dxMinM, dxMaxFrame);
+    }
+  } else {
+    const halfFovTan = Math.tan((fovDeg * Math.PI / 180) / 2);
+    const betaTopDeg = Math.atan(2 * (0.5 - 0.12) * halfFovTan) * 180 / Math.PI;
+    let thetaDeg = betaTopDeg - (90 - P);
+    if (!(thetaDeg >= 2)) thetaDeg = 2;
+    dxM = (subjectAltM - eyeAltM) / Math.tan(thetaDeg * Math.PI / 180);
+    if (!(dxM > 0)) dxM = dxMinM;
+  }
+  if (!Number.isFinite(dxM)) return null;
+  if (dxM < dxMinM && eyeAltM <= subjectAltM + 50) dxM = dxMinM;
+  const shiftM = Math.max(-28000, Math.min(28000, H - dxM));
+  return Number.isFinite(shiftM) ? shiftM : null;
+}
+// Gimbal-ease feedforward + eye-lift helpers (Dec 24 2026): the eye-aware
+// centre solver can swing dest by km/s during orbit/pitch transitions
+// (shift rotating with bearing), and an exponential ease trails a moving
+// target by velocity*tau - measured Dec 24: out-of-frame samples had ~2x
+// the centre velocity of in-frame ones. Feedforward aims the ease at
+// dest + vel*tau to cancel the lag. Pure; locked by unit-camera.
+export function cineGimbalVelocityStep(curE, curN, vE, vN, dtS) {
+  const cE = Number.isFinite(curE) ? curE : 0;
+  const cN = Number.isFinite(curN) ? curN : 0;
+  if (!(dtS > 0) || !Number.isFinite(vE) || !Number.isFinite(vN)) return { eastMps: cE, northMps: cN };
+  const clampV = (v) => Math.max(-4000, Math.min(4000, v));
+  const a = 1 - Math.exp(-dtS / 0.5);
+  return { eastMps: clampV(cE + (clampV(vE) - cE) * a), northMps: clampV(cN + (clampV(vN) - cN) * a) };
+}
+export function cineGimbalPredOffsetM(velE, velN, tauS) {
+  const e = (Number.isFinite(velE) ? velE : 0) * (Number.isFinite(tauS) ? tauS : 0);
+  const n = (Number.isFinite(velN) ? velN : 0) * (Number.isFinite(tauS) ? tauS : 0);
+  const len = Math.hypot(e, n);
+  if (!(len > 0) || !Number.isFinite(len)) return { eastM: 0, northM: 0 };
+  const cap = 3000;
+  const f = len > cap ? cap / len : 1;
+  return { eastM: e * f, northM: n * f };
+}
+// Eye-lift slew: move toward the wanted lift at <=300 m/s (both ways).
+export function cineEyeLiftStep(currentM, wantM, dtS, rateMps = 300) {
+  const cur = Number.isFinite(currentM) ? currentM : 0;
+  const want = Number.isFinite(wantM) ? Math.max(0, wantM) : 0;
+  if (!(dtS > 0)) return cur;
+  const maxStep = Math.max(0, Number(rateMps) || 300) * dtS;
+  return cur + Math.max(-maxStep, Math.min(maxStep, want - cur));
+}
+// Applied-zoom smoothing + centre-shift slew (Dec 24 2026, "slight lag /
+// low-fps motion" follow-up): axis traces showed 17-34% zero zoom steps
+// (latch deadband quantising the target into bursts) and dest swinging
+// km/s during transitions (tile-stream churn + ease lag). Both helpers are
+// pure rate limiters; the state lives at the call sites.
+export function cineZoomSmoothStep(current, target, dtS) {
+  const cur = Number.isFinite(current) ? current : target;
+  if (!Number.isFinite(target) || !(dtS > 0)) return cur;
+  const next = cur + (target - cur) * (1 - Math.exp(-dtS / 0.35));
+  return Math.abs(target - next) < 0.002 ? target : next;
+}
+export function cineShiftSlewStep(prevM, targetM, dtS, maxRateMps = 3000) {
+  if (!Number.isFinite(targetM)) return Number.isFinite(prevM) ? prevM : 0;
+  if (!Number.isFinite(prevM) || !(dtS > 0)) return targetM;
+  const maxStep = maxRateMps * dtS;
+  return prevM + Math.max(-maxStep, Math.min(maxStep, targetM - prevM));
+}
 function chaseLeadCameraCenter(dest, course) {
   if (!dest || !followCtx.map3d()) return dest;
   const heading = Number.isFinite(course) ? course : (Number(followCtx.map3d().getBearing?.()) || 0);
@@ -1761,6 +1889,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   if (followCtx.cinematicMode() && followCtx.replayActive() && !fpvOnly &&
       typeof followCtx.enrichedCourseAt === 'function' && typeof followCtx.enrichedFocusPoints === 'function') {
     const enriched = followCtx.enrichedFocusPoints();
+    // Predictive bearing tried Dec 24 2026 (course at playhead+3000ms):
+    // measured much worse at 20x (33.6% in-view, all top exits - the lead
+    // permanently offsets the bearing in turns, rotating the solver shift
+    // off-axis). Reverted same day; playhead course it is.
     const ec = enriched ? followCtx.enrichedCourseAt(enriched, followCtx.replayTsMs()) : null;
     cineCourse = cineDesiredCourse(ec, chaseHeading);
   }
@@ -1791,6 +1923,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         fullTask: tourSubj?.kind === 'fulltask',
         fullTaskZoom: tourSubj?.fitZoom,
         baseZoom: followCtx.cineBaseZoom,
+        replaySpeed: followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1,
+        replaySpeed: followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1,
         tourSubject: !!tourSubj,
         // Storyboard (focused replay only): segment shot at the playhead, a
         // pure function of content time. Tour subjects stay reactive.
@@ -1824,6 +1958,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // 22 2026: "view should not keep spinning with the subject, it should do
       // what the scene is supposed to do"). Dividing the caps by speed leaves
       // 1x/live byte-identical and lets the shot's own orbit be the motion.
+      // Full-speed division retained (Dec 24 2026): capping the divisor at
+      // 6 (faster pan ceiling at high replay speed) was tried and measured
+      // WORSE (50x in-view 80.6% -> 22.6%): the bearing chased the content
+      // course and whipped dest around; the slow movie-camera pan plus the
+      // replay distance scaling (cineMinSubjectDistanceM sqrt) is what
+      // actually holds the subject. 1x/live unchanged either way.
       const spinScale = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
       const gimbalTauS = followCtx.CINE_GIMBAL_TAU_S() * Math.min(1.4, cinePace);
       const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0);
@@ -1910,6 +2050,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // whole-task frame allows the wider fit range instead of the z10 floor.
     if (!followCtx.chaseUserAdjusted() && Number.isFinite(followCtx.cineBaseZoom)) {
       cineTargetZoom = followCtx.cineTargetZoomFor(followCtx.cineBaseZoom, cine.zoom - followCtx.cineSubjectErrZoom, tourSubj?.fitZoom);
+      // Replay distance scaling (Dec 24 2026): at >=10x pull the framing
+      // back - more in fast-panning scenes - so angular travel slows enough
+      // for the deliberate /speed pan caps to hold the subject.
+      if (followCtx.replayActive() && cineTargetZoom != null && !Number.isFinite(tourSubj?.fitZoom)) {
+        const zoomOut = cineReplayZoomOutLevels(!!cine.fastPan, Number(followCtx.replaySpeed()));
+        if (zoomOut > 0) cineTargetZoom = Math.max(7, cineTargetZoom - zoomOut);
+      }
       followCtx.cineZoomApplied = true;
     }
   } else if (followCtx.cineZoomApplied) {
@@ -1928,15 +2075,19 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
+    cineZoomSmooth = null; cineZoomSmoothAtMs = 0;
   }
   const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
     ? smoothCameraAltitude(camAltKey, Number.isFinite(alt) ? Number(alt) : null, followCtx.replayActive() ? 0 : 0.8)
     : alt;
+  const destSpeedMps = tourSubj ? Number(tourSubj.speedKmh) / 3.6
+    : (followCtx.replayActive() ? Number(subject?.speed) : Number(subject?.speed) / 3.6);
+  const destReplaySpeed = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
   const baseCenter = use3D
     ? ((followCtx.replayActive() && !force && !tourSubj
-        ? followCtx.s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch)
-        : followCtx.s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch)) || ground)
+        ? followCtx.s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch, destSpeedMps, destReplaySpeed)
+        : followCtx.s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch, cineTargetZoom ?? undefined, destSpeedMps, destReplaySpeed)) || ground)
     : ground;
   let dest = baseCenter;
   // Whole-task frame: the task centroid is the subject, no altitude correction.
@@ -2045,17 +2196,32 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     const nowC = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
     const spd = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
     if (!followCtx.cineGimbalCenter || !Number.isFinite(followCtx.cineGimbalCenter.lat) || !Number.isFinite(followCtx.cineGimbalCenter.lng)) {
-      followCtx.cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC };
+      followCtx.cineGimbalCenter = { lat: dest.lat, lng: dest.lng, atMs: nowC, prevLat: dest.lat, prevLng: dest.lng, velEastMps: 0, velNorthMps: 0 };
     } else {
-      const dtS = Math.max(0, Math.min(0.25, (nowC - (followCtx.cineGimbalCenter.atMs || nowC)) / 1000));
+      const gc = followCtx.cineGimbalCenter;
+      const dtS = Math.max(0, Math.min(0.25, (nowC - (gc.atMs || nowC)) / 1000));
       // The recovery guard tightens the tau but keeps it an ease: bringing a
       // lost subject back must never teleport the camera (no sudden moves).
       const tauBase = followCtx.cineSubjectGuardOn ? followCtx.CINE_GIMBAL_CENTER_TAU_GUARD_S() : followCtx.CINE_GIMBAL_CENTER_TAU_S();
       const tauEff = Math.max(tauBase / spd, followCtx.CINE_GIMBAL_CENTER_TAU_MIN_S());
+      // Velocity feedforward: an exponential ease trails a moving target by
+      // vel*tau; dest swings km/s during orbit/pitch transitions (solver
+      // shift rotating with bearing), so aim at dest + vel*tauEff instead.
+      const lonMgc = 111320 * Math.max(0.2, Math.cos(dest.lat * Math.PI / 180));
+      if (dtS > 0.001 && Number.isFinite(gc.prevLat) && Number.isFinite(gc.prevLng)) {
+        const vE = (followCtx.s3dWrapLon(dest.lng - gc.prevLng) * lonMgc) / dtS;
+        const vN = ((dest.lat - gc.prevLat) * 111320) / dtS;
+        const nv = cineGimbalVelocityStep(gc.velEastMps, gc.velNorthMps, vE, vN, dtS);
+        gc.velEastMps = nv.eastMps; gc.velNorthMps = nv.northMps;
+      }
+      gc.prevLat = dest.lat; gc.prevLng = dest.lng;
+      const pred = cineGimbalPredOffsetM(gc.velEastMps, gc.velNorthMps, tauEff);
+      const tgtLat = dest.lat + pred.northM / 111320;
+      const tgtLng = followCtx.s3dWrapLon(dest.lng + pred.eastM / lonMgc);
       const k = dtS > 0 ? 1 - Math.exp(-dtS / tauEff) : 0;
-      followCtx.cineGimbalCenter.lat += (dest.lat - followCtx.cineGimbalCenter.lat) * k;
-      followCtx.cineGimbalCenter.lng = followCtx.s3dWrapLon(followCtx.cineGimbalCenter.lng + (followCtx.s3dWrapLon(dest.lng - followCtx.cineGimbalCenter.lng)) * k);
-      followCtx.cineGimbalCenter.atMs = nowC;
+      gc.lat += (tgtLat - gc.lat) * k;
+      gc.lng = followCtx.s3dWrapLon(gc.lng + (followCtx.s3dWrapLon(tgtLng - gc.lng)) * k);
+      gc.atMs = nowC;
     }
     dest = L.latLng(followCtx.cineGimbalCenter.lat, followCtx.cineGimbalCenter.lng);
   }
@@ -2122,11 +2288,20 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // Dutch angle: combine with roll for tilted horizon effect
         orientation.roll = (orientation.roll || 0) + cine.dutch;
       }
-      // Cinematic dolly zoom. 1e-3, not 0.01: a coarse gate here quantises the
-      // eased zoom into move-then-stop bursts (the axis trace showed ~0.012
-      // steps every 0.1-0.4 s). The ease already bounds the step size.
-      if (cineTargetZoom != null && Math.abs(cineTargetZoom - (Number(followCtx.map3d().getZoom?.()) || 0)) > 0.001) {
-        orientation.zoom = cineTargetZoom;
+      // Cinematic dolly zoom, smoothed (Dec 24 2026): ease the APPLIED zoom
+      // toward the target (tau 0.35 s wall) - applying the latch-quantised
+      // target directly made zoom move in bursts (17-34% zero zoom steps in
+      // axis traces) while bearing/pitch moved continuously. Reseeds after
+      // >1 s gaps (pause/seek) so it never crawls back from a stale value.
+      if (cineTargetZoom != null) {
+        const zoomNowApplied = Number(followCtx.map3d().getZoom?.()) || cineTargetZoom;
+        const nowZ = performance.now();
+        const rawDtZ = cineZoomSmoothAtMs ? (nowZ - cineZoomSmoothAtMs) / 1000 : 0;
+        if (cineZoomSmooth == null || !Number.isFinite(cineZoomSmooth)) cineZoomSmooth = zoomNowApplied;
+        else if (rawDtZ > 1) cineZoomSmooth = cineTargetZoom;
+        cineZoomSmoothAtMs = nowZ;
+        cineZoomSmooth = cineZoomSmoothStep(cineZoomSmooth, cineTargetZoom, Math.max(0, Math.min(0.25, rawDtZ)));
+        if (Math.abs(cineZoomSmooth - zoomNowApplied) > 0.001) orientation.zoom = cineZoomSmooth;
       }
       // Cinematic elevation (crane, low shots, landing descent, etc.)
       if (cine && Math.abs(cine.elevation) > 1) {
@@ -2174,6 +2349,51 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // overwrote, so crane shots never actually lifted.
       if (cine && Math.abs(cine.crane) > 1) {
         orientation.elevation = (Number.isFinite(orientation.elevation) ? orientation.elevation : 0) + cine.crane;
+      }
+      // Eye-lift lever: when the eye sits below the subject and the shot does
+      // not intend that (belowM), no centre shift can frame the subject at
+      // moderate pitch (the axis is too depressed). Raise the applied centre
+      // elevation toward subject level (rate-limited 300 m/s) so the next
+      // tick's centre solver sees an above-subject eye and centres the shot.
+      // Terrain-safe: raising the eye only adds clearance. Dec 24 2026.
+      if (!cine) { cineEyeLiftM = 0; cineEyeLiftAtMs = 0; }
+      if (cine && !(Number(cine.belowM) > 60) && Number.isFinite(alt)) {
+        const zoomEL = Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(followCtx.map3d().getZoom?.());
+        const pitchEL = Number.isFinite(orientation.pitch) ? orientation.pitch : chasePitch;
+        const bearingEL = Number.isFinite(orientation.bearing) ? orientation.bearing : chaseHeading;
+        const ecPrevEL = Number(followCtx.map3d().getCenterElevation?.());
+        const baseElevEL = Number.isFinite(orientation.elevation) ? orientation.elevation
+          : (Number.isFinite(ecPrevEL) ? ecPrevEL - cineEyeLiftM : NaN);
+        const eye0EL = (Number.isFinite(baseElevEL) && Number.isFinite(zoomEL) && Number.isFinite(pitchEL))
+          ? followCtx.camEyeFromCenter(dest.lat, dest.lng, 0, zoomEL, pitchEL, bearingEL) : null;
+        if (eye0EL && Number.isFinite(eye0EL.alt)) {
+          const nowEL = performance.now();
+          const dtEL = cineEyeLiftAtMs ? Math.max(0, Math.min(0.5, (nowEL - cineEyeLiftAtMs) / 1000)) : 0;
+          cineEyeLiftAtMs = nowEL;
+          // Size the margin for a speed-adaptive eye-to-subject distance on
+          // axis (dx = margin*tan(P) in the centred branch), clamped [400,2600]m.
+          const spdMpsEL = tourSubj ? Number(tourSubj.speedKmh) / 3.6
+            : (followCtx.replayActive() ? Number(subject?.speed) : Number(subject?.speed) / 3.6);
+          const dxMinEL = cineMinSubjectDistanceM(spdMpsEL, followCtx.replayActive() ? Number(followCtx.replaySpeed()) : 1);
+          const tanEL = Math.tan(Math.max(0.05, Math.min(85, pitchEL)) * Math.PI / 180);
+          const marginEL = Math.max(400, Math.min(2600, dxMinEL / Math.max(tanEL, 0.05)));
+          let wantLiftEL = Math.max(0, (alt + marginEL) - (baseElevEL + eye0EL.alt));
+          // Anticipatory lift (Dec 24 2026): also satisfy the eye margin at
+          // the director's TARGET pitch, so the eye is already raised when
+          // the pitch ease crosses the infeasible band (68-74deg at high
+          // replay speed the subject exits top for the remaining transition).
+          if (Number.isFinite(cine.pitchTarget) && Math.abs(cine.pitchTarget - pitchEL) > 1) {
+            const eye0T = followCtx.camEyeFromCenter(dest.lat, dest.lng, 0, zoomEL, cine.pitchTarget, bearingEL);
+            if (eye0T && Number.isFinite(eye0T.alt)) {
+              const tanT = Math.tan(Math.max(0.05, Math.min(85, cine.pitchTarget)) * Math.PI / 180);
+              const marginT = Math.max(400, Math.min(2600, dxMinEL / Math.max(tanT, 0.05)));
+              wantLiftEL = Math.max(wantLiftEL, (alt + marginT) - (baseElevEL + eye0T.alt));
+            }
+          }
+          const liftRateEL = 300 * (followCtx.replayActive() ? Math.min(3, Math.sqrt(Math.max(1, Number(followCtx.replaySpeed()) || 1))) : 1);
+          cineEyeLiftM = cineEyeLiftStep(cineEyeLiftM, wantLiftEL, dtEL, liftRateEL);
+          if (cineEyeLiftM > 0.5) orientation.elevation = baseElevEL + cineEyeLiftM;
+        }
       }
       // Climb framing guard (see climbFrameStep): flatten the pitch and, if
       // that is not enough, raise the aim so a climbing subject stays in
@@ -2357,7 +2577,7 @@ export { followFramingRadiusM, followFramingZoom2D, followFramingZoom3D, activeF
 
 let replayCtx = null;
 
-function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOverride = null) {
+function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOverride = null, speedMps = null, replaySpeed = null) {
   const ground = L.latLng(lat, lng);
   if (!replayCtx.map3dReady() || !replayCtx.map3d() || !Number.isFinite(lng) || !Number.isFinite(lat)) return ground;
   // Camera positioning uses the reported altitude as-is; the marker/line
@@ -2365,17 +2585,22 @@ function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOv
   const renderAlt = Number.isFinite(altMSL)
     ? Number(altMSL)
     : (replayCtx.s3dTerrainMaxM(lng, lat) ?? 0);
-  if (!(renderAlt > 0)) return replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingOverride, pitchOverride) || ground;
+  if (!(renderAlt > 0)) return replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingOverride, pitchOverride, undefined, speedMps, replaySpeed) || ground;
   const pitchDeg = Number.isFinite(pitchOverride) ? pitchOverride : (Number(replayCtx.map3d().getPitch?.()) || 0);
   const bearingDeg = Number.isFinite(bearingOverride) ? bearingOverride : (Number(replayCtx.map3d().getBearing?.()) || 0);
   const sig = [
     replayCtx.replayFollowAddress() || '',
     replayCtx.map3d().getZoom?.(),
     pitchDeg,
-    bearingDeg
+    bearingDeg,
+    // Centre-elevation bucket (Dec 24 2026): the eye-aware solver offset is
+    // not altitude-proportional (Ec term + distance floor), so a ratio
+    // cached at one elevation misplaces dest by ~km after descent/climb.
+    // Recompute the ratio when the applied elevation moves ~250 m.
+    Math.round((Number(replayCtx.map3d().getCenterElevation?.()) || 0) / 250)
   ].map(v => typeof v === 'string' ? v : Math.round((Number(v) || 0) * 100)).join(':');
   if (replayCtx.s3dReplayCenterSig !== sig || !replayCtx.s3dReplayCenterRatio) {
-    const corrected = replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg);
+    const corrected = replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg, undefined, speedMps, replaySpeed);
     if (!corrected || !Number.isFinite(corrected.lat) || !Number.isFinite(corrected.lng)) return ground;
     const metersPerLng = 111320 * Math.max(0.2, Math.cos(lat * Math.PI / 180));
     replayCtx.s3dReplayCenterRatio = {
