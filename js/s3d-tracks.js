@@ -187,9 +187,15 @@ function s3dLiveHeadPose(address) {
   return null;
 }
 
+// Cap on how far the gliding head may stretch the track tail / ground-track
+// head. Beyond this the anchor (last real fix) and the marker are on different
+// parts of the flight and drawing a straight segment between them produces an
+// "extra track line" duplicating/extending the flown track (Dec 24 2026).
+const S3D_HEAD_STRETCH_MAX_M = 1500;
 function s3dTrackHeadSegment(end, pose, gapPx) {
   if (!Array.isArray(end) || !Number.isFinite(end[0]) || !Number.isFinite(end[1])) return null;
   if (!pose || !Number.isFinite(pose.lat) || !Number.isFinite(pose.lon)) return null;
+  if (ctx.distMeters(end[0], end[1], pose.lat, pose.lon) > S3D_HEAD_STRETCH_MAX_M) return null;
   const zoom = (typeof ctx.s3dTerrainZoomBucket() === 'function')
     ? ctx.s3dTerrainZoomBucket()
     : (ctx.map3d()?.getZoom?.() ?? ctx.map()?.getZoom?.() ?? 12);
@@ -1577,6 +1583,11 @@ function s3dUpdateLiveStripTail(strip, pt) {
 // tubes). The drape puts the line on the ground; only lng/lat change here.
 function s3dSyncStripShadowHead(strip, lon, lat) {
   if (!strip?.shadow?.key) return;
+  // Never stretch the ground-track head across a huge gap (see S3D_HEAD_STRETCH_MAX_M).
+  const home = strip.homeLL;
+  if (Array.isArray(home) && Number.isFinite(home[0]) && Number.isFinite(home[1]) &&
+      Number.isFinite(lat) && Number.isFinite(lon) &&
+      ctx.distMeters(home[0], home[1], lat, lon) > S3D_HEAD_STRETCH_MAX_M) return;
   s3dGroundTrackSetHead(strip.shadow.key, lon, lat);
 }
 // Sync live strips for the selected set. Returns true when strip rendering

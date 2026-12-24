@@ -147,6 +147,7 @@ const CLIMB_GUARD_LIFT_CAP_M = 2500;  // never chase a subject farther than this
 let climbGuardCutDeg = 0, climbGuardLiftM = 0, climbGuardAtMs = 0;
 let cineEyeLiftM = 0, cineEyeLiftAtMs = 0;  // subject-relative eye lift (see eye-lift lever below)
 let cineZoomSmooth = null, cineZoomSmoothAtMs = 0;  // eased applied zoom (see dolly zoom below)
+let cineTrimAppliedDeg = null, cineTrimAppliedAtMs = 0;  // slewed applied frame trim (see cineTrimSlewStep)
 /** One rate-limited step of the climb guard. `thetaDeg` is the subject's
  *  angle BELOW the horizon seen from the eye (negative = above it), `dvM` how
  *  far the subject is above the eye, `horizM` their horizontal distance. */
@@ -1716,13 +1717,16 @@ function chaseCourseForMode() {
   return null;
 }
 // Minimum eye-to-subject distance, speed-adaptive (Dec 24 2026, user
-// directive): ~90 s of travel at the subject's speed, clamped [2000, 9000] m.
-// At 200 km/h (55 m/s) that is ~5 km; the previous fixed 2 km floor passed
-// the subject in ~2 s of angular travel and the camera chased point-blank.
+// directive): ~90 s of travel at the subject's speed, clamped [3000, 9000] m
+// (floor raised 2000->3000 same day after axis traces: side_profile/flyby
+// settled at ~2.8-3.4 km where subject visibility goes unstable; prevent
+// getting that close). At 200 km/h (55 m/s) that is ~5 km; the previous
+// fixed 2 km floor passed the subject in ~2 s of angular travel and the
+// camera chased point-blank.
 export function cineMinSubjectDistanceM(speedMps, replaySpeed = 1) {
-  const base = Number.isFinite(speedMps) ? Math.max(2000, Math.min(9000, speedMps * 90)) : 4500;
+  const base = Number.isFinite(speedMps) ? Math.max(3000, Math.min(9000, speedMps * 90)) : 4500;
   const rsp = Number.isFinite(replaySpeed) ? Math.max(1, replaySpeed) : 1;
-  return Math.max(2000, Math.min(20000, base * Math.sqrt(rsp)));
+  return Math.max(3000, Math.min(20000, base * Math.sqrt(rsp)));
 }
 // Replay zoom-out (Dec 24 2026, user directive): at high replay speed pull
 // the framing zoom back - more in fast-panning scenes - so the subject's
@@ -1776,9 +1780,15 @@ export function cineCenterShiftM(inp) {
     if (dxM < dxMinM) {
       // Raise the eye-to-subject distance toward dxMinM, but never so far
       // that the subject leaves the viewport top (angle above axis <= ~16deg).
-      const slackDeg = Math.max(2, (90 - P) - 16);
-      const dxMaxFrame = (eyeAltM - subjectAltM) / Math.tan(slackDeg * Math.PI / 180);
-      dxM = Math.min(dxMinM, dxMaxFrame);
+      // Angle above axis = depression - atan(dv/dx), depression = 90-P: when
+      // depression <= 16deg the limit holds for EVERY dx (the angle tends to
+      // the depression itself), so there is no frame cap at high pitch -
+      // the old 2deg floor on the slack capped dx at dv/tan(2deg) and held
+      // side_profile/below/orbit shots (pitch 76-78) closer than dxMin
+      // whenever the eye-subject height gap was small (Dec 24 2026 trace).
+      const slackDeg = (90 - P) - 16;
+      dxM = slackDeg <= 0 ? dxMinM
+        : Math.min(dxMinM, (eyeAltM - subjectAltM) / Math.tan(slackDeg * Math.PI / 180));
     }
   } else {
     const halfFovTan = Math.tan((fovDeg * Math.PI / 180) / 2);
@@ -1840,6 +1850,21 @@ export function cineShiftSlewStep(prevM, targetM, dtS, maxRateMps = 3000) {
   if (!Number.isFinite(prevM) || !(dtS > 0)) return targetM;
   const maxStep = maxRateMps * dtS;
   return prevM + Math.max(-maxStep, Math.min(maxStep, targetM - prevM));
+}
+// Applied frame-trim slew (Dec 24 2026, pitch-jump fix): the trim term is
+// added to the director pitch AFTER the director's own accel-limited easing,
+// so a trim change lands 1:1 in the applied pitch. Axis traces showed
+// single-apply pitch jumps of 1.7deg (35deg/s) when the trim unwound after
+// its block was skipped for a few ticks (its dt accumulated). Slewing the
+// APPLIED trim toward the computed trim at a bounded rate makes any such
+// unwind a ramp instead of a snap; the director channels are untouched.
+// A null current seeds from the target (engagement never snaps).
+export function cineTrimSlewStep(currentDeg, targetDeg, dtS, maxRateDegS = 6) {
+  if (!Number.isFinite(targetDeg)) return Number.isFinite(currentDeg) ? currentDeg : 0;
+  if (!Number.isFinite(currentDeg)) return targetDeg;
+  if (!(dtS > 0)) return currentDeg;
+  const maxStep = Math.max(0, Number(maxRateDegS) || 6) * dtS;
+  return currentDeg + Math.max(-maxStep, Math.min(maxStep, targetDeg - currentDeg));
 }
 function chaseLeadCameraCenter(dest, course) {
   if (!dest || !followCtx.map3d()) return dest;
@@ -2096,7 +2121,23 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       chaseHeading = followCtx.cineGimbalHeading;
       chaseHeading = ((chaseHeading + cine.orbit) % 360 + 360) % 360;
     }
-    if (!followCtx.chaseUserPitchSet()) chasePitch = Math.max(8, Math.min(78, cine.pitch + followCtx.cineFrameTrimDeg));
+    if (!followCtx.chaseUserPitchSet()) {
+      // Slew the applied trim (see cineTrimSlewStep): the computed trim can
+      // change abruptly when its block resumes after skipped ticks, and it
+      // rides on top of the director pitch with no other rate limit.
+      const trimWantDeg = Number(followCtx.cineFrameTrimDeg) || 0;
+      const nowTrimSlew = performance.now();
+      const rawDtTrimSlew = cineTrimAppliedAtMs ? (nowTrimSlew - cineTrimAppliedAtMs) / 1000 : 0;
+      cineTrimAppliedAtMs = nowTrimSlew;
+      if (cineTrimAppliedDeg == null || rawDtTrimSlew > 1) cineTrimAppliedDeg = trimWantDeg;
+      else {
+        const trimSlewRate = 6 * (followCtx.replayActive()
+          ? Math.min(3, Math.sqrt(Math.max(1, Number(followCtx.replaySpeed()) || 1))) : 1);
+        cineTrimAppliedDeg = cineTrimSlewStep(cineTrimAppliedDeg, trimWantDeg,
+          Math.max(0, Math.min(0.25, rawDtTrimSlew)), trimSlewRate);
+      }
+      chasePitch = Math.max(8, Math.min(78, cine.pitch + cineTrimAppliedDeg));
+    }
     // Cinematic dolly: zoom in/out around the zoom the user had when
     // cinematic started. A manual zoom gesture wins and disables it. The
     // whole-task frame allows the wider fit range instead of the z10 floor.
@@ -2128,6 +2169,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
     cineZoomSmooth = null; cineZoomSmoothAtMs = 0;
+    cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
   }
   const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -2184,6 +2226,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
+    cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     climbGuardCutDeg = 0; climbGuardLiftM = 0; climbGuardAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
@@ -2524,6 +2567,11 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         });
       } else {
         followCtx.cineNoteSubjectLoss(null, nowW, {});
+        // Keep the trim clock current on skipped ticks too: otherwise the
+        // resume step integrates seconds of wall time into one apply (the
+        // Dec 24 pitch-jump mechanism); the applied-trim slew above is the
+        // second guard.
+        followCtx.cineFrameTrimAtMs = nowW;
       }
       if (pos) {
         const isLowAngleGuard = !!(cine && cine.belowM > 0);
@@ -2531,7 +2579,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // Intentional-offset shots (Side Profile, Wide Establish, etc.) never
         // get their authored forwardM offset defeated by a stale guard from a
         // previous non-offset shot.
-        if (isIntentionalOffset) { followCtx.cineSubjectGuardOn = false; followCtx.cineFrameTrimDeg = 0; }
+        if (isIntentionalOffset) { followCtx.cineSubjectGuardOn = false; followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = nowW; }
 
         // Predictive framing (user directive Dec 23 2026): the subject's path
         // is known (replay) or inferable from course and speed (live), so the
@@ -2598,7 +2646,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
             (p.y < deadTop && p.y < pos.y) || (p.y > deadBottom && p.y > pos.y);
           const anticipatory = closing ? -Math.min(trimMax * 0.5, proxW * 4) : 0;
           const trimWant = reactive + anticipatory + predPitch;
-          const dtT = Math.max(0, Math.min(0.5, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
+          // Clamp to ~2 ticks: a skipped-block gap must never integrate into
+          // one multi-degree step (Dec 24 jump). Steady ticks run at the
+          // apply cadence, far below this.
+          const dtT = Math.max(0, Math.min(0.1, (nowW - (followCtx.cineFrameTrimAtMs || nowW)) / 1000));
           followCtx.cineFrameTrimAtMs = nowW;
           const distFactor = Math.min(3, 1 + Math.max(0, margin) / 60);
           const trimRate = followCtx.CINE_FRAME_TRIM_RATE_DEG_S() * distFactor * (belowPx > 0 ? 2 : 1);

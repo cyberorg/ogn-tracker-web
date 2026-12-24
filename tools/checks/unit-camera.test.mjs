@@ -9,7 +9,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { climbFrameStep, cineDesiredCourse, fpvRollForTurn, cineCenterShiftM, cineMinSubjectDistanceM, cineReplayZoomOutLevels, cineGimbalVelocityStep, cineGimbalPredOffsetM, cineEyeLiftStep, cineZoomSmoothStep, cineShiftSlewStep } = await import('file://' + resolve(repo, 'js', 'camera.js'));
+const { climbFrameStep, cineDesiredCourse, fpvRollForTurn, cineCenterShiftM, cineMinSubjectDistanceM, cineReplayZoomOutLevels, cineGimbalVelocityStep, cineGimbalPredOffsetM, cineEyeLiftStep, cineZoomSmoothStep, cineShiftSlewStep, cineTrimSlewStep } = await import('file://' + resolve(repo, 'js', 'camera.js'));
 
 const SAFE = 14, PITCH = 60, FLOOR = 8, HORIZ = 1500;
 const rad = d => d * Math.PI / 180;
@@ -149,14 +149,14 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
     const H = D * Math.sin(60 * Math.PI / 180);
     assert.ok(H - s >= 4500 - 1e-9, `margin band keeps subject >=4500m ahead (dx ${(H - s).toFixed(0)})`);
   }
-  // Speed-adaptive minimum distance: 90 s of travel, clamped [2000, 9000].
+  // Speed-adaptive minimum distance: 90 s of travel, clamped [3000, 9000].
   assert.equal(cineMinSubjectDistanceM(55), 4950, '55 m/s -> ~5 km');
-  assert.equal(cineMinSubjectDistanceM(10), 2000, 'slow: 2 km floor');
+  assert.equal(cineMinSubjectDistanceM(10), 3000, 'slow: 3 km floor');
   assert.equal(cineMinSubjectDistanceM(500), 9000, 'fast: 9 km cap');
   assert.equal(cineMinSubjectDistanceM(NaN), 4500, 'unknown speed: legacy 4.5 km');
   // Replay scaling: sqrt(speed) on the base distance, 20 km cap.
   assert.equal(cineMinSubjectDistanceM(55, 50), 20000, 'fast replay: 20 km cap');
-  assert.ok(Math.abs(cineMinSubjectDistanceM(20, 20) - 2000 * Math.sqrt(20)) < 1, '20 m/s at 20x scales by sqrt');
+  assert.ok(Math.abs(cineMinSubjectDistanceM(20, 20) - 3000 * Math.sqrt(20)) < 1, '20 m/s at 20x scales by sqrt');
   assert.equal(cineMinSubjectDistanceM(55, 1), 4950, '1x unchanged');
   // Replay zoom-out levels: fast-pan scenes pull back more.
   assert.equal(cineReplayZoomOutLevels(true, 5), 0, 'below 10x: no zoom-out');
@@ -172,7 +172,7 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
     const sSlow = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 10 });
     const H = D * Math.sin(78 * Math.PI / 180);
     assert.ok(Math.abs((H - sFast) - 4950) < 150, `fast centred dx raised to ~5km (dx ${(H - sFast).toFixed(0)})`);
-    assert.ok(H - sSlow >= 2000 - 1e-9 && H - sSlow < 4950, `slow centred dx at its 2km floor (dx ${(H - sSlow).toFixed(0)})`);
+    assert.ok(H - sSlow >= 3000 - 1e-9 && H - sSlow < 4950, `slow centred dx at its 3km floor (dx ${(H - sSlow).toFixed(0)})`);
   }
   // Garbage in: null out (caller falls back to the legacy shift).
   assert.equal(cineCenterShiftM(null), null, 'null input');
@@ -216,6 +216,12 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
   assert.equal(cineShiftSlewStep(0, -10000, 1), -3000, 'slew down at 3000 m/s');
   assert.equal(cineShiftSlewStep(null, 5000, 0.016), 5000, 'null prev adopts target');
   assert.equal(cineShiftSlewStep(100, 200, 0), 200, 'zero dt adopts target');
+  // Trim slew: 6 deg/s, null current adopts target, zero dt holds.
+  assert.equal(cineTrimSlewStep(null, 5, 0.1), 5, 'null current adopts target');
+  assert.equal(cineTrimSlewStep(0, 5, 1), 5, 'slews up capped at 6 deg/s (target 5)');
+  assert.equal(cineTrimSlewStep(5, 0, 1), 0, 'slews down capped at 6 deg/s (target 0)');
+  assert.equal(cineTrimSlewStep(2, 7, 0), 2, 'zero dt holds trim');
+  assert.equal(cineTrimSlewStep(2, NaN, 0.1), 2, 'NaN target holds');
 }
 
 console.log('camera climb guard + centre-shift solver + gimbal/eye-lift/zoom/shift helpers: all assertions passed');
