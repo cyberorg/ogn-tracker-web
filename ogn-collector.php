@@ -1371,8 +1371,6 @@ if (!$socket) {
     fclose($lockFp);
     exit(1);
 }
-
-$lastReconnectLogTs = 0;
 while (microtime(true) < $deadline) {
     // APRS pool servers drop long-lived connections without ceremony;
     // reconnect in-loop (flushing buffered batches first) instead of ending
@@ -1391,14 +1389,16 @@ while (microtime(true) < $deadline) {
         }
         $socket = connect_aprs_socket();
         if (!$socket) {
-            // Do NOT skip the periodic flush block below: while APRS is
-            // unreachable meta.updated must keep advancing or the app's
-            // "Collector looks paused" banner fires after 2 minutes.
-            $nowFail = time();
-            if ($nowFail - $lastReconnectLogTs >= 60) {
-                clog('ogn-collector: APRS reconnect failed; retrying');
-                $lastReconnectLogTs = $nowFail;
-            }
+            // All APRS pool candidates failed mid-run. Exit immediately so
+            // the 1-min cron starts a fresh run — a new run connects once
+            // server/DNS state has changed (seconds, not up to an hour).
+            // meta.updated stops during this gap but the app's "Collector
+            // looks paused" banner only fires after 2 minutes, so a ~1-min
+            // restart gap is invisible.
+            clog('ogn-collector: APRS reconnect failed; exiting run, cron will restart');
+            flock($lockFp, LOCK_UN);
+            fclose($lockFp);
+            exit(1);
         }
     }
     if ($socket) $line = fgets($socket, 4096);
