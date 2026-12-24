@@ -534,8 +534,6 @@ function sync3DSatLabels() {
 function ensureMarkerSmoothRaf() {
   if (liveCtx.markerSmoothRaf != null) return;
   let lastMarkerRepaintMs = 0;
-  let boundRenderMap = null;
-  let lastRenderStepMs = 0;
     const smooth3dOne = (item, nowMs, markChanged) => {
       if (!item) return false;
       if (item._s3dTargetLat == null && !item._liveExtrap) return false;
@@ -610,44 +608,16 @@ function ensureMarkerSmoothRaf() {
       if (markChanged) markChanged(item);
       return true;
     };
-  // Render-locked 3D marker stepping (Dec 24 2026): extrapolators step once
-  // per MapLibre render so displayed marker motion advances in one even step
-  // per frame, in phase with the camera (see ensureLiveFollowSmoothRaf).
-  // The rAF loop below remains as heartbeat/fallback (2D markers, paused or
-  // stalled renders) and skips 3D stepping while renders drive it.
-  const on3dRender = () => {
-    if (boundRenderMap !== liveCtx.map3d() || !liveCtx.map3dActive() || liveCtx.map3dPaused()) return;
-    const nowMs = performance.now();
-    lastRenderStepMs = nowMs;
-    const markers3d = liveCtx.map3dDomMarkers();
-    if (!markers3d) return;
-    let changed = false;
-    for (const item of markers3d.values()) {
-      if (item && typeof item.key === 'string' && item.key.startsWith('live:') && smooth3dOne(item, nowMs, null)) changed = true;
-    }
-    // Tube heads ride the same clock (self-throttled internally).
-    liveCtx.s3dUpdateTrackHeads();
-    if (changed && nowMs - lastMarkerRepaintMs >= 100) {
-      lastMarkerRepaintMs = nowMs;
-      try { liveCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
-    }
-  };
+  // Render-locked 3D marker stepping was removed: 3D live markers are now
+  // stepped and projected at display rate by the rAF loop above, in phase with
+  // the camera drive (camera.js). Keeping a render-bound pass here would step
+  // markers at the render cadence (~25 fps on GPU-bound devices) and fight the
+  // smoother rAF drive.
   const step = () => {
     liveCtx.markerSmoothRaf = null;
     let any = false;
     let needRepaint = false;
     const now = performance.now();
-    // Keep the render binding on the current map instance (recreated maps on
-    // context-loss recovery lose listeners).
-    {
-      const curMap = liveCtx.map3dActive() ? liveCtx.map3d() : null;
-      if (curMap !== boundRenderMap) {
-        if (boundRenderMap) { try { boundRenderMap.off?.('render', on3dRender); } catch (_) {} boundRenderMap = null; }
-        if (curMap && typeof curMap.on === 'function') {
-          try { curMap.on('render', on3dRender); boundRenderMap = curMap; } catch (_) {}
-        }
-      }
-    }
     // Only visible movers may request a repaint: off-screen markers still
     // step their extrapolator (the loop stays alive via `any`) but must not
     // force full-scene repaints while the camera sits still — the next
@@ -786,16 +756,27 @@ function ensureMarkerSmoothRaf() {
     for (const m of liveCtx.markers().values()) smoothOne(m);
     for (const m of liveCtx.searchResultMarkers().values()) smoothOne(m);
     if (typeof liveCtx.map3dDomMarkers() !== 'undefined' && liveCtx.map3dDomMarkers()) {
-      const renderDriven = !!(boundRenderMap && boundRenderMap === liveCtx.map3d() && liveCtx.map3dActive() && !liveCtx.map3dPaused() && now - lastRenderStepMs < 150);
+      // 3D live markers are stepped at display rate (rAF) here so they glide
+      // smoothly instead of stepping at the MapLibre render cadence, which can
+      // drop to ~25 fps on GPU-bound devices. smooth3dOne advances the
+      // dead-reckoned pose; s3dUpdateDomMarkerPosition then projects it using
+      // the camera state set by the follow drive this same frame, keeping the
+      // marker in phase with the camera. The followed marker is neutralized in
+      // smooth3dOne and owned by the follow drive (camera.js), which projects
+      // it directly, so it is skipped here.
       for (const item of liveCtx.map3dDomMarkers().values()) {
         if (!item || typeof item.key !== 'string' || !item.key.startsWith('live:')) continue;
-        if (renderDriven) {
-          // Stepped by on3dRender; keep the heartbeat alive while extrapolating
-          // 3D markers exist so binding/fallback checks continue.
-          if (item._liveExtrap && !liveCtx.isFollowedLiveMarker(item)) any = true;
-          continue;
-        }
+        if (liveCtx.map3dActive() && liveCtx.isFollowedLiveMarker(item)) continue;
         smooth3dOne(item, now, (it) => { any = true; repaintIfVisible(it); });
+        // Project 3D markers at display rate: smooth3dOne skips the DOM
+        // projection while the map3d render loop is active (see the guard in
+        // smooth3dOne), so do it here at rAF using the just-updated pose and
+        // the current camera state. Invalidate the rendered-frame projection
+        // cache first (s3dUpdateDomMarkerPosition reuses it otherwise).
+        if (liveCtx.map3dActive() && !liveCtx.map3dPaused()) {
+          item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+          try { liveCtx.s3dUpdateDomMarkerPosition(item); } catch (_) {}
+        }
       }
     }
     // Keep the 3D tube heads attached to their gliding markers (self-throttled;
@@ -815,7 +796,6 @@ function ensureMarkerSmoothRaf() {
       try { liveCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
     }
     if (any) liveCtx.markerSmoothRaf = requestAnimationFrame(step);
-    else if (boundRenderMap) { try { boundRenderMap.off?.('render', on3dRender); } catch (_) {} boundRenderMap = null; }
   };
   liveCtx.markerSmoothRaf = requestAnimationFrame(step);
 }

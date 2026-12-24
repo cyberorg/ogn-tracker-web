@@ -5608,6 +5608,7 @@ initFollowCamera({
   replayLeadScreenTarget: (...a) => replayLeadScreenTarget(...a),
   replayFocusCourse: (...a) => replayFocusCourse(...a),
   s3dWrapLon: (...a) => s3dWrapLon(...a),
+  s3dUpdateDomMarkerPosition: (...a) => s3dUpdateDomMarkerPosition(...a),
   arm3DCameraStop: (...a) => arm3DCameraStop(...a),
   markers: () => markers,
   clusterGroup: () => clusterGroup,

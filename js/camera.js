@@ -1577,7 +1577,6 @@ function ensureLiveFollowSmoothRaf() {
   let lastCamMs = 0;
   let lastLineMs = 0;
   let lastFollowRepaintMs = 0;
-  let lastDriveMs = 0;
   const alive = () => session === liveFollowDriveSession;
   const stopSession = () => {
     if (!alive()) return;
@@ -1612,8 +1611,9 @@ function ensureLiveFollowSmoothRaf() {
     // Keep the DOM marker item's own lat/lon in step with the dead-reckoned
     // state so hit testing, popups and the ground spot agree with the model,
     // and so unfollowing does not snap the aircraft back to a stale packet.
+    let followItem = null;
     if (smoothed && Number.isFinite(smoothed.lat) && Number.isFinite(smoothed.lon)) {
-      const followItem = followCtx.map3dDomMarkers().get(`live:${followCtx.canonicalAddress(followCtx.followedAddress())}`);
+      followItem = followCtx.map3dDomMarkers().get(`live:${followCtx.canonicalAddress(followCtx.followedAddress())}`);
       if (followItem) {
         followItem.lat = smoothed.lat;
         followItem.lon = smoothed.lon;
@@ -1656,45 +1656,36 @@ function ensureLiveFollowSmoothRaf() {
         followCtx.s3dMarkLines({ tracks: true });
       }
     }
+    // Project the followed marker at display rate using the camera state just
+    // set by centerOnFollowed (jumpTo updates MapLibre state synchronously),
+    // so it glides smoothly in phase with the camera instead of stepping at
+    // the MapLibre render cadence.
+    if (followItem && followCtx.map3dActive() && !followCtx.map3dPaused()) {
+      // Invalidate the rendered-frame projection cache so the marker is
+      // re-projected with the just-set pose and the current camera state at
+      // display rate (s3dUpdateDomMarkerPosition reuses the cache otherwise).
+      followItem.s3dProjFrame = -1; followItem.s3dProjX = undefined; followItem.s3dProjY = undefined;
+      try { followCtx.s3dUpdateDomMarkerPosition(followItem); } catch (_) {}
+    }
     // Instrument HUD (FPV/CC/follow) rides the same tick; throttled internally.
     followCtx.syncWatchHud();
     return true;
   };
-  // Render-locked driving (Dec 24 2026): step + apply from the MapLibre
-  // 'render' event so pose stepping and camera jumpTo land exactly one frame
-  // before display, every frame. Previously the rAF tick and the render loop
-  // ran on independent phases: sometimes a render showed the tick's fresh
-  // pose, sometimes the previous tick's, sometimes two applies coalesced into
-  // one displayed step — the 0-step/double-step judder seen in pan AND in
-  // marker movement (both traces, Dec 24 2026). The rAF below is now only a
-  // heartbeat/fallback for when no render arrives (stall, 2D, paused).
-  const onRender = () => {
-    if (!alive()) return;
-    const nowMs = performance.now();
-    lastDriveMs = nowMs;
-    if (!drive(nowMs)) stopSession();
-  };
-  const bindMap = () => {
-    const m = followCtx.map3d();
-    if (m === liveFollowBoundMap) return;
-    unbindLiveFollowRender();
-    if (m && typeof m.on === 'function') {
-      try { m.on('render', onRender); liveFollowBoundMap = m; liveFollowRenderHandler = onRender; } catch (_) {}
-    }
-  };
+  // Drive every animation frame (display rate) so the camera and the gliding
+  // markers advance smoothly instead of being locked to MapLibre's render
+  // cadence (which can drop to ~25 fps on GPU-bound devices, making marker
+  // movement look steppy and the camera shaky). Camera apply is still
+  // rate-limited by the `interval` inside `drive` (16 ms chase/FPV), so we
+  // never issue jumpTo faster than the display consumes it. MapLibre renders
+  // consume the synchronously-set camera state on its own cadence; the
+  // followed marker is projected at display rate by drive() above.
   const tick = (nowMs) => {
     followCtx.liveFollowSmoothRaf = null;
     if (!alive()) return;
-    bindMap();
-    const stallMs = (followCtx.map3dActive() && followCtx.map3dReady() && !followCtx.map3dPaused()) ? 120 : 0;
-    if (nowMs - lastDriveMs >= stallMs) {
-      lastDriveMs = nowMs;
-      if (!drive(nowMs)) { stopSession(); return; }
-    }
+    if (!drive(nowMs)) { stopSession(); return; }
     if (alive()) followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
   };
   followCtx.liveFollowSmoothRaf = requestAnimationFrame(tick);
-  bindMap();
 }
 function stopLiveFollowSmoothRaf() {
   if (liveFollowStopSession) { const stop = liveFollowStopSession; liveFollowStopSession = null; stop(); return; }
