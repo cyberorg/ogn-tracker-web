@@ -534,6 +534,7 @@ function sync3DSatLabels() {
 function ensureMarkerSmoothRaf() {
   if (liveCtx.markerSmoothRaf != null) return;
   let lastMarkerRepaintMs = 0;
+  let lastProjectedRenderFrame = -1;
     const smooth3dOne = (item, nowMs, markChanged) => {
       if (!item) return false;
       if (item._s3dTargetLat == null && !item._liveExtrap) return false;
@@ -768,14 +769,17 @@ function ensureMarkerSmoothRaf() {
         if (!item || typeof item.key !== 'string' || !item.key.startsWith('live:')) continue;
         if (liveCtx.map3dActive() && liveCtx.isFollowedLiveMarker(item)) continue;
         smooth3dOne(item, now, (it) => { any = true; repaintIfVisible(it); });
-        // Project 3D markers at display rate: smooth3dOne skips the DOM
-        // projection while the map3d render loop is active (see the guard in
-        // smooth3dOne), so do it here at rAF using the just-updated pose and
-        // the current camera state. Invalidate the rendered-frame projection
-        // cache first (s3dUpdateDomMarkerPosition reuses it otherwise).
+        // Project 3D markers once per render frame with a fresh projection
+        // matrix; between renders the logical pose (set by smooth3dOne above)
+        // stays current but the screen position is not recomputed with a stale
+        // matrix (which caused drift-and-snap on GPU-bound devices).
         if (liveCtx.map3dActive() && !liveCtx.map3dPaused()) {
-          item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-          try { liveCtx.s3dUpdateDomMarkerPosition(item); } catch (_) {}
+          const curFrame = liveCtx.s3dProjectionFrame ? liveCtx.s3dProjectionFrame() : -1;
+          if (curFrame !== lastProjectedRenderFrame) {
+            lastProjectedRenderFrame = curFrame;
+            item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
+            try { liveCtx.s3dUpdateDomMarkerPosition(item); } catch (_) {}
+          }
         }
       }
     }

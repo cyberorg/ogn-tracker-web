@@ -1577,6 +1577,9 @@ function ensureLiveFollowSmoothRaf() {
   let lastCamMs = 0;
   let lastLineMs = 0;
   let lastFollowRepaintMs = 0;
+  let lastAppliedRenderFrame = -1;
+  let lastForceUpdateMs = 0;
+  let lastProjectedRenderFrame = -1;
   const alive = () => session === liveFollowDriveSession;
   const stopSession = () => {
     if (!alive()) return;
@@ -1636,10 +1639,18 @@ function ensureLiveFollowSmoothRaf() {
     // every follow-driven camera mode (follow, chase, FPV).
     if (followCtx.hudVarioSoundOn()) followCtx.updateVarioAudio(nowMs);
     else if (!followCtx.replayActive() && followCtx.varioAudio().nextBeepAt) followCtx.stopVarioAudio();
-    // Throttle camera updates to reduce CPU; FPV/chase still smooth via smoothed position.
+    // Gate camera applies to render frames: MapLibre only consumes a new
+    // camera state when it renders, which on GPU-bound devices can be far
+    // slower than rAF (~8 fps on this Android vs 16 ms rAF). Calling jumpTo
+    // more often than renders wastes CPU. Marker positions still step at rAF
+    // via smooth3dOne; their screen projection happens once per render below.
+    const curFrame = followCtx.s3dProjectionFrame ? followCtx.s3dProjectionFrame() : -1;
+    const frameAdvanced = curFrame !== lastAppliedRenderFrame;
     const interval = (followCtx.followFpvActive() || followCtx.followChaseActive()) ? 16 : (followCtx.map3dActive() && followCtx.map3dReady() ? 66 : 100);
-    if (nowMs - lastCamMs >= interval) {
+    if ((frameAdvanced || (curFrame < 0 && nowMs - lastCamMs >= interval)) && nowMs - lastCamMs >= 8) {
       lastCamMs = nowMs;
+      if (frameAdvanced) lastAppliedRenderFrame = curFrame;
+      else lastForceUpdateMs = nowMs;
       if (followCtx.followChaseActive() || followCtx.followFpvActive()) {
         // Continuous updates: jumpTo/short apply avoids overlapping easeTo animations.
         centerOnFollowed(false, !followCtx.followFpvActive(), followCtx.followFpvActive() ? 0 : 0.28, false);
@@ -1656,16 +1667,29 @@ function ensureLiveFollowSmoothRaf() {
         followCtx.s3dMarkLines({ tracks: true });
       }
     }
-    // Project the followed marker at display rate using the camera state just
-    // set by centerOnFollowed (jumpTo updates MapLibre state synchronously),
-    // so it glides smoothly in phase with the camera instead of stepping at
-    // the MapLibre render cadence.
+    // Safety net: if renders stall entirely (tab hidden, MapLibre stuck),
+    // force a camera apply at most once per second so the follow doesn't freeze.
+    if (curFrame < 0 || curFrame === lastAppliedRenderFrame) {
+      if (nowMs - lastForceUpdateMs > 1000) {
+        lastForceUpdateMs = nowMs;
+        lastCamMs = nowMs;
+        if (followCtx.followChaseActive() || followCtx.followFpvActive()) {
+          centerOnFollowed(false, !followCtx.followFpvActive(), followCtx.followFpvActive() ? 0 : 0.28, false);
+        } else {
+          centerOnFollowed(false, true, 0.25, false);
+        }
+      }
+    }
+    // Project the followed marker when a new render frame has a fresh
+    // projection matrix; between renders the logical position (set by
+    // smooth3dOne above) stays current for hit testing / popups.
     if (followItem && followCtx.map3dActive() && !followCtx.map3dPaused()) {
-      // Invalidate the rendered-frame projection cache so the marker is
-      // re-projected with the just-set pose and the current camera state at
-      // display rate (s3dUpdateDomMarkerPosition reuses the cache otherwise).
-      followItem.s3dProjFrame = -1; followItem.s3dProjX = undefined; followItem.s3dProjY = undefined;
-      try { followCtx.s3dUpdateDomMarkerPosition(followItem); } catch (_) {}
+      const projFrame = followCtx.s3dProjectionFrame ? followCtx.s3dProjectionFrame() : -1;
+      if (projFrame !== lastProjectedRenderFrame) {
+        lastProjectedRenderFrame = projFrame;
+        followItem.s3dProjFrame = -1; followItem.s3dProjX = undefined; followItem.s3dProjY = undefined;
+        try { followCtx.s3dUpdateDomMarkerPosition(followItem); } catch (_) {}
+      }
     }
     // Instrument HUD (FPV/CC/follow) rides the same tick; throttled internally.
     followCtx.syncWatchHud();

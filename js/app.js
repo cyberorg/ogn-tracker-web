@@ -5708,6 +5708,7 @@ initFollowCamera({
   set cineFrameTrimAtMs(v) { cineFrameTrimAtMs = v; },
   s3dReplayCameraCenter: (...a) => s3dReplayCameraCenter(...a),
   s3dCameraCenterForPoint: (...a) => s3dCameraCenterForPoint(...a),
+  s3dProjectionFrame: () => s3dProjectionFrame,
   cineFormationActive: (...a) => cineFormationActive(...a),
   clearReplayFollowOffset: (...a) => clearReplayFollowOffset(...a),
   get replayLeadCenter() { return replayLeadCenter; },
