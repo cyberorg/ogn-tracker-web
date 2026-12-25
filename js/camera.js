@@ -148,6 +148,16 @@ let climbGuardCutDeg = 0, climbGuardLiftM = 0, climbGuardAtMs = 0;
 let cineEyeLiftM = 0, cineEyeLiftAtMs = 0;  // subject-relative eye lift (see eye-lift lever below)
 let cineZoomSmooth = null, cineZoomSmoothAtMs = 0;  // eased applied zoom (see dolly zoom below)
 let cineTrimAppliedDeg = null, cineTrimAppliedAtMs = 0;  // slewed applied frame trim (see cineTrimSlewStep)
+let cineBelowElevSmooth = null, cineBelowElevAtMs = 0;  // smoothed below-shot centre elevation (see below-shot block)
+let cineApplySmoothBearing = null, cineApplySmoothPitch = null, cineApplySmoothAtMs = 0;  // final applied slew limiter state
+// Last centre elevation WE applied (jumpTo/easeTo). MapLibre's
+// getCenterElevation() stays frozen at its pre-clamp-off value while
+// setCenterClampedToGround(false) is active (probe Dec 25 2026: pinned at
+// 4714 m over 100 samples while requested elevation ranged 4474-6771 m),
+// so Ec consumers must read this tracked value, falling back to the getter
+// only before the first tracked apply.
+let lastAppliedCenterElevationM = null;
+export function lastAppliedCenterElevation() { return lastAppliedCenterElevationM; }
 /** One rate-limited step of the climb guard. `thetaDeg` is the subject's
  *  angle BELOW the horizon seen from the eye (negative = above it), `dvM` how
  *  far the subject is above the eye, `horizM` their horizontal distance. */
@@ -652,6 +662,7 @@ export function applyFpvCamera(lat, lon, alt, opts = {}) {
       if (cam && cam.center && Number.isFinite(cam.zoom)) {
         const camOpts = { center: cam.center, zoom: fpvZoomOf(cam.zoom), pitch: cam.pitch, bearing: cam.bearing, roll };
         if (Number.isFinite(cam.elevation)) camOpts.elevation = cam.elevation;
+        if (Number.isFinite(camOpts.elevation)) lastAppliedCenterElevationM = camOpts.elevation;
         if (easeEntry) map3d.easeTo({ ...camOpts, duration });
         else {
           map3d.jumpTo(camOpts);
@@ -673,6 +684,7 @@ export function applyFpvCamera(lat, lon, alt, opts = {}) {
   if (fpvCam) {
     const camOpts = { center: fpvCam.center, zoom: fpvZoomOf(fpvCam.zoom), pitch: fpvCam.pitch, bearing: fpvCam.bearing, roll };
     if (Number.isFinite(fpvCam.elevation)) camOpts.elevation = fpvCam.elevation;
+    if (Number.isFinite(camOpts.elevation)) lastAppliedCenterElevationM = camOpts.elevation;
     if (easeEntry) map3d.easeTo({ ...camOpts, duration });
     else {
       map3d.jumpTo(camOpts);
@@ -771,7 +783,7 @@ export function ccChaseElevation(dest, orientation) {
       // No DEM under the lead point yet: hold the current elevation. Passing
       // nothing would freeze stale state once tiles load, because clamping is
       // off during chase.
-      const cur = ctx.map3d().getCenterElevation?.();
+      const cur = lastAppliedCenterElevationM ?? ctx.map3d().getCenterElevation?.();
       return Number.isFinite(cur) ? cur : null;
     }
     const now = performance.now();
@@ -2185,6 +2197,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
     cineZoomSmooth = null; cineZoomSmoothAtMs = 0;
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
+    cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
+    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothAtMs = 0;
   }
   const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -2243,6 +2257,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     climbGuardCutDeg = 0; climbGuardLiftM = 0; climbGuardAtMs = 0;
+    cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
+    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
     followCtx.suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -2449,11 +2465,27 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         if (Number.isFinite(floor)) eyeAlt = Math.max(eyeAlt, floor + 40);
         const centreElev = eyeAlt - offsetM;
         if (Number.isFinite(centreElev)) {
+          // Smooth the below-shot elevation (Dec 25 2026 trace): raw centreElev
+          // steps by >1 km in one apply when a DEM tile lands under the floor
+          // samples, bypassing every ccChaseElevation filter — a visible
+          // eye-height pop. Exp-ease it with the cine output tau, seeded from
+          // the chase elevation so (re-)entry never snaps either.
+          const nowB = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+          const dtB = cineBelowElevAtMs ? Math.min(0.25, Math.max(0, (nowB - cineBelowElevAtMs) / 1000)) : 0;
+          cineBelowElevAtMs = nowB;
+          // Seed from the last APPLIED elevation, never chaseElev: the cine-exit
+          // reset block can null this state on a single terrain-gate-flicker tick
+          // mid-flight, and reseeding to chaseElev then pops by the full
+          // below-offset in one apply (Dec 25 2026 re-trace: 1644 m step).
+          if (!Number.isFinite(cineBelowElevSmooth)) cineBelowElevSmooth = Number.isFinite(lastAppliedCenterElevationM) ? lastAppliedCenterElevationM : (Number.isFinite(chaseElev) ? chaseElev : centreElev);
+          else cineBelowElevSmooth += (centreElev - cineBelowElevSmooth) * (1 - Math.exp(-dtB / CC_ELEV_OUTPUT_TAU_CINE_S));
           orientation.elevation = Number.isFinite(chaseElev)
-            ? Math.max(centreElev, chaseElev)
-            : centreElev;
+            ? Math.max(cineBelowElevSmooth, chaseElev)
+            : cineBelowElevSmooth;
         }
       }
+      // NOTE: no state reset when belowM == 0 — the smoother stays warm across
+      // shot blends and terrain-gate flicker ticks (see seed note above).
       // Crane lift rides on top of the terrain-safe elevation: the old path
       // fed it into cinePose.elevation, which chase elevation always
       // overwrote, so crane shots never actually lifted.
@@ -2471,7 +2503,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const zoomEL = Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(followCtx.map3d().getZoom?.());
         const pitchEL = Number.isFinite(orientation.pitch) ? orientation.pitch : chasePitch;
         const bearingEL = Number.isFinite(orientation.bearing) ? orientation.bearing : chaseHeading;
-        const ecPrevEL = Number(followCtx.map3d().getCenterElevation?.());
+        const ecPrevEL = Number(lastAppliedCenterElevationM ?? followCtx.map3d().getCenterElevation?.());
         const baseElevEL = Number.isFinite(orientation.elevation) ? orientation.elevation
           : (Number.isFinite(ecPrevEL) ? ecPrevEL - cineEyeLiftM : NaN);
         const eye0EL = (Number.isFinite(baseElevEL) && Number.isFinite(zoomEL) && Number.isFinite(pitchEL))
@@ -2539,6 +2571,37 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         }
       }
     }
+    // Final applied slew limiter (cine only, Dec 25 2026 trace): the landing
+    // whip measured 75-85 deg/s bearing and 40-48 deg/s pitch sustained at the
+    // landing_approach switch (transition warp x noisy low-speed course),
+    // past every director ease cap's intent. Cap the APPLIED pose change in
+    // wall time — legitimate moves (shot eases, manual blends) stay far below
+    // these rates; only whip-class motion is clipped. Seeds on engagement and
+    // reseeds after >1 s gaps (pause/seek), mirroring the zoom smooth.
+    if (cine) {
+      const nowApply = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+      const rawDtApply = cineApplySmoothAtMs ? (nowApply - cineApplySmoothAtMs) / 1000 : 0;
+      if (cineApplySmoothBearing == null || cineApplySmoothPitch == null || rawDtApply > 1) {
+        cineApplySmoothBearing = Number.isFinite(orientation.bearing) ? orientation.bearing : null;
+        cineApplySmoothPitch = Number.isFinite(orientation.pitch) ? orientation.pitch : null;
+      } else {
+        const dtApply = Math.min(0.25, Math.max(0, rawDtApply));
+        if (Number.isFinite(orientation.bearing) && cineApplySmoothBearing != null) {
+          const dB = ((orientation.bearing - cineApplySmoothBearing + 540) % 360) - 180;
+          const maxB = 60 * dtApply;
+          cineApplySmoothBearing = ((cineApplySmoothBearing + Math.max(-maxB, Math.min(maxB, dB))) % 360 + 360) % 360;
+          orientation.bearing = cineApplySmoothBearing;
+        }
+        if (Number.isFinite(orientation.pitch) && cineApplySmoothPitch != null) {
+          const dP = orientation.pitch - cineApplySmoothPitch;
+          const maxP = 15 * dtApply;
+          cineApplySmoothPitch += Math.max(-maxP, Math.min(maxP, dP));
+          orientation.pitch = cineApplySmoothPitch;
+        }
+      }
+      cineApplySmoothAtMs = nowApply;
+    }
+    if (Number.isFinite(orientation.elevation)) lastAppliedCenterElevationM = orientation.elevation;
     if (cine) {
       followCtx.cineTracePush({
         t: (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now(),
@@ -2715,7 +2778,7 @@ function s3dReplayCameraCenter(lng, lat, altMSL, bearingOverride = null, pitchOv
     // not altitude-proportional (Ec term + distance floor), so a ratio
     // cached at one elevation misplaces dest by ~km after descent/climb.
     // Recompute the ratio when the applied elevation moves ~250 m.
-    Math.round((Number(replayCtx.map3d().getCenterElevation?.()) || 0) / 250)
+    Math.round((Number(lastAppliedCenterElevationM ?? replayCtx.map3d().getCenterElevation?.()) || 0) / 250)
   ].map(v => typeof v === 'string' ? v : Math.round((Number(v) || 0) * 100)).join(':');
   if (replayCtx.s3dReplayCenterSig !== sig || !replayCtx.s3dReplayCenterRatio) {
     const corrected = replayCtx.s3dCameraCenterForPoint(lng, lat, altMSL, bearingDeg, pitchDeg, undefined, speedMps, replaySpeed);

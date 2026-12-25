@@ -1451,7 +1451,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 }
 
 /* Radio panel (js/radio.js) — internet radio stations near the map centre. */
-.radio-panel{position:absolute;left:12px;bottom:calc(15% + 18px);z-index:var(--overlay-z);display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));min-height:min(380px,60vh);max-height:45vh;padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.radio-panel{position:absolute;left:12px;bottom:calc(15% + 18px);z-index:var(--overlay-z);display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));min-height:360px;max-height:70vh;padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .radio-panel[hidden]{display:none}
 .radio-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;min-height:32px;touch-action:none;cursor:move;user-select:none}
 .radio-title{white-space:nowrap;flex:0 0 auto}
@@ -1492,7 +1492,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-random{flex:0 0 auto;min-width:26px;height:26px;padding:0 4px;border-radius:5px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);cursor:pointer;font-size:12px;line-height:1}
 .radio-random:hover,.radio-random:focus-visible{color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-status{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted-light)}
-@media (max-width: 720px){.radio-panel{left:8px;right:8px;width:auto;min-height:min(340px,55vh);max-height:40vh;bottom:calc(var(--edge-gutter) + 70px);}}
+@media (max-width: 720px){.radio-panel{left:8px;right:8px;width:auto;min-height:320px;max-height:60vh;bottom:calc(var(--edge-gutter) + 70px);}}
 .leaflet-control-radio-launcher{margin-top:0}
 .leaflet-control-radio-launcher[hidden]{display:none!important}
 .leaflet-control-radio-launcher-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
