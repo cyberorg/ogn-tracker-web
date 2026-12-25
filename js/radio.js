@@ -25,9 +25,9 @@ const S = {
   el: null,
   listEl: null,
   historyEl: null,
-  nowPlayingEl: null,
   searchClearBtn: null,
-  loadMoreBtn: null,
+  playPauseBtn: null,
+  randomBtn: null,
   statusEl: null,
   regionEl: null,
   audio: null,
@@ -147,6 +147,42 @@ async function fetchStations(pt) {
   renderList();
 }
 
+function togglePlayPause() {
+  if (S.playing >= 0) {
+    stopPlayback();
+    if (S.playPauseBtn) S.playPauseBtn.textContent = '▶';
+  } else {
+    // play last played or first available
+    let idx = -1;
+    if (S.history.length) {
+      const last = S.history[0];
+      idx = S.stations.findIndex(st => st.stationuuid === last.stationuuid);
+      if (idx < 0 && last.url) {
+        // play from history directly
+        if (!S.audio) S.audio = new Audio();
+        S.audio.src = last.url;
+        S.audio.volume = 0.7;
+        const p = S.audio.play();
+        if (p && typeof p.catch === 'function') p.catch(() => {});
+        if (S.statusEl) S.statusEl.textContent = `▶ ${last.name || ''}`;
+        if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+        return;
+      }
+    }
+    if (idx < 0 && S.stations.length) idx = 0;
+    if (idx >= 0) playIndex(idx);
+    else if (S.stations.length === 0) {
+      // nothing to play
+    }
+  }
+}
+
+function playRandom() {
+  if (!S.stations.length) return;
+  const idx = Math.floor(Math.random() * S.stations.length);
+  playIndex(idx);
+}
+
 function stopPlayback() {
   if (S.audio) { try { S.audio.pause(); } catch (e) {} }
   S.playing = -1;
@@ -218,31 +254,34 @@ function updatePlayingUi() {
       S.statusEl.textContent = S.loading ? 'Loading…' : 'Stopped';
     }
   }
-  // now playing bar with stop button
-  if (S.nowPlayingEl) {
-    if (S.playing >= 0 && S.stations[S.playing]) {
-      S.nowPlayingEl.hidden = false;
-      S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-name">${esc(S.stations[S.playing].name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹ Stop</button>`;
-      const stopBtn = S.nowPlayingEl.querySelector('.radio-nowplaying-stop');
-      if (stopBtn) stopBtn.addEventListener('click', stopPlayback);
-    } else {
-      S.nowPlayingEl.hidden = true;
-      S.nowPlayingEl.innerHTML = '';
-    }
-  }
+  if (S.playPauseBtn) S.playPauseBtn.textContent = (S.playing >= 0) ? '❚❚' : '▶';
 }
 
 function renderHistory() {
   if (!S.historyEl) return;
   if (!S.history.length) { S.historyEl.innerHTML = `<div class="radio-empty">No history yet.</div>`; return; }
   S.historyEl.innerHTML = S.history.map(h => `
-    <div class="radio-row radio-history-row" data-hist-url="${esc(h.url || '')}" data-hist-name="${esc(h.name || '')}" role="button" tabindex="0">
+    <div class="radio-row radio-history-row" data-hist-uuid="${esc(h.stationuuid || '')}" data-hist-url="${esc(h.url || '')}" data-hist-name="${esc(h.name || '')}" role="button" tabindex="0">
       <button type="button" class="radio-play" aria-label="Play ${esc(h.name || '')}">▶</button>
       <div class="radio-info">
         <div class="radio-name">${esc(h.name || 'Unknown')}</div>
         <div class="radio-meta">${esc(h.country || '')}</div>
       </div>
+      <button type="button" class="radio-fav${S.favorites.has(h.stationuuid) ? ' is-fav' : ''}" data-act="hist-fav" aria-label="Favorite">${S.favorites.has(h.stationuuid) ? '★' : '☆'}</button>
     </div>`).join('');
+  // fav toggle
+  S.historyEl.querySelectorAll('[data-act="hist-fav"]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const row = btn.closest('.radio-history-row');
+      const uuid = row?.dataset.histUuid;
+      if (!uuid) return;
+      if (S.favorites.has(uuid)) S.favorites.delete(uuid); else S.favorites.add(uuid);
+      try { localStorage.setItem(LS_FAVORITES, JSON.stringify([...S.favorites])); } catch (e) {}
+      renderHistory();
+      renderList();
+    });
+  });
   // click to play
   S.historyEl.querySelectorAll('.radio-history-row').forEach(row => {
     row.addEventListener('click', () => {
@@ -353,7 +392,6 @@ async function loadMore() {
   S.stations = S.stations.concat(toAdd);
   S.hasMore = (newData.length >= 1000);
   S.loading = false;
-  if (S.loadMoreBtn) { S.loadMoreBtn.textContent = 'Load more'; S.loadMoreBtn.hidden = !S.hasMore; }
   renderList();
 }
 
@@ -397,7 +435,6 @@ function renderList() {
     html = order.map(i => stationRowHtml(S.stations[i], i)).join('');
   }
   S.listEl.innerHTML = html;
-  if (S.loadMoreBtn) S.loadMoreBtn.hidden = !S.hasMore;
 }
 
 function ensureRadioDom() {
@@ -423,28 +460,28 @@ function ensureRadioDom() {
         `<button type="button" class="radio-search-btn" aria-label="Search all stations">⌕</button>` +
       `</div>` +
       `<div class="radio-list"></div>` +
-      `<button type="button" class="radio-loadmore" hidden>Load more</button>` +
     `</div>` +
     `<details class="radio-history">` +
       `<summary>History</summary>` +
       `<div class="radio-history-list"></div>` +
     `</details>` +
-    `<div class="radio-nowplaying" hidden></div>` +
     `<div class="radio-foot">` +
       `<button type="button" class="radio-skip" data-act="prev" aria-label="Previous station">‹</button>` +
       `<span class="radio-status">Stopped</span>` +
       `<button type="button" class="radio-skip" data-act="next" aria-label="Next station">›</button>` +
+      `<button type="button" class="radio-playpause" aria-label="Play or pause">▶</button>` +
+      `<button type="button" class="radio-random" aria-label="Play a random station" title="Random">🔀</button>` +
     `</div>`;
   wrap.appendChild(el);
   S.el = el;
   S.listEl = el.querySelector('.radio-list');
-  S.loadMoreBtn = el.querySelector('.radio-loadmore');
   S.searchInput = el.querySelector('.radio-search');
   S.searchClearBtn = el.querySelector('.radio-search-clear');
   S.searchBtn = el.querySelector('.radio-search-btn');
   S.historyEl = el.querySelector('.radio-history-list');
-  S.nowPlayingEl = el.querySelector('.radio-nowplaying');
   S.statusEl = el.querySelector('.radio-status');
+  S.playPauseBtn = el.querySelector('.radio-playpause');
+  S.randomBtn = el.querySelector('.radio-random');
   if (S.searchInput) {
     S.searchInput.addEventListener('input', () => {
       const v = S.searchInput.value.trim();
@@ -464,6 +501,17 @@ function ensureRadioDom() {
     S.searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doGlobalSearch(); } });
   }
   if (S.searchBtn) S.searchBtn.addEventListener('click', doGlobalSearch);
+  // Infinite scroll: load more when reaching bottom of the list.
+  if (S.listEl) {
+    S.listEl.addEventListener('scroll', () => {
+      if (!S.hasMore || S.loading) return;
+      if (S.listEl.scrollTop + S.listEl.clientHeight >= S.listEl.scrollHeight - 40) {
+        loadMore();
+      }
+    });
+  }
+  if (S.playPauseBtn) { S.playPauseBtn.addEventListener('click', togglePlayPause); }
+  if (S.randomBtn) { S.randomBtn.addEventListener('click', playRandom); }
   if (S.searchClearBtn) S.searchClearBtn.addEventListener('click', () => {
     if (S.searchInput) S.searchInput.value = '';
     S.searchQuery = '';
@@ -521,38 +569,9 @@ function ensureRadioDom() {
     if (i === S.playing) stopPlayback(); else playIndex(i);
   });
 
-  // gesture containment (wind-aloft pattern: manual scroll of inner scroller)
-  let touchY = 0;
-  el.addEventListener('touchstart', e => {
-    touchY = e.touches[0]?.clientY ?? 0;
-  }, { passive: true });
-  const scrollerFor = (target) => {
-    if (target && target.closest) {
-      const h = target.closest('.radio-history');
-      if (h && h.hasAttribute('open')) return h;
-      const l = target.closest('.radio-list');
-      if (l) return l;
-    }
-    return el.querySelector('.radio-list');
-  };
-  el.addEventListener('wheel', e => {
-    e.preventDefault();
-    e.stopPropagation();
-    const scroller = scrollerFor(e.target);
-    if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
-      const step = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
-      scroller.scrollTop += e.deltaY * step;
-    }
-  }, { passive: false });
-  el.addEventListener('touchmove', e => {
-    e.preventDefault();
-    e.stopPropagation();
-    const scroller = scrollerFor(e.target);
-    if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) return;
-    const y = e.touches[0]?.clientY ?? touchY;
-    scroller.scrollTop += touchY - y;
-    touchY = y;
-  }, { passive: false });
+  // Native scrolling gives momentum/flick. The aircraft-list swipe gesture is
+  // already suppressed for .radio-panel via the mobile-ui exclusion list, so
+  // we do not need to preventDefault here (which would kill flick scrolling).
 
   // drag from head
   const head = el.querySelector('.radio-head');
