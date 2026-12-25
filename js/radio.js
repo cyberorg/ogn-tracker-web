@@ -104,11 +104,95 @@ const INDIA_STATE_LANG = {
   'Manipur': ['manipuri'],
   'Mizoram': ['mizo'],
 };
-function regionLanguages(state) {
+// Multilingual regions: region/state -> languages.
+const REGION_LANG = {
+  'Quebec': ['french'],
+  'Québec': ['french'],
+  'Romandie': ['french'],
+  'Geneva': ['french'],
+  'Vaud': ['french'],
+  'Valais': ['french','german'],
+  'Fribourg': ['french','german'],
+  'Bern': ['german','french'],
+  'Zurich': ['german'],
+  'Zürich': ['german'],
+  'Basel': ['german'],
+  'Lucerne': ['german'],
+  'St. Gallen': ['german'],
+  'Graubünden': ['german','romansh','italian'],
+  'Ticino': ['italian'],
+  'Wallonia': ['french'],
+  'Brussels': ['french','dutch'],
+  'Flanders': ['dutch'],
+  'South Tyrol': ['german','italian'],
+  'Alsace': ['french','german'],
+  'Catalonia': ['catalan','spanish'],
+  'Basque Country': ['basque','spanish'],
+  'Galicia': ['galician','spanish'],
+  'Wales': ['welsh','english'],
+  'Scotland': ['english','gaelic'],
+};
+// Monolingual (or primary) country -> languages.
+const COUNTRY_LANG = {
+  'FR': ['french'],
+  'DE': ['german'],
+  'AT': ['german'],
+  'CH': ['german','french','italian'],
+  'IT': ['italian'],
+  'ES': ['spanish'],
+  'PT': ['portuguese'],
+  'BR': ['portuguese'],
+  'RU': ['russian'],
+  'CN': ['chinese','mandarin'],
+  'JP': ['japanese'],
+  'KR': ['korean'],
+  'SA': ['arabic'],
+  'AE': ['arabic'],
+  'EG': ['arabic'],
+  'TR': ['turkish'],
+  'PL': ['polish'],
+  'NL': ['dutch'],
+  'BE': ['dutch','french','german'],
+  'SE': ['swedish'],
+  'NO': ['norwegian'],
+  'DK': ['danish'],
+  'FI': ['finnish'],
+  'GR': ['greek'],
+  'CZ': ['czech'],
+  'HU': ['hungarian'],
+  'RO': ['romanian'],
+  'BG': ['bulgarian'],
+  'HR': ['croatian'],
+  'RS': ['serbian'],
+  'UA': ['ukrainian'],
+  'IL': ['hebrew'],
+  'TH': ['thai'],
+  'VN': ['vietnamese'],
+  'ID': ['indonesian'],
+  'PH': ['filipino','tagalog'],
+  'MY': ['malay'],
+  'IN': ['hindi'],
+};
+function regionLanguagesGlobal(cc, state) {
+  const langs = [];
+  if (state) {
+    if (REGION_LANG[state]) langs.push(...REGION_LANG[state]);
+    else {
+      for (const k of Object.keys(REGION_LANG)) {
+        if (state.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(state.toLowerCase())) { langs.push(...REGION_LANG[k]); break; }
+      }
+    }
+  }
+  if (cc === 'IN' && state) {
+    const il = regionLanguagesIndia(state);
+    if (il.length) langs.push(...il);
+  }
+  if (!langs.length && cc && COUNTRY_LANG[cc]) langs.push(...COUNTRY_LANG[cc]);
+  return [...new Set(langs)];
+}
+function regionLanguagesIndia(state) {
   if (!state) return [];
-  // exact match first
   if (INDIA_STATE_LANG[state]) return INDIA_STATE_LANG[state];
-  // partial match
   for (const k of Object.keys(INDIA_STATE_LANG)) {
     if (state.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(state.toLowerCase())) return INDIA_STATE_LANG[k];
   }
@@ -176,20 +260,30 @@ async function fetchStations(pt) {
     if (res && res.ok) data = await res.json();
   } catch (e) { data = null; }
   if (!Array.isArray(data)) data = [];
-  // For India, prioritize stations in the region's language.
-  if (cc === 'IN' && regionState) {
-    const langs = regionLanguages(regionState).map(x => x.toLowerCase());
-    if (langs.length) {
-      data = [...data].sort((a, b) => {
-        const la = (a.language || '').toLowerCase();
-        const lb = (b.language || '').toLowerCase();
-        const ma = langs.some(l => la.includes(l)) ? 0 : 1;
-        const mb = langs.some(l => lb.includes(l)) ? 0 : 1;
-        if (ma !== mb) return ma - mb;
-        return 0; // keep vote order otherwise (stable)
-      });
-    }
-  }
+  // Prioritize stations in the region's language (global).
+  const langs = regionLanguagesGlobal(cc, regionState).map(x => x.toLowerCase());
+  const userState = (regionState || '').toLowerCase();
+  const tier = (st) => {
+    const l = (st.language || '').toLowerCase();
+    const langsArr = l.split(',').map(x => x.trim()).filter(Boolean);
+    const isMulti = langsArr.length > 1;
+    const isEnglish = langsArr.some(x => x.includes('english'));
+    const isRegional = (langs.length && langs.some(rg => langsArr.some(x => x.includes(rg))));
+    if (isEnglish) return 0;
+    if (isMulti) return 1;
+    if (isRegional) return 2;
+    return 3;
+  };
+  data = [...data].sort((a, b) => {
+    const ta = tier(a); const tb = tier(b);
+    if (ta !== tb) return ta - tb;
+    const sa = (a.state || '').toLowerCase();
+    const sb = (b.state || '').toLowerCase();
+    const sta = (userState && sa && sa === userState) ? 0 : 1;
+    const stb = (userState && sb && sb === userState) ? 0 : 1;
+    if (sta !== stb) return sta - stb;
+    return 0;
+  });
   // Prefer stations within 200 km of the viewport (client-side, since the
   // API's geo filter is unreliable). Widen to 500 km, then the whole country.
   if (cc) {
