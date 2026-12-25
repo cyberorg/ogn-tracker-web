@@ -13,6 +13,8 @@ const S = {
   on: false,
   history: [],
   countryCache: {},
+  allCountryStations: [],
+  currentRadius: 200,
   cacheTs: 0,
   cacheKey: '',
   locationStations: [],
@@ -284,19 +286,23 @@ async function fetchStations(pt) {
     if (sta !== stb) return sta - stb;
     return 0;
   });
-  // Prefer stations within 200 km of the viewport (client-side, since the
-  // API's geo filter is unreliable). Widen to 500 km, then the whole country.
+  // Cache all country stations; filter by radius client-side.
   if (cc) {
+    S.allCountryStations = [...data];
+    S.currentRadius = 200;
     const withDist = data.map(st => {
       const la = parseFloat(st.geo_lat); const lo = parseFloat(st.geo_long);
       const d = (Number.isFinite(la) && Number.isFinite(lo)) ? haversineKm(+pt.lat, +pt.lon, la, lo) : Infinity;
       return { st, d };
     });
     let filtered = withDist.filter(x => x.d <= 200).map(x => x.st);
-    if (filtered.length < 8) filtered = withDist.filter(x => x.d <= 500).map(x => x.st);
-    if (filtered.length < 8) filtered = withDist.filter(x => Number.isFinite(x.d)).map(x => x.st);
-    if (filtered.length === 0) filtered = data; // last resort: all country stations
+    if (filtered.length < 8) { S.currentRadius = 500; filtered = withDist.filter(x => x.d <= 500).map(x => x.st); }
+    if (filtered.length < 8) { S.currentRadius = Infinity; filtered = withDist.filter(x => Number.isFinite(x.d)).map(x => x.st); }
+    if (filtered.length === 0) { S.currentRadius = Infinity; filtered = data; }
     data = filtered;
+  } else {
+    S.allCountryStations = [...data];
+    S.currentRadius = Infinity;
   }
   // If country search returned nothing, fall back to global top stations.
   if (data.length === 0 && cc) {
@@ -306,9 +312,10 @@ async function fetchStations(pt) {
     } catch (e) {}
   }
   const prevPlayingUuid = (S.playing >= 0 && S.stations[S.playing]) ? S.stations[S.playing].stationuuid : null;
+  const shown0 = new Set(data.map(x => x.stationuuid));
   S.stations = data;
   S.locationStations = [...data];
-  S.hasMore = (data.length >= 1000);
+  S.hasMore = S.allCountryStations.some(st => !shown0.has(st.stationuuid));
   if (prevPlayingUuid) {
     const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid);
     if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
@@ -562,44 +569,32 @@ async function doGlobalSearch() {
 
 async function loadMore() {
   if (!S.hasMore || S.loading) return;
+  if (!S.allCountryStations.length) return;
+  // Widen radius.
+  let nextRadius = S.currentRadius;
+  if (nextRadius === 200) nextRadius = 500;
+  else if (nextRadius === 500) nextRadius = Infinity;
+  else return; // nothing more to widen
   S.loading = true;
-  if (S.loadMoreBtn) S.loadMoreBtn.textContent = 'Loading…';
   renderList();
-  const offset = S.stations.length;
-  const pf = S.ctx?.proxyFetch ? (u) => S.ctx.proxyFetch(u) : (u) => fetch(u);
-  let newData = [];
-  if (S.fetchMode === 'country' || S.fetchMode === 'global') {
-    const cc = S.fetchArg;
-    let url;
-    if (cc) url = `https://de1.api.radio-browser.info/json/stations/search?countrycode=${cc}&order=votes&reverse=true&hidebroken=true&limit=1000&offset=${offset}`;
-    else url = `https://de1.api.radio-browser.info/json/stations/search?order=votes&reverse=true&hidebroken=true&limit=1000&offset=${offset}`;
-    try {
-      const res = await pf(url);
-      if (res && res.ok) { const d = await res.json(); if (Array.isArray(d)) newData = d; }
-    } catch (e) {}
-    if (newData.length === 0 && cc) {
-      // fallback already loaded; stop
-    }
-  } else if (S.fetchMode === 'search') {
-    const q = S.fetchArg;
-    const seen = new Set(S.stations.map(x => x.stationuuid));
-    for (const param of ['name', 'tag', 'country', 'countrycode']) {
-      try {
-        const url = `https://de1.api.radio-browser.info/json/stations/search?${param}=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=1000&offset=${offset}`;
-        const res = await pf(url);
-        if (res && res.ok) {
-          const d = await res.json();
-          if (Array.isArray(d)) for (const st of d) { if (!seen.has(st.stationuuid)) { seen.add(st.stationuuid); newData.push(st); } }
-        }
-      } catch (e) {}
-      if (newData.length >= 1000) break;
-    }
-  }
-  // dedup against existing
+  const pt = currentCenter();
+  const withDist = S.allCountryStations.map(st => {
+    const la = parseFloat(st.geo_lat); const lo = parseFloat(st.geo_long);
+    const d = (pt && Number.isFinite(la) && Number.isFinite(lo)) ? haversineKm(+pt.lat, +pt.lon, la, lo) : Infinity;
+    return { st, d };
+  });
+  let filtered;
+  if (nextRadius === Infinity) filtered = withDist.filter(x => Number.isFinite(x.d)).map(x => x.st);
+  else filtered = withDist.filter(x => x.d <= nextRadius).map(x => x.st);
+  // If still none, include all country stations.
+  if (filtered.length === 0) { nextRadius = Infinity; filtered = S.allCountryStations; }
   const existing = new Set(S.stations.map(x => x.stationuuid));
-  const toAdd = newData.filter(st => !existing.has(st.stationuuid));
+  const toAdd = filtered.filter(st => !existing.has(st.stationuuid));
+  S.currentRadius = nextRadius;
   S.stations = S.stations.concat(toAdd);
-  S.hasMore = (newData.length >= 1000);
+  // hasMore if there are still stations not shown
+  const shown = new Set(S.stations.map(x => x.stationuuid));
+  S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid));
   S.loading = false;
   renderList();
 }
