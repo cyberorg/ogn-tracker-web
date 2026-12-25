@@ -5,14 +5,18 @@
 const LS_COLLAPSED = 'ogn_radio_collapsed';
 const LS_POS = 'ogn_radio_pos';
 const LS_FAVORITES = 'ogn_radio_favorites';
+const LS_HISTORY = 'ogn_radio_history';
 
 const S = {
   ctx: null,
   on: false,
+  history: [],
   collapsed: true,
   pos: null,
   el: null,
   listEl: null,
+  nowPlayingEl: null,
+  historyEl: null,
   statusEl: null,
   regionEl: null,
   audio: null,
@@ -127,6 +131,13 @@ function playIndex(i) {
     S.audio.addEventListener('pause', updatePlayingUi);
   }
   S.playing = i;
+  // record history (dedup by uuid, most recent first, cap 20)
+  const snap = { stationuuid: st.stationuuid, name: st.name, url: url, country: st.country };
+  S.history = S.history.filter(h => h.stationuuid !== st.stationuuid);
+  S.history.unshift(snap);
+  if (S.history.length > 20) S.history = S.history.slice(0, 20);
+  try { localStorage.setItem(LS_HISTORY, JSON.stringify(S.history)); } catch (e) {}
+  renderHistory();
   S.audio.src = url;
   S.audio.volume = 0.7;
   const p = S.audio.play();
@@ -168,6 +179,47 @@ function updatePlayingUi() {
       S.statusEl.textContent = S.loading ? 'Loading…' : 'Stopped';
     }
   }
+  // now playing bar
+  if (S.nowPlayingEl) {
+    if (S.playing >= 0 && S.stations[S.playing]) {
+      S.nowPlayingEl.hidden = false;
+      S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-label">Now playing</span><span class="radio-nowplaying-name">${esc(S.stations[S.playing].name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹</button>`;
+      const stopBtn = S.nowPlayingEl.querySelector('.radio-nowplaying-stop');
+      if (stopBtn) stopBtn.addEventListener('click', stopPlayback);
+    } else {
+      S.nowPlayingEl.hidden = true;
+      S.nowPlayingEl.innerHTML = '';
+    }
+  }
+}
+
+function renderHistory() {
+  if (!S.historyEl) return;
+  if (!S.history.length) { S.historyEl.innerHTML = `<div class="radio-empty">No history yet.</div>`; return; }
+  S.historyEl.innerHTML = S.history.map(h => `
+    <div class="radio-row radio-history-row" data-hist-url="${esc(h.url || '')}" data-hist-name="${esc(h.name || '')}" role="button" tabindex="0">
+      <button type="button" class="radio-play" aria-label="Play ${esc(h.name || '')}">▶</button>
+      <div class="radio-info">
+        <div class="radio-name">${esc(h.name || 'Unknown')}</div>
+        <div class="radio-meta">${esc(h.country || '')}</div>
+      </div>
+    </div>`).join('');
+  // click to play
+  S.historyEl.querySelectorAll('.radio-history-row').forEach(row => {
+    row.addEventListener('click', () => {
+      const url = row.dataset.histUrl;
+      const name = row.dataset.histName;
+      if (!url) return;
+      if (!S.audio) S.audio = new Audio();
+      S.audio.src = url;
+      S.audio.volume = 0.7;
+      const p = S.audio.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+      // update now playing
+      if (S.nowPlayingEl) { S.nowPlayingEl.hidden = false; S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-label">Now playing</span><span class="radio-nowplaying-name">${esc(name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹</button>`; const b = S.nowPlayingEl.querySelector('.radio-nowplaying-stop'); if (b) b.addEventListener('click', stopPlayback); }
+      if (S.statusEl) S.statusEl.textContent = `▶ ${name || ''}`;
+    });
+  });
 }
 
 function stationRowHtml(st, i) {
@@ -238,6 +290,11 @@ function ensureRadioDom() {
     `<div class="radio-body">` +
       `<div class="radio-list"></div>` +
     `</div>` +
+    `<div class="radio-nowplaying" hidden></div>` +
+    `<details class="radio-history">` +
+      `<summary>History</summary>` +
+      `<div class="radio-history-list"></div>` +
+    `</details>` +
     `<div class="radio-foot">` +
       `<button type="button" class="radio-skip" data-act="prev" aria-label="Previous station">‹</button>` +
       `<span class="radio-status">Stopped</span>` +
@@ -246,7 +303,10 @@ function ensureRadioDom() {
   wrap.appendChild(el);
   S.el = el;
   S.listEl = el.querySelector('.radio-list');
+  S.nowPlayingEl = el.querySelector('.radio-nowplaying');
+  S.historyEl = el.querySelector('.radio-history-list');
   S.statusEl = el.querySelector('.radio-status');
+  renderHistory();
   S.regionEl = el.querySelector('.radio-region');
 
   // collapse
@@ -448,6 +508,9 @@ export function initRadio(c) {
     } catch (e) { S.pos = null; } }
     const fav = lsGet(LS_FAVORITES);
     if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
+    const hist = lsGet(LS_HISTORY);
+    if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
+    if (!Array.isArray(S.history)) S.history = [];
   } catch (e) {}
   syncRadioPanel();
   // No auto-refetch on every camera move (live follow moves the map
