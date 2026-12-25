@@ -656,9 +656,10 @@ function syncRadioPanel() {
   }
   const el = ensureRadioDom();
   if (!el) return;
+  const wasHidden = !el || el.hidden;
   el.hidden = false;
   S.ctx?.syncLauncher?.(false);
-  S.ctx?.bringToFront?.(el);
+  if (wasHidden) S.ctx?.bringToFront?.(el);
   renderList();
   // fetch if needed
   const pt = currentCenter();
@@ -672,6 +673,8 @@ function setRadioCollapsed(collapsed) {
   if (!S.collapsed) { S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0; }
   syncRadioPanel();
   if (!S.collapsed) {
+    const el = S.el;
+    if (el) S.ctx?.bringToFront?.(el);
     const pt = currentCenter();
     if (pt) fetchStations(pt);
   }
