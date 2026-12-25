@@ -88,6 +88,33 @@ function haversineKm(lat1, lon1, lat2, lon2) {
   return 2 * R * Math.asin(Math.sqrt(a));
 }
 
+const INDIA_STATE_LANG = {
+  'Tamil Nadu': ['tamil'],
+  'Kerala': ['malayalam'],
+  'Karnataka': ['kannada'],
+  'Andhra Pradesh': ['telugu'],
+  'Telangana': ['telugu'],
+  'Maharashtra': ['marathi'],
+  'Gujarat': ['gujarati'],
+  'Punjab': ['panjabi','punjabi'],
+  'West Bengal': ['bengali','bangla'],
+  'Odisha': ['oriya','odia'],
+  'Assam': ['assamese'],
+  'Goa': ['konkani'],
+  'Manipur': ['manipuri'],
+  'Mizoram': ['mizo'],
+};
+function regionLanguages(state) {
+  if (!state) return [];
+  // exact match first
+  if (INDIA_STATE_LANG[state]) return INDIA_STATE_LANG[state];
+  // partial match
+  for (const k of Object.keys(INDIA_STATE_LANG)) {
+    if (state.toLowerCase().includes(k.toLowerCase()) || k.toLowerCase().includes(state.toLowerCase())) return INDIA_STATE_LANG[k];
+  }
+  return [];
+}
+
 async function fetchStations(pt) {
   if (!pt || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) return;
   const key = roundKey(pt);
@@ -121,18 +148,22 @@ async function fetchStations(pt) {
   // that country. The Radio Browser geo search does not actually filter by
   // distance, so country-based lookup is the reliable approach.
   const cKey = `${(+pt.lat).toFixed(1)},${(+pt.lon).toFixed(1)}`;
-  let cc = S.countryCache[cKey];
-  if (cc === undefined) {
-    cc = null;
+  let cached = S.countryCache[cKey];
+  if (cached === undefined) {
+    cached = { cc: null, state: null };
     try {
       const rg = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(`https://nominatim.openstreetmap.org/reverse?lat=${(+pt.lat).toFixed(4)}&lon=${(+pt.lon).toFixed(4)}&format=json`) : fetch(`https://nominatim.openstreetmap.org/reverse?lat=${(+pt.lat).toFixed(4)}&lon=${(+pt.lon).toFixed(4)}&format=json`));
       if (rg && rg.ok) {
         const j = await rg.json();
-        cc = (j?.address?.country_code || '').toUpperCase() || null;
+        cached.cc = (j?.address?.country_code || '').toUpperCase() || null;
+        cached.state = j?.address?.state || null;
       }
-    } catch (e) { cc = null; }
-    S.countryCache[cKey] = cc;
+    } catch (e) { cached = { cc: null, state: null }; }
+    S.countryCache[cKey] = cached;
   }
+  const cc = cached.cc;
+  const regionState = cached.state;
+  S.lastState = regionState;
   S.fetchMode = cc ? 'country' : 'global';
   S.fetchArg = cc || null;
   S.offset = 0;
@@ -145,6 +176,34 @@ async function fetchStations(pt) {
     if (res && res.ok) data = await res.json();
   } catch (e) { data = null; }
   if (!Array.isArray(data)) data = [];
+  // For India, prioritize stations in the region's language.
+  if (cc === 'IN' && regionState) {
+    const langs = regionLanguages(regionState).map(x => x.toLowerCase());
+    if (langs.length) {
+      data = [...data].sort((a, b) => {
+        const la = (a.language || '').toLowerCase();
+        const lb = (b.language || '').toLowerCase();
+        const ma = langs.some(l => la.includes(l)) ? 0 : 1;
+        const mb = langs.some(l => lb.includes(l)) ? 0 : 1;
+        if (ma !== mb) return ma - mb;
+        return 0; // keep vote order otherwise (stable)
+      });
+    }
+  }
+  // Prefer stations within 200 km of the viewport (client-side, since the
+  // API's geo filter is unreliable). Widen to 500 km, then the whole country.
+  if (cc) {
+    const withDist = data.map(st => {
+      const la = parseFloat(st.geo_lat); const lo = parseFloat(st.geo_long);
+      const d = (Number.isFinite(la) && Number.isFinite(lo)) ? haversineKm(+pt.lat, +pt.lon, la, lo) : Infinity;
+      return { st, d };
+    });
+    let filtered = withDist.filter(x => x.d <= 200).map(x => x.st);
+    if (filtered.length < 8) filtered = withDist.filter(x => x.d <= 500).map(x => x.st);
+    if (filtered.length < 8) filtered = withDist.filter(x => Number.isFinite(x.d)).map(x => x.st);
+    if (filtered.length === 0) filtered = data; // last resort: all country stations
+    data = filtered;
+  }
   // If country search returned nothing, fall back to global top stations.
   if (data.length === 0 && cc) {
     try {
@@ -165,7 +224,8 @@ async function fetchStations(pt) {
   S.loading = false;
   if (S.regionEl) {
     const c = (data[0]?.country || '').trim();
-    S.regionEl.textContent = data.length ? `${data.length} stations` : 'No stations nearby';
+    const locLabel = regionState ? `${regionState}` : (cc || '');
+    S.regionEl.textContent = data.length ? `${data.length} stations · ${locLabel}` : 'No stations nearby';
   }
   renderList();
 }
