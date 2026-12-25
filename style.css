@@ -1481,6 +1481,8 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-search-row{display:flex;gap:4px;margin-bottom:4px;flex:0 0 auto}
 .radio-search{flex:1 1 auto;min-width:0;height:26px;padding:2px 6px;font-size:11px;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--text);outline:none}
 .radio-search:focus,.radio-search:focus-visible{border-color:var(--focus);box-shadow:0 0 0 2px var(--focus)}
+.radio-search-clear{flex:0 0 auto;width:24px;height:26px;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--muted-light);cursor:pointer;font-size:14px;font-weight:700;line-height:1}
+.radio-search-clear:hover,.radio-search-clear:focus-visible{color:var(--text);outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-search-btn{flex:0 0 auto;width:28px;height:26px;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--muted-light);cursor:pointer;font-size:14px;line-height:1}
 .radio-search-btn:hover,.radio-search-btn:focus-visible{color:var(--text);outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-loadmore{width:100%;margin-top:4px;padding:4px 6px;font-size:10px;font-weight:700;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--muted-light);cursor:pointer;flex:0 0 auto}

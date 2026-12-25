@@ -12,6 +12,9 @@ const S = {
   on: false,
   history: [],
   countryCache: {},
+  locationStations: [],
+  preSearchMode: null,
+  preSearchStations: [],
   pageSize: 200,
   offset: 0,
   hasMore: true,
@@ -23,6 +26,7 @@ const S = {
   listEl: null,
   historyEl: null,
   nowPlayingEl: null,
+  searchClearBtn: null,
   loadMoreBtn: null,
   statusEl: null,
   regionEl: null,
@@ -132,6 +136,7 @@ async function fetchStations(pt) {
     } catch (e) {}
   }
   S.stations = data;
+  S.locationStations = [...data];
   S.hasMore = (data.length >= 1000);
   S.playing = -1;
   S.loading = false;
@@ -274,6 +279,7 @@ function stationRowHtml(st, i) {
 async function doGlobalSearch() {
   const q = (S.searchInput?.value || '').trim();
   if (!q) return;
+  if (S.fetchMode !== 'search') { S.preSearchMode = S.fetchMode; S.preSearchStations = [...S.stations]; }
   S.loading = true; S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0;
   renderList();
   const pf = S.ctx?.proxyFetch ? (u) => S.ctx.proxyFetch(u) : (u) => fetch(u);
@@ -413,6 +419,7 @@ function ensureRadioDom() {
     `<div class="radio-body">` +
       `<div class="radio-search-row">` +
         `<input type="search" class="radio-search" placeholder="Search name, genre, country…" aria-label="Search stations">` +
+        `<button type="button" class="radio-search-clear" aria-label="Clear search" title="Clear">×</button>` +
         `<button type="button" class="radio-search-btn" aria-label="Search all stations">⌕</button>` +
       `</div>` +
       `<div class="radio-list"></div>` +
@@ -433,15 +440,42 @@ function ensureRadioDom() {
   S.listEl = el.querySelector('.radio-list');
   S.loadMoreBtn = el.querySelector('.radio-loadmore');
   S.searchInput = el.querySelector('.radio-search');
+  S.searchClearBtn = el.querySelector('.radio-search-clear');
   S.searchBtn = el.querySelector('.radio-search-btn');
   S.historyEl = el.querySelector('.radio-history-list');
   S.nowPlayingEl = el.querySelector('.radio-nowplaying');
   S.statusEl = el.querySelector('.radio-status');
   if (S.searchInput) {
-    S.searchInput.addEventListener('input', () => { S.searchQuery = S.searchInput.value.trim().toLowerCase(); renderList(); });
+    S.searchInput.addEventListener('input', () => {
+      const v = S.searchInput.value.trim();
+      S.searchQuery = v.toLowerCase();
+      if (v === '' && S.fetchMode === 'search') {
+        // restore location-based list
+        S.fetchMode = S.preSearchMode || 'country';
+        S.stations = [...(S.preSearchStations.length ? S.preSearchStations : (S.locationStations || []))];
+        S.searchQuery = '';
+        S.hasMore = (S.stations.length >= 1000);
+        if (S.regionEl) S.regionEl.textContent = S.stations.length ? `${S.stations.length} stations` : 'No stations nearby';
+        renderList();
+        return;
+      }
+      renderList();
+    });
     S.searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doGlobalSearch(); } });
   }
   if (S.searchBtn) S.searchBtn.addEventListener('click', doGlobalSearch);
+  if (S.searchClearBtn) S.searchClearBtn.addEventListener('click', () => {
+    if (S.searchInput) S.searchInput.value = '';
+    S.searchQuery = '';
+    if (S.fetchMode === 'search') {
+      S.fetchMode = S.preSearchMode || 'country';
+      S.stations = [...(S.preSearchStations.length ? S.preSearchStations : (S.locationStations || []))];
+      S.hasMore = (S.stations.length >= 1000);
+      if (S.regionEl) S.regionEl.textContent = S.stations.length ? `${S.stations.length} stations` : 'No stations nearby';
+    }
+    renderList();
+    S.searchInput?.focus();
+  });
   renderHistory();
   S.regionEl = el.querySelector('.radio-region');
 
