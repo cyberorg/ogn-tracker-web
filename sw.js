@@ -34,6 +34,7 @@ const SHELL = [
   './js/alerts.js',
   './js/weather.js',
   './js/skewt.js',
+  './js/radio.js',
   './js/live-data.js',
   './js/replay-ui.js',
   './js/aircraft-list.js',

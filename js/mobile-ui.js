@@ -193,7 +193,7 @@ document.addEventListener('touchstart', (e) => {
   // controls, not for the swipe-up gesture that opens the aircraft list.
   if (isEditableTarget(el) || el.closest('#mapFilterPanel') || el.closest('#toolbarMenuPanel') ||
       el.closest('#shortcutsModal') || el.closest('#competitionsModal') || el.closest('#searchPanel') ||
-      el.closest('#windAloftChip') || el.closest('.skewt-panel') || el.closest('#trackProfilePanel') ||
+      el.closest('#windAloftChip') || el.closest('.skewt-panel') || el.closest('.radio-panel') || el.closest('#trackProfilePanel') ||
       el.closest('#profilePanel') || el.closest('#profileLauncher') || el.closest('#compReplayTop10') ||
       el.closest('#watchHud') || el.closest('.leaflet-control-watch-hud') ||
       el.closest('#replayBar')) return;

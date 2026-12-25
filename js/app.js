@@ -31,6 +31,7 @@ import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-flow.js';
 import { initSkewt, openSkewtPanel, syncSkewtPanel, skewtMaybeRefresh, skewtSetCrosshair } from './skewt.js';
+import { initRadio, openRadioPanel, syncRadioPanel, setRadioCollapsed, radioMaybeRefresh } from './radio.js';
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, seekReplayToMs, bindReplaySpeedHold } from './replay-ui.js';
 import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './camera.js';
 import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown } from './aircraft-list.js';
@@ -4117,7 +4118,11 @@ const trackProfileLayer = new (L.Layer.extend({
   onAdd() { setTrackProfile(true); },
   onRemove() { setTrackProfile(false); }
 }))();
-const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Weather": windAloftLayer, "Wind Flow": windFlowLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer, "Track Profile": trackProfileLayer };
+const radioLayer = new (L.Layer.extend({
+  onAdd() { syncRadioPanel(); },
+  onRemove() { syncRadioPanel(); }
+}))();
+const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Weather": windAloftLayer, "Wind Flow": windFlowLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer, "Track Profile": trackProfileLayer, "Radio": radioLayer };
 const layersControl = L.control.layers(baseMaps, overlayMaps, { position: 'bottomright' }).addTo(map);
 const layersToggle = layersControl.getContainer()?.querySelector('.leaflet-control-layers-toggle');
 if (layersToggle) {
@@ -4250,6 +4255,29 @@ const TrackProfileLauncherControl = L.Control.extend({
   }
 });
 const trackProfileLauncherControl = new TrackProfileLauncherControl().addTo(map);
+// Collapsed radio launcher, same bottom-right stack.
+const RadioLauncherControl = L.Control.extend({
+  options: { position: 'bottomright' },
+  onAdd: function () {
+    const container = L.DomUtil.create('div', 'leaflet-control-radio-launcher');
+    const button = L.DomUtil.create('button', 'leaflet-control-radio-launcher-btn', container);
+    button.type = 'button';
+    button.id = 'radioLauncher';
+    button.innerHTML = '<svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M4.9 19.1C1 15.2 1 8.8 4.9 4.9M7.8 16.2a5 5 0 0 1 0-7.1M16.2 7.8a5 5 0 0 1 0 7.1M19.1 4.9C23 8.8 23 15.1 19.1 19" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="12" cy="12" r="2" fill="currentColor"/></svg>';
+    const label = 'Show radio panel';
+    button.setAttribute('aria-label', label);
+    button.title = label;
+    container.hidden = true;
+    L.DomEvent.disableClickPropagation(container);
+    L.DomEvent.on(button, 'click', event => {
+      L.DomEvent.preventDefault(event);
+      openRadioPanel();
+    });
+    this._container = container;
+    return container;
+  }
+});
+const radioLauncherControl = new RadioLauncherControl().addTo(map);
 initProfileChart({
   profileLauncherControl: () => profileLauncherControl,
   selectedTracks: () => selectedTracks,
@@ -4458,7 +4486,7 @@ function syncScaleControl() {
 }
 
 const BASE_LAYER_KEYS = { terrain: terrainLayer, satellite: satelliteLayer, osm: osmLayer };
-const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, windFlow: windFlowLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer, clouds: cloudLayer, radar: radarLayer, profile: profileLayer, trackProfile: trackProfileLayer };
+const OVERLAY_KEYS = { atmosphere: atmosphereLayer, thermals1h: thermal1hLayer, thermals: thermalLayer, coverage: coverageLayer, windAloft: windAloftLayer, windFlow: windFlowLayer, airspace: airspaceLayer, task: getTaskLayer(), satelliteLabels: satelliteLabelsLayer, clouds: cloudLayer, radar: radarLayer, profile: profileLayer, trackProfile: trackProfileLayer, radio: radioLayer };
 
 function currentLayerSelection() {
   const baseLayer = Object.keys(BASE_LAYER_KEYS).find(key => map.hasLayer(BASE_LAYER_KEYS[key])) || 'terrain';
@@ -8677,6 +8705,21 @@ initSkewt({
   thermalNormLon: (...a) => thermalNormLon(...a),
 });
 
+initRadio({
+  $: (...a) => $(...a),
+  map: () => map,
+  map3d: () => map3d,
+  map3dActive: () => map3dActive,
+  map3dReady: () => map3dReady,
+  overlayEnabled: () => map.hasLayer(radioLayer),
+  syncLauncher: show => {
+    const c = radioLauncherControl?.getContainer?.();
+    if (c) c.hidden = !show;
+  },
+  proxyFetch: (...a) => proxyFetch(...a),
+  esc: (...a) => esc(...a),
+});
+
 // Offset a coordinate by a distance on a bearing. Used for the DEM relief
 // samples and for drawing the local wind circle.
 
@@ -10690,6 +10733,7 @@ setInterval(() => fetchBircomNodes(false), 60000);
 setInterval(() => {
   syncCineButton();
   skewtMaybeRefresh();
+  radioMaybeRefresh();
   // Keep the cinematic tour alive across reloads / task activation.
   if (!replayActive && cinematicMode && !followedAddress && (activeTask?.() || cineSelectionPoolActive()) && !document.hidden) ensureLiveFollowSmoothRaf();
   if (document.hidden || replayActive) return;

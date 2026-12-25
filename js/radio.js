@@ -1,0 +1,402 @@
+// Radio panel — lists internet-radio stations near the current map centre
+// (Radio Browser API, key-free, CORS-friendly) and plays one. Panel is a
+// floating, collapsible, gesture-contained panel mirroring the Skew-T /
+// track-profile panels. State is persisted in localStorage.
+const LS_COLLAPSED = 'ogn_radio_collapsed';
+const LS_POS = 'ogn_radio_pos';
+const LS_FAVORITES = 'ogn_radio_favorites';
+
+const S = {
+  ctx: null,
+  on: false,
+  collapsed: true,
+  pos: null,
+  el: null,
+  listEl: null,
+  statusEl: null,
+  regionEl: null,
+  audio: null,
+  stations: [],
+  playing: -1,          // index into stations
+  loading: false,
+  lastKey: '',
+  lastFetchMs: 0,
+  favorites: new Set(),
+  drag: null,
+};
+
+function lsGet(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
+
+function esc(s) { return S.ctx?.esc ? S.ctx.esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
+function $ (id) { return S.ctx?.$ ? S.ctx.$(id) : document.getElementById(id); }
+
+function currentCenter() {
+  try {
+    if (S.ctx.map3dActive?.() && S.ctx.map3d?.()) {
+      const c = S.ctx.map3d().getCenter();
+      if (c) return { lat: c.lat, lon: c.lng };
+    }
+  } catch (e) {}
+  try {
+    const c = S.ctx.map?.()?.getCenter?.();
+    if (c) return { lat: c.lat, lon: c.lng };
+  } catch (e) {}
+  return null;
+}
+
+function roundKey(pt) {
+  if (!pt) return '';
+  return `${(+pt.lat).toFixed(2)},${(+pt.lon).toFixed(2)}`;
+}
+
+function proxyFetch(url) {
+  // Radio Browser is CORS-friendly; fetch directly. Fall back to proxyFetch if provided.
+  if (S.ctx?.proxyFetch) {
+    try { return S.ctx.proxyFetch(url); } catch (e) {}
+  }
+  return fetch(url);
+}
+
+async function fetchStations(pt) {
+  if (!pt || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) return;
+  const key = roundKey(pt);
+  if (key === S.lastKey && Date.now() - S.lastFetchMs < 30000) return;
+  S.loading = true; S.lastKey = key; S.lastFetchMs = Date.now();
+  renderList();
+  const url = `https://de1.api.radio-browser.info/json/stations/search?lat=${(+pt.lat).toFixed(4)}&long=${(+pt.lon).toFixed(4)}&radius=100&order=votes&reverse=true&hidebroken=true&limit=50`;
+  let data = null;
+  try {
+    const res = await proxyFetch(url);
+    if (res && res.ok) data = await res.json();
+  } catch (e) { data = null; }
+  if (!Array.isArray(data)) data = [];
+  // widen radius if empty
+  if (data.length === 0) {
+    try {
+      const url2 = `https://de1.api.radio-browser.info/json/stations/search?lat=${(+pt.lat).toFixed(4)}&long=${(+pt.lon).toFixed(4)}&radius=300&order=votes&reverse=true&hidebroken=true&limit=50`;
+      const res2 = await proxyFetch(url2);
+      if (res2 && res2.ok) {
+        const d2 = await res2.json();
+        if (Array.isArray(d2)) data = d2;
+      }
+    } catch (e) {}
+  }
+  S.stations = data;
+  S.playing = -1;
+  S.loading = false;
+  if (S.regionEl) {
+    const c = (data[0]?.country || '').trim();
+    S.regionEl.textContent = data.length ? `${data.length} stations` : 'No stations nearby';
+  }
+  renderList();
+}
+
+function stopPlayback() {
+  if (S.audio) { try { S.audio.pause(); } catch (e) {} }
+  S.playing = -1;
+  updatePlayingUi();
+}
+
+function playIndex(i) {
+  if (i < 0 || i >= S.stations.length) return;
+  const st = S.stations[i];
+  const url = st.url_resolved || st.url;
+  if (!url) return;
+  if (!S.audio) {
+    S.audio = new Audio();
+    S.audio.addEventListener('error', () => {
+      // mark dead and skip
+      const idx = S.playing;
+      if (idx >= 0 && idx < S.stations.length) S.stations[idx]._dead = true;
+      skipNext();
+    });
+    S.audio.addEventListener('playing', updatePlayingUi);
+    S.audio.addEventListener('pause', updatePlayingUi);
+  }
+  S.playing = i;
+  S.audio.src = url;
+  S.audio.volume = 0.7;
+  const p = S.audio.play();
+  if (p && typeof p.catch === 'function') p.catch(() => { /* autoplay blocked */ });
+  updatePlayingUi();
+  renderList();
+}
+
+function skipNext() {
+  if (S.stations.length === 0) return;
+  let i = S.playing + 1;
+  // skip dead
+  while (i < S.stations.length && S.stations[i]._dead) i++;
+  if (i >= S.stations.length) i = 0;
+  if (S.stations[i]?._dead) return;
+  playIndex(i);
+}
+
+function skipPrev() {
+  if (S.stations.length === 0) return;
+  let i = S.playing - 1;
+  if (i < 0) i = S.stations.length - 1;
+  while (i > 0 && S.stations[i]._dead) i--;
+  playIndex(i);
+}
+
+function toggleFavorite(uuid) {
+  if (S.favorites.has(uuid)) S.favorites.delete(uuid); else S.favorites.add(uuid);
+  try { localStorage.setItem(LS_FAVORITES, JSON.stringify([...S.favorites])); } catch (e) {}
+  renderList();
+}
+
+function updatePlayingUi() {
+  // update status text
+  if (S.statusEl) {
+    if (S.playing >= 0 && S.stations[S.playing]) {
+      S.statusEl.textContent = `▶ ${S.stations[S.playing].name || ''}`;
+    } else {
+      S.statusEl.textContent = S.loading ? 'Loading…' : 'Stopped';
+    }
+  }
+}
+
+function stationRowHtml(st, i) {
+  const fav = S.favorites.has(st.stationuuid);
+  const dead = st._dead;
+  const playing = i === S.playing;
+  const tags = (st.tags || '').split(',').filter(Boolean).slice(0, 2).join(', ');
+  const meta = [st.country, tags, st.bitrate ? `${st.bitrate}k` : ''].filter(Boolean).join(' · ');
+  return `<div class="radio-row${playing ? ' is-playing' : ''}${dead ? ' is-dead' : ''}" data-idx="${i}" role="button" tabindex="0">
+    <button type="button" class="radio-play" data-act="play" data-idx="${i}" aria-label="${playing ? 'Stop' : 'Play'} ${esc(st.name || '')}">${playing ? '❚❚' : '▶'}</button>
+    <div class="radio-info">
+      <div class="radio-name">${esc(st.name || 'Unknown station')}</div>
+      <div class="radio-meta">${esc(meta)}</div>
+    </div>
+    <button type="button" class="radio-fav${fav ? ' is-fav' : ''}" data-act="fav" data-idx="${i}" aria-label="Favorite">${fav ? '★' : '☆'}</button>
+  </div>`;
+}
+
+function renderList() {
+  if (!S.listEl) return;
+  if (S.loading) {
+    S.listEl.innerHTML = `<div class="radio-empty">Loading stations…</div>`;
+    return;
+  }
+  if (!S.stations.length) {
+    S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
+    return;
+  }
+  S.listEl.innerHTML = S.stations.map(stationRowHtml).join('');
+}
+
+function ensureRadioDom() {
+  const wrap = S.ctx?.$ ? S.ctx.$('mapWrap') : document.getElementById('mapWrap');
+  if (!wrap) return null;
+  if (S.el) return S.el;
+  const el = document.createElement('div');
+  el.className = 'radio-panel';
+  el.setAttribute('role', 'group');
+  el.setAttribute('aria-label', 'Internet radio');
+  el.hidden = true;
+  el.innerHTML =
+    `<div class="radio-head">` +
+      `<span class="radio-title">Radio</span>` +
+      `<span class="radio-region"></span>` +
+      `<button type="button" class="radio-collapse" aria-label="Collapse radio panel" title="Collapse"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg></button>` +
+    `</div>` +
+    `<div class="radio-body">` +
+      `<div class="radio-list"></div>` +
+    `</div>` +
+    `<div class="radio-foot">` +
+      `<button type="button" class="radio-skip" data-act="prev" aria-label="Previous station">‹</button>` +
+      `<span class="radio-status">Stopped</span>` +
+      `<button type="button" class="radio-skip" data-act="next" aria-label="Next station">›</button>` +
+    `</div>`;
+  wrap.appendChild(el);
+  S.el = el;
+  S.listEl = el.querySelector('.radio-list');
+  S.statusEl = el.querySelector('.radio-status');
+  S.regionEl = el.querySelector('.radio-region');
+
+  // collapse
+  el.querySelector('.radio-collapse').addEventListener('click', () => setRadioCollapsed(true));
+  // foot buttons
+  el.querySelectorAll('[data-act="prev"]').forEach(b => b.addEventListener('click', skipPrev));
+  el.querySelectorAll('[data-act="next"]').forEach(b => b.addEventListener('click', skipNext));
+  // list clicks (delegation)
+  S.listEl.addEventListener('click', e => {
+    const playBtn = e.target.closest?.('[data-act="play"]');
+    const favBtn = e.target.closest?.('[data-act="fav"]');
+    if (playBtn) {
+      const i = parseInt(playBtn.dataset.idx, 10);
+      if (i === S.playing) stopPlayback(); else playIndex(i);
+      return;
+    }
+    if (favBtn) {
+      const i = parseInt(favBtn.dataset.idx, 10);
+      const st = S.stations[i];
+      if (st) toggleFavorite(st.stationuuid);
+      return;
+    }
+    const row = e.target.closest?.('.radio-row');
+    if (row) {
+      const i = parseInt(row.dataset.idx, 10);
+      if (i === S.playing) stopPlayback(); else playIndex(i);
+    }
+  });
+  // keyboard
+  S.listEl.addEventListener('keydown', e => {
+    if (e.key !== 'Enter' && e.key !== ' ') return;
+    const row = e.target.closest?.('.radio-row');
+    if (!row) return;
+    e.preventDefault();
+    const i = parseInt(row.dataset.idx, 10);
+    if (i === S.playing) stopPlayback(); else playIndex(i);
+  });
+
+  // gesture containment (wind-aloft pattern: manual scroll of inner scroller)
+  let touchY = 0;
+  el.addEventListener('touchstart', e => {
+    touchY = e.touches[0]?.clientY ?? 0;
+  }, { passive: true });
+  el.addEventListener('wheel', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const scroller = el.querySelector('.radio-list');
+    if (scroller && scroller.scrollHeight > scroller.clientHeight + 1) {
+      const step = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
+      scroller.scrollTop += e.deltaY * step;
+    }
+  }, { passive: false });
+  el.addEventListener('touchmove', e => {
+    e.preventDefault();
+    e.stopPropagation();
+    const scroller = el.querySelector('.radio-list');
+    if (!scroller || scroller.scrollHeight <= scroller.clientHeight + 1) return;
+    const y = e.touches[0]?.clientY ?? touchY;
+    scroller.scrollTop += touchY - y;
+    touchY = y;
+  }, { passive: false });
+
+  // drag from head
+  const head = el.querySelector('.radio-head');
+  head.addEventListener('pointerdown', e => {
+    if (e.target.closest?.('button')) return;
+    if (e.pointerType === 'mouse' && e.button !== 0) return;
+    const wrap = S.ctx?.$ ? S.ctx.$('mapWrap') : document.getElementById('mapWrap');
+    if (!wrap) return;
+    e.preventDefault();
+    const wrapRect = wrap.getBoundingClientRect();
+    const elRect = el.getBoundingClientRect();
+    S.drag = {
+      pointerId: e.pointerId,
+      startX: e.clientX, startY: e.clientY,
+      startLeft: elRect.left - wrapRect.left,
+      startTop: elRect.top - wrapRect.top,
+      width: elRect.width, height: elRect.height,
+      handle: el,
+    };
+    try { el.setPointerCapture(e.pointerId); } catch (err) {}
+    el.style.bottom = 'auto';
+  });
+  el.addEventListener('pointermove', e => {
+    if (!S.drag || e.pointerId !== S.drag.pointerId) return;
+    e.preventDefault();
+    const wrap = S.ctx?.$ ? S.ctx.$('mapWrap') : document.getElementById('mapWrap');
+    if (!wrap) return;
+    const maxLeft = Math.max(4, wrap.clientWidth - S.drag.width - 4);
+    const maxTop = Math.max(4, wrap.clientHeight - S.drag.height - 4);
+    const pos = {
+      left: Math.min(maxLeft, Math.max(4, S.drag.startLeft + e.clientX - S.drag.startX)),
+      top: Math.min(maxTop, Math.max(4, S.drag.startTop + e.clientY - S.drag.startY)),
+      w: wrap.clientWidth, h: wrap.clientHeight,
+    };
+    S.pos = pos;
+    el.style.left = `${pos.left}px`;
+    el.style.top = `${pos.top}px`;
+    el.style.transform = 'none';
+  });
+  const stopDrag = e => {
+    if (!S.drag || e.pointerId !== S.drag.pointerId) return;
+    try { S.drag.handle.releasePointerCapture(e.pointerId); } catch (err) {}
+    S.drag = null;
+    try { localStorage.setItem(LS_POS, JSON.stringify(S.pos)); } catch (err) {}
+  };
+  window.addEventListener('pointerup', stopDrag);
+  window.addEventListener('pointercancel', stopDrag);
+
+  // apply saved pos
+  if (S.pos) {
+    el.style.left = `${S.pos.left}px`;
+    el.style.top = `${S.pos.top}px`;
+    el.style.bottom = 'auto';
+    el.style.transform = 'none';
+  }
+
+  return el;
+}
+
+function syncRadioPanel() {
+  if (!S.ctx) return;
+  const on = !!S.ctx.overlayEnabled?.();
+  if (!on) {
+    if (S.el) S.el.hidden = true;
+    S.on = false;
+    S.ctx?.syncLauncher?.(false);
+    return;
+  }
+  S.on = true;
+  if (S.collapsed) {
+    if (S.el) S.el.hidden = true;
+    S.ctx?.syncLauncher?.(true);
+    return;
+  }
+  const el = ensureRadioDom();
+  if (!el) return;
+  el.hidden = false;
+  S.ctx?.syncLauncher?.(false);
+  // fetch if needed
+  const pt = currentCenter();
+  if (pt) fetchStations(pt);
+}
+
+function setRadioCollapsed(collapsed) {
+  S.collapsed = !!collapsed;
+  lsSet(LS_COLLAPSED, S.collapsed ? '1' : '0');
+  syncRadioPanel();
+  if (!S.collapsed) {
+    const pt = currentCenter();
+    if (pt) fetchStations(pt);
+  }
+}
+
+function openRadioPanel() {
+  setRadioCollapsed(false);
+}
+
+function radioMaybeRefresh() {
+  if (!S.ctx) return;
+  syncRadioPanel();
+  if (S.collapsed || !S.el || S.el.hidden) return;
+  if (!S.ctx.overlayEnabled?.()) return;
+  const pt = currentCenter();
+  if (!pt) return;
+  const key = roundKey(pt);
+  if (key !== S.lastKey) {
+    // debounce: mark pending by updating lastFetchMs? Just fetch with guard inside fetchStations
+    fetchStations(pt);
+  }
+}
+
+export function initRadio(c) {
+  S.ctx = c;
+  try {
+    const col = lsGet(LS_COLLAPSED);
+    S.collapsed = col == null ? true : col === '1';
+    const p = lsGet(LS_POS);
+    if (p) { try { S.pos = JSON.parse(p); } catch (e) { S.pos = null; } }
+    const fav = lsGet(LS_FAVORITES);
+    if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
+  } catch (e) {}
+  syncRadioPanel();
+}
+
+export { syncRadioPanel, setRadioCollapsed, openRadioPanel, radioMaybeRefresh };
