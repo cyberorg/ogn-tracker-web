@@ -9639,6 +9639,7 @@ function openFilterPanel(focusFirst = true) {
   closeToolbarMenu(false);
   mapFilterPanel.hidden = false;
   bringToFront(mapFilterControl);
+  bringToFront(mapFilterPanel);
   mapFilterToggle.setAttribute('aria-expanded', 'true');
   if (focusFirst) {
     const first = [...mapFilterPanel.querySelectorAll('summary,input,select,button')]
@@ -9668,6 +9669,7 @@ function openToolbarMenu() {
   closeFilterPanel(false);
   toolbarMenuPanel.hidden = false;
   bringToFront(toolbarMenuControl);
+  bringToFront(toolbarMenuPanel);
   toolbarMenuToggle?.setAttribute('aria-expanded', 'true');
 }
 function closeToolbarMenu(restoreFocus = false) {

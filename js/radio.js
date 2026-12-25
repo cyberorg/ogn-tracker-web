@@ -573,6 +573,9 @@ function ensureRadioDom() {
   // already suppressed for .radio-panel via the mobile-ui exclusion list, so
   // we do not need to preventDefault here (which would kill flick scrolling).
 
+  // keep radio above others while interacting
+  el.addEventListener('pointerdown', () => { S.ctx?.bringToFront?.(el); }, true);
+
   // drag from head
   const head = el.querySelector('.radio-head');
   head.addEventListener('pointerdown', e => {
@@ -656,9 +659,11 @@ function syncRadioPanel() {
   el.hidden = false;
   S.ctx?.syncLauncher?.(false);
   S.ctx?.bringToFront?.(el);
+  renderList();
   // fetch if needed
   const pt = currentCenter();
-  if (pt && !cameraLocked()) fetchStations(pt);
+  if (pt) fetchStations(pt);
+  else setTimeout(() => { const p2 = currentCenter(); if (p2) fetchStations(p2); }, 500);
 }
 
 function setRadioCollapsed(collapsed) {
@@ -666,7 +671,7 @@ function setRadioCollapsed(collapsed) {
   lsSet(LS_COLLAPSED, S.collapsed ? '1' : '0');
   if (!S.collapsed) { S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0; }
   syncRadioPanel();
-  if (!S.collapsed && !cameraLocked()) {
+  if (!S.collapsed) {
     const pt = currentCenter();
     if (pt) fetchStations(pt);
   }
