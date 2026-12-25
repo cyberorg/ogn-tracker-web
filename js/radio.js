@@ -217,10 +217,15 @@ async function fetchStations(pt) {
     const c = lsGet(LS_CACHE);
     if (c) {
       const cc = JSON.parse(c);
-      if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 3600000 && cc.key === key && !movedFar) {
+      if (cc && Array.isArray(cc.stations) && Array.isArray(cc.all) && cc.ts && Date.now() - cc.ts < 3600000 && cc.key === key && !movedFar) {
         S.stations = cc.stations;
         S.locationStations = [...cc.stations];
+        S.allCountryStations = Array.isArray(cc.all) ? cc.all : [...cc.stations];
+        S.currentRadius = cc.radius || 200;
+        const shown = new Set(S.stations.map(x => x.stationuuid));
+        S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid));
         S.lastKey = cc.key; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts;
+        S.lastState = cc.state || S.lastState;
         S.cacheTs = cc.ts; S.cacheKey = cc.key;
         renderList();
         return;
@@ -320,12 +325,13 @@ async function fetchStations(pt) {
     const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid);
     if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
   }
-  try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon })); } catch (e) {}
+  try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, all: S.allCountryStations, radius: S.currentRadius, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon, state: regionState, cc: cc })); } catch (e) {}
   S.playing = -1;
   S.loading = false;
   if (S.regionEl) {
     const c = (data[0]?.country || '').trim();
-    const locLabel = regionState ? `${regionState}` : (cc || '');
+    S.lastState = regionState || S.lastState;
+    const locLabel = S.lastState ? `${S.lastState}` : (cc || '');
     S.regionEl.textContent = data.length ? `${data.length} stations · ${locLabel}` : 'No stations nearby';
   }
   renderList();
@@ -974,7 +980,7 @@ export function initRadio(c) {
     if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
     if (!Array.isArray(S.history)) S.history = [];
     const c = lsGet(LS_CACHE);
-    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 3600000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
+    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && Array.isArray(cc.all) && cc.ts && Date.now() - cc.ts < 3600000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.allCountryStations = Array.isArray(cc.all) ? cc.all : [...cc.stations]; S.currentRadius = cc.radius || 200; const shown = new Set(S.stations.map(x => x.stationuuid)); S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid)); S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
   // No auto-refetch on every camera move (live follow moves the map
