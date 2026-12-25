@@ -11,6 +11,7 @@ const S = {
   ctx: null,
   on: false,
   history: [],
+  searchQuery: '',
   collapsed: true,
   pos: null,
   el: null,
@@ -238,6 +239,33 @@ function stationRowHtml(st, i) {
   </div>`;
 }
 
+async function doGlobalSearch() {
+  const q = (S.searchInput?.value || '').trim();
+  if (!q) return;
+  S.loading = true; S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0;
+  renderList();
+  const url = `https://de1.api.radio-browser.info/json/stations/search?name=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=50`;
+  let data = null;
+  try {
+    const res = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(url) : fetch(url));
+    if (res && res.ok) data = await res.json();
+  } catch (e) { data = null; }
+  if (!Array.isArray(data)) data = [];
+  // If name search empty, try tag search.
+  if (data.length === 0) {
+    try {
+      const url2 = `https://de1.api.radio-browser.info/json/stations/search?tag=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=50`;
+      const res2 = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(url2) : fetch(url2));
+      if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2) && d2.length) data = d2; }
+    } catch (e) {}
+  }
+  S.stations = data;
+  S.searchQuery = q.toLowerCase();
+  S.loading = false;
+  if (S.regionEl) S.regionEl.textContent = data.length ? `${data.length} results` : 'No matches';
+  renderList();
+}
+
 function renderList() {
   if (!S.listEl) return;
   if (S.loading) {
@@ -248,6 +276,8 @@ function renderList() {
     S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
     return;
   }
+  // client-side filter by search query
+  const q = S.searchQuery;
   // Favorites always first, then the rest in API (vote) order.
   const hasFav = S.stations.some(st => S.favorites.has(st.stationuuid));
   const order = S.stations.map((st, i) => i).sort((a, b) => {
@@ -255,18 +285,25 @@ function renderList() {
     const fb = S.favorites.has(S.stations[b].stationuuid) ? 0 : 1;
     if (fa !== fb) return fa - fb;
     return a - b;
+  }).filter(i => {
+    if (!q) return true;
+    const st = S.stations[i];
+    const hay = `${st.name || ''} ${st.tags || ''} ${st.country || ''} ${st.state || ''}`.toLowerCase();
+    return hay.includes(q);
   });
+  if (order.length === 0 && S.stations.length) {
+    S.listEl.innerHTML = `<div class="radio-empty">No stations match “${esc(q)}”.</div>`;
+    return;
+  }
   let html = '';
-  if (hasFav) html += `<div class="radio-section">★ Favorites</div>`;
-  html += order.map(i => stationRowHtml(S.stations[i], i)).join('');
-  // Insert a divider between favorites and the rest.
-  if (hasFav) {
+  if (hasFav && !q) {
     const favCount = S.stations.filter(st => S.favorites.has(st.stationuuid)).length;
-    // rebuild with divider after favCount rows
-    const favRows = order.slice(0, favCount).map(i => stationRowHtml(S.stations[i], i)).join('');
-    const restRows = order.slice(favCount).map(i => stationRowHtml(S.stations[i], i)).join('');
+    const favRows = order.filter(i => S.favorites.has(S.stations[i].stationuuid)).map(i => stationRowHtml(S.stations[i], i)).join('');
+    const restRows = order.filter(i => !S.favorites.has(S.stations[i].stationuuid)).map(i => stationRowHtml(S.stations[i], i)).join('');
     html = `<div class="radio-section">★ Favorites</div>` + favRows +
            (restRows ? `<div class="radio-section">Nearby</div>` + restRows : '');
+  } else {
+    html = order.map(i => stationRowHtml(S.stations[i], i)).join('');
   }
   S.listEl.innerHTML = html;
 }
@@ -288,6 +325,10 @@ function ensureRadioDom() {
       `<button type="button" class="radio-collapse" aria-label="Collapse radio panel" title="Collapse"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg></button>` +
     `</div>` +
     `<div class="radio-body">` +
+      `<div class="radio-search-row">` +
+        `<input type="search" class="radio-search" placeholder="Search name, genre, country…" aria-label="Search stations">` +
+        `<button type="button" class="radio-search-btn" aria-label="Search all stations">⌕</button>` +
+      `</div>` +
       `<div class="radio-list"></div>` +
     `</div>` +
     `<div class="radio-nowplaying" hidden></div>` +
@@ -303,9 +344,16 @@ function ensureRadioDom() {
   wrap.appendChild(el);
   S.el = el;
   S.listEl = el.querySelector('.radio-list');
+  S.searchInput = el.querySelector('.radio-search');
+  S.searchBtn = el.querySelector('.radio-search-btn');
   S.nowPlayingEl = el.querySelector('.radio-nowplaying');
   S.historyEl = el.querySelector('.radio-history-list');
   S.statusEl = el.querySelector('.radio-status');
+  if (S.searchInput) {
+    S.searchInput.addEventListener('input', () => { S.searchQuery = S.searchInput.value.trim().toLowerCase(); renderList(); });
+    S.searchInput.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); doGlobalSearch(); } });
+  }
+  if (S.searchBtn) S.searchBtn.addEventListener('click', doGlobalSearch);
   renderHistory();
   S.regionEl = el.querySelector('.radio-region');
 
