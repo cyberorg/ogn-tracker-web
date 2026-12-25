@@ -8712,6 +8712,7 @@ initRadio({
   map3dActive: () => map3dActive,
   map3dReady: () => map3dReady,
   overlayEnabled: () => map.hasLayer(radioLayer),
+  cinematicMode: () => cinematicMode,
   syncLauncher: show => {
     const c = radioLauncherControl?.getContainer?.();
     if (c) c.hidden = !show;

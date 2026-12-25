@@ -21,6 +21,8 @@ const S = {
   loading: false,
   lastKey: '',
   lastFetchMs: 0,
+  lastLat: null,
+  lastLon: null,
   favorites: new Set(),
   drag: null,
 };
@@ -61,8 +63,17 @@ function proxyFetch(url) {
 async function fetchStations(pt) {
   if (!pt || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) return;
   const key = roundKey(pt);
-  if (key === S.lastKey && Date.now() - S.lastFetchMs < 30000) return;
+  // Refetch when the centre moved meaningfully, even if the rounded key is
+  // unchanged, so the list tracks the viewport.
+  let movedFar = false;
+  if (S.lastLat != null && S.lastLon != null) {
+    const dlat = Math.abs(+pt.lat - S.lastLat);
+    const dlon = Math.abs(+pt.lon - S.lastLon);
+    if (dlat > 0.05 || dlon > 0.05) movedFar = true;
+  }
+  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 15000) return;
   S.loading = true; S.lastKey = key; S.lastFetchMs = Date.now();
+  S.lastLat = +pt.lat; S.lastLon = +pt.lon;
   renderList();
   const url = `https://de1.api.radio-browser.info/json/stations/search?lat=${(+pt.lat).toFixed(4)}&long=${(+pt.lon).toFixed(4)}&radius=100&order=votes&reverse=true&hidebroken=true&limit=50`;
   let data = null;
@@ -200,6 +211,7 @@ function ensureRadioDom() {
     `<div class="radio-head">` +
       `<span class="radio-title">Radio</span>` +
       `<span class="radio-region"></span>` +
+      `<button type="button" class="radio-refresh" aria-label="Refresh stations for this area" title="Refresh">↻</button>` +
       `<button type="button" class="radio-collapse" aria-label="Collapse radio panel" title="Collapse"><svg viewBox="0 0 16 16" aria-hidden="true" focusable="false"><path d="M3 6l5 5 5-5"/></svg></button>` +
     `</div>` +
     `<div class="radio-body">` +
@@ -218,6 +230,12 @@ function ensureRadioDom() {
 
   // collapse
   el.querySelector('.radio-collapse').addEventListener('click', () => setRadioCollapsed(true));
+  const rb = el.querySelector('.radio-refresh');
+  if (rb) rb.addEventListener('click', () => {
+    S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0;
+    const pt = currentCenter();
+    if (pt) fetchStations(pt);
+  });
   // foot buttons
   el.querySelectorAll('[data-act="prev"]').forEach(b => b.addEventListener('click', skipPrev));
   el.querySelectorAll('[data-act="next"]').forEach(b => b.addEventListener('click', skipNext));
@@ -359,14 +377,15 @@ function syncRadioPanel() {
   S.ctx?.syncLauncher?.(false);
   // fetch if needed
   const pt = currentCenter();
-  if (pt) fetchStations(pt);
+  if (pt && !S.ctx?.cinematicMode?.()) fetchStations(pt);
 }
 
 function setRadioCollapsed(collapsed) {
   S.collapsed = !!collapsed;
   lsSet(LS_COLLAPSED, S.collapsed ? '1' : '0');
+  if (!S.collapsed) { S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0; }
   syncRadioPanel();
-  if (!S.collapsed) {
+  if (!S.collapsed && !S.ctx?.cinematicMode?.()) {
     const pt = currentCenter();
     if (pt) fetchStations(pt);
   }
@@ -381,11 +400,15 @@ function radioMaybeRefresh() {
   syncRadioPanel();
   if (S.collapsed || !S.el || S.el.hidden) return;
   if (!S.ctx.overlayEnabled?.()) return;
+  if (S.ctx?.cinematicMode?.()) return;
   const pt = currentCenter();
   if (!pt) return;
   const key = roundKey(pt);
-  if (key !== S.lastKey) {
-    // debounce: mark pending by updating lastFetchMs? Just fetch with guard inside fetchStations
+  let movedFar = false;
+  if (S.lastLat != null && S.lastLon != null) {
+    if (Math.abs(+pt.lat - S.lastLat) > 0.05 || Math.abs(+pt.lon - S.lastLon) > 0.05) movedFar = true;
+  }
+  if (key !== S.lastKey || movedFar) {
     fetchStations(pt);
   }
 }
@@ -406,6 +429,20 @@ export function initRadio(c) {
     if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
+  // Refetch on viewport move so the list follows the map.
+  try {
+    const m = S.ctx.map?.();
+    if (m && typeof m.on === 'function') {
+      m.on('moveend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
+      m.on('zoomend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
+    }
+  } catch (e) {}
+  try {
+    const m3 = S.ctx.map3d?.();
+    if (m3 && typeof m3.on === 'function') {
+      m3.on('moveend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
+    }
+  } catch (e) {}
 }
 
 export { syncRadioPanel, setRadioCollapsed, openRadioPanel, radioMaybeRefresh };
