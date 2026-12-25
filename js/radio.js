@@ -325,10 +325,14 @@ function ensureRadioDom() {
 
   // apply saved pos
   if (S.pos) {
-    el.style.left = `${S.pos.left}px`;
-    el.style.top = `${S.pos.top}px`;
-    el.style.bottom = 'auto';
-    el.style.transform = 'none';
+    const vh = window.innerHeight || 800;
+    if (S.pos.top < 0 || S.pos.top > vh - 40) { S.pos = null; try { localStorage.removeItem(LS_POS); } catch (e) {} }
+    else {
+      el.style.left = `${S.pos.left}px`;
+      el.style.top = `${S.pos.top}px`;
+      el.style.bottom = 'auto';
+      el.style.transform = 'none';
+    }
   }
 
   return el;
@@ -392,7 +396,12 @@ export function initRadio(c) {
     const col = lsGet(LS_COLLAPSED);
     S.collapsed = col == null ? true : col === '1';
     const p = lsGet(LS_POS);
-    if (p) { try { S.pos = JSON.parse(p); } catch (e) { S.pos = null; } }
+    if (p) { try {
+      const pp = JSON.parse(p);
+      const vh = (typeof window !== 'undefined' && window.innerHeight) ? window.innerHeight : 800;
+      if (pp && Number.isFinite(pp.top) && pp.top >= 0 && pp.top < vh - 40 && Number.isFinite(pp.left) && pp.left >= 0) S.pos = pp;
+      else { S.pos = null; try { localStorage.removeItem(LS_POS); } catch (e) {} }
+    } catch (e) { S.pos = null; } }
     const fav = lsGet(LS_FAVORITES);
     if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
   } catch (e) {}

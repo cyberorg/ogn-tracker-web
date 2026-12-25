@@ -1050,7 +1050,7 @@ html.list-mode .list-back-to-map{display:grid}
 .wind-aloft-chip.has-readings{width:min(296px,calc(100vw - 16px));max-width:min(296px,calc(100vw - 16px))}
 .wind-aloft-chip[hidden]{display:none}
 /* Skew-T forecast panel: chip-style shell, near-solid plot (see skewt.js). */
-.skewt-panel{position:absolute;left:50%;bottom:calc(15% + 18px);transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:min(440px,calc(100vw - 16px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.skewt-panel{position:absolute;left:50%;bottom:calc(15% + 18px);transform:translateX(-50%);z-index:calc(var(--overlay-z) - 1);display:flex;flex-direction:column;width:min(440px,calc(100vw - 16px));max-height:45vh;padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .skewt-panel[hidden]{display:none}
 .skewt-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;min-height:32px;touch-action:none;cursor:move;user-select:none}
 .skewt-title-icon{display:inline-flex;align-items:center;color:var(--focus);flex:0 0 auto}
@@ -1451,7 +1451,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 }
 
 /* Radio panel (js/radio.js) — internet radio stations near the map centre. */
-.radio-panel{position:absolute;left:12px;bottom:calc(15% + 18px);z-index:calc(var(--overlay-z) + 2);display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));max-height:calc(100% - 60px);padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
+.radio-panel{position:absolute;left:12px;bottom:calc(15% + 18px);z-index:calc(var(--overlay-z) + 2);display:flex;flex-direction:column;width:min(360px,calc(100vw - 24px));max-height:45vh;padding:5px 8px;border:1px solid color-mix(in srgb,var(--focus) 65%,transparent);border-radius:9px;background:rgba(23,35,47,.65);background:color-mix(in srgb,var(--panel) 68%,transparent);color:var(--text);font-size:11px;font-weight:700;box-shadow:0 3px 12px #0009;pointer-events:auto;overflow:hidden;touch-action:none;overscroll-behavior:contain}
 .radio-panel[hidden]{display:none}
 .radio-head{display:flex;align-items:center;gap:6px;margin-bottom:4px;min-height:32px;touch-action:none;cursor:move;user-select:none}
 .radio-title{white-space:nowrap;flex:0 0 auto}
@@ -1474,6 +1474,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-foot{display:flex;align-items:center;gap:6px;padding-top:4px;flex:0 0 auto}
 .radio-skip{flex:0 0 auto;min-width:26px;height:26px;padding:0 3px;border-radius:4px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;line-height:1;font-size:13px}
 .radio-status{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted-light)}
+@media (max-width: 720px){.radio-panel{left:8px;right:8px;width:auto;max-height:40vh;bottom:calc(var(--edge-gutter) + 70px);}}
 .leaflet-control-radio-launcher{margin-top:0}
 .leaflet-control-radio-launcher[hidden]{display:none!important}
 .leaflet-control-radio-launcher-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
