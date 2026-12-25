@@ -417,7 +417,6 @@ function playIndex(i) {
     if (S.statusEl) S.statusEl.textContent = `Station slow, playing next…`;
     skipNext();
   }, 5000);
-  updatePlayingUi();
   renderList();
 }
 
