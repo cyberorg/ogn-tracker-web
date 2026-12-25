@@ -41,7 +41,7 @@ const S = {
   lastFetchMs: 0,
   lastLat: null,
   lastLon: null,
-  favorites: new Set(),
+  favorites: [],
   drag: null,
 };
 
@@ -257,9 +257,13 @@ function skipPrev() {
   playIndex(i);
 }
 
-function toggleFavorite(uuid) {
-  if (S.favorites.has(uuid)) S.favorites.delete(uuid); else S.favorites.add(uuid);
-  try { localStorage.setItem(LS_FAVORITES, JSON.stringify([...S.favorites])); } catch (e) {}
+function isFav(uuid) { return (S.favorites || []).some(f => f && f.stationuuid === uuid); }
+function toggleFavorite(st) {
+  if (!st) return;
+  const uuid = st.stationuuid;
+  if (isFav(uuid)) S.favorites = S.favorites.filter(f => f.stationuuid !== uuid);
+  else S.favorites = [st, ...S.favorites];
+  try { localStorage.setItem(LS_FAVORITES, JSON.stringify(S.favorites)); } catch (e) {}
   renderList();
 }
 
@@ -285,7 +289,7 @@ function renderHistory() {
         <div class="radio-name">${esc(h.name || 'Unknown')}</div>
         <div class="radio-meta">${esc(h.country || '')}</div>
       </div>
-      <button type="button" class="radio-fav${S.favorites.has(h.stationuuid) ? ' is-fav' : ''}" data-act="hist-fav" aria-label="Favorite">${S.favorites.has(h.stationuuid) ? '★' : '☆'}</button>
+      <button type="button" class="radio-fav${isFav(h.stationuuid) ? ' is-fav' : ''}" data-act="hist-fav" aria-label="Favorite">${isFav(h.stationuuid) ? '★' : '☆'}</button>
     </div>`).join('');
   // fav toggle
   S.historyEl.querySelectorAll('[data-act="hist-fav"]').forEach(btn => {
@@ -293,11 +297,12 @@ function renderHistory() {
       e.stopPropagation();
       const row = btn.closest('.radio-history-row');
       const uuid = row?.dataset.histUuid;
+      const name = row?.dataset.histName;
+      const url = row?.dataset.histUrl;
       if (!uuid) return;
-      if (S.favorites.has(uuid)) S.favorites.delete(uuid); else S.favorites.add(uuid);
-      try { localStorage.setItem(LS_FAVORITES, JSON.stringify([...S.favorites])); } catch (e) {}
+      const st = { stationuuid: uuid, name: name, url: url, url_resolved: url };
+      toggleFavorite(st);
       renderHistory();
-      renderList();
     });
   });
   // click to play
@@ -317,8 +322,20 @@ function renderHistory() {
   });
 }
 
+function favRowHtml(st) {
+  const meta = [st.country, (st.tags || '').split(',').filter(Boolean).slice(0,2).join(', '), st.bitrate ? `${st.bitrate}k` : ''].filter(Boolean).join(' · ');
+  return `<div class="radio-row" data-fav-uuid="${esc(st.stationuuid || '')}" role="button" tabindex="0">
+    <button type="button" class="radio-play" data-act="fav-play" data-url="${esc(st.url_resolved || st.url || '')}" data-name="${esc(st.name || '')}" aria-label="Play ${esc(st.name || '')}">▶</button>
+    <div class="radio-info">
+      <div class="radio-name">${esc(st.name || 'Unknown')}</div>
+      <div class="radio-meta">${esc(meta)}</div>
+    </div>
+    <button type="button" class="radio-fav is-fav" data-act="fav-row" data-uuid="${esc(st.stationuuid || '')}" aria-label="Unfavorite">★</button>
+  </div>`;
+}
+
 function stationRowHtml(st, i) {
-  const fav = S.favorites.has(st.stationuuid);
+  const fav = isFav(st.stationuuid);
   const dead = st._dead;
   const playing = i === S.playing;
   const tags = (st.tags || '').split(',').filter(Boolean).slice(0, 2).join(', ');
@@ -419,40 +436,53 @@ function renderList() {
     S.listEl.innerHTML = `<div class="radio-empty">Loading stations…</div>`;
     return;
   }
-  if (!S.stations.length) {
-    S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
-    return;
-  }
-  // client-side filter by search query
   const q = S.searchQuery;
-  // Favorites always first, then the rest in API (vote) order.
-  const hasFav = S.stations.some(st => S.favorites.has(st.stationuuid));
-  const order = S.stations.map((st, i) => i).sort((a, b) => {
-    const fa = S.favorites.has(S.stations[a].stationuuid) ? 0 : 1;
-    const fb = S.favorites.has(S.stations[b].stationuuid) ? 0 : 1;
-    if (fa !== fb) return fa - fb;
-    return a - b;
-  }).filter(i => {
-    if (!q) return true;
-    const st = S.stations[i];
+  // Build favorite rows (always shown, even if not in current location list).
+  const favStations = (S.favorites || []).filter(Boolean);
+  const favFiltered = q ? favStations.filter(st => {
     const hay = `${st.name || ''} ${st.tags || ''} ${st.country || ''} ${st.state || ''}`.toLowerCase();
     return hay.includes(q);
-  });
-  if (order.length === 0 && S.stations.length) {
-    S.listEl.innerHTML = `<div class="radio-empty">No stations match “${esc(q)}”.</div>`;
+  }) : favStations;
+  // Location stations excluding favorites.
+  const locStations = (S.stations || []).filter(st => !isFav(st.stationuuid));
+  const locFiltered = q ? locStations.filter(st => {
+    const hay = `${st.name || ''} ${st.tags || ''} ${st.country || ''} ${st.state || ''}`.toLowerCase();
+    return hay.includes(q);
+  }) : locStations;
+
+  if (!favFiltered.length && !locFiltered.length) {
+    if (S.stations.length || favStations.length) {
+      S.listEl.innerHTML = `<div class="radio-empty">No stations match “${esc(q)}”.</div>`;
+    } else {
+      S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
+    }
     return;
   }
   let html = '';
-  if (hasFav && !q) {
-    const favCount = S.stations.filter(st => S.favorites.has(st.stationuuid)).length;
-    const favRows = order.filter(i => S.favorites.has(S.stations[i].stationuuid)).map(i => stationRowHtml(S.stations[i], i)).join('');
-    const restRows = order.filter(i => !S.favorites.has(S.stations[i].stationuuid)).map(i => stationRowHtml(S.stations[i], i)).join('');
-    html = `<div class="radio-section">★ Favorites</div>` + favRows +
-           (restRows ? `<div class="radio-section">Nearby</div>` + restRows : '');
-  } else {
-    html = order.map(i => stationRowHtml(S.stations[i], i)).join('');
+  if (favFiltered.length) {
+    html += `<div class="radio-section">★ Favorites</div>`;
+    html += favFiltered.map(st => favRowHtml(st)).join('');
+  }
+  if (locFiltered.length) {
+    if (favFiltered.length) html += `<div class="radio-section">Nearby</div>`;
+    // map back to indices in S.stations for playIndex
+    html += locFiltered.map(st => {
+      const i = S.stations.indexOf(st);
+      return stationRowHtml(st, i >= 0 ? i : 0);
+    }).join('');
   }
   S.listEl.innerHTML = html;
+
+  // wire fav toggles in location rows (already handled by delegation? stationRowHtml rows need data-idx)
+  // wire fav toggles in favorite rows
+  S.listEl.querySelectorAll('[data-act="fav-row"]').forEach(btn => {
+    btn.addEventListener('click', (e) => {
+      e.stopPropagation();
+      const uuid = btn.dataset.uuid;
+      const st = (S.favorites || []).find(f => f.stationuuid === uuid);
+      if (st) toggleFavorite(st);
+    });
+  });
 }
 
 function ensureRadioDom() {
@@ -571,9 +601,37 @@ function ensureRadioDom() {
       if (st) toggleFavorite(st.stationuuid);
       return;
     }
+    const favPlay = e.target.closest?.('[data-act="fav-play"]');
+    if (favPlay) {
+      const url = favPlay.dataset.url;
+      const name = favPlay.dataset.name;
+      if (!url) return;
+      if (!S.audio) S.audio = new Audio();
+      S.audio.src = url;
+      S.audio.volume = 0.7;
+      const p = S.audio.play();
+      if (p && typeof p.catch === 'function') p.catch(() => {});
+      if (S.statusEl) S.statusEl.textContent = `▶ ${name || ''}`;
+      if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+      return;
+    }
     const row = e.target.closest?.('.radio-row');
     if (row) {
+      if (row.dataset.favUuid) {
+        const st = (S.favorites || []).find(f => f.stationuuid === row.dataset.favUuid);
+        if (st) {
+          if (!S.audio) S.audio = new Audio();
+          S.audio.src = st.url_resolved || st.url;
+          S.audio.volume = 0.7;
+          const p = S.audio.play();
+          if (p && typeof p.catch === 'function') p.catch(() => {});
+          if (S.statusEl) S.statusEl.textContent = `▶ ${st.name || ''}`;
+          if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+        }
+        return;
+      }
       const i = parseInt(row.dataset.idx, 10);
+      if (Number.isNaN(i)) return;
       if (i === S.playing) stopPlayback(); else playIndex(i);
     }
   });
@@ -733,7 +791,12 @@ export function initRadio(c) {
       else { S.pos = null; try { localStorage.removeItem(LS_POS); } catch (e) {} }
     } catch (e) { S.pos = null; } }
     const fav = lsGet(LS_FAVORITES);
-    if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
+    if (fav) { try {
+      const parsed = JSON.parse(fav);
+      if (Array.isArray(parsed)) {
+        S.favorites = parsed.map(x => (typeof x === 'string' ? { stationuuid: x } : x)).filter(Boolean);
+      }
+    } catch (e) { S.favorites = []; } }
     const hist = lsGet(LS_HISTORY);
     if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
     if (!Array.isArray(S.history)) S.history = [];
