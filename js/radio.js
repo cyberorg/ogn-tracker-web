@@ -33,6 +33,7 @@ function lsSet(k, v) { try { localStorage.setItem(k, v); } catch (e) {} }
 function esc(s) { return S.ctx?.esc ? S.ctx.esc(s) : String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 function $ (id) { return S.ctx?.$ ? S.ctx.$(id) : document.getElementById(id); }
 
+function cameraLocked() { return !!(S.ctx?.cinematicMode?.() || S.ctx?.followActive?.()); }
 function currentCenter() {
   try {
     if (S.ctx.map3dActive?.() && S.ctx.map3d?.()) {
@@ -69,9 +70,9 @@ async function fetchStations(pt) {
   if (S.lastLat != null && S.lastLon != null) {
     const dlat = Math.abs(+pt.lat - S.lastLat);
     const dlon = Math.abs(+pt.lon - S.lastLon);
-    if (dlat > 0.05 || dlon > 0.05) movedFar = true;
+    if (dlat > 0.1 || dlon > 0.1) movedFar = true;
   }
-  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 15000) return;
+  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 60000) return;
   S.loading = true; S.lastKey = key; S.lastFetchMs = Date.now();
   S.lastLat = +pt.lat; S.lastLon = +pt.lon;
   renderList();
@@ -195,7 +196,27 @@ function renderList() {
     S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
     return;
   }
-  S.listEl.innerHTML = S.stations.map(stationRowHtml).join('');
+  // Favorites always first, then the rest in API (vote) order.
+  const hasFav = S.stations.some(st => S.favorites.has(st.stationuuid));
+  const order = S.stations.map((st, i) => i).sort((a, b) => {
+    const fa = S.favorites.has(S.stations[a].stationuuid) ? 0 : 1;
+    const fb = S.favorites.has(S.stations[b].stationuuid) ? 0 : 1;
+    if (fa !== fb) return fa - fb;
+    return a - b;
+  });
+  let html = '';
+  if (hasFav) html += `<div class="radio-section">★ Favorites</div>`;
+  html += order.map(i => stationRowHtml(S.stations[i], i)).join('');
+  // Insert a divider between favorites and the rest.
+  if (hasFav) {
+    const favCount = S.stations.filter(st => S.favorites.has(st.stationuuid)).length;
+    // rebuild with divider after favCount rows
+    const favRows = order.slice(0, favCount).map(i => stationRowHtml(S.stations[i], i)).join('');
+    const restRows = order.slice(favCount).map(i => stationRowHtml(S.stations[i], i)).join('');
+    html = `<div class="radio-section">★ Favorites</div>` + favRows +
+           (restRows ? `<div class="radio-section">Nearby</div>` + restRows : '');
+  }
+  S.listEl.innerHTML = html;
 }
 
 function ensureRadioDom() {
@@ -377,7 +398,7 @@ function syncRadioPanel() {
   S.ctx?.syncLauncher?.(false);
   // fetch if needed
   const pt = currentCenter();
-  if (pt && !S.ctx?.cinematicMode?.()) fetchStations(pt);
+  if (pt && !cameraLocked()) fetchStations(pt);
 }
 
 function setRadioCollapsed(collapsed) {
@@ -385,7 +406,7 @@ function setRadioCollapsed(collapsed) {
   lsSet(LS_COLLAPSED, S.collapsed ? '1' : '0');
   if (!S.collapsed) { S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0; }
   syncRadioPanel();
-  if (!S.collapsed && !S.ctx?.cinematicMode?.()) {
+  if (!S.collapsed && !cameraLocked()) {
     const pt = currentCenter();
     if (pt) fetchStations(pt);
   }
@@ -400,13 +421,13 @@ function radioMaybeRefresh() {
   syncRadioPanel();
   if (S.collapsed || !S.el || S.el.hidden) return;
   if (!S.ctx.overlayEnabled?.()) return;
-  if (S.ctx?.cinematicMode?.()) return;
+  if (cameraLocked()) return;
   const pt = currentCenter();
   if (!pt) return;
   const key = roundKey(pt);
   let movedFar = false;
   if (S.lastLat != null && S.lastLon != null) {
-    if (Math.abs(+pt.lat - S.lastLat) > 0.05 || Math.abs(+pt.lon - S.lastLon) > 0.05) movedFar = true;
+    if (Math.abs(+pt.lat - S.lastLat) > 0.1 || Math.abs(+pt.lon - S.lastLon) > 0.1) movedFar = true;
   }
   if (key !== S.lastKey || movedFar) {
     fetchStations(pt);
@@ -429,20 +450,9 @@ export function initRadio(c) {
     if (fav) { try { S.favorites = new Set(JSON.parse(fav)); } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
-  // Refetch on viewport move so the list follows the map.
-  try {
-    const m = S.ctx.map?.();
-    if (m && typeof m.on === 'function') {
-      m.on('moveend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
-      m.on('zoomend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
-    }
-  } catch (e) {}
-  try {
-    const m3 = S.ctx.map3d?.();
-    if (m3 && typeof m3.on === 'function') {
-      m3.on('moveend', () => { if (!S.collapsed && S.on && !S.ctx?.cinematicMode?.()) { S.lastKey=''; S.lastLat=null; S.lastLon=null; S.lastFetchMs=0; const pt = currentCenter(); if (pt) fetchStations(pt); } });
-    }
-  } catch (e) {}
+  // No auto-refetch on every camera move (live follow moves the map
+  // continuously and would spam the API). The tick-based refresh below plus
+  // the manual refresh button cover viewport changes.
 }
 
 export { syncRadioPanel, setRadioCollapsed, openRadioPanel, radioMaybeRefresh };

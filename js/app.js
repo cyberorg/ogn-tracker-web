@@ -620,6 +620,7 @@ initPrefs({
   varioSoundOn: () => varioSoundOn,
   varioSoundSinkOn: () => varioSoundSinkOn,
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   cineSlowmoOn: () => cineSlowmoOn,
   s3dAltitudeLine: () => s3dAltitudeLine,
   s3dHighContrast: () => s3dHighContrast,
@@ -1631,6 +1632,7 @@ initS3dMarkers({
   followFpvActive: () => followFpvActive,
   replayChaseActive: () => replayChaseActive,
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   followedAddress: () => followedAddress,
   activeTrackAddress: () => activeTrackAddress,
   selectedTracks: () => selectedTracks,
@@ -2352,6 +2354,7 @@ initCineExtra({
   followChaseActive: () => followChaseActive,
   followFpvActive: () => followFpvActive,
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
 });
 let ccTiltDrag = null;              // active CC pointer-drag tilt gesture
 let ccTouchPan = null;           // active CC single-finger touch pan gesture
@@ -5661,6 +5664,7 @@ initFollowCamera({
   get liveFollowSmoothRaf() { return liveFollowSmoothRaf; },
   set liveFollowSmoothRaf(v) { liveFollowSmoothRaf = v; },
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   activeTask: () => activeTask,
   cineSelectionPoolActive: (...a) => cineSelectionPoolActive(...a),
   syncWatchHud: (...a) => syncWatchHud(...a),
@@ -6210,6 +6214,7 @@ initCamera({
   replayActive: () => replayActive,
   replaySpeed: () => replaySpeed(),
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   autoGlobeActive: () => autoGlobeActive,
   measureMode: () => measureMode,
   followedAddress: () => followedAddress,
@@ -8713,6 +8718,7 @@ initRadio({
   map3dReady: () => map3dReady,
   overlayEnabled: () => map.hasLayer(radioLayer),
   cinematicMode: () => cinematicMode,
+  followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   syncLauncher: show => {
     const c = radioLauncherControl?.getContainer?.();
     if (c) c.hidden = !show;

@@ -1457,6 +1457,8 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-title{white-space:nowrap;flex:0 0 auto}
 .radio-region{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;font-weight:500;color:var(--muted-light)}
 .radio-collapse{display:grid;place-items:center;width:32px;height:32px;min-width:32px;padding:0;border:0;border-radius:5px;background:transparent;color:var(--muted);font-size:14px;font-weight:700;line-height:1;cursor:pointer;flex:0 0 auto}
+.radio-refresh{display:grid;place-items:center;width:26px;height:26px;min-width:26px;padding:0;border:1px solid var(--line);border-radius:5px;background:var(--control-bg);color:var(--muted-light);font-size:14px;font-weight:700;line-height:1;cursor:pointer;flex:0 0 auto}
+.radio-refresh:hover,.radio-refresh:focus-visible{color:var(--text);outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-collapse svg{display:block;width:14px;height:14px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .radio-collapse:hover,.radio-collapse:focus-visible{background:transparent;color:#fff;outline:none}
 .radio-body{flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
@@ -1470,6 +1472,7 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-meta{font-size:9px;color:var(--muted-light);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .radio-fav{flex:0 0 auto;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:14px;line-height:1}
 .radio-fav.is-fav{color:var(--accent)}
+.radio-section{padding:6px 2px 2px;font-size:9px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);margin-bottom:2px}
 .radio-empty{padding:8px 4px;color:var(--muted);font-size:10px;font-weight:500;text-align:center}
 .radio-foot{display:flex;align-items:center;gap:6px;padding-top:4px;flex:0 0 auto}
 .radio-skip{flex:0 0 auto;min-width:26px;height:26px;padding:0 3px;border-radius:4px;border:1px solid var(--line);background:var(--panel);color:var(--text);cursor:pointer;line-height:1;font-size:13px}
