@@ -6530,8 +6530,9 @@ function focusSelectedAircraftOnMap(address, fallbackAircraft = null, openPopup 
   // activation can restore the popup and altitude-corrected camera itself.
   pending3DFocusZoom = SELECT_FOCUS_ZOOM_3D;
   pending3DFocusAddress = openPopup ? (String(address || '').toLowerCase() || null) : null;
-  // Center the popup itself (not the map) for the active selection.
-  openAircraftOnMap(address, a, SELECT_FOCUS_ZOOM_3D, openPopup);
+  // Center exactly on the aircraft: no altitude/pitch or course offset for a
+  // one-time list selection (matches the 2D path which centres on ground).
+  openAircraftOnMap(address, a, SELECT_FOCUS_ZOOM_3D, openPopup, true);
   return true;
 }
 

@@ -136,7 +136,7 @@ function updateUrlHash(force = false) {
     ctx._urlHashTimer = setTimeout(doUpdate, wait);
   }
 }
-function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true) {
+function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true, centerExact = false) {
   if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive()) return false;
   address = ctx.canonicalAddress(address);
   if (!address) return false;
@@ -175,18 +175,27 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       // like user input before the final centred camera lands.
       ctx.arm3DCameraStop(before.lng, before.lat, zoom3D);
       ctx.map3d().jumpTo({ zoom: zoom3D });
-      dest = ctx.s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;
-      const course = Number(a.course ?? a.track);
-      const camOpts = { center: [dest.lng, dest.lat] };
-      if (Number.isFinite(course)) {
-        const normCourse = ((course % 360) + 360) % 360;
-        const backBearing = (normCourse + 180) % 360;
-        const backM = 350;
-        const dLat = (backM / 111320) * Math.cos(backBearing * Math.PI / 180);
-        const dLng = (backM / (111320 * Math.max(0.2, Math.cos(dest.lat * Math.PI / 180)))) * Math.sin(backBearing * Math.PI / 180);
-        dest = L.latLng(dest.lat + dLat, ctx.s3dWrapLon(dest.lng + dLng));
+      if (centerExact) {
+        // List selection: centre exactly on the aircraft, no altitude/pitch
+        // correction or course offset. Matches the 2D path which centres on
+        // ground directly.
+        dest = ground;
         camOpts.center = [dest.lng, dest.lat];
-        camOpts.bearing = normCourse;
+      } else {
+        dest = ctx.s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;
+        const course = Number(a.course ?? a.track);
+        const camOptsLocal = { center: [dest.lng, dest.lat] };
+        if (Number.isFinite(course)) {
+          const normCourse = ((course % 360) + 360) % 360;
+          const backBearing = (normCourse + 180) % 360;
+          const backM = 350;
+          const dLat = (backM / 111320) * Math.cos(backBearing * Math.PI / 180);
+          const dLng = (backM / (111320 * Math.max(0.2, Math.cos(dest.lat * Math.PI / 180)))) * Math.sin(backBearing * Math.PI / 180);
+          dest = L.latLng(dest.lat + dLat, ctx.s3dWrapLon(dest.lng + dLng));
+          camOptsLocal.center = [dest.lng, dest.lat];
+          camOptsLocal.bearing = normCourse;
+        }
+        Object.assign(camOpts, camOptsLocal);
       }
       ctx.armLeafletCameraStop(dest.lat, dest.lng, ctx.map().getZoom());
       ctx.arm3DCameraStop(dest.lng, dest.lat, zoom3D);
