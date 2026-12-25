@@ -1721,7 +1721,11 @@ function s3dProjectMercatorWithMatrix(mx, my, mz, m) {
   const clipX = m[0] * mx + m[4] * my + m[8] * mz + m[12];
   const clipY = m[1] * mx + m[5] * my + m[9] * mz + m[13];
   const clipW = m[3] * mx + m[7] * my + m[11] * mz + m[15];
-  if (!Number.isFinite(clipW) || clipW <= 1e-7) return null;
+  // Reject points at or behind the camera plane (clipW <= 0). A negative
+  // clipW means the point is behind the camera; after the ndc division the
+  // sign flip can map it to valid on-screen coordinates, leaking distant
+  // aircraft into the viewport test when the camera is pitched.
+  if (!Number.isFinite(clipW) || clipW <= 0) return null;
   const ndcX = clipX / clipW;
   const ndcY = clipY / clipW;
   const x = (ndcX + 1) * 0.5 * width;

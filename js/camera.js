@@ -149,7 +149,7 @@ let cineEyeLiftM = 0, cineEyeLiftAtMs = 0;  // subject-relative eye lift (see ey
 let cineZoomSmooth = null, cineZoomSmoothAtMs = 0;  // eased applied zoom (see dolly zoom below)
 let cineTrimAppliedDeg = null, cineTrimAppliedAtMs = 0;  // slewed applied frame trim (see cineTrimSlewStep)
 let cineBelowElevSmooth = null, cineBelowElevAtMs = 0;  // smoothed below-shot centre elevation (see below-shot block)
-let cineApplySmoothBearing = null, cineApplySmoothPitch = null, cineApplySmoothAtMs = 0;  // final applied slew limiter state
+let cineApplySmoothBearing = null, cineApplySmoothPitch = null, cineApplySmoothElev = null, cineApplySmoothAtMs = 0;  // final applied slew limiter state
 // Last centre elevation WE applied (jumpTo/easeTo). MapLibre's
 // getCenterElevation() stays frozen at its pre-clamp-off value while
 // setCenterClampedToGround(false) is active (probe Dec 25 2026: pinned at
@@ -2198,7 +2198,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineZoomSmooth = null; cineZoomSmoothAtMs = 0;
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
-    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothAtMs = 0;
+    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothElev = null; cineApplySmoothAtMs = 0;
   }
   const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
   const camAlt = use3D
@@ -2258,7 +2258,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     climbGuardCutDeg = 0; climbGuardLiftM = 0; climbGuardAtMs = 0;
     cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
-    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothAtMs = 0;
+    cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothElev = null; cineApplySmoothAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
     followCtx.suppressFollowZoomSaveUntil = Date.now() + 800;
@@ -2581,9 +2581,10 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     if (cine) {
       const nowApply = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
       const rawDtApply = cineApplySmoothAtMs ? (nowApply - cineApplySmoothAtMs) / 1000 : 0;
-      if (cineApplySmoothBearing == null || cineApplySmoothPitch == null || rawDtApply > 1) {
+      if (cineApplySmoothBearing == null || cineApplySmoothPitch == null || cineApplySmoothElev == null || rawDtApply > 1) {
         cineApplySmoothBearing = Number.isFinite(orientation.bearing) ? orientation.bearing : null;
         cineApplySmoothPitch = Number.isFinite(orientation.pitch) ? orientation.pitch : null;
+        cineApplySmoothElev = Number.isFinite(orientation.elevation) ? orientation.elevation : null;
       } else {
         const dtApply = Math.min(0.25, Math.max(0, rawDtApply));
         if (Number.isFinite(orientation.bearing) && cineApplySmoothBearing != null) {
@@ -2597,6 +2598,18 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           const maxP = 15 * dtApply;
           cineApplySmoothPitch += Math.max(-maxP, Math.min(maxP, dP));
           orientation.pitch = cineApplySmoothPitch;
+        }
+        // Elevation channel (Dec 25 2026 re-traces): >1 km single-apply steps
+        // persisted through source smoothing via branch switches between the
+        // below-shot and chase elevations. Bound the APPLIED elevation:
+        // falls are capped harder (the jarring direction); rises keep a
+        // generous rate so terrain-clearance climbs are never meaningfully
+        // delayed (MapLibre's own collision raise remains the backstop).
+        if (Number.isFinite(orientation.elevation) && cineApplySmoothElev != null) {
+          const dE = orientation.elevation - cineApplySmoothElev;
+          const stepE = Math.max(-400 * dtApply, Math.min(800 * dtApply, dE));
+          cineApplySmoothElev += stepE;
+          orientation.elevation = cineApplySmoothElev;
         }
       }
       cineApplySmoothAtMs = nowApply;

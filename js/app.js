@@ -7169,7 +7169,44 @@ function s3dProjectedPointVisible(lng, lat, altMSL = null) {
   const { width, height } = s3dViewportSize();
   if (!width || !height) return true;
   const margin = S3D_MARKER_CULL_MARGIN_PX;
+  // Screen-space cull passed. Now apply an earth-curvature / horizon cull so
+  // aircraft thousands of km away — below the pitched camera's horizon — do not
+  // leak into the viewport test (and thus into the aircraft list / marker cull).
+  if (!s3dPointAboveHorizon(lng, lat, altMSL)) return false;
   return pt.x >= -margin && pt.x <= width + margin && pt.y >= -margin && pt.y <= height + margin;
+}
+
+// Great-circle horizon cull for pitched 3D views. Computes the central angle
+// from the map centre to the point and culls points beyond the visible horizon
+// derived from camera height above terrain. Mirrors s3dGlobePointOnFront().
+function s3dPointAboveHorizon(lng, lat, altMSL = null) {
+  if (!map3d) return true;
+  try {
+    const centre = map3d.getCenter?.();
+    if (!centre || !Number.isFinite(centre.lat) || !Number.isFinite(centre.lng)) return true;
+    const toRad = Math.PI / 180;
+    const lat1 = centre.lat * toRad, lat2 = lat * toRad;
+    const dLat = (lat - centre.lat) * toRad;
+    const dLon = ((lng - centre.lng + 540) % 360 - 180) * toRad;
+    const a = Math.sin(dLat / 2) ** 2 + Math.cos(lat1) * Math.cos(lat2) * Math.sin(dLon / 2) ** 2;
+    const ang = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
+    const R = 6371008.8;
+    const zoom = Number(map3d.getZoom?.());
+    if (!Number.isFinite(zoom)) return ang <= Math.PI / 2;
+    const canvas = map3d.getCanvas?.();
+    const heightPx = canvas?.clientHeight || canvas?.height || 0;
+    const pitchRad = ((Number(map3d.getPitch?.()) || 0) * toRad);
+    const metersPerPixel = 40075016.686 * Math.max(0.01, Math.cos(centre.lat * toRad)) / (512 * Math.pow(2, zoom));
+    const halfFovTan = Math.tan(Math.atan(3 / 4));
+    const cameraToCenterDistancePx = (0.5 / halfFovTan) * heightPx;
+    const cameraToCenterM = cameraToCenterDistancePx * metersPerPixel;
+    const h = Math.max(0, Math.cos(pitchRad) * cameraToCenterM);
+    const horizon = Math.acos(Math.min(1, R / (R + h)));
+    const margin = 0.035;
+    return ang <= horizon + margin;
+  } catch (e) {
+    return true;
+  }
 }
 
 // Callers doing a whole-list pass fetch bounds once and pass them in.
