@@ -29,6 +29,28 @@ async function loadHashAircraft(id) {
     return;
   }
   try {
+    // Live data may not have been pulled yet (boot / hash open): the live
+    // poll runs after this lookup in the boot sequence, so markers() is empty
+    // and a currently-flying aircraft would fall through to the last-known
+    // fallback, which can be stale/empty for live aircraft. Pull live data
+    // now so such aircraft are focused from the live list (no toast).
+    if (!ctx.markers().has(ctx.canonicalAddress(requestedId))) {
+      try { await ctx.fetchLive(true); } catch (_) {}
+    }
+
+    // If the live poll just landed this aircraft, focus it directly and skip
+    // the last-known fallback entirely.
+    if (ctx.markers().has(ctx.canonicalAddress(requestedId))) {
+      const cid = ctx.canonicalAddress(requestedId);
+      if (ctx.pendingHashSelect === requestedId) ctx.pendingHashSelect = cid;
+      if (ctx.hashSelectAddress === requestedId) ctx.hashSelectAddress = cid;
+      if (ctx.pendingHashSelect === cid) ctx.pendingHashSelect = null;
+      if (!ctx.selectedTracks().has(cid)) ctx.toggleSelection(cid, false);
+      ctx.revealMapForListAction();
+      openAircraftOnMap(cid);
+      return;
+    }
+
     const res = await ctx.proxyFetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(requestedId)}`, { cache: 'no-store' });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const data = await res.json();
@@ -60,6 +82,13 @@ async function loadHashAircraft(id) {
 
     const tsMs = (Number(data.timestamp) || 0) * 1000;
     if (!Number.isFinite(tsMs) || !data.raw) {
+      // The aircraft may be live but the last-known row incomplete; retry
+      // the live poll once before reporting failure.
+      try { await ctx.fetchLive(true); } catch (_) {}
+      if (ctx.markers().has(canonicalId)) {
+        activateLive();
+        return;
+      }
       ctx.showHashLookupMessage('Could not load last known position');
       return;
     }
@@ -136,7 +165,7 @@ function updateUrlHash(force = false) {
     ctx._urlHashTimer = setTimeout(doUpdate, wait);
   }
 }
-function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true, centerExact = false) {
+function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true, centerExact = true) {
   if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive()) return false;
   address = ctx.canonicalAddress(address);
   if (!address) return false;
@@ -175,6 +204,7 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       // like user input before the final centred camera lands.
       ctx.arm3DCameraStop(before.lng, before.lat, zoom3D);
       ctx.map3d().jumpTo({ zoom: zoom3D });
+      let camOpts = { center: [ground.lng, ground.lat] };
       if (centerExact) {
         // List selection: centre exactly on the aircraft, no altitude/pitch
         // correction or course offset. Matches the 2D path which centres on

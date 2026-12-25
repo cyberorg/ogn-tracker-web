@@ -251,10 +251,16 @@ function rebuildAircraftArray() {
     }
   }
 
-  // Merge Bircom Meshtastic nodes as a separate source.
+  // Merge Bircom Meshtastic nodes as a separate source. Bircom returns every
+  // node worldwide (the proxy has no bbox), so cull distant / below-horizon
+  // nodes here before they enter the aircraft list — OGN packets already arrive
+  // bounds-filtered from the server, and the list filter applies the same
+  // isInCurrentViewport (projection + earth-curve horizon) test to them.
+  const bircomBounds = ctx.currentBounds();
   for (const a of ctx.bircomNodes()) {
     if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
     if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
+    if (bircomBounds && !ctx.isInCurrentViewport(a.lat, a.lon, bircomBounds, a.altitude)) continue;
     activeCacheIds.add(a.address);
     activeDeviceKeys.add(ctx.deviceGroupKey(a));
     ctx.aircraft.push(a);

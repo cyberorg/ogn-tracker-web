@@ -736,6 +736,7 @@ function setup3DLayers() {
     // (freeze/exit, Dec 16). The terrain mesh is a fixed 128x128 grid per
     // tile regardless, so 256 costs only slightly more tiles.
     tileSize: 256,
+    minzoom: 12,
     maxzoom: 12,
     attribution: 'Terrain &copy; <a href="https://mapterhorn.com/attribution">Mapterhorn</a>'
   });
