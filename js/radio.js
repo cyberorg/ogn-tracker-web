@@ -98,13 +98,13 @@ async function fetchStations(pt) {
     if (dlat > 0.1 || dlon > 0.1) movedFar = true;
   }
   // Reuse cached stations if viewport unchanged and within 5 min.
-  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 300000) return;
+  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 3600000) return;
   // Also reuse persisted cache on reload within 5 min for the same location.
   try {
     const c = lsGet(LS_CACHE);
     if (c) {
       const cc = JSON.parse(c);
-      if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 300000 && cc.key === key && !movedFar) {
+      if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 3600000 && cc.key === key && !movedFar) {
         S.stations = cc.stations;
         S.locationStations = [...cc.stations];
         S.lastKey = cc.key; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts;
@@ -738,7 +738,7 @@ export function initRadio(c) {
     if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
     if (!Array.isArray(S.history)) S.history = [];
     const c = lsGet(LS_CACHE);
-    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 300000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
+    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 3600000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
   // No auto-refetch on every camera move (live follow moves the map
