@@ -737,10 +737,13 @@ function syncRadioPanel() {
   S.ctx?.syncLauncher?.(false);
   if (wasHidden) S.ctx?.bringToFront?.(el);
   renderList();
-  // fetch if needed
-  const pt = currentCenter();
-  if (pt) fetchStations(pt);
-  else setTimeout(() => { const p2 = currentCenter(); if (p2) fetchStations(p2); }, 500);
+  // Fetch only when just opened or camera is not locked. While locked, never
+  // refetch on the periodic sync (avoids reload spam during cine/chase/fpv).
+  if (wasHidden || !cameraLocked()) {
+    const pt = currentCenter();
+    if (pt) fetchStations(pt);
+    else setTimeout(() => { const p2 = currentCenter(); if (p2 && (wasHidden || !cameraLocked())) fetchStations(p2); }, 500);
+  }
 }
 
 function setRadioCollapsed(collapsed) {
