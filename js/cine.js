@@ -169,6 +169,16 @@ function cineShotPace(def) {
   if (def.fast || def.fastPan || def.snapZoom || def.dollyZoom || def.terrainFollow || def.flyby || def.wingtipOrbit || def.loopArc) return 1;
   return CINE_RELAXED_PACE;
 }
+// Flyby authored phase ends in paced ms from shot start (approach head-on,
+// then the pass sweep, then the settled trail seat). The pass end matters
+// outside the pose branch too: the max-hold force-cut must not interrupt
+// the sweep (measured Dec 25 2026: cut at 23s mid-pass into a 41°/s swing).
+export function cineFlybyPhaseMs(def) {
+  const pace = cineShotPace(def);
+  const tApproach = 6000 * CINE_MOTION_SCALE * pace;
+  const tPass = tApproach + 8000 * CINE_MOTION_SCALE * pace;
+  return { tApproach, tPass };
+}
 // Hysteresis on the composed zoom target: accept a new target when it keeps
 // the current direction, when the move is deliberately large, or when the
 // current direction has had its dwell. Small reversals inside the dwell are
@@ -1579,10 +1589,17 @@ function cineScoreShots(inp, nowMs, aglM) {
 
 // Pick best shot with terrain gating and hysteresis. `forceSwitch` (the max
 // shot hold) excludes the current shot so a scene is guaranteed to end.
-function cinePickBestShot(scoreObj, nowMs, forceSwitch = false) {
+// Exported for unit-cine.
+export function cinePickBestShot(scoreObj, nowMs, forceSwitch = false) {
   let best = forceSwitch ? null : cineShot, bestScore = -Infinity;
   for (const id of CINE_SHOT_IDS) {
     if (forceSwitch && id === cineShot) continue;
+    // A force-switch must never land on the landing finale unless the flight
+    // state is actually landing (Dec 25 2026 trace: the resolution bonus +
+    // landing's penalty exemptions won a force pick at ~2600m AGL, swinging
+    // pitch 76°->20° mid-flight). Urgent-landing cuts still reach it: they
+    // are not force-switches and `landing` is true there by construction.
+    if (forceSwitch && CINE_SHOTS[id]?.family === 'landing' && !scoreObj.landing) continue;
     let s = scoreObj.scores[id] || 0;
     // Post-dramatic cooldown: penalize dramatic shots for a couple of cycles
     // after a dramatic shot, to create "breathing room".
@@ -2177,8 +2194,13 @@ export function cineUpdate(inp) {
   // moves to the best OTHER shot regardless of the hysteresis margin (which
   // otherwise lets a strong current shot win indefinitely). The landing finale
   // is exempt - it is a real-time event, not a scene.
+  // Flyby's authored sweep (28s paced) outlasts the max hold: force-cutting
+  // mid-pass was the Dec 25 2026 shake. The cap waits for the sweep to reach
+  // its settled trail seat, then applies at once (age already past the cap).
+  const flybyStillSweeping = !!curDef?.flyby && cineShotSinceMs > 0 &&
+    nowMs - cineShotSinceMs < cineFlybyPhaseMs(curDef).tPass;
   const maxedOut = cineShotSinceMs > 0 && nowMs - cineShotSinceMs >= CINE_MAX_SHOT_MS &&
-    curDef?.family !== 'landing' && !urgentLanding;
+    curDef?.family !== 'landing' && !urgentLanding && !flybyStillSweeping;
   // Storyboard (replay precompute): the shot is a pure function of content
   // time, supplied per tick as inp.storyboardShot. Manual holds win (cineAuto
   // false), an urgent landing still cuts in, and the terrain gate still
@@ -2346,8 +2368,7 @@ export function cineUpdate(inp) {
     // ~a minute). Same nearest-equivalent rule as the generic branch.
     const nearestOrbit = (target) => target + 360 * Math.round(((cinePose.orbit || 0) - target) / 360);
     const elapsed = nowMs - cineShotSinceMs;
-    const tApproach = 6000 * CINE_MOTION_SCALE * pace;
-    const tPass = tApproach + 8000 * CINE_MOTION_SCALE * pace;
+    const { tApproach, tPass } = cineFlybyPhaseMs(def);
     if (elapsed < tApproach) {
       orbit = nearestOrbit(180);            // dead ahead, looking back at it
       zoom = (def.zoom || 0) * 0.5;
@@ -2708,10 +2729,20 @@ export function cineUpdate(inp) {
   // replay warp - no low hard ceiling - while the accel limits below keep
   // every step change ramped (no sudden jumps). The budget duration bounds
   // the window; the accel ramp bounds the onset.
-  const effOrbitCap = !rateScale ? 0 : (transActive ? Math.max(CINE_MAX_RATE_ORBIT_DEG_S * rateScale, cineTransitionOrbitRateDegS * cineLastReplayWarp) : CINE_MAX_RATE_ORBIT_DEG_S * rateScale);
-  const effPitchCap = !rateScale ? 0 : (transActive ? Math.max(CINE_MAX_RATE_PITCH_DEG_S * rateScale, cineTransitionPitchRateDegS * cineLastReplayWarp) : CINE_MAX_RATE_PITCH_DEG_S * rateScale);
-  cinePose.orbit = easeTo('orbit', cinePose.orbit, orbit, epsAng, effOrbitCap, accelScale && CINE_MAX_ACCEL_ORBIT_DEG_S2 * accelScale * (transActive ? cineLastReplayWarp * cineLastReplayWarp : 1));
-  cinePose.pitch = easeTo('pitch', cinePose.pitch, pitch, epsAng, effPitchCap, accelScale && CINE_MAX_ACCEL_PITCH_DEG_S2 * accelScale * (transActive ? cineLastReplayWarp * cineLastReplayWarp : 1));
+  // Landing entry (Dec 25 2026 trace): the flare stays real-time, but a shot
+  // SWITCH into landing lined up with the uncapped tau ease (41°/s pitch,
+  // subject thrown out of frame). Orbit/pitch get finite caps at 2x normal
+  // (the landing pitch target is static, so this bounds only the entry
+  // swing); the transition-segment rates still apply inside the window.
+  const landingCapScale = def.family === 'landing' ? 2 : 0;
+  const orbitCapBase = (rateScale || landingCapScale) * CINE_MAX_RATE_ORBIT_DEG_S;
+  const pitchCapBase = (rateScale || landingCapScale) * CINE_MAX_RATE_PITCH_DEG_S;
+  const effOrbitCap = transActive ? Math.max(orbitCapBase, cineTransitionOrbitRateDegS * cineLastReplayWarp) : orbitCapBase;
+  const effPitchCap = transActive ? Math.max(pitchCapBase, cineTransitionPitchRateDegS * cineLastReplayWarp) : pitchCapBase;
+  const orbitAccel = (accelScale || landingCapScale) * CINE_MAX_ACCEL_ORBIT_DEG_S2 * (transActive ? cineLastReplayWarp * cineLastReplayWarp : 1);
+  const pitchAccel = (accelScale || landingCapScale) * CINE_MAX_ACCEL_PITCH_DEG_S2 * (transActive ? cineLastReplayWarp * cineLastReplayWarp : 1);
+  cinePose.orbit = easeTo('orbit', cinePose.orbit, orbit, epsAng, effOrbitCap, orbitAccel);
+  cinePose.pitch = easeTo('pitch', cinePose.pitch, pitch, epsAng, effPitchCap, pitchAccel);
   // Flexible end: once aligned, the transition segment closes early.
   if (transActive && Math.abs(norm180(orbit - cinePose.orbit)) < 2 && Math.abs(pitch - cinePose.pitch) < 1.5) {
     cineTransitionUntilMs = 0;

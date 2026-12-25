@@ -53,7 +53,7 @@ const {
   initCinematic, cineTourSubject, cineUpdate, cineKeyCommand, cineResetDirector, cineButtonState, cineTargetZoomFor, cineFormationActive, cineDiag, setCineFramePaced, cineNoteSubjectLoss,
   setCineSelectionSubjects, cineSelectionPoolActive, setCineManualHoldMs, cineReplayUnsafeShot,
   cineSunPosition, cineLightBucket, cineAxialFormationAxis, cineLatchZoomTarget, cineCurrentPace,
-  cinePitchDiversityPenalty,
+  cinePitchDiversityPenalty, cinePickBestShot,
   buildCineStoryboard, cineStoryboardAt, cineSeekTo, cineSetStoryboardFor, cineStoryboardFor, cineSeekToStoryboard
 } = await import('file://' + resolve(repo, 'js', 'cine.js'));
 
@@ -864,20 +864,25 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   cineResetDirector();
   setCineFramePaced(true);
   const inp = { lat: 30, lon: 77.6, altM: 1400, speedKmh: 45, climbMps: 0.1, course: 90, baseZoom: 14 };
-  let cur = cineButtonState().shot, since = 0, longest = 0, switches = 0;
+  let cur = cineButtonState().shot, since = 0, longest = 0, longestFlyby = 0, switches = 0;
   for (let i = 0; i < 24 * 240; i++) { // 4 minutes
     cineUpdate({ ...inp });
     const st = cineButtonState().shot;
     if (st !== cur) {
-      longest = Math.max(longest, (i - since) / 24);
+      const dur = (i - since) / 24;
+      if (cur === 'flyby') longestFlyby = Math.max(longestFlyby, dur);
+      else longest = Math.max(longest, dur);
       switches++;
       cur = st; since = i;
     }
   }
   assert.ok(switches >= 3, `the director keeps moving (${switches} switches in 4 min)`);
   // Hard cap is 22.5 s base; a scoring tick + zoom settle can add a few
-  // seconds (measured 25.2 s). Nothing may hold for tens of seconds.
+  // seconds (measured 25.2 s). Nothing may hold for tens of seconds. Flyby
+  // is the one authored exception (Dec 25 2026): its 28s sweep completes
+  // before the cap applies, so its bound is the sweep + a scoring tick.
   assert.ok(longest <= 26, `no scene outlives the max hold (longest ${longest.toFixed(0)} s)`);
+  assert.ok(longestFlyby <= 31, `flyby ends after its sweep settles (longest ${longestFlyby.toFixed(0)} s)`);
   setCineFramePaced(false);
   cineResetDirector();
 }
@@ -1248,6 +1253,73 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   const warped = measureTransition({ replaySpeed: 25 });
   assert.ok(Number.isFinite(warped.endTick), 'warped transition ends');
   assert.ok(warped.endTick < normal.endTick * 0.65, `replay warp shortens transition in wall time (${warped.endTick} vs ${normal.endTick} ticks)`);
+}
+
+// --- Dec 25 2026 trace fixes: flyby sweep hold + landing entry caps --------
+// Live trace (d027ab): flyby was force-cut at the 22.5s max hold mid-sweep
+// (authored 12s approach + 16s pass = 28s paced) into landing_approach,
+// whose uncapped tau ease swung pitch at 41°/s and threw the subject out
+// of frame. Steady shots measured smooth; these episodes were the shake.
+{
+  const inpL = { lat: 30, lon: 77.6, altM: 1200, speedKmh: 45, climbMps: 0.5, course: 90, baseZoom: 12 };
+  // (a) Landing entry pitch swing is rate/accel capped like every other shot.
+  cineResetDirector();
+  setCineFramePaced(true, 24);
+  setCineManualHoldMs(Infinity);
+  assert.ok(pinShot('trail_classic'), 'trail pinnable for landing-cap test');
+  for (let i = 0; i < 24 * 20; i++) cineUpdate({ ...inpL });
+  assert.ok(pinShot('landing_approach'), 'landing_approach pinnable for pitch-cap test');
+  let maxPitchStep = 0, prevP = null, closestTo20 = Infinity;
+  for (let i = 0; i < 24 * 20; i++) {
+    const pose = cineUpdate({ ...inpL });
+    if (prevP != null) maxPitchStep = Math.max(maxPitchStep, Math.abs(pose.pitch - prevP));
+    prevP = pose.pitch;
+    closestTo20 = Math.min(closestTo20, Math.abs(pose.pitch - 20));
+  }
+  assert.ok(maxPitchStep < 0.65, `landing entry pitch step capped (${maxPitchStep.toFixed(2)} deg/tick at 24fps; uncapped tau ease steps ~1.4)`);
+  assert.ok(closestTo20 < 2, `landing pitch still aligns to target (${closestTo20.toFixed(1)} deg closest)`);
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+
+  // (b) Flyby is not force-cut mid-sweep: the max hold waits for the authored
+  // sweep (28s paced), then the director moves on during the settled seat.
+  cineResetDirector();
+  setCineFramePaced(true, 24);
+  setCineManualHoldMs(Infinity);
+  assert.ok(pinShot('flyby'), 'flyby pinnable for sweep-hold test');
+  cineKeyCommand('0'); // auto director takes over, sitting in flyby
+  const inpF = { lat: 30, lon: 77.6, altM: 2000, speedKmh: 45, climbMps: 0.1, course: 90, baseZoom: 12 };
+  let shotAt24 = null, switchAgeS = null;
+  for (let i = 0; i < 24 * 40; i++) {
+    cineUpdate({ ...inpF });
+    const ageS = (i + 1) / 24;
+    if (shotAt24 == null && ageS >= 24) shotAt24 = cineButtonState().shot;
+    if (switchAgeS == null && cineButtonState().shot !== 'flyby') switchAgeS = ageS;
+    if (ageS >= 24 && switchAgeS != null) break;
+  }
+  assert.equal(shotAt24, 'flyby', `flyby still sweeping past the old 22.5s cap (shot=${shotAt24} at 24s, first switch at ${switchAgeS == null ? 'never' : switchAgeS.toFixed(1) + 's'})`);
+  assert.ok(switchAgeS != null && switchAgeS >= 26 && switchAgeS <= 33,
+    `flyby hands over during the settled seat (${switchAgeS == null ? 'never' : switchAgeS.toFixed(1) + 's'})`);
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
+
+  // (c) Force-switch (max-hold) pick never lands on landing_approach unless
+  // the flight state is actually landing: the resolution-phase bonus alone
+  // won a force pick at ~2600m AGL in the Dec 25 2026 trace.
+  cineResetDirector();
+  setCineFramePaced(true, 24);
+  setCineManualHoldMs(Infinity);
+  assert.ok(pinShot('trail_classic'), 'trail pinnable for force-pick test');
+  const landingScores = { landing_approach: 10, side_profile: 3, below_glider: 2 };
+  const forcedNoLanding = cinePickBestShot({ scores: landingScores, landing: false }, 0, true);
+  assert.notEqual(forcedNoLanding.shot, 'landing_approach', 'force pick bars landing_approach when not landing');
+  const forcedLanding = cinePickBestShot({ scores: landingScores, landing: true }, 0, true);
+  assert.equal(forcedLanding.shot, 'landing_approach', 'force pick may choose landing_approach when landing');
+  setCineManualHoldMs(null);
+  setCineFramePaced(false);
+  cineResetDirector();
 }
 
 console.log('unit-cine: OK');
