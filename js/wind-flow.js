@@ -795,6 +795,7 @@ function setWindAloftChipCollapsed(collapsed) {
   syncWindAloftChipLauncher(aloftCtx.windAloftChipCollapsed && aloftCtx.windAloftOverlayEnabled());
   if (!aloftCtx.windAloftChipCollapsed && aloftCtx.windAloftOverlayEnabled()) {
     updateWindAloftChip(null, aloftCtx.windAloftChipLastData);
+    fetchWindAloftGrid(true).then(() => updateWindAloftLayer(true));
   }
 }
 function ensureWindAloftChip() {
@@ -1152,7 +1153,7 @@ function maybeRefreshWindAloft() {
   // The chip's detailed sounding has its own 5-minute clock, independent of
   // the coarse grid refresh, so an open local view keeps its readings current.
   const bounds = aloftCtx.map().getBounds();
-  if (windAloftHasCenterCell() &&
+  if (!aloftCtx.windAloftChipCollapsed?.() && windAloftHasCenterCell() &&
       !aloftCtx.soundingDataIsFresh(aloftCtx.lastSoundingData, windAloftSoundingKeyForView(), 5 * 60 * 1000)) {
     updateWindAloftLayer();
   }

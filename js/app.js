@@ -17,7 +17,7 @@ import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BAS
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
 import { initMapControls, mapFullscreenControl, mapIsFullscreen, exitMapFullscreen, toggleMapFullscreen, syncFullscreenControlsButton, toggleFullscreenControls, syncMapFullscreenUi, LocateControl, ResetCameraControl, FullscreenControl, FULLSCREEN_ICON, RESTORE_FULLSCREEN_ICON, FS_CONTROLS_ICON } from './map-controls.js';
 import { initBookmarks, renderBookmarks, bookmarkItems, saveBookmarks, goToSavedLocation, updateSavedLocationCycleButton, bookmarks, savedLocationCycleIndex, BOOKMARKS_STORAGE_KEY } from './bookmarks.js';
-import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, cineCenterShiftM, cineShiftSlewStep, camProbeNote, resetChaseTerrainState, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
+import { initCamera, applyFpvZoomOffset, resetFpvState, fpvLookStart, fpvLookMove, fpvLookEnd, fpvPinchMove, fpvEndPinch, fpvCameraApplicable, fpvCameraMode, syncMap3dGroundClamp, camEyeFromCenter, focusSpeedMs, fpvPitchForFocus, fpvStandardCameraForEye, applyFpvCamera, syncFpvAttitude, ccChaseElevation, cineCenterShiftM, cineShiftSlewStep, camProbeNote, resetChaseTerrainState, lastAppliedCenterElevation, fpvSmoothedPitch, fpvLookOffset, FPV_ZOOM, FPV_PITCH, FPV_EYE_ABOVE_M, FPV_LOOK_AHEAD_M, FPV_MAX_PITCH, FPV_MIN_PITCH } from './camera.js';
 import { initMeasure, measureMode, measurePoints, selectedMeasureIndex, measureLine, measureMarkers, measure3dLayer, measure3dLine, measure3dDots, measure3dDrag, measureLayer, MEASURE_CLEAR_HTML, measureIcon, ensureMeasure3DElements, syncMeasureCursor, setMeasurePopupDetached, syncMarkerPopupHandlersForMeasure, positionMeasure3D, startMeasure3DDrag, syncMeasure3DDots, clearMeasure, syncMeasureSelection, selectMeasurePoint, measureElevationAt, measureAltitudeDelta, updateMeasureReadout, nudgeMeasurePoint, renderMeasure, addMeasurePoint, setMeasureMode } from './measure.js';
 import { initExport } from './export.js';
 import { initHud, isLiveHudActive, shouldShowLiveHud, restoreWatchHudPos, initWatchHudDrag, syncWatchHud, focusClimbRate, replayClimbAverage, watchHudCollapsed, watchHudRestoreControl, hudVarioSoundOn, updateVarioAudio, ensureVarioAudio, syncHudSoundButton, stopVarioAudio, resetHudClimbState, varioAudio, WATCH_HUD_POS_KEY } from './hud.js';
@@ -3190,7 +3190,9 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
     // and the TARGET zoom when the caller has one. Falls back to the legacy
     // capped shift above whenever the solver cannot run.
     try {
-      const ecPrev = Number(map3d.getCenterElevation?.());
+      // Tracked applied elevation, not getCenterElevation(): the getter stays
+      // frozen while ground-clamping is off (camera.js, Dec 25 2026 probe).
+      const ecPrev = Number(lastAppliedCenterElevation() ?? map3d.getCenterElevation?.());
       const zoomNow = Number.isFinite(zoomOverride) ? zoomOverride : Number(map3d.getZoom?.());
       const fovDeg = (() => { try { const fv = map3d.getVerticalFieldOfView?.(); return Number.isFinite(fv) && fv > 0 ? fv : 36.87; } catch (_) { return 36.87; } })();
       const vhNow = s3dViewportSize().height;

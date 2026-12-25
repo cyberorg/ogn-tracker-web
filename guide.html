@@ -118,7 +118,7 @@ abbr{text-decoration:underline dotted var(--accent) 1px;text-underline-offset:3p
 .expert-fold .checks{margin-top:8px}
 .card .expert-fold{margin-top:4px}
 .shot{min-width:0}
-.shot img{border-radius:var(--radius);border:1px solid var(--line);width:100%;height:auto;background:var(--panel)}
+.shot img,.shot video{border-radius:var(--radius);border:1px solid var(--line);width:100%;height:auto;background:var(--panel)}
 .shot figcaption{color:var(--muted);font-size:14px;margin-top:10px}
 .shot-duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
 .fallback{
@@ -258,7 +258,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Colour tells you the type at a glance — paragliders in vermillion, and a whole competition field in one shared colour</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>A dot that hasn't reported for a while fades — old dots are old news</span></li>
-          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground vehicles get a van icon (including tow and retrieve vehicles, recognised from their low, fast, straight tracks) and walkers a walking figure — nearby cars merge into one badged marker you can tap to fan out</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground vehicles get a van icon (including tow and retrieve vehicles, recognised from their low, fast, straight tracks) and walkers a walking figure — nearby cars merge into one badged marker you can tap to fan out — and several devices reporting under the <em>same pilot name</em> close together merge the same way</span></li>
         </ul>
         <div class="tip"><b>Pilot tip:</b> "last heard 12&nbsp;s" means the dot is live; minutes means look before you rely on it. Ages count from when the packet <em>reached the server</em> (receipt time), so a relayed or delayed fix can look fresher than it really is.</div>
       </div>
@@ -298,7 +298,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Ground stations &amp; the mesh network</h3>
         <span class="where">Dots that don't move — <b>stations and Bircom nodes</b></span><span class="level level-up">Level up</span>
-        <p>The grey dots are the receivers that make the map possible — some of them double as weather stations, so you can read the valley temperature and wind straight from the launch. Paratracker also carries Bircom Meshtastic trackers, so pilots on the mesh network appear on the same map as everyone else.</p>
+        
+        <details class="expert-fold"><summary>Receivers and the mesh, in detail</summary><p>The grey dots are the receivers that make the map possible — some of them double as weather stations, so you can read the valley temperature and wind straight from the launch. Paratracker also carries Bircom Meshtastic trackers, so pilots on the mesh network appear on the same map as everyone else.</p></details>
         <div class="tip"><b>Pilot tip:</b> tapping a station shows its weather and how far it can hear — useful for knowing who can see you.</div>
       </div>
       <figure class="shot">
@@ -319,16 +320,15 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 <!-- ============ CHAPTER 2 — PLAN ============ -->
 <section class="chapter" id="plan">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 2 · the night before · ~4 min</p>
+    <p class="chapter-kicker">Chapter 2 · the night before · ~3 min</p>
     <h2>Is today flyable?</h2>
     <p class="intro">Before the 5&nbsp;am drive, ask the map what the air is doing. The answers live in the layers stack — wind aloft and thermals once the first pilots are airborne, satellite clouds and rain radar any time — and the day's numbers are always on the Insights page.</p>
 
     <div class="feature">
       <div class="copy">
-        <h3>Weather layer — what the air is doing up there</h3>
+        <h3>Weather layer — wind measured from real flights</h3>
         <span class="where">Layers stack, bottom-right → <b>Weather</b></span><span class="level level-up">Level up</span>
-        <p>The Weather layer's wind chip reads the air from the pilots who flew it. Every glider that circled in the last hour becomes a wind reading at that height, and ground stations fill in the surface row. The chip reads the valley under the map centre — pan the map, or drag the chip around, and the sounding follows. Direction, strength and the thermal ceiling of the day, in one draggable <strong>wind chip</strong> that stays on screen while you pan around the valley. Open its <strong>Weather</strong> section and it also tells the forecast story for the launch: a plain-language <em>Current:</em> and <em>Expect:</em> summary, then a table of temperature, cloud base, wind and rain chance for the hours ahead (forecasts by Open-Meteo; the sounding rows are measured from real flights).</p>
-        <p>The same <strong>Weather</strong> layer enables the <strong>Skew-T…</strong> button in the chip's Weather section; it (or its own launcher button, bottom-right) opens a forecast sounding panel for the spot under the blue crosshair — centred on the map and 15% above its bottom edge until you <strong>click anywhere on the map</strong> to move it; the coordinates in the panel header are that spot's. Red is the air temperature, blue its dew point, and green a thermal leaving the ground 2 °C warmer than the air: where the green line meets its dew point is the cloudbase, and if it's still warmer than the air there, cumulus grow (grey band) above it; on a blue day the green line shows where thermals stop. The column on the right is the wind at each height. Pan the map and the sounding follows the crosshair; tap 📌 in the panel to pin a spot while you look around. Scroll or pinch over the chart to zoom into a height range, drag to pan, double-click to reset. Pick Best match, GFS or ECMWF and step through the day's hours in the panel footer (forecasts by Open-Meteo — this one is a prediction, unlike the measured chip above).</p>
+        <p>Turn on <strong>Weather</strong> and a draggable <strong>wind chip</strong> stays on screen reading the valley under the map centre (pan the map, or drag the chip — the sounding follows). Every glider that circled in the last hour becomes a wind reading at that height; ground stations fill in the surface row. You get direction, strength and the day's thermal ceiling — a measurement from real flights, not a forecast. Open the chip's <strong>Weather</strong> section for the forecast story too: plain-language <em>Current:</em> and <em>Expect:</em> summaries, then a table of temperature, cloud base, wind and rain chance (Open-Meteo).</p>
         <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Built from the last hour of real flying — a measurement, not a forecast</span></li></ul><details class="expert-fold"><summary>Station weather & image times</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ground station weather fills in the surface picture; the Weather section adds Radar and Clouds image times</span></li></ul></details>
         <div class="tip"><b>Good to know:</b> it's a measurement, not a prediction. Check again once people are airborne.</div>
       </div>
@@ -336,9 +336,30 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <div class="shot-duo">
           <img src="guide/screenshots/19-wind-chip.png" alt="Wind aloft chip expanded at Bir: station weather with cloud base, a Weather section with Current and Expect sentences and a six-row Forecast table, Radar and Clouds image times, and an honest no-sounding-yet message" width="780" height="1688" loading="lazy">
           <img src="guide/screenshots/23-wind-sounding.jpg" alt="Wind aloft chip mid-day showing a real wind sounding: thermal top about 4,170 m and wind rows at 3500, 2750 and 2500 m, each built from circling aircraft" width="630" height="1280" loading="lazy">
+        </div>
+        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top. Look for: the <em>Current:</em> and <em>Expect:</em> sentences in the Weather section (left), and the thermal-top row at the top of the sounding (right).</figcaption>
+      </figure>
+    </div>
+
+    <div class="feature flip">
+      <div class="copy">
+        <h3>Skew-T — the forecast sounding</h3>
+        <span class="where">Weather layer → <b>Skew-T…</b> in the chip (or its bottom-right launcher)</span><span class="level level-up">Level up</span>
+        <p>The same <strong>Weather</strong> layer enables a <strong>forecast</strong> sounding panel for the spot under the blue crosshair — centred on the map and 15% above its bottom edge until you <strong>click anywhere on the map</strong> to move it; the coordinates in the panel header are that spot's. Red is the air temperature, blue its dew point, and green a thermal leaving the ground 2 °C warmer than the air: where the green line meets its dew point is the cloudbase, and if it's still warmer than the air there, cumulus grow (grey band) above it; on a blue day the green line shows where thermals stop. The column on the right is the wind at each height. This one is a prediction (Open-Meteo, Best match / GFS / ECMWF), unlike the measured chip above.</p>
+        <details class="expert-fold"><summary>Pinning, zooming and stepping through hours</summary>
+          <ul class="checks">
+            <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Pan the map and the sounding follows the crosshair; tap 📌 in the panel to pin a spot while you look around.</span></li>
+            <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Scroll or pinch over the chart to zoom into a height range, drag to pan, double-click to reset.</span></li>
+            <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Pick Best match, GFS or ECMWF and step through the day's hours in the panel footer.</span></li>
+          </ul>
+        </details>
+        <div class="tip"><b>Good to know:</b> the chip tells you what the air did; Skew-T tells you what the models think it will do. Trust the chip when they disagree.</div>
+      </div>
+      <figure class="shot">
+        <div class="shot-duo">
           <img src="guide/screenshots/32-skewt-panel.png" alt="Skew-T forecast panel: temperature (red) and dew point (blue) curves with a green thermal parcel line stopping at a 900 m thermal top on a blue day, wind arrows on the right, Best match model selected" width="452" height="442" loading="lazy">
         </div>
-        <figcaption>Left: nobody thermalling at Bir yet — station weather and the forecast table carry the chip, with Radar/Clouds image times. Right: once pilots climb, a live wind sounding at each altitude, built from their circles, with the thermal ceiling on top. Look for: the <em>Current:</em> and <em>Expect:</em> sentences in the Weather section (left), and the thermal-top row at the top of the sounding (right). The Skew-T panel (below right) is the forecast counterpart: air temperature, dew point and the day's thermal parcel for the crosshair spot.</figcaption>
+        <figcaption>The forecast counterpart: air temperature, dew point and the day's thermal parcel for the crosshair spot. Look for: the green line stopping where thermals stop (900 m here), and the wind column on the right.</figcaption>
       </figure>
     </div>
 
@@ -385,7 +406,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Insights — the last 24 hours in numbers</h3>
         <span class="where"><b>insights.php</b> — a separate page, linked from the map's ☰ menu</span><span class="level level-up">Level up</span>
-        <p>A rolling 24-hour noticeboard for your flying area: who flew, how far and how high, which launch was busy, how many receivers are feeding the map, and any alerts from the day. Think of it as the club's evening debrief, written automatically.</p>
+        
+        <details class="expert-fold"><summary>What the page covers, in full</summary><p>A rolling 24-hour noticeboard for your flying area: who flew, how far and how high, which launch was busy, how many receivers are feeding the map, and any alerts from the day. Think of it as the club's evening debrief, written automatically.</p></details>
         <div class="tip"><b>Pilot tip:</b> a quiet leaderboard is a better weather index than any forecast — if nobody flew, read the sky again.</div>
       </div>
       <figure class="shot">
@@ -399,7 +421,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 <!-- ============ CHAPTER 3 — FLY ============ -->
 <section class="chapter" id="fly">
   <div class="wrap">
-    <p class="chapter-kicker">Chapter 3 · in the air — or watching from the LZ · ~6 min</p>
+    <p class="chapter-kicker">Chapter 3 · in the air — or watching from the LZ · ~4 min</p>
     <h2>Ride along with the best day in the valley</h2>
     <p class="intro">Whether you're thermalling, driving down for the second slot, or holding a radio at the LZ — this is the part that feels like flying.</p>
 
@@ -408,7 +430,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <h3>Follow, chase, first-person</h3>
         <span class="where">Tap a dot → <b>Follow</b>; in 3D, switch to <b>Chase</b> or <b>FPV</b></span><span class="level level-basics">Basics</span>
         <p>Follow keeps one glider centred while you go about your day. Chase puts a camera behind them over real terrain — drag to tilt, scroll to zoom, and your framing sticks for the whole flight. <abbr title="First-person view — the camera rides in the pilot's seat">FPV</abbr> sits in the harness seat: the eye rides the glider's exact position and altitude, the view tilts with the glide angle and the horizon banks through turns. Ground crew trick: follow your pilot from the LZ and you'll know they're on final before you can see them.</p>
-        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Follow starts from a pilot's popup (or the camera button on the map); list cards simply open the popup</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, <abbr title="Height above the ground">AGL</abbr>, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Markers glide smoothly between fixes instead of jumping every poll — a dashed halo means the position is being carried forward, and opening a pilot's popup pauses the glide while you read</span></li></ul><details class="expert-fold"><summary>The vario beeper, explained</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><strong>Vario beeper:</strong> the 🔇 button on the HUD — shown in replay (any view) and in live chase and first-person. With several tracks selected, the HUD and camera button step aside until one aircraft is chosen, so the instruments are never ambiguous</span></li></ul></details>
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Works live and in replay</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Drag the camera whenever you like — it stays yours</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Follow starts from a pilot's popup (or the camera button on the map); list cards simply open the popup</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>FPV: drag to look around (springs back, or double-tap to hold), scroll or pinch to zoom</span></li></ul><details class="expert-fold"><summary>The HUD in detail</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Instrument HUD follows the watched aircraft in every mode — focused, follow, chase and FPV (heading, speed, altitude, <abbr title="Height above the ground">AGL</abbr>, vario with trend and 30 s average, airspace warnings ahead). The attitude ball is FPV-only</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><b>Esc</b> leaves camera mode and returns to plain follow</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Markers glide smoothly between fixes instead of jumping every poll — a dashed halo means the position is being carried forward, and opening a pilot's popup pauses the glide while you read</span></li></ul></details><details class="expert-fold"><summary>The vario beeper, explained</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span><strong>Vario beeper:</strong> the 🔇 button on the HUD — shown in replay (any view) and in live chase and first-person. With several tracks selected, the HUD and camera button step aside until one aircraft is chosen, so the instruments are never ambiguous</span></li></ul></details>
         <div class="tip"><b>On the hill:</b> the map polls every few seconds (less often when zoomed far out), which is easy on a phone data plan — but a lit, live map is the battery's main cost. Keep a charger in the car and dim the screen when the phone is just a spectator.</div>
       </div>
       <figure class="shot">
@@ -429,6 +451,10 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <p>When you're happy, the red record button on the replay bar turns the tour into a video file (MP4 where your browser supports it): a full Hollywood-scale aerial sequence, ready to share. Hold 🎬 for a moment to jump to the next scene — it plays that one, then quietly goes back to directing itself. Let the first few seconds settle before you start recording.</p>
         <div class="tip"><b>Pilot tip:</b> cine rides on the chase camera, so it needs a 3D view (satellite or terrain). Start from a wide view and let it breathe.</div>
       </div>
+      <figure class="shot">
+        <video src="guide/screenshots/35-cine-tour.mp4" controls loop muted playsinline preload="metadata" poster="guide/screenshots/35-cine-poster.jpg" width="720" height="1280"></video>
+        <figcaption>Cine directing a 20× IGC replay in satellite 3D over the Atacama (recorded with the app's own export). Press play — the camera settles, banks with the turns and keeps the pilot framed while the day rushes past underneath.</figcaption>
+      </figure>
     </div>
 
     <div class="feature flip">
@@ -451,7 +477,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Airspace — bring your own boundaries</h3>
         <span class="where">Layers stack → <b>Airspace / Hazards</b>; files in <b>gear → Airspaces</b></span><span class="level level-up">Level up</span>
-        <p>Load your region's airspace file once — GeoJSON or the OpenAir files pilots already use — and the zones appear as coloured areas with their ceilings labelled, as real 3D volumes in the 3D view. Filter by class and by ceiling, set the opacity, and tap any zone for its floor and top. Short on files? The same panel links to <strong>Flybrief</strong> and <strong>openAIP</strong> downloads. Flat or Volumes in 3D, opacity, the Max&nbsp;FL ceiling and the class ticks all live with your files in <strong>gear → Airspaces</strong>. Your file stays on your device; the map remembers it.</p>
+        
+        <details class="expert-fold"><summary>Files, classes and ceilings, in detail</summary><p>Load your region's airspace file once — GeoJSON or the OpenAir files pilots already use — and the zones appear as coloured areas with their ceilings labelled, as real 3D volumes in the 3D view. Filter by class and by ceiling, set the opacity, and tap any zone for its floor and top. Short on files? The same panel links to <strong>Flybrief</strong> and <strong>openAIP</strong> downloads. Flat or Volumes in 3D, opacity, the Max&nbsp;FL ceiling and the class ticks all live with your files in <strong>gear → Airspaces</strong>. Your file stays on your device; the map remembers it.</p></details>
         <div class="tip"><b>Pilot tip:</b> the Max&nbsp;FL slider hides everything above your flying ceiling — the map shows only what can actually touch your day.</div>
       </div>
       <figure class="shot">
@@ -494,8 +521,9 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Track profile — read a flight as a graph</h3>
         <span class="where">Layers stack → <b>Track Profile</b></span><span class="level level-up">Level up</span>
-        <p>The terrain profile shows what's under the line; this one shows what the aircraft did with the air. It plots altitude over time for the tracks you've picked, coloured the way vario trails are: warm where the pilot climbed, green when they levelled off, cool blue through the sink and glides. Thermal climbs are shaded behind the line as amber columns (lighter for the weaker ones), and the header sums the flight up: duration, max altitude, track distance, best climb, thermals and lift. In live mode it follows your selected aircraft; in replay it draws the focused pilot's track with a playhead riding the replay moment.</p>
-        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>A thermal is a warm sawtooth, a glide is the long cool slide after it — the shape of a day in one line</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Hover for time · altitude · climb; in replay, drag the chart to seek (focus it and <kbd>←</kbd>/<kbd>→</kbd> step 30 seconds)</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Columns and thermal counts only appear when the fixes are dense enough to resolve a 30-second turn — a sparse track still gets its altitude line and honest stats, never invented thermals</span></li></ul>
+        
+        <ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>A thermal is a warm sawtooth, a glide is the long cool slide after it — the shape of a day in one line</span></li></ul><details class="expert-fold"><summary>Reading the graph, in detail</summary><ul class="checks"><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Hover for time · altitude · climb; in replay, drag the chart to seek (focus it and <kbd>←</kbd>/<kbd>→</kbd> step 30 seconds)</span></li><li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Columns and thermal counts only appear when the fixes are dense enough to resolve a 30-second turn — a sparse track still gets its altitude line and honest stats, never invented thermals</span></li></ul></details>
+        <details class="expert-fold"><summary>What the line means, in full</summary><p>The terrain profile shows what's under the line; this one shows what the aircraft did with the air. It plots altitude over time for the tracks you've picked, coloured the way vario trails are: warm where the pilot climbed, green when they levelled off, cool blue through the sink and glides. Thermal climbs are shaded behind the line as amber columns (lighter for the weaker ones), and the header sums the flight up: duration, max altitude, track distance, best climb, thermals and lift. In live mode it follows your selected aircraft; in replay it draws the focused pilot's track with a playhead riding the replay moment.</p></details>
         <div class="tip"><b>Pilot tip:</b> import your own IGC the evening after a flight and drag through the chart — every climb you remember is a warm hump, and the glide you thought was sink is exactly as flat as it felt.</div>
       </div>
       <figure class="shot">
@@ -508,7 +536,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>More layers when you want them</h3>
         <span class="where">Layers stack → checkboxes</span><span class="level level-up">Level up</span>
-        <p>Beyond wind, thermals and airspace: <strong>Clouds</strong> and <strong>Rain Radar</strong> for the weather overhead, <strong>Atmosphere</strong> for haze and fog in the 3D view, <strong>RF Coverage (SNR)</strong> to see where receivers actually hear trackers, <strong>Terrain Profile</strong> for the ridge line, <strong>Track Profile</strong> for the altitude graph, <strong>Competition Task</strong> for the course (unticking it deactivates the task; ticking it again restores the last one), and <strong>Satellite Labels</strong> to keep place names over imagery. Thermals 1h/6h and Clouds/Rain Radar are exclusive pairs — one at a time. Everything is a checkbox — nothing is a setting hunt.</p>
+        <details class="expert-fold"><summary>Every overlay, in detail</summary><p>Beyond wind, thermals and airspace: <strong>Clouds</strong> and <strong>Rain Radar</strong> for the weather overhead, <strong>Atmosphere</strong> for haze and fog in the 3D view, <strong>RF Coverage (SNR)</strong> to see where receivers actually hear trackers, <strong>Terrain Profile</strong> for the ridge line, <strong>Track Profile</strong> for the altitude graph, <strong>Competition Task</strong> for the course (unticking it deactivates the task; ticking it again restores the last one), and <strong>Satellite Labels</strong> to keep place names over imagery. Thermals 1h/6h and Clouds/Rain Radar are exclusive pairs — one at a time. Everything is a checkbox — nothing is a setting hunt.</p></details>
+        
       </div>
       <figure class="shot">
         <img src="guide/screenshots/17-layers.png" alt="The expanded layers panel on desktop: Standard, Terrain and Satellite base maps, then Atmosphere, Thermals(1h), Thermals(6h), Weather, Wind Flow, RF Coverage (SNR), Airspace / Hazards, Competition Task, Satellite Labels, Clouds, Rain Radar, Terrain Profile and Track Profile as checkboxes" width="1280" height="900" loading="lazy">
@@ -570,8 +599,8 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
         <div class="tip"><b>Pilot tip:</b> vario colours on replay are the fastest way to see which line to the next bowl was actually working — the shot below is exactly that: an imported IGC climb painted warm while the glides cool down, vario sound on.</div>
       </div>
       <figure class="shot">
-        <img src="guide/screenshots/24-igc-vario-replay.jpg" alt="Replay with an imported IGC track flown beside the tracker feeds, the climb painted in warm vario colours and the vario sound active" width="1079" height="1890" loading="lazy">
-        <figcaption>Logger files and tracker feeds on one clock — the IGC climb glows warm in vario colours, the glides cool down, and the vario sound follows it. Look for: the warm colours where the pilot climbed.</figcaption>
+        <img src="guide/screenshots/24-igc-vario-replay.jpg" alt="Satellite 3D replay of an imported IGC flight over the Atacama: the pilot's paraglider centred with its name tag and instrument HUD, the track behind coloured warm on climbs and cool on glides, the vario legend at the top" width="928" height="1696" loading="lazy">
+        <figcaption>Your logger file on the same map and clock as everyone else — note Nathan philippot's track climbing through the Atacama at 7,000 m. Look for: the warm colours where he climbs and the cool blue through the glides, under the vario legend at the top.</figcaption>
       </figure>
     </div>
   </div>
@@ -703,6 +732,16 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
         <span class="where">Fullscreen button → <b>controls toggle</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
+        <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><rect x="3" y="7" width="18" height="13" rx="2"/><path d="M8 7V5a4 4 0 0 1 8 0v2M10 13h4M12 11v6"/></svg>
+        <h3>Radio while you wait</h3>
+        <p>Layers → <strong>Radio</strong> lists internet stations near the map centre and plays them in a floating panel — favorites and history included. Handy on a quiet morning at launch.</p>
+        <span class="where">Layers stack → <b>Radio</b></span><span class="level level-basics">Basics</span>
+        <figure class="shot" style="margin-top:14px">
+          <img src="guide/screenshots/34-radio-panel.png" alt="Radio panel over satellite terrain at Bir: 115 Himachal Pradesh stations listed with search, genres and play buttons, favorites stars and a history row" width="780" height="1688" loading="lazy">
+          <figcaption>115 stations around Bir, searchable by name, genre or country.</figcaption>
+        </figure>
+      </div>
+      <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3s6 6.5 6 11a6 6 0 1 1-12 0c0-4.5 6-11 6-11z"/></svg>
         <h3>Your colours</h3>
         <p>Pick a colour for any selected pilot — their track line and marker follow. The colour dot in the Competition head recolours the whole field at once (emergency red and retrieve amber still win).</p>
@@ -791,7 +830,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
 <footer>
   <div class="wrap">
     <div>Paratracker — a live map for pilots. Free, no account, works on any modern phone or browser.</div>
-    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · vector labels © OpenFreeMap/OpenMapTiles · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap — full credits shown on the map.</div>
+    <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · vector labels © OpenFreeMap/OpenMapTiles · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap · radio stations © Radio Browser contributors — full credits shown on the map.</div>
     <div>
       <a href="index.html">Live map</a> ·
       <a href="insights.php">Insights</a> ·
