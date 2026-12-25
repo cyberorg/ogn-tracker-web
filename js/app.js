@@ -8718,6 +8718,7 @@ initRadio({
   map3dReady: () => map3dReady,
   overlayEnabled: () => map.hasLayer(radioLayer),
   cinematicMode: () => cinematicMode,
+  bringToFront: (...a) => bringToFront(...a),
   followActive: () => !!(followChaseActive || followFpvActive || replayChaseActive || replayFpvActive),
   syncLauncher: show => {
     const c = radioLauncherControl?.getContainer?.();

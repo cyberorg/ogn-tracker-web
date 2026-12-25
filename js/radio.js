@@ -11,12 +11,12 @@ const S = {
   ctx: null,
   on: false,
   history: [],
+  countryCache: {},
   searchQuery: '',
   collapsed: true,
   pos: null,
   el: null,
   listEl: null,
-  nowPlayingEl: null,
   historyEl: null,
   statusEl: null,
   regionEl: null,
@@ -66,6 +66,15 @@ function proxyFetch(url) {
   return fetch(url);
 }
 
+function haversineKm(lat1, lon1, lat2, lon2) {
+  const R = 6371;
+  const toRad = x => x * Math.PI / 180;
+  const dLat = toRad(lat2 - lat1);
+  const dLon = toRad(lon2 - lon1);
+  const a = Math.sin(dLat/2)**2 + Math.cos(toRad(lat1))*Math.cos(toRad(lat2))*Math.sin(dLon/2)**2;
+  return 2 * R * Math.asin(Math.sqrt(a));
+}
+
 async function fetchStations(pt) {
   if (!pt || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) return;
   const key = roundKey(pt);
@@ -81,22 +90,36 @@ async function fetchStations(pt) {
   S.loading = true; S.lastKey = key; S.lastFetchMs = Date.now();
   S.lastLat = +pt.lat; S.lastLon = +pt.lon;
   renderList();
-  const url = `https://de1.api.radio-browser.info/json/stations/search?lat=${(+pt.lat).toFixed(4)}&long=${(+pt.lon).toFixed(4)}&radius=100&order=votes&reverse=true&hidebroken=true&limit=50`;
+  // Reverse-geocode to a country code (cached), then fetch stations for
+  // that country. The Radio Browser geo search does not actually filter by
+  // distance, so country-based lookup is the reliable approach.
+  const cKey = `${(+pt.lat).toFixed(1)},${(+pt.lon).toFixed(1)}`;
+  let cc = S.countryCache[cKey];
+  if (cc === undefined) {
+    cc = null;
+    try {
+      const rg = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(`https://nominatim.openstreetmap.org/reverse?lat=${(+pt.lat).toFixed(4)}&lon=${(+pt.lon).toFixed(4)}&format=json`) : fetch(`https://nominatim.openstreetmap.org/reverse?lat=${(+pt.lat).toFixed(4)}&lon=${(+pt.lon).toFixed(4)}&format=json`));
+      if (rg && rg.ok) {
+        const j = await rg.json();
+        cc = (j?.address?.country_code || '').toUpperCase() || null;
+      }
+    } catch (e) { cc = null; }
+    S.countryCache[cKey] = cc;
+  }
+  let url;
+  if (cc) url = `https://de1.api.radio-browser.info/json/stations/search?countrycode=${cc}&order=votes&reverse=true&hidebroken=true&limit=50`;
+  else url = `https://de1.api.radio-browser.info/json/stations/search?order=votes&reverse=true&hidebroken=true&limit=50`;
   let data = null;
   try {
     const res = await proxyFetch(url);
     if (res && res.ok) data = await res.json();
   } catch (e) { data = null; }
   if (!Array.isArray(data)) data = [];
-  // widen radius if empty
-  if (data.length === 0) {
+  // If country search returned nothing, fall back to global top stations.
+  if (data.length === 0 && cc) {
     try {
-      const url2 = `https://de1.api.radio-browser.info/json/stations/search?lat=${(+pt.lat).toFixed(4)}&long=${(+pt.lon).toFixed(4)}&radius=300&order=votes&reverse=true&hidebroken=true&limit=50`;
-      const res2 = await proxyFetch(url2);
-      if (res2 && res2.ok) {
-        const d2 = await res2.json();
-        if (Array.isArray(d2)) data = d2;
-      }
+      const res2 = await proxyFetch(`https://de1.api.radio-browser.info/json/stations/search?order=votes&reverse=true&hidebroken=true&limit=50`);
+      if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2)) data = d2; }
     } catch (e) {}
   }
   S.stations = data;
@@ -180,18 +203,6 @@ function updatePlayingUi() {
       S.statusEl.textContent = S.loading ? 'Loading…' : 'Stopped';
     }
   }
-  // now playing bar
-  if (S.nowPlayingEl) {
-    if (S.playing >= 0 && S.stations[S.playing]) {
-      S.nowPlayingEl.hidden = false;
-      S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-label">Now playing</span><span class="radio-nowplaying-name">${esc(S.stations[S.playing].name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹</button>`;
-      const stopBtn = S.nowPlayingEl.querySelector('.radio-nowplaying-stop');
-      if (stopBtn) stopBtn.addEventListener('click', stopPlayback);
-    } else {
-      S.nowPlayingEl.hidden = true;
-      S.nowPlayingEl.innerHTML = '';
-    }
-  }
 }
 
 function renderHistory() {
@@ -216,8 +227,6 @@ function renderHistory() {
       S.audio.volume = 0.7;
       const p = S.audio.play();
       if (p && typeof p.catch === 'function') p.catch(() => {});
-      // update now playing
-      if (S.nowPlayingEl) { S.nowPlayingEl.hidden = false; S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-label">Now playing</span><span class="radio-nowplaying-name">${esc(name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹</button>`; const b = S.nowPlayingEl.querySelector('.radio-nowplaying-stop'); if (b) b.addEventListener('click', stopPlayback); }
       if (S.statusEl) S.statusEl.textContent = `▶ ${name || ''}`;
     });
   });
@@ -244,20 +253,24 @@ async function doGlobalSearch() {
   if (!q) return;
   S.loading = true; S.lastKey = ''; S.lastLat = null; S.lastLon = null; S.lastFetchMs = 0;
   renderList();
-  const url = `https://de1.api.radio-browser.info/json/stations/search?name=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=50`;
-  let data = null;
-  try {
-    const res = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(url) : fetch(url));
-    if (res && res.ok) data = await res.json();
-  } catch (e) { data = null; }
-  if (!Array.isArray(data)) data = [];
-  // If name search empty, try tag search.
-  if (data.length === 0) {
+  const pf = S.ctx?.proxyFetch ? (u) => S.ctx.proxyFetch(u) : (u) => fetch(u);
+  const tryEndpoint = async (param) => {
     try {
-      const url2 = `https://de1.api.radio-browser.info/json/stations/search?tag=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=50`;
-      const res2 = await (S.ctx?.proxyFetch ? S.ctx.proxyFetch(url2) : fetch(url2));
-      if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2) && d2.length) data = d2; }
+      const url = `https://de1.api.radio-browser.info/json/stations/search?${param}=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=50`;
+      const res = await pf(url);
+      if (res && res.ok) { const d = await res.json(); if (Array.isArray(d)) return d; }
     } catch (e) {}
+    return [];
+  };
+  // Try name, tag, country, countrycode (dedup by stationuuid).
+  const seen = new Set();
+  let data = [];
+  for (const param of ['name', 'tag', 'country', 'countrycode']) {
+    const r = await tryEndpoint(param);
+    for (const st of r) {
+      if (!seen.has(st.stationuuid)) { seen.add(st.stationuuid); data.push(st); }
+    }
+    if (data.length >= 50) break;
   }
   S.stations = data;
   S.searchQuery = q.toLowerCase();
@@ -331,7 +344,6 @@ function ensureRadioDom() {
       `</div>` +
       `<div class="radio-list"></div>` +
     `</div>` +
-    `<div class="radio-nowplaying" hidden></div>` +
     `<details class="radio-history">` +
       `<summary>History</summary>` +
       `<div class="radio-history-list"></div>` +
@@ -346,7 +358,6 @@ function ensureRadioDom() {
   S.listEl = el.querySelector('.radio-list');
   S.searchInput = el.querySelector('.radio-search');
   S.searchBtn = el.querySelector('.radio-search-btn');
-  S.nowPlayingEl = el.querySelector('.radio-nowplaying');
   S.historyEl = el.querySelector('.radio-history-list');
   S.statusEl = el.querySelector('.radio-status');
   if (S.searchInput) {
@@ -443,6 +454,7 @@ function ensureRadioDom() {
     };
     try { el.setPointerCapture(e.pointerId); } catch (err) {}
     el.style.bottom = 'auto';
+    S.ctx?.bringToFront?.(el);
   });
   el.addEventListener('pointermove', e => {
     if (!S.drag || e.pointerId !== S.drag.pointerId) return;
@@ -504,6 +516,7 @@ function syncRadioPanel() {
   if (!el) return;
   el.hidden = false;
   S.ctx?.syncLauncher?.(false);
+  S.ctx?.bringToFront?.(el);
   // fetch if needed
   const pt = currentCenter();
   if (pt && !cameraLocked()) fetchStations(pt);
