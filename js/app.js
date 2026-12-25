@@ -2387,6 +2387,9 @@ const MAP_ATTRIBUTION_HTML = `
 <div class="ogn-attrib-line"><strong>Weather:</strong>
   Point weather &amp; forecast © <a href="https://open-meteo.com/" target="_blank" rel="noopener">Open-Meteo</a> (<a href="https://creativecommons.org/licenses/by/4.0/" target="_blank" rel="noopener">CC BY 4.0</a>); clouds © <a href="https://openweathermap.org/" target="_blank" rel="noopener">OpenWeatherMap</a>.
 </div>
+<div class="ogn-attrib-line"><strong>Radio:</strong>
+  Station data © <a href="https://www.radio-browser.info/" target="_blank" rel="noopener">Radio Browser</a> (free community API); location lookup © <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap contributors</a> via <a href="https://nominatim.org/" target="_blank" rel="noopener">Nominatim</a> (<a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">ODbL</a>).
+</div>
 <div class="ogn-attrib-line"><strong>Terrain:</strong>
   <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Mapterhorn</a> terrain tiles (Terrarium-encoded WebP), accessed 2026-12-15 from <a href="https://tiles.mapterhorn.com/tilejson.json" target="_blank" rel="noopener">https://tiles.mapterhorn.com/</a>: global elevation from <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">Copernicus GLO-30</a> (© European Union / Copernicus programme), with regional high-resolution sources where available — full per-source attributions and licences at <a href="https://mapterhorn.com/attribution" target="_blank" rel="noopener">mapterhorn.com/attribution</a>.
 </div>`;
