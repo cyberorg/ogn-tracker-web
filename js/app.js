@@ -4114,15 +4114,15 @@ const baseMaps = {
 // Profile is a UI overlay, not a Leaflet layer. A lightweight pseudo-layer
 // lets it live in the standard layers control and share save/apply behaviour.
 const profileLayer = new (L.Layer.extend({
-  onAdd() { setProfile(true); },
+  onAdd() { profileCollapsed = false; try { localStorage.setItem('ogn_profile_collapsed', '0'); } catch (e) {} setProfile(true); },
   onRemove() { setProfile(false); }
 }))();
 const trackProfileLayer = new (L.Layer.extend({
-  onAdd() { setTrackProfile(true); },
+  onAdd() { setTrackProfile(true); expandTrackProfile(); },
   onRemove() { setTrackProfile(false); }
 }))();
 const radioLayer = new (L.Layer.extend({
-  onAdd() { syncRadioPanel(); },
+  onAdd() { setRadioCollapsed(false); },
   onRemove() { syncRadioPanel(); }
 }))();
 const overlayMaps = { "Atmosphere": atmosphereLayer, "Thermals(1h)": thermal1hLayer, "Thermals(6h)": thermalLayer, "Weather": windAloftLayer, "Wind Flow": windFlowLayer, "RF Coverage (SNR)": coverageLayer, "Airspace / Hazards": airspaceLayer, "Competition Task": getTaskLayer(), "Satellite Labels": satelliteLabelsLayer, "Clouds": cloudLayer, "Rain Radar": radarLayer, "Terrain Profile": profileLayer, "Track Profile": trackProfileLayer, "Radio": radioLayer };
@@ -8517,7 +8517,7 @@ map.on('overlayadd', e => {
     fetchThermals(true, e.layer);
   }
   if (e.layer === coverageLayer) updateCoverageLayer();
-  if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); syncSkewtPanel(); }
+  if (e.layer === windAloftLayer) { windAloftRenderKey = ''; fetchWindAloftGrid(true); updateWindAloftLayer(true); openSkewtPanel(); }
   if (e.layer === windFlowLayer) syncWindFlow();
   if (e.layer === airspaceLayer) sync3DAirspace();
   if (e.layer === getTaskLayer()) sync3DTask();
