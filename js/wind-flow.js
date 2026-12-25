@@ -1153,7 +1153,7 @@ function maybeRefreshWindAloft() {
   // The chip's detailed sounding has its own 5-minute clock, independent of
   // the coarse grid refresh, so an open local view keeps its readings current.
   const bounds = aloftCtx.map().getBounds();
-  if (!aloftCtx.windAloftChipCollapsed?.() && windAloftHasCenterCell() &&
+  if (!aloftCtx.windAloftChipCollapsed && windAloftHasCenterCell() &&
       !aloftCtx.soundingDataIsFresh(aloftCtx.lastSoundingData, windAloftSoundingKeyForView(), 5 * 60 * 1000)) {
     updateWindAloftLayer();
   }
