@@ -152,9 +152,14 @@ async function fetchStations(pt) {
       if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2)) data = d2; }
     } catch (e) {}
   }
+  const prevPlayingUuid = (S.playing >= 0 && S.stations[S.playing]) ? S.stations[S.playing].stationuuid : null;
   S.stations = data;
   S.locationStations = [...data];
   S.hasMore = (data.length >= 1000);
+  if (prevPlayingUuid) {
+    const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid);
+    if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
+  }
   try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon })); } catch (e) {}
   S.playing = -1;
   S.loading = false;
@@ -224,6 +229,7 @@ function playIndex(i) {
     S.audio.addEventListener('pause', updatePlayingUi);
   }
   S.playing = i;
+  if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; }
   // record history (dedup by uuid, most recent first, cap 20)
   const snap = { stationuuid: st.stationuuid, name: st.name, url: url, country: st.country };
   S.history = S.history.filter(h => h.stationuuid !== st.stationuuid);
@@ -231,10 +237,19 @@ function playIndex(i) {
   if (S.history.length > 20) S.history = S.history.slice(0, 20);
   try { localStorage.setItem(LS_HISTORY, JSON.stringify(S.history)); } catch (e) {}
   renderHistory();
+  if (S.audio) { S.audio.onplaying = null; S.audio.onerror = null; }
   S.audio.src = url;
   S.audio.volume = 0.7;
+  if (S.statusEl) S.statusEl.textContent = `Connecting… ${st.name || ''}`;
+  S.audio.onplaying = () => { if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; } updatePlayingUi(); };
+  S.audio.onerror = () => { if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; } if (S.statusEl) S.statusEl.textContent = `Failed: ${st.name || ''}`; skipNext(); };
   const p = S.audio.play();
   if (p && typeof p.catch === 'function') p.catch(() => { /* autoplay blocked */ });
+  S.connectTimer = setTimeout(() => {
+    if (S.playing !== i) return;
+    if (S.statusEl) S.statusEl.textContent = `Station slow, playing next…`;
+    skipNext();
+  }, 5000);
   updatePlayingUi();
   renderList();
 }
@@ -375,8 +390,13 @@ async function doGlobalSearch() {
     }
     if (data.length >= 50) break;
   }
+  const prevPlayingUuid2 = (S.playing >= 0 && S.stations[S.playing]) ? S.stations[S.playing].stationuuid : null;
   S.stations = data;
   S.fetchMode = 'search';
+  if (prevPlayingUuid2) {
+    const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid2);
+    if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
+  }
   S.fetchArg = q;
   S.offset = 0;
   S.hasMore = (data.length >= 1000);
