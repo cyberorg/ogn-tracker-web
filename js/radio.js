@@ -6,12 +6,15 @@ const LS_COLLAPSED = 'ogn_radio_collapsed';
 const LS_POS = 'ogn_radio_pos';
 const LS_FAVORITES = 'ogn_radio_favorites';
 const LS_HISTORY = 'ogn_radio_history';
+const LS_CACHE = 'ogn_radio_cache';
 
 const S = {
   ctx: null,
   on: false,
   history: [],
   countryCache: {},
+  cacheTs: 0,
+  cacheKey: '',
   locationStations: [],
   preSearchMode: null,
   preSearchStations: [],
@@ -88,15 +91,29 @@ function haversineKm(lat1, lon1, lat2, lon2) {
 async function fetchStations(pt) {
   if (!pt || !Number.isFinite(+pt.lat) || !Number.isFinite(+pt.lon)) return;
   const key = roundKey(pt);
-  // Refetch when the centre moved meaningfully, even if the rounded key is
-  // unchanged, so the list tracks the viewport.
   let movedFar = false;
   if (S.lastLat != null && S.lastLon != null) {
     const dlat = Math.abs(+pt.lat - S.lastLat);
     const dlon = Math.abs(+pt.lon - S.lastLon);
     if (dlat > 0.1 || dlon > 0.1) movedFar = true;
   }
-  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 60000) return;
+  // Reuse cached stations if viewport unchanged and within 5 min.
+  if (key === S.lastKey && !movedFar && Date.now() - S.lastFetchMs < 300000) return;
+  // Also reuse persisted cache on reload within 5 min for the same location.
+  try {
+    const c = lsGet(LS_CACHE);
+    if (c) {
+      const cc = JSON.parse(c);
+      if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 300000 && cc.key === key && !movedFar) {
+        S.stations = cc.stations;
+        S.locationStations = [...cc.stations];
+        S.lastKey = cc.key; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts;
+        S.cacheTs = cc.ts; S.cacheKey = cc.key;
+        renderList();
+        return;
+      }
+    }
+  } catch (e) {}
   S.loading = true; S.lastKey = key; S.lastFetchMs = Date.now();
   S.lastLat = +pt.lat; S.lastLon = +pt.lon;
   renderList();
@@ -138,6 +155,7 @@ async function fetchStations(pt) {
   S.stations = data;
   S.locationStations = [...data];
   S.hasMore = (data.length >= 1000);
+  try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon })); } catch (e) {}
   S.playing = -1;
   S.loading = false;
   if (S.regionEl) {
@@ -719,6 +737,8 @@ export function initRadio(c) {
     const hist = lsGet(LS_HISTORY);
     if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
     if (!Array.isArray(S.history)) S.history = [];
+    const c = lsGet(LS_CACHE);
+    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && cc.ts && Date.now() - cc.ts < 300000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
   // No auto-refetch on every camera move (live follow moves the map
