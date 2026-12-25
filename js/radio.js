@@ -598,7 +598,7 @@ function ensureRadioDom() {
     if (favBtn) {
       const i = parseInt(favBtn.dataset.idx, 10);
       const st = S.stations[i];
-      if (st) toggleFavorite(st.stationuuid);
+      if (st) toggleFavorite(st);
       return;
     }
     const favPlay = e.target.closest?.('[data-act="fav-play"]');
@@ -794,7 +794,8 @@ export function initRadio(c) {
     if (fav) { try {
       const parsed = JSON.parse(fav);
       if (Array.isArray(parsed)) {
-        S.favorites = parsed.map(x => (typeof x === 'string' ? { stationuuid: x } : x)).filter(Boolean);
+        S.favorites = parsed.map(x => (typeof x === 'string' ? { stationuuid: x } : x))
+          .filter(f => f && f.stationuuid && f.name && (f.url || f.url_resolved));
       }
     } catch (e) { S.favorites = []; } }
     const hist = lsGet(LS_HISTORY);
