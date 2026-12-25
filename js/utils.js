@@ -35,19 +35,25 @@ export const cleanAlertStatus = s => {
 // placed it, so a panel parked bottom-right stays bottom-right when the map
 // grows instead of drifting to the middle. `savedSize` is the container size
 // recorded at save time; legacy entries without one keep their absolute value.
-export function reanchorAxis(value, savedSize, curSize) {
-  const v = Number(value), s = Number(savedSize), c = Number(curSize);
+// With `panelSize` given the result is clamped inside the container (minus
+// the panel itself) even for legacy absolute entries — a position saved on a
+// wide desktop window must never strand the panel off-screen on a phone
+// (Dec 25 2026: HUD saved at left=1788, phone viewport 930px).
+export function reanchorAxis(value, savedSize, curSize, panelSize) {
+  const v = Number(value), s = Number(savedSize), c = Number(curSize), p = Number(panelSize);
   if (!Number.isFinite(v)) return null;
-  if (!(s > 0) || !(c > 0) || s === c) return v;
-  const out = v > s / 2 ? c - (s - v) : v;
-  return Math.max(0, Math.min(c, out));
+  let out = v;
+  if (s > 0 && c > 0 && s !== c) out = v > s / 2 ? c - (s - v) : v;
+  if (!(c > 0)) return out;
+  const maxV = p > 0 ? Math.max(0, c - p) : c;
+  return Math.max(0, Math.min(maxV, out));
 }
 // Convenience for {left, top, w, h} position records (w/h = container size at
 // save time). Returns {left, top} resolved for the current container.
-export function reanchorPanelPos(pos, w, h) {
+export function reanchorPanelPos(pos, w, h, panelW, panelH) {
   if (!pos) return null;
-  const left = reanchorAxis(pos.left, pos.w, w);
-  const top = reanchorAxis(pos.top, pos.h, h);
+  const left = reanchorAxis(pos.left, pos.w, w, panelW);
+  const top = reanchorAxis(pos.top, pos.h, h, panelH);
   return {
     left: left == null ? pos.left : left,
     top: top == null ? pos.top : top

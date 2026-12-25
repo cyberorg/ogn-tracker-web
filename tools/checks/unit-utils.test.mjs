@@ -38,6 +38,14 @@ assert.equal(reanchorAxis(NaN, 1000, 1600), null, 'missing value resolves to nul
 assert.deepEqual(reanchorPanelPos({ left: 900, top: 700, w: 1000, h: 800 }, 1600, 1200), { left: 1500, top: 1100 }, 'panel keeps its bottom-right offsets');
 assert.deepEqual(reanchorPanelPos({ left: 20, top: 30 }, 1600, 1200), { left: 20, top: 30 }, 'legacy panel position is untouched');
 assert.equal(reanchorPanelPos(null, 1600, 1200), null, 'no position, nothing to resolve');
+// Panel-size-aware clamp (Dec 25 2026 stranded-HUD fix): with the panel size
+// known, a stale wide-screen position must never resolve outside the current
+// container — legacy absolute entries included (phone viewport 930px, HUD
+// saved at left=1788 on a desktop window was parked off-screen).
+assert.equal(reanchorAxis(1788, 0, 930, 124), 806, 'legacy absolute clamped to container minus panel');
+assert.equal(reanchorAxis(1900, 1920, 930, 124), 806, 're-anchored right offset clamped to container minus panel');
+assert.equal(reanchorAxis(100, 0, 930, 124), 100, 'in-range legacy offset untouched');
+assert.deepEqual(reanchorPanelPos({ left: 1788, top: 690 }, 930, 698, 124, 150), { left: 806, top: 548 }, 'panel clamped inside smaller container');
 
 // Shared formatters exist and behave.
 assert.equal(NAME_COLLATOR.compare('a', 'A'), 0);

@@ -88,7 +88,7 @@ const FpvHudRestoreControl = L.Control.extend({
 
 export const WATCH_HUD_POS_KEY = 'ogn_fpv_hud_pos_v1';
 const WATCH_HUD_COLLAPSED_KEY = 'ogn_fpv_hud_collapsed_v1';
-export function restoreWatchHudPos() {
+export function restoreWatchHudPos(_attempt = 0) {
   const el = document.getElementById('watchHud');
   if (!el) return;
   try {
@@ -99,7 +99,17 @@ export function restoreWatchHudPos() {
     // Re-anchor from the closest edge the user placed it at: fullscreen makes
     // the container much bigger and an absolute offset would drift inside.
     const parent = el.offsetParent;
-    const rp = reanchorPanelPos(pos, parent?.clientWidth, parent?.clientHeight);
+    const pw = parent?.clientWidth, ph = parent?.clientHeight;
+    // No usable container yet (mobile boot before layout, or the HUD is
+    // display:none with no target): applying the raw saved offset would
+    // strand the HUD off-screen with no way to grab it back. Stay at the
+    // CSS default and retry until the parent has a real size (Dec 25 2026:
+    // saved left=1788 on a desktop window, phone viewport 930px).
+    if (!(pw > 0) || !(ph > 0)) {
+      if (_attempt < 60) setTimeout(() => restoreWatchHudPos(_attempt + 1), 50);
+      return;
+    }
+    const rp = reanchorPanelPos(pos, pw, ph, el.offsetWidth, el.offsetHeight);
     el.style.left = `${rp.left}px`;
     el.style.top = `${rp.top}px`;
     el.style.right = 'auto';
