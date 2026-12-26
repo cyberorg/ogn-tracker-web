@@ -1202,7 +1202,7 @@ html.list-mode .list-back-to-map{display:grid}
   .scroll-to-list-btn{display:grid}
   .status-row{cursor:pointer}
   .scroll-list-top-btn{position:fixed;right:16px;bottom:18px;z-index:950}
-  :root{--header-h:44px}
+  :root{--header-h:calc(22px + env(safe-area-inset-top, 0px))}
   html,body{height:auto;min-height:100%}
   .app{height:auto;min-height:100%;display:block}
   header{position:sticky;top:0;z-index:1000;align-items:center;flex-wrap:wrap;gap:8px;padding:10px}
