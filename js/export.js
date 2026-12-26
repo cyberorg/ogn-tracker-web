@@ -66,7 +66,6 @@ export function captureEndReached(prevTs, tsMs, endTs, dir = 1, wrapTs = null) {
 }
 
 export const EXPORT_TARGET_FPS = 30;
-export const EXPORT_CAPTURE_FPS = 30; // capture rate for background export
 
 // Export quality presets: explicit bitrate instead of auto-selected.
 const EXPORT_QUALITY = {
@@ -739,6 +738,26 @@ export function initExport(ctx) {
     const wasPlaying = ctx.replayRafId?.() !== null;
     if (ctx.stopReplayPlayback) { try { ctx.stopReplayPlayback(); } catch (_) {} }
 
+    // Prefetch points: the focused track, or (IGC, unfocused/multi-track)
+    // every visible IGC track merged in content-time order so tour subjects
+    // on other tracks get their corridor warmed too (cap still applies).
+    const exportPrefetchPoints = () => {
+      const focus = ctx.replayTrackPoints?.();
+      if (focus?.length > 1) return focus;
+      try {
+        const tracks = ctx.igcTracks?.();
+        if (tracks?.size) {
+          const all = [];
+          for (const t of tracks.values()) if (t?.points?.length) all.push(...t.points);
+          if (all.length > 1) {
+            all.sort((a, b) => (trackPointTsMs(a) ?? 0) - (trackPointTsMs(b) ?? 0));
+            return all;
+          }
+        }
+      } catch (_) {}
+      return focus;
+    };
+
     let tilesReady = false;
     let mbReady = false;
     let mb = null;
@@ -755,7 +774,7 @@ export function initExport(ctx) {
 
     (async () => {
       try {
-        const pts = ctx.replayTrackPoints?.() || ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points;
+        const pts = exportPrefetchPoints();
         if (pts && pts.length > 1) {
           const m = await import('./s3d-map.js');
           if (typeof m.s3dPrefetchExportCorridor === 'function') m.s3dPrefetchExportCorridor(pts);
@@ -944,6 +963,7 @@ export function initExport(ctx) {
     }
     manualWakeLock = await requestWakeLock();
     let reachedCaptureEnd = () => false; // assigned after drawComposite below
+    let requestCaptureFrame = () => {}; // assigned with captureTick below
     // Pause/resume on tab visibility change to prevent data loss.
     const onVisibility = () => {
       if (!manualRec) return;
@@ -953,27 +973,7 @@ export function initExport(ctx) {
       } else {
         if (manualPaused) {
           manualPaused = false;
-          manualCaptureTimer = setInterval(() => {
-            if (!manualMediabunny && !manualRec) return;
-            if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
-            if (manualMediabunny) {
-              if (!drawComposite()) return;
-              const now = performance.now();
-              const tsSec = Math.max(0, (now - manualCaptureStartPerf) / 1000);
-              const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
-              captureLastFrameTs = now;
-              const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
-              manualMediabunny.climbData?.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
-              if (captureAddPending) return;
-              captureAddPending = true;
-              manualMediabunny.videoSource.add(tsSec, durSec)
-                .catch(e => console.warn('CanvasSource.add failed:', e))
-                .finally(() => { captureAddPending = false; });
-            } else if (manualRec) {
-              if (!drawComposite()) return;
-              try { manualStream?.getVideoTracks?.()[0]?.requestFrame?.(); } catch (_) {}
-            }
-          }, Math.round(1000 / EXPORT_TARGET_FPS));
+          manualCaptureTimer = setInterval(requestCaptureFrame, Math.round(1000 / EXPORT_TARGET_FPS));
         }
       }
     };
@@ -1072,9 +1072,50 @@ export function initExport(ctx) {
       };
     })();
 
+    // Render-event capture: frames are drawn from the WebGL canvas inside
+    // MapLibre's render event (buffer still valid there, so the map needs no
+    // preserveDrawingBuffer). Timers only request a frame + triggerRepaint;
+    // the render handler consumes the request and composites exactly that
+    // frame. stopManual unregisters the handler via manualOnRender.
+    let captureRequested = false;
+    let mrTrackRef = null;
+    const captureTick = () => {
+      if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
+      if (manualMediabunny) {
+        if (!drawComposite()) return;
+        const now = performance.now();
+        const tsSec = Math.max(0, (now - manualCaptureStartPerf) / 1000);
+        const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
+        captureLastFrameTs = now;
+        const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
+        manualMediabunny.climbData.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
+        // Backpressure: never queue encodes faster than the encoder drains.
+        if (captureAddPending) return;
+        captureAddPending = true;
+        manualMediabunny.videoSource.add(tsSec, durSec)
+          .catch(e => console.warn('CanvasSource.add failed:', e))
+          .finally(() => { captureAddPending = false; });
+      } else if (manualRec) {
+        if (!drawComposite()) return;
+        try { mrTrackRef?.requestFrame?.(); } catch (_) {}
+      }
+    };
+    const onCaptureRender = () => {
+      if (!captureRequested) return;
+      captureRequested = false;
+      captureTick();
+    };
+    manualOnRender = onCaptureRender;
+    try { ctx.map3d()?.on('render', manualOnRender); } catch (_) {}
+    requestCaptureFrame = () => {
+      if (!manualMediabunny && !manualRec) return;
+      captureRequested = true;
+      try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+    };
+
     // Pre-warm tiles along the replay track corridor (best-effort, async).
     try {
-      const pts = ctx.replayTrackPoints?.() || ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points;
+      const pts = exportPrefetchPoints();
       if (pts && pts.length > 1) {
         const m = await import('./s3d-map.js');
         if (typeof m.s3dPrefetchExportCorridor === 'function') m.s3dPrefetchExportCorridor(pts);
@@ -1135,34 +1176,9 @@ export function initExport(ctx) {
         captureAddPending = false;
         manualMediabunny = { output, videoSource, target, format, codec, climbData, audioSource, disk };
         rewindToCaptureAnchor();
-        // Capture on render: draw composite, then add frame with wall-clock timestamp
-        // rAF-independent capture loop: use setInterval so the export
-        // keeps capturing even when the tab is backgrounded (rAF pauses).
-        // The map canvas holds the last rendered frame; we trigger a
-        // repaint and capture whatever is available.
-        manualCaptureTimer = setInterval(() => {
-          if (!manualMediabunny) return;
-          if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
-          try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
-          if (!drawComposite()) return;
-          const now = performance.now();
-          const tsSec = Math.max(0, (now - manualCaptureStartPerf) / 1000);
-          const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
-          captureLastFrameTs = now;
-          // Collect climb rate for vario audio synthesis
-          const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
-          manualMediabunny.climbData.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
-          // Backpressure: never queue encodes faster than the encoder drains
-          // (a lagging software encoder would otherwise accumulate unbounded
-          // VideoFrames). Dropping ticks keeps wall timestamps honest.
-          if (captureAddPending) return;
-          captureAddPending = true;
-          videoSource.add(tsSec, durSec)
-            .catch(e => console.warn('CanvasSource.add failed:', e))
-            .finally(() => { captureAddPending = false; });
-
-        }, Math.round(1000 / EXPORT_TARGET_FPS));
-        manualOnRender = null; // no render-event listener needed
+        // Capture ticks are requested by this interval and consumed by the
+        // render-event handler (captureTick) registered above.
+        manualCaptureTimer = setInterval(requestCaptureFrame, Math.round(1000 / EXPORT_TARGET_FPS));
         manualMediabunny.climbData = climbData;
         manualRec = { state: 'recording' }; // placeholder for stopManual compatibility
       } catch (e) {
@@ -1179,6 +1195,8 @@ export function initExport(ctx) {
         ctx.showToast('Video export is not supported in this browser (no WebCodecs or MediaRecorder).', 3200);
         manualStarting = false;
         restoreRatio();
+        try { if (manualOnRender) ctx.map3d()?.off('render', manualOnRender); } catch (_) {}
+        manualOnRender = null;
         restoreBtn();
         return;
       }
@@ -1193,20 +1211,17 @@ export function initExport(ctx) {
       captureLastFrameTs = 0;
       manualStream = comp.captureStream(0);
       const track = manualStream.getVideoTracks()[0];
+      mrTrackRef = track;
       rewindToCaptureAnchor();
       // rAF-independent: use setInterval for MediaRecorder too.
-      manualCaptureTimer = setInterval(() => {
-        if (!manualRec) return;
-        if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
-        if (!drawComposite()) return;
-        try { track.requestFrame?.(); } catch (_) {}
-      }, Math.round(1000 / EXPORT_TARGET_FPS));
-      manualOnRender = null;
+      manualCaptureTimer = setInterval(requestCaptureFrame, Math.round(1000 / EXPORT_TARGET_FPS));
       const manualBitrate = (EXPORT_QUALITY[quality] || EXPORT_QUALITY.standard).bitrate;
       try {
         manualRec = new MediaRecorder(manualStream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
       } catch (e) {
         if (manualDisk) { await cleanupDiskFile(manualDisk); manualDisk = null; }
+        try { if (manualOnRender) ctx.map3d()?.off('render', manualOnRender); } catch (_) {}
+        manualOnRender = null;
         throw e;
       }
       manualChunks = [];

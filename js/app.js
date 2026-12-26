@@ -3059,10 +3059,6 @@ initS3dArrowLayer({
   S3D_PG_LINES_MIN_PX: () => S3D_PG_LINES_MIN_PX,
   replaySpeed: (...a) => replaySpeed(...a),
   replayTsMs: () => replayTsMs,
-  replayWindow: () => replayWindow(),
-  replayDirection: () => replayDirection,
-  replayTrackPoints: () => replayTrackPoints,
-  igcTracks: () => igcTracks,
   replayRafId: () => replayRafId,
   replayDirection: () => replayDirection,
   s3dBankCapRad: (...a) => s3dBankCapRad(...a),
@@ -3258,8 +3254,6 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
 initReplayCamera({
   map3dReady: () => map3dReady,
   map3d: () => map3d,
-  map3dBaseKey: () => map3dBaseKey,
-  set3DBaseStyle: (key) => set3DBaseStyle(key),
   s3dTerrainMaxM: (...a) => s3dTerrainMaxM(...a),
   s3dCameraCenterForPoint: (...a) => s3dCameraCenterForPoint(...a),
   replayFollowAddress: () => replayFollowAddress,
@@ -3966,13 +3960,7 @@ function syncBottomBarOffset() {
 
   // The replay bar always floats over the map (desktop + mobile) so the map
   // stays full height at all times. Never shrink the map to make room for it.
-  let space = 0;
-
-  const spaceChanged = space !== lastBottomBarSpace;
-  if (spaceChanged) {
-    wrap.style.setProperty('--bottom-bar-space', `${space}px`);
-    lastBottomBarSpace = space;
-  }
+  // --bottom-bar-space therefore stays at its CSS default of 0px.
 
   const mapRect = $('map').getBoundingClientRect();
   const popupMaxH = hasBar ? `${Math.max(0, Math.floor(mapRect.height - 44))}px` : null;
@@ -3983,12 +3971,6 @@ function syncBottomBarOffset() {
   }
 
   requestAnimationFrame(() => {
-    // Replaying calls this every frame. Resizing MapLibre when the map size did
-    // not actually change fires movestart continuously and blocks drag-pan.
-    if (spaceChanged) {
-      map.invalidateSize({ pan: false, animate: false });
-      resize3D();
-    }
     keepPopupAboveBottomBar();
     s3dRepositionOpenPopups();
   });
@@ -4386,8 +4368,6 @@ initProfileChart({
   trackProfileLauncherControl: () => trackProfileLauncherControl,
   replayFollowAddress: () => replayFollowAddress,
   replayTsMs: () => replayTsMs,
-  replayWindow: () => replayWindow(),
-  replayDirection: () => replayDirection,
   replayTrackPoints: () => replayTrackPoints,
   igcAlignMode: () => igcAlignMode,
   igcTimeBounds: (...a) => igcTimeBounds(...a),
