@@ -9693,7 +9693,15 @@ $('sidebarToggleBtn')?.addEventListener('click', () => {
   applySidebarHidden(next);
 });
 applySidebarHidden(sidebarHidden, false);
-requestAnimationFrame(() => { try { map.invalidateSize({ pan: false }); } catch (_) {} try { resize3D(); } catch (_) {} });
+const settleMapSize = () => {
+  try { map.invalidateSize({ pan: false }); } catch (_) {}
+  try { resize3D(); } catch (_) {}
+};
+requestAnimationFrame(settleMapSize);
+setTimeout(settleMapSize, 120);
+setTimeout(settleMapSize, 500);
+try { window.visualViewport?.addEventListener('resize', settleMapSize, { passive: true }); } catch (_) {}
+window.addEventListener('resize', settleMapSize, { passive: true });
 try { compactMenuQuery.addEventListener?.('change', () => { applySidebarHidden(sidebarHidden); }); } catch (_) {}
 
 function aircraftListDocTop() {
