@@ -10222,6 +10222,7 @@ initExport({
   cineResetDirector: (...a) => cineResetDirector(...a),
   cinematicMode: () => cinematicMode,
   setCinematicMode: (v) => { cinematicMode = v; },
+  setCinematicEnabled: (v) => { try { setCinematicEnabled(!!v); } catch (_) {} },
   setReplayChase: (v) => { try { setReplayChase(v); } catch (_) {} },
   replayChaseActive: () => replayChaseActive,
   replayFpvActive: () => replayFpvActive,
@@ -10569,11 +10570,11 @@ const cineBtnRelease = (e) => {
 $('cineBtn')?.addEventListener('pointerup', cineBtnRelease);
 $('cineBtn')?.addEventListener('pointercancel', cineBtnRelease);
 $('cineBtn')?.addEventListener('contextmenu', (e) => e.preventDefault());
-$('cineBtn')?.addEventListener('click', () => {
-  if (cineBtnHoldConsumed) { cineBtnHoldConsumed = false; return; }
-  // Toggle what the button SHOWS: if cinematic is flagged on but inert (no
-  // chase/tour), the first tap activates it instead of turning the flag off.
-  cinematicMode = !cineButtonUiState().running;
+// Cinematic on/off with full activation semantics (selection subjects,
+// storyboard seeding, director reset, framing-zoom restore). Shared by the
+// cine button and replay export (which enables cine for the recording).
+function setCinematicEnabled(on) {
+  cinematicMode = !!on;
   if (cinematicMode) setTimeout(maybeBuildFocusStoryboard, 0);
   if (!cinematicMode) {
     cineResetDirector();
@@ -10634,7 +10635,15 @@ $('cineBtn')?.addEventListener('click', () => {
     ? (!replayChaseActive && !!replayFollowAddress)
     : (!followChaseActive && !!followedAddress));
   render();
+}
+
+$('cineBtn')?.addEventListener('click', () => {
+  if (cineBtnHoldConsumed) { cineBtnHoldConsumed = false; return; }
+  // Toggle what the button SHOWS: if cinematic is flagged on but inert (no
+  // chase/tour), the first tap activates it instead of turning the flag off.
+  setCinematicEnabled(!cineButtonUiState().running);
 });
+
 // The follow-mode button's `hidden` flag is the single source of truth for
 // "there is a follow target" in both live and replay; mirror it reactively so
 // the cinematic toggle stays in sync even on replay-only render paths.

@@ -496,9 +496,50 @@ export function initExport(ctx) {
     if (manualWasFpv && ctx.setReplayFpv) { try { ctx.setReplayFpv(true); } catch (_) {} }
     else if (ctx.setReplayChase) { try { ctx.setReplayChase(manualWasChase); } catch (_) {} }
     manualWasFpv = false; manualWasChase = false;
-    if (manualWasCine !== null && ctx.setCinematicMode) { try { ctx.setCinematicMode(manualWasCine); } catch (_) {} }
-    if (manualWasCine === false && ctx.cineResetDirector) { try { ctx.cineResetDirector(); } catch (_) {} }
+    if (manualWasCine !== null) {
+      if (ctx.setCinematicEnabled) { try { ctx.setCinematicEnabled(manualWasCine); } catch (_) {} }
+      else {
+        if (ctx.setCinematicMode) { try { ctx.setCinematicMode(manualWasCine); } catch (_) {} }
+        if (manualWasCine === false && ctx.cineResetDirector) { try { ctx.cineResetDirector(); } catch (_) {} }
+      }
+    }
     manualWasCine = null;
+  };
+  // Shared capture teardown + success announcement for both recorder paths.
+  const finishCaptureUI = () => {
+    try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
+    manualStream = null;
+    btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
+    try { manualWakeLock?.release?.(); } catch (_) {}
+    manualWakeLock = null;
+    if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
+    manualPrevRatio = null;
+    restoreCameraMode();
+    restoreBtn();
+  };
+  const captureThumbnail = () => {
+    try { return manualComp?.toDataURL('image/jpeg', 0.7) || null; } catch (_) { return null; }
+  };
+  const announceExported = (thumbUrl, startedAt, savedWhere) => {
+    const secs = Math.round((Date.now() - startedAt) / 1000);
+    ctx.showToast(`\u2713 Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}) \u2014 saved to ${savedWhere}.`, 4000);
+    try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
+    if (thumbUrl) {
+      const toastEl = document.getElementById('appToast');
+      if (toastEl) {
+        const img = document.createElement('img');
+        img.src = thumbUrl;
+        img.style.cssText = 'display:block;margin-top:6px;width:120px;height:auto;border-radius:6px;';
+        toastEl.appendChild(img);
+      }
+    }
+    haptic([100, 50, 100, 50, 200]);
+    playCompletionChime();
+    try {
+      const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
+      hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${manualComp?.width || exportSizeForViewport().w}x${manualComp?.height || exportSizeForViewport().h}`, thumb: thumbUrl });
+      localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
+    } catch (_) {}
   };
   const stopManual = async (save) => {
     manualStarting = false; manualStartCancel = false;
@@ -534,18 +575,8 @@ export function initExport(ctx) {
       if (!finalizeOk) { try { mbData.output.cancel?.(); } catch (_) {} }
       let diskFile = null;
       if (finalizeOk && disk?.kind === 'opfs') { try { diskFile = await disk.handle.getFile(); } catch (_) {} }
-      try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
-      manualStream = null;
-      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
-      try { manualWakeLock?.release?.(); } catch (_) {}
-      manualWakeLock = null;
-      if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
-      manualPrevRatio = null;
-      restoreCameraMode();
-      restoreBtn();
-      // Capture preview thumbnail from the last rendered frame
-      let thumbUrl = null;
-      try { thumbUrl = manualComp?.toDataURL('image/jpeg', 0.7); } catch (_) {}
+      finishCaptureUI();
+      const thumbUrl = captureThumbnail();
       let exported = false;
       let savedWhere = 'Downloads';
       if (save && finalizeOk) {
@@ -561,27 +592,8 @@ export function initExport(ctx) {
           exported = true;
         }
       }
-      if (exported) {
-        const secs = Math.round((Date.now() - startedAt) / 1000);
-        ctx.showToast(`\u2713 Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}) \u2014 saved to ${savedWhere}.`, 4000);
-        try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
-        if (thumbUrl) {
-          const toastEl = document.getElementById('appToast');
-          if (toastEl) {
-            const img = document.createElement('img');
-            img.src = thumbUrl;
-            img.style.cssText = 'display:block;margin-top:6px;width:120px;height:auto;border-radius:6px;';
-            toastEl.appendChild(img);
-          }
-        }
-        haptic([100, 50, 100, 50, 200]);
-        playCompletionChime();
-        try {
-          const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
-          hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${manualComp?.width || exportSizeForViewport().w}x${manualComp?.height || exportSizeForViewport().h}`, thumb: thumbUrl });
-          localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
-        } catch (_) {}
-      } else {
+      if (exported) announceExported(thumbUrl, startedAt, savedWhere);
+      else {
         if (disk) void cleanupDiskFile(disk);
         if (save) ctx.showToast('No video captured.', 3400);
       }
@@ -597,43 +609,14 @@ export function initExport(ctx) {
     let mrFile = null;
     if (mrDisk?.kind === 'opfs' && !manualMrDiskFailed) { try { mrFile = await mrDisk.handle.getFile(); } catch (_) {} }
     manualMrDiskFailed = false;
-    try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
-    manualStream = null;
-    btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
-    try { manualWakeLock?.release?.(); } catch (_) {}
-    manualWakeLock = null;
-    if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
-    manualPrevRatio = null;
-    restoreCameraMode();
-    restoreBtn();
-    // Capture preview thumbnail
-    let thumbUrlMr = null;
-    try { thumbUrlMr = manualComp?.toDataURL('image/jpeg', 0.7); } catch (_) {}
+    finishCaptureUI();
+    const thumbUrl = captureThumbnail();
     let exported = false;
     let savedWhere = 'Downloads';
     if (save && mrFile?.size > 0) { downloadDiskFile(mrDisk, mrFile); exported = true; }
     else if (save && chunks.length) { downloadChunks(chunks, mimeUsed, startTs); exported = true; }
-    if (exported) {
-      const secs = Math.round((Date.now() - startedAt) / 1000);
-      ctx.showToast(`\u2713 Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}) \u2014 saved to ${savedWhere}.`, 4000);
-      try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
-      if (thumbUrlMr) {
-        const toastEl = document.getElementById('appToast');
-        if (toastEl) {
-          const img = document.createElement('img');
-          img.src = thumbUrlMr;
-          img.style.cssText = 'display:block;margin-top:6px;width:120px;height:auto;border-radius:6px;';
-          toastEl.appendChild(img);
-        }
-      }
-      haptic([100, 50, 100, 50, 200]);
-      playCompletionChime();
-      try {
-        const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
-        hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${manualComp?.width || exportSizeForViewport().w}x${manualComp?.height || exportSizeForViewport().h}`, thumb: thumbUrlMr });
-        localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
-      } catch (_) {}
-    } else {
+    if (exported) announceExported(thumbUrl, startedAt, savedWhere);
+    else {
       if (mrDisk) void cleanupDiskFile(mrDisk);
       if (save) ctx.showToast('No video captured - start playback so the map draws frames, then record again.', 3400);
     }
@@ -997,7 +980,10 @@ export function initExport(ctx) {
     manualWasCine = ctx.cinematicMode?.() ?? false;
     manualWasChase = ctx.replayChaseActive?.() ?? false;
     manualWasFpv = ctx.replayFpvActive?.() ?? false;
-    if (!manualWasCine && ctx.setCinematicMode) { try { ctx.setCinematicMode(true); } catch (_) {} }
+    if (!manualWasCine) {
+      if (ctx.setCinematicEnabled) { try { ctx.setCinematicEnabled(true); } catch (_) {} }
+      else if (ctx.setCinematicMode) { try { ctx.setCinematicMode(true); } catch (_) {} }
+    }
     if (ctx.setReplayChase) { try { ctx.setReplayChase(true); } catch (_) {} }
     // Record what the screen shows: composite every painted map frame with
     // the DOM overlays that belong in the video. Frames are requested per
