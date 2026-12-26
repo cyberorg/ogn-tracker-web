@@ -7481,6 +7481,8 @@ initLiveData({
   readCachedWeather: (...a) => readCachedWeather(...a),
   sanitizeWeather: (...a) => sanitizeWeather(...a),
   bircomNodes: () => bircomNodes,
+  currentBounds: (...a) => currentBounds(...a),
+  isInCurrentViewport: (...a) => isInCurrentViewport(...a),
   stationaryDisplayPosFor: (...a) => stationaryDisplayPosFor(...a),
   record24hAlerts: (...a) => record24hAlerts(...a),
   checkPinnedNotifications: (...a) => checkPinnedNotifications(...a),
