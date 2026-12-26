@@ -3059,6 +3059,8 @@ initS3dArrowLayer({
   S3D_PG_LINES_MIN_PX: () => S3D_PG_LINES_MIN_PX,
   replaySpeed: (...a) => replaySpeed(...a),
   replayTsMs: () => replayTsMs,
+  replayTrackPoints: () => replayTrackPoints,
+  igcTracks: () => igcTracks,
   replayRafId: () => replayRafId,
   replayDirection: () => replayDirection,
   s3dBankCapRad: (...a) => s3dBankCapRad(...a),
