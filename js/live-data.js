@@ -251,13 +251,31 @@ function rebuildAircraftArray() {
     }
   }
 
-  // Merge Bircom Meshtastic nodes as a separate source.
-  for (const a of ctx.bircomNodes()) {
-    if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
-    if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
-    activeCacheIds.add(a.address);
-    activeDeviceKeys.add(ctx.deviceGroupKey(a));
-    ctx.aircraft.push(a);
+  // Merge Bircom Meshtastic nodes as a separate source. Bircom returns every
+  // node worldwide (the proxy has no bbox), so cull distant / below-horizon
+  // nodes here before they enter the aircraft list — OGN packets already arrive
+  // bounds-filtered from the server, and the list filter applies the same
+  // isInCurrentViewport (projection + earth-curve horizon) test to them.
+  try {
+    const bircomBounds = ctx.currentBounds();
+    for (const a of (ctx.bircomNodes() || [])) {
+      if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+      if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
+      if (bircomBounds && !ctx.isInCurrentViewport(a.lat, a.lon, bircomBounds, a.altitude)) continue;
+      activeCacheIds.add(a.address);
+      activeDeviceKeys.add(ctx.deviceGroupKey(a));
+      ctx.aircraft.push(a);
+    }
+  } catch (e) {
+    console.warn('Bircom cull failed, including all nodes:', e?.message || e);
+    for (const a of (ctx.bircomNodes() || [])) {
+      if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
+      if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
+      if (activeCacheIds.has(a.address)) continue; // may already be pushed before the throw
+      activeCacheIds.add(a.address);
+      activeDeviceKeys.add(ctx.deviceGroupKey(a));
+      ctx.aircraft.push(a);
+    }
   }
 
   // aprsCache is keyed by relay callsign, and competition members keep their

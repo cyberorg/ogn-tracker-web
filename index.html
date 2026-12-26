@@ -698,6 +698,61 @@ window.addEventListener('appinstalled', () => {
 </script>
 <!-- App loads immediately for fast 2D startup; 3D libs load on demand. -->
 <script>
+(() => {
+  const MAX = 60;
+  const buf = window.__OGN_ERRLOG = [];
+  const push = (level, msg, extra) => {
+    try {
+      const entry = {
+        t: Date.now(),
+        level: String(level || 'error'),
+        msg: String(msg || 'unknown').slice(0, 600),
+      };
+      if (extra) entry.extra = String(extra).slice(0, 600);
+      buf.push(entry);
+      if (buf.length > MAX) buf.splice(0, buf.length - MAX);
+    } catch (_) {}
+  };
+  window.__OGN_PUSH_ERRLOG = push;
+  window.addEventListener('error', (e) => {
+    if (e && e.target && e.target !== window && (e.target.src || e.target.href)) {
+      // Tile <img> failures (Leaflet) are routine and would flood the log,
+      // evicting real errors; only script/link resources are diagnostic.
+      const tag = String(e.target.tagName || '').toUpperCase();
+      if (tag === 'IMG') return;
+      push('resource', 'failed to load ' + String(e.target.src || e.target.href).split('/').slice(-2).join('/'));
+      return;
+    }
+    const msg = e && (e.message || 'script error') || 'script error';
+    const loc = e && e.filename ? ` (${String(e.filename).split('/').pop()}:${e.lineno || 0}:${e.colno || 0})` : '';
+    const stack = e && e.error && e.error.stack ? String(e.error.stack).slice(0, 600) : '';
+    push('error', msg + loc, stack && stack !== String(msg) ? stack : '');
+  }, true);
+  window.addEventListener('unhandledrejection', (e) => {
+    const r = e && e.reason;
+    const msg = r && (r.message || String(r)) || 'unhandled rejection';
+    const stack = r && r.stack ? String(r.stack).slice(0, 600) : '';
+    push('rejection', msg, stack && stack !== String(msg) ? stack : '');
+  });
+  const wrap = (level) => {
+    const orig = console[level] && console[level].bind(console);
+    if (!orig) return;
+    console[level] = (...args) => {
+      try {
+        const msg = args.map((a) => {
+          if (a instanceof Error) return a.stack || a.message || String(a);
+          if (typeof a === 'string') return a;
+          try { return JSON.stringify(a); } catch (_) { return String(a); }
+        }).join(' ').slice(0, 600);
+        push(level, msg);
+      } catch (_) {}
+      return orig(...args);
+    };
+  };
+  wrap('error');
+})();
+</script>
+<script>
   window.__load3DLibs = (() => {
     let p;
     return () => (p ||= Promise.all([
@@ -773,6 +828,15 @@ const showBootFailure = () => {
     detail.style.cssText = 'flex:1 1 100%;margin:0;white-space:pre-wrap;word-break:break-word;font:500 11px/1.35 ui-monospace,monospace;color:#f2b8a0;max-height:38vh;overflow:auto;user-select:text';
     const jsRes = performance.getEntriesByType('resource').filter(e => /\.m?js(\?|$)/.test(e.name));
     const names = jsRes.map(e => e.name.split('/').pop().split('?')[0]);
+    const errLog = Array.isArray(window.__OGN_ERRLOG) ? window.__OGN_ERRLOG : [];
+    const errLogLines = errLog.length
+      ? errLog.slice(-30).map((e) => {
+          const age = Math.max(0, Math.round((Date.now() - (Number(e && e.t) || Date.now())) / 1000));
+          const head = `[${(e && e.level) || 'error'} ${age}s ago] ${(e && e.msg) || ''}`;
+          const extra = e && e.extra ? String(e.extra).split('\n')[0].slice(0, 300) : '';
+          return extra ? `${head}\n  ${extra}` : head;
+        })
+      : ['none'];
     detail.textContent = [
       'G: ' + typeof window.__OGN_G + '  ready: ' + document.readyState,
       'sw: ' + (navigator.serviceWorker?.controller ? 'controlled' : 'uncontrolled'),
@@ -781,7 +845,9 @@ const showBootFailure = () => {
       'entry: ' + (document.querySelector('script[type=module][src*="app.js"]')?.src || 'none'),
       'ogn globals: ' + (Object.keys(window).filter(k => k.startsWith('__OGN')).map(k => k + '=' + typeof window[k]).join(' ') || 'none'),
       'ua: ' + String(navigator.userAgent || '').slice(0, 140),
-      ...bootErrors
+      `console errors (${errLog.length}):`,
+      ...errLogLines,
+      ...(bootErrors.length ? ['boot errors:', ...bootErrors] : [])
     ].join('\n');
     box.append(detail);
     // Copy the whole diagnostic text (phones have no easy way to select it);
