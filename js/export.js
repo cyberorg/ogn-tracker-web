@@ -7,6 +7,8 @@
 // keeps the screen on. Click again to stop and save the video. Extracted from
 // app.js Dec 20 2026; initExport(ctx) receives getters for the live app state.
 
+import { varioBeepProfile, varioSinkProfile } from './utils.js';
+
 const $ = id => document.getElementById(id);
 
 // Cover-crop source rect for a target size: the largest rect of the target's
@@ -47,21 +49,9 @@ const EXPORT_QUALITY_KEY = 'ogn_export_quality';
 const exportBeforeUnload = (e) => { e.preventDefault(); e.returnValue = 'Export in progress — closing will cancel it.'; return e.returnValue; };
 
 // Synthesize vario audio from climb data collected during export.
-// Ports varioBeepProfile/varioSinkProfile from hud.js.
-function varioBeepProfile(climb) {
-  if (!Number.isFinite(climb) || climb < 0.2) return null;
-  const rate = Math.min(climb, 8.0);
-  const cycle = Math.max(0.085, 0.62 * Math.pow(0.78, rate));
-  return { interval: cycle, freq: 650 + rate * 140, duration: Math.min(0.12, cycle * 0.5), volume: 0.4 };
-}
-const SINK_TONE_START = -0.5;
-function varioSinkProfile(climb) {
-  if (!Number.isFinite(climb) || climb > SINK_TONE_START) return null;
-  const depth = Math.min(4.0, SINK_TONE_START - climb);
-  const cycle = 2.0 - depth * 0.3;
-  return { interval: cycle, freq: 200, duration: Math.max(0.04, cycle * 0.1), volume: 0.3 };
-}
-function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
+// Beep/sink profiles are shared with the live HUD (utils.js) so the exported
+// tones match the live vario exactly.
+async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
   if (!climbData || climbData.length < 2) return null;
   const AC = window.AudioContext || window.webkitAudioContext;
   if (!AC) return null;
@@ -76,6 +66,9 @@ function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
   let nextBeepAt = 0;
   let cat = 'off';
   for (let i = 0; i < climbData.length; i++) {
+    // Yield periodically: synthesizing a long export's audio must not freeze
+    // the UI at stop time.
+    if (i % 4000 === 3999) await new Promise(r => setTimeout(r, 0));
     const entry = climbData[i];
     const now = entry.tsSec;
     const climb = entry.climb;
@@ -492,7 +485,7 @@ export function initExport(ctx) {
       const replaySpeed = ctx.replaySpeed?.() ?? 1;
       if (replaySpeed <= 5 && (ctx.hudVarioSoundOn?.() ?? true) && mbData.audioSource && mbData.climbData && mbData.climbData.length > 0) {
         try {
-          const audioBuffer = synthesizeVarioAudio(mbData.climbData, manualStartedAt);
+          const audioBuffer = await synthesizeVarioAudio(mbData.climbData, manualStartedAt);
           if (audioBuffer) await mbData.audioSource.add(audioBuffer);
           mbData.audioSource.close();
         } catch (e) { console.warn('Vario audio synthesis failed:', e); }
@@ -551,7 +544,7 @@ export function initExport(ctx) {
         playCompletionChime();
         try {
           const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
-          hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${exportSizeForViewport().w}x${exportSizeForViewport().h}`, thumb: thumbUrl });
+          hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${manualComp?.width || exportSizeForViewport().w}x${manualComp?.height || exportSizeForViewport().h}`, thumb: thumbUrl });
           localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
         } catch (_) {}
       } else {
@@ -569,7 +562,6 @@ export function initExport(ctx) {
     if (mrDisk?.writable) { try { await mrDisk.writable.close(); } catch (_) {} }
     let mrFile = null;
     if (mrDisk?.kind === 'opfs' && !manualMrDiskFailed) { try { mrFile = await mrDisk.handle.getFile(); } catch (_) {} }
-    const mrDiskFailed = manualMrDiskFailed;
     manualMrDiskFailed = false;
     try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
     manualStream = null;
@@ -604,7 +596,7 @@ export function initExport(ctx) {
       playCompletionChime();
       try {
         const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
-        hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${exportSizeForViewport().w}x${exportSizeForViewport().h}`, thumb: thumbUrlMr });
+        hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${manualComp?.width || exportSizeForViewport().w}x${manualComp?.height || exportSizeForViewport().h}`, thumb: thumbUrlMr });
         localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
       } catch (_) {}
     } else {
@@ -976,9 +968,10 @@ export function initExport(ctx) {
     // Orientation is read once, at start: the stream's size is fixed for the
     // recording, so rotating mid-capture keeps the starting format.
     // Apply capture options (resolution + orientation)
-    const res = captureOpts.res === '720' ? 720 : 1080;
+    const res = captureOpts.res === '720' ? 720 : 1080; // short side: true 720p/1080p
     const isPortrait = captureOpts.ori === 'portrait' || (captureOpts.ori === 'auto' && window.innerHeight > window.innerWidth);
-    const size = isPortrait ? { w: Math.round(res * 9 / 16), h: res } : { w: res, h: Math.round(res * 9 / 16) };
+    const longSide = Math.round(res * 16 / 9);
+    const size = isPortrait ? { w: res, h: longSide } : { w: longSide, h: res };
     const comp = manualComp = document.createElement('canvas');
     comp.width = size.w;
     comp.height = size.h;
@@ -1169,7 +1162,7 @@ export function initExport(ctx) {
         try { track.requestFrame?.(); } catch (_) {}
       }, Math.round(1000 / EXPORT_TARGET_FPS));
       manualOnRender = null;
-      const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round(comp.width * comp.height * 30 * 0.18)));
+      const manualBitrate = (EXPORT_QUALITY[quality] || EXPORT_QUALITY.standard).bitrate;
       try {
         manualRec = new MediaRecorder(manualStream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
       } catch (e) {
