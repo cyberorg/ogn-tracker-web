@@ -219,15 +219,21 @@ export function syncWatchHud(force) {
   if (!el) return;
   initWatchHudDrag();
   const active = watchHudTargetActive();
-  const wasActive = !el.hidden && !watchHudCollapsed;
   const wantHidden = !active || watchHudCollapsed;
+  // Transition = the HUD actually appeared/disappeared, NOT "target active vs
+  // previously shown": with the HUD collapsed those two never agree, so the
+  // heavy resync below (track sync + forced progress-line rebuild + forced
+  // airspace walk) ran on EVERY call - twice per replay tick.
+  const wasVisible = !el.hidden;
   if (el.hidden !== wantHidden) el.hidden = wantHidden;
+  const visible = !wantHidden;
+  const visibilityChanged = wasVisible !== visible;
   syncWatchHudRestoreButton();
   // The vario control stays visible; when no sound can be driven (live
   // without a followed target) it renders disabled instead of promising beeps.
   syncHudSoundButton();
-  syncFpvAttitude(force || wasActive !== active);
-  if (wasActive !== active) {
+  syncFpvAttitude(force || visibilityChanged);
+  if (visibilityChanged) {
     ctx.sync3DTracks();
     if (ctx.replayActive()) ctx.updateReplayProgressLine(undefined, true);
     hudAirspaceWarning(true);

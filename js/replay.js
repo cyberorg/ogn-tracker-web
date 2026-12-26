@@ -30,6 +30,17 @@ let replayFieldWindowSec = -1;
 let replayFieldAbort = null;
 let replayFieldSeq = 0;
 let replayFieldTooltipAtMs = 0;
+// Wall time of the last replay-driven syncWatchHud call. syncWatchHud has its
+// own 250 ms gate, but only for its text readouts — the DOM bookkeeping before
+// that gate still runs on every call, and both updateReplayFocusMarker and the
+// playback tick call it, so one tick used to pay it twice. Module-local on
+// purpose: G.* writes to names outside app.js's defs list are dropped.
+let replayLastHudSyncMs = 0;
+function replaySyncWatchHud(wallNow) {
+  if (wallNow - replayLastHudSyncMs < 250) return;
+  replayLastHudSyncMs = wallNow;
+  G.syncWatchHud?.();
+}
 
 export function trimReplayStationaryStart(points) {
   if (!Array.isArray(points) || points.length < 2) return points || [];
@@ -1623,9 +1634,10 @@ export function updateReplayFocusMarker(opts = {}) {
   G.syncRecenterButton();
   // The watch HUD gates on the followed address, but nothing on the plain
   // replay-follow path re-synced it — its values used to freeze at the last
-  // focus/camera-mode event (VAR stuck at the track-start "--"). This runs on
-  // every slice load and scrub, and syncWatchHud throttles itself (~4 Hz).
-  G.syncWatchHud();
+  // focus/camera-mode event (VAR stuck at the track-start "--"). Shares the
+  // replay-wide 250 ms gate with the playback tick so one tick never pays for
+  // two syncWatchHud calls.
+  replaySyncWatchHud(performance.now());
   // Track profile panel: cache-hit path only moves its playhead (full
   // rebuilds are signature-gated inside renderTrackProfile).
   G.renderTrackProfile?.();
@@ -2247,14 +2259,12 @@ export function startReplayPlayback() {
     }
     mark('cam');
     // Instrument HUD (follow/CC/FPV) — syncWatchHud has an internal 250 ms gate
-    // but it only helps when the tick runs faster than 4 Hz. At slow tick rates
-    // (caused by the HUD cost itself) the gate passes every tick, creating a
-    // feedback loop. Gate it here independently so it never blocks consecutive
-    // ticks. The attitude ball inside syncWatchHud is gated at 100 ms on its own.
-    if (!G.replayLastHudMs || wallNow - G.replayLastHudMs >= 250) {
-      G.syncWatchHud?.();
-      G.replayLastHudMs = wallNow;
-    }
+    // but that gate sits AFTER its DOM bookkeeping, so the call still costs a
+    // style invalidation every tick on a phone. Gate it here too, on a plain
+    // module variable (G.* assignments to names that are not in app.js's defs
+    // list are silently dropped by the eval bridge, which is how the first
+    // version of this throttle became a no-op).
+    replaySyncWatchHud(wallNow);
     mark('hud');
     syncReplayTrackUi();
     mark('ui');
