@@ -801,7 +801,7 @@ export function initExport(ctx) {
           }
           if (manualStartCancel) { tilesReady = true; return; }
           tilesReady = true;
-          progFill.style.width = '50%';
+          progFill.style.width = mbReady ? '100%' : '50%';
           const dbg2 = m.s3dExportDebugState ? m.s3dExportDebugState() : null;
           let dd = 0, dt = 0;
           if (dbg2?.buckets) { for (const b of dbg2.buckets) { dd += b.demDone || 0; dt += b.demTotal || 0; } }
@@ -810,12 +810,12 @@ export function initExport(ctx) {
           renderStats();
         } else {
           tilesReady = true;
-          progFill.style.width = '50%';
+          progFill.style.width = mbReady ? '100%' : '50%';
           tileStats = '(no track)';
           tilesStatsText = '✓ Tiles ready (no track)';
           renderStats();
         }
-      } catch (e) { console.warn('Prefetch failed:', e); tilesReady = true; progFill.style.width = '50%'; tileStats = '(error)'; tilesStatsText = '✗ Tiles ready (error)'; if (!manualStartCancel) renderStats(); }
+      } catch (e) { console.warn('Prefetch failed:', e); tilesReady = true; progFill.style.width = mbReady ? '100%' : '50%'; tileStats = '(error)'; tilesStatsText = '✗ Tiles ready (error)'; if (!manualStartCancel) renderStats(); }
     })();
 
     (async () => {

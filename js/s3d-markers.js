@@ -1001,7 +1001,10 @@ function sync3DReplayFocus(pos) {
   const course = Number.isFinite(pos.course) ? pos.course : (baseAc?.course ?? null);
   const metricsText = ctx.replayFocusMetricsText(pos);
   const replayColor = igcTrack ? igcTrack.color : (ctx.aircraftColorOverride(selAddr) || ctx.selectedTracks().get(selAddr)?.color || ctx.replayColorFor(ctx.replayFollowAddress()));
-  const iconSig = `${label}|${metricsText}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
+  // metricsText changes every tick (speed/alt/climb) — keep it OUT of iconSig so
+  // s3dUpsertDomMarker doesn't reset innerHTML on every frame. It is updated
+  // via DOM text content below instead.
+  const iconSig = `${label}|${replayColor}|${selected ? '1' : '0'}|${pos.noFix ? '1' : '0'}`;
   const iconHtml = `<div class="glider-wrap focused" style="${ctx.markerColorStyle(replayColor)}"><div class="glider-label" title="${label}"><span class="label-name">${label}</span></div>${ctx.focusHudHtml(metricsText)}</div>`;
   const popupObj = {
     ...(baseAc || {}),
@@ -1039,6 +1042,12 @@ function sync3DReplayFocus(pos) {
     // Read by the marker-scale pass: a gap point carries the last known speed
     // (often 0) and must not be mistaken for a landed aircraft.
     item._replayNoFix = !!pos.noFix;
+    // Update the metrics readout via DOM text content (fast) instead of
+    // resetting innerHTML (slow). metricsText changes every tick as the
+    // aircraft moves; updating just the text node avoids HTML parsing and
+    // style recalculation on every frame.
+    const hudLine = item.el.querySelector?.('.hud-line');
+    if (hudLine && hudLine.textContent !== metricsText) hudLine.textContent = metricsText || '—';
   }
   ctx.s3dScheduleLabelUpdate();
   try { if (ctx.map3dActive()) ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
