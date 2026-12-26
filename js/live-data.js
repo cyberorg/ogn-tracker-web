@@ -258,10 +258,18 @@ function rebuildAircraftArray() {
   // isInCurrentViewport (projection + earth-curve horizon) test to them.
   try {
     const bircomBounds = ctx.currentBounds();
+    // Starred/selected/followed/pinned nodes stay in the data layer even
+    // off-viewport (the list filter hides them itself); culling them here
+    // would make starred nodes vanish when panning away.
+    const bircomExempt = (addr) => {
+      try {
+        return ctx.buddies().has(addr) || ctx.selectedTracks().has(addr) || ctx.pinnedAircraft().has(addr) || ctx.followedAddress() === addr;
+      } catch (_) { return false; }
+    };
     for (const a of (ctx.bircomNodes() || [])) {
       if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) continue;
       if (now - (a.receivedAtMs || 0) > maxAgeMs) continue;
-      if (bircomBounds && !ctx.isInCurrentViewport(a.lat, a.lon, bircomBounds, a.altitude)) continue;
+      if (bircomBounds && !bircomExempt(a.address) && !ctx.isInCurrentViewport(a.lat, a.lon, bircomBounds, a.altitude)) continue;
       activeCacheIds.add(a.address);
       activeDeviceKeys.add(ctx.deviceGroupKey(a));
       ctx.aircraft.push(a);
