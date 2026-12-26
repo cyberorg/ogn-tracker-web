@@ -80,28 +80,23 @@ const exportBeforeUnload = (e) => { e.preventDefault(); e.returnValue = 'Export 
 // Synthesize vario audio from climb data collected during export.
 // Beep/sink profiles are shared with the live HUD (utils.js) so the exported
 // tones match the live vario exactly.
-async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
+// Pure vario synthesis core (no DOM/AudioContext): renders climb samples to
+// mono Float32 PCM at the given rate, yielding periodically so long exports
+// do not freeze the UI. Returns null for degenerate input.
+export async function renderVarioSamples(climbData, sampleRate = 44100, opts = {}) {
   if (!climbData || climbData.length < 2) return null;
-  const AC = window.AudioContext || window.webkitAudioContext;
-  if (!AC) return null;
-  const sampleRate = 44100;
   const lastTs = climbData[climbData.length - 1].tsSec;
   const duration = Math.max(1, lastTs + 1 / 30);
   const numSamples = Math.ceil(duration * sampleRate);
-  const audioCtx = new AC();
-  const buffer = audioCtx.createBuffer(1, numSamples, sampleRate);
-  const data = buffer.getChannelData(0);
-  // Simulate vario beeper state
+  const data = new Float32Array(numSamples);
+  const sinkOn = opts.sinkOn !== false;
   let nextBeepAt = 0;
   let cat = 'off';
   for (let i = 0; i < climbData.length; i++) {
-    // Yield periodically: synthesizing a long export's audio must not freeze
-    // the UI at stop time.
     if (i % 4000 === 3999) await new Promise(r => setTimeout(r, 0));
     const entry = climbData[i];
     const now = entry.tsSec;
     const climb = entry.climb;
-    const sinkOn = opts.sinkOn !== false;
     const climbProfile = varioBeepProfile(climb);
     const profile = climbProfile || (sinkOn ? varioSinkProfile(climb) : null);
     if (!profile) { cat = 'off'; continue; }
@@ -110,7 +105,6 @@ async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
     cat = newCat;
     if (now < nextBeepAt) continue;
     nextBeepAt = now + profile.interval;
-    // Generate beep samples
     const startSample = Math.floor(now * sampleRate);
     const beepDur = profile.duration;
     const endSample = Math.min(numSamples, startSample + Math.ceil(beepDur * sampleRate));
@@ -118,7 +112,6 @@ async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
     const vol = profile.volume;
     for (let j = startSample; j < endSample; j++) {
       const t = (j - startSample) / sampleRate;
-      // Smooth attack, flat top, exponential release
       let env = 0;
       const attackEnd = 0.012;
       const releaseStart = beepDur - 0.015;
@@ -133,6 +126,18 @@ async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
       data[j] += Math.sin(2 * Math.PI * freq * t) * env;
     }
   }
+  return data;
+}
+
+async function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
+  const AC = (typeof window !== 'undefined') ? (window.AudioContext || window.webkitAudioContext) : null;
+  if (!AC) return null;
+  const sampleRate = 44100;
+  const samples = await renderVarioSamples(climbData, sampleRate, opts);
+  if (!samples) return null;
+  const audioCtx = new AC();
+  const buffer = audioCtx.createBuffer(1, samples.length, sampleRate);
+  buffer.getChannelData(0).set(samples);
   try { audioCtx.close(); } catch (_) {}
   return buffer;
 }
@@ -1245,7 +1250,7 @@ export function initExport(ctx) {
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true'); btn.textContent = '⏹ 0:00';
     // Save export state for resume after tab close
     try { localStorage.setItem('ogn_export_state', JSON.stringify({ startedAt: manualStartedAt, quality: manualQuality })); } catch (_) {}
-    ctx.showToast(`Manual video capture started${ratioReduced ? ' (reduced resolution to keep playback smooth)' : ''} — drive playback/camera freely, click ⏹ to stop.`, 3000);
+    ctx.showToast(`Manual video capture started${ratioReduced ? ' (reduced resolution to keep playback smooth)' : ''} — drive playback/camera freely, click ⏹ to stop.${manualDisk ? '' : ' Saving in memory — very long recordings may run out of memory.'}`, 3000);
   haptic([50, 30, 50]);
     manualTimer = setInterval(() => {
       if (!ctx.replayActive() || !ctx.map3dActive() || !ctx.map3dReady()) { stopManual(true); return; }

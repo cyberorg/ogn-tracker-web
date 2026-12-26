@@ -7,7 +7,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { exportCropRect, captureEndReached, trackPointTsMs } = await import('file://' + resolve(repo, 'js', 'export.js'));
+const { exportCropRect, captureEndReached, trackPointTsMs, renderVarioSamples } = await import('file://' + resolve(repo, 'js', 'export.js'));
 
 // 16:9 from a wide canvas: full width, vertically centred by default.
 {
@@ -103,6 +103,42 @@ const { exportCropRect, captureEndReached, trackPointTsMs } = await import('file
     assert.ok(firedAt !== null, '50x simulation fires');
     assert.ok(firedAt >= END || firedAt === START, 'fires at crossing/wrap, not early: ' + firedAt);
   }
+}
+
+
+// renderVarioSamples: pure vario synthesis shared with the live HUD profiles.
+{
+  const SR = 44100;
+  const seg = (from, to, climb) => {
+    const out = [];
+    for (let t = from; t <= to; t += 0.1) out.push({ tsSec: Math.round(t * 10) / 10, climb });
+    return out;
+  };
+  const anyIn = (data, aSec, bSec) => {
+    let peak = 0;
+    for (let i = Math.floor(aSec * SR); i < Math.min(data.length, Math.floor(bSec * SR)); i++) peak = Math.max(peak, Math.abs(data[i]));
+    return peak;
+  };
+  // Climb beeps in lift, silence in glide, sink ticks in sink.
+  const data = await renderVarioSamples([...seg(0, 0.9, 3), ...seg(1, 1.9, 0), ...seg(2, 2.9, -2), { tsSec: 3, climb: -2 }], SR);
+  assert.ok(data instanceof Float32Array, 'renders Float32Array');
+  assert.equal(data.length, Math.ceil((3 + 1 / 30) * SR), 'length covers last sample + frame');
+  const climbPeak = anyIn(data, 0, 0.9);
+  assert.ok(climbPeak > 0.2 && climbPeak <= 0.41, 'climb beeps audible, bounded by profile volume: ' + climbPeak);
+  assert.equal(anyIn(data, 1.2, 1.9), 0, 'glide is silent');
+  assert.ok(anyIn(data, 2, 3) > 0.05, 'sink ticks present');
+  let peakAll = 0;
+  for (const v of data) peakAll = Math.max(peakAll, Math.abs(v));
+  assert.ok(peakAll <= 0.41, 'never exceeds beep volume: ' + peakAll);
+  // All-zero climb -> digital silence; sinkOn:false kills sink ticks.
+  const silent = await renderVarioSamples(seg(0, 1, 0), SR);
+  assert.ok(silent.every(v => v === 0), 'zero climb is silent');
+  const noSink = await renderVarioSamples(seg(0, 1, -2), SR, { sinkOn: false });
+  assert.ok(noSink.every(v => v === 0), 'sinkOn:false silences sink');
+  // Degenerate input.
+  assert.equal(await renderVarioSamples([], SR), null, 'empty -> null');
+  assert.equal(await renderVarioSamples([{ tsSec: 0, climb: 3 }], SR), null, 'single sample -> null');
+  assert.equal(await renderVarioSamples(null, SR), null, 'null -> null');
 }
 
 console.log('unit-export: OK');
