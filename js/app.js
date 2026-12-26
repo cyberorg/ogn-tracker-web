@@ -10401,6 +10401,10 @@ function readShareOptionsFromUi() {
   });
   return shareOptions;
 }
+function syncShareUrlPreview(url) {
+  const el = $('shareUrlPreview');
+  if (el) el.value = url || getShareUrl();
+}
 function openShareViewModal() {
   if (!shareViewModal) return;
   syncShareOptionsUi();
@@ -10408,6 +10412,7 @@ function openShareViewModal() {
   btnShareView?.setAttribute('aria-expanded', 'true');
   const status = $('shareCopyStatus');
   if (status) status.textContent = '';
+  syncShareUrlPreview(getShareUrl());
 }
 function closeShareViewModal() {
   if (!shareViewModal || shareViewModal.hidden) return;
@@ -10429,8 +10434,20 @@ for (const id of ['shareOptPosition','shareOptAircraft','shareOptReplay','shareO
   $(id)?.addEventListener('change', () => {
     readShareOptionsFromUi();
     updateUrlHash(true);
+    syncShareUrlPreview(getShareUrl());
   });
 }
+$('shareUrlPreview')?.addEventListener('click', async (event) => {
+  event.preventDefault();
+  const el = $('shareUrlPreview');
+  const url = String(el?.value || '').trim();
+  if (!url) return;
+  try { el?.select(); } catch (_) {}
+  const ok = await copyTextToClipboard(url, 'Link copied', { silent: true });
+  const status = $('shareCopyStatus');
+  if (status) status.textContent = ok ? 'Copied.' : 'Copy failed.';
+  if (ok) showToast('Link copied');
+});
 async function createShareShortlink(state, customId) {
   const body = { state };
   const id = String(customId || '').trim();
@@ -10467,12 +10484,14 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     filtered.v = 1;
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
+    syncShareUrlPreview(shortUrl);
     const ok = await copyTextToClipboard(shortUrl, 'Link copied', { silent: true });
     if (status) status.textContent = ok ? `Copied: #c=${data.id}` : `Copy failed (#c=${data.id})`;
     if (ok) showToast(`Short link copied: #c=${data.id}`);
   } catch (err) {
     // Fallback to local compact hash when server shortlink fails.
     const url = getShareUrl();
+    syncShareUrlPreview(url);
     const ok = await copyTextToClipboard(url, 'Link copied', { silent: true });
     if (status) status.textContent = ok ? 'Shortlink failed; copied long link.' : 'Copy failed.';
     if (ok) showToast('Shortlink failed; copied long link');

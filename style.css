@@ -27,7 +27,7 @@ button{cursor:pointer;font-size:13px}button:hover{border-color:var(--accent)}but
 .toolbar-menu-panel a.tool-link{display:block;text-align:center}
 .toolbar-menu-panel .shortcuts-control{display:flex}
 .toolbar-menu-panel .shortcuts-control[hidden]{display:none}
-.toolbar-menu-panel .shortcuts-control>#btnShortcuts,.toolbar-menu-panel .shortcuts-control>#btnInstallApp{width:100%}
+.toolbar-menu-panel .shortcuts-control>#btnShortcuts,.toolbar-menu-panel .shortcuts-control>#btnInstallApp,.toolbar-menu-panel .shortcuts-control>#btnShareView{width:100%}
 .map-filter-control::before,.toolbar-menu-control::before{content:"";position:absolute;top:100%;left:0;width:30px;height:6px}
 .shortcuts-control{position:relative;display:inline-flex}
 #btnShortcuts{padding:7px 0;text-align:center;font-weight:800}
@@ -1539,3 +1539,5 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .share-opt-code { flex-direction: column; align-items: stretch; gap: 4px; }
 .share-code-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
 .share-code-input::placeholder { color: var(--muted-light); }
+.share-url-preview { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--muted-light); font: inherit; font-size: 11px; cursor: pointer; }
+.share-url-preview:focus { color: var(--text); outline: 1px solid var(--focus); }
