@@ -92,42 +92,50 @@ The new path drives the replay playhead programmatically through the content tim
 - CSS — progress bar + length selector styling (reuses existing pref-style patterns; no new design system).
 - `unit-export.test.mjs` — `exportCropRect` already covered; add tests for progress/ETA math and segment selection scoring if extracted as pure functions.
 
-## Implementation summary
+## Implementation summary (final shipped design)
 
-Implemented on branch `bg-replay-export`, all checks pass (`run-all.sh`).
+Implemented on branch `bg-replay-export` (foreground manual capture only;
+the background/highlight design above was built, then removed).
 
-### Files changed
-
-- **`js/cine.js`** — Added `cineSegmentScore(seg, enriched, nextTMs, shotScore)` and `cineSelectHighlightSegments(storyboard, enriched, targetDurMs)` (pure, no DOM/ctx/G), plus `CINE_HIGHLIGHT_SHOT_SCORE` map. Dynamic/action/gaggle shots score above establishing/landing; duration sweet spot 15–45 s; climb, turn and milestone bonuses.
-- **`js/export.js`** — Added `exportFrameCount`, `exportProgressETA` (pure); `startBackgroundExport(canvas, mime, length)` and `stopBackgroundExport(save)`; `promptExportLength()` inline modal; Shift+click on `#replayExport` triggers background export (regular click stays manual realtime). Capture loop: set playhead → `centerOnFollowed(false, false, 0, false)` → wait for render → `track.requestFrame()` → composite overlays. Progress bar + ETA updated every 4 frames. Tab-stay-open warning toast.
-- **`js/s3d-map.js`** — Added `s3dPrefetchExportCorridor(points)` (higher 4000-tile cap, no connection/saveData checks, separate abort/state) and `s3dExportTilesReady(points)` (DEM readiness poll) + `s3dExportDebugState()`.
-- **`js/app.js`** — Extended the `initExport` ctx with `setReplayTsMs`, `stopReplayPlayback`, `startReplayPlayback`, `setMap3dPaused`, `map3dPaused`, `replaySpeed`, `cinematicMode`, `setCinematicMode`, `centerOnFollowed`, `enrichedFocusPoints`, `cineStoryboardFor`, `cineSetStoryboardFor`, `buildCineStoryboard`, `cineSelectHighlightSegments`, `s3dPrefetchExportCorridor`, `s3dExportTilesReady`.
-- **`docs/plans/2026-12-25-background-replay-video-export.md`** — this document.
-- **`tools/checks/unit-cine.test.mjs`** — Tests for `cineSegmentScore` + `cineSelectHighlightSegments`.
-- **`tools/checks/unit-export.test.mjs`** — Tests for `exportFrameCount` + `exportProgressETA`.
+- **`js/export.js`** — `startManual`: options overlay (resolution 720p/1080p,
+  orientation, quality bitrate) with tile pre-warm + Mediabunny load progress;
+  realtime capture of the live MapLibre canvas composited with the focused
+  name tag, focus HUD, watch HUD and terrain profile. Mediabunny (WebCodecs,
+  MP4/H.264) preferred, MediaRecorder fallback. Output streams to disk
+  (save-picker file on Chromium, OPFS elsewhere, in-memory only as fallback),
+  so long exports never accumulate in RAM. Vario beeps are synthesized
+  offline from recorded climb data (skipped above 5x replay speed or when
+  the HUD vario sound is off). Capture auto-stops when the playhead crosses
+  the end of the focused track (crossing/wrap detection, checked in every
+  capture timer). Camera state (chase/FPV/cinematic) is snapshot and
+  restored; exiting replay/3D or clicking the button stops and saves.
+- **`js/s3d-map.js`** — `s3dPrefetchExportCorridor` (export-only corridor
+  pre-warm with its own abort/state, 4000-tile cap),
+  `s3dExportTilesReady` / `s3dExportDebugState` readiness polling.
+- **`js/app.js`** — `initExport` ctx extended with replay speed/climb,
+  playback start/stop, seek, window/direction, track points, camera-mode
+  getters/setters. `tools/checks/ctx-check.mjs` now also gates `export.js`.
+- **`js/mediabunny-1.66.8.js`** — vendored Mediabunny bundle (tracked;
+  precached in the SW shell, cache-first) as the offline/CDN-blocked
+  fallback for the pinned CDN import.
 
 ### How to use
 
-1. Start a replay in 3D view with cinematic mode on (or it will be enabled automatically).
-2. **Shift+click** the Export button (`⏺` / recording icon on the replay bar).
-3. Choose length: **Full** (whole track), **1 min highlight**, or **5 min highlight** (defaults to Full after 15 s).
-4. Tiles pre-warm ("loading tiles…"), then capture runs faster than realtime with a progress bar + ETA at the bottom of the screen.
-5. Click the button again (⏹) to cancel — no MP4 is written for cancelled exports.
-6. When done, the MP4 downloads automatically and the playhead/cine/pause state is restored.
+1. Start a replay in 3D view (Export button on the replay bar).
+2. Click Export, pick resolution/orientation/quality, click **Start Export**
+   (on Chromium, choose the save location in the file picker).
+3. Drive playback/camera freely; capture runs in realtime at the speed
+   watched. Click the recording button again to stop and save, or let it
+   stop automatically at the end of the track.
 
 ### Known limitations
 
-- Tab must stay open; background-tab rAF throttling (~1 fps) slows capture if the user switches away. Warned via toast.
-- `waitForRender` has a 200 ms per-frame timeout; if tiles aren't ready at a frame, that frame may be incomplete (mitigated by pre-warming all corridor tiles first).
-- Highlight segments use hard cuts between jumps (no transition frames).
-- The export runs on the main thread; long tracks (2+ hours) may be slow on phones due to H.264 encode cost.
-- Browser must support `MediaRecorder` with `video/mp4;codecs=avc1` (Chrome/Edge preferred; WebM fallback).
-
-### Open calls (can be tuned post-launch)
-
-- Target output fps (default 30) — speed vs smoothness tradeoff.
-- Per-frame tile-wait timeout (currently 200 ms).
-- Segment scoring formula weights — start simple, tune after measuring.
-- Whether highlight segments need transition frames between jumps.
-- Default length nudge for long tracks (currently no nudge; user picks).
-
+- Tab must stay open (realtime capture; background tabs throttle paints).
+  A Wake Lock keeps the screen on; `beforeunload` warns while capturing.
+- Sharpness is bounded by the live canvas pixels (pixel ratio raised toward
+  the export size, capped at 2x and reduced if the device cannot hold
+  25 fps); the composite is a cover crop at the output aspect.
+- DOM markers other than the focused aircraft (name tags, car/walking
+  markers) are not rasterised into the video.
+- Tile pre-warm covers the focused track's corridor; cine-tour subjects on
+  other tracks may still pop tiles in.
