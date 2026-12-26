@@ -7,7 +7,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { exportCropRect, captureEndReached, trackPointTsMs, renderVarioSamples } = await import('file://' + resolve(repo, 'js', 'export.js'));
+const { exportCropRect, captureEndReached, trackPointTsMs, renderVarioSamples, varioSampleAudible } = await import('file://' + resolve(repo, 'js', 'export.js'));
 
 // 16:9 from a wide canvas: full width, vertically centred by default.
 {
@@ -135,6 +135,37 @@ const { exportCropRect, captureEndReached, trackPointTsMs, renderVarioSamples } 
   assert.ok(silent.every(v => v === 0), 'zero climb is silent');
   const noSink = await renderVarioSamples(seg(0, 1, -2), SR, { sinkOn: false });
   assert.ok(noSink.every(v => v === 0), 'sinkOn:false silences sink');
+  // Per-sample gating: the exported track matches the live beeper spans —
+  // vario on at <=5x beeps, vario off is silent, slow-mo spans beep even at
+  // a 50x selected speed, plain >5x spans stay silent.
+  const gated = (from, to, extra) => {
+    const out = [];
+    for (let t = from; t <= to; t += 0.1) out.push({ tsSec: Math.round(t * 10) / 10, climb: 3, ...extra });
+    return out;
+  };
+  const gdata = await renderVarioSamples([
+    ...gated(0, 0.9, { on: true, slomo: 0, speed: 2 }),
+    ...gated(1, 1.9, { on: false, slomo: 0, speed: 2 }),
+    ...gated(2, 2.9, { on: true, slomo: 1, speed: 50 }),
+    ...gated(3, 3.9, { on: true, slomo: 0, speed: 50 }),
+    { tsSec: 4, climb: 3, on: true, slomo: 0, speed: 50 },
+  ], SR);
+  assert.ok(anyIn(gdata, 0, 0.9) > 0.2, 'vario on at <=5x beeps');
+  assert.equal(anyIn(gdata, 1.4, 1.9), 0, 'vario off span silent');
+  assert.ok(anyIn(gdata, 2, 2.9) > 0.2, 'slow-mo span beeps even at 50x selected');
+  assert.equal(anyIn(gdata, 3.4, 3.9), 0, 'plain >5x span silent');
+  assert.equal(varioSampleAudible({ on: false, slomo: 1, speed: 50 }), true, 'slomo wins over vario off');
+  assert.equal(varioSampleAudible({ on: true, slomo: 0.5, speed: 50 }), true, 'slomo factor >0 audible');
+  assert.equal(varioSampleAudible({ on: false, slomo: 0, speed: 50 }), false, 'no slomo, vario off, >5x silent');
+  assert.equal(varioSampleAudible({ climb: 3 }), true, 'flagless sample audible (back-compat)');
+  // Per-sample sink flag: sink ticks only where the sample sink state is on.
+  const sdata = await renderVarioSamples([
+    ...seg(0, 0.9, -2).map(e => ({ ...e, on: true, sink: true })),
+    ...seg(1, 1.9, -2).map(e => ({ ...e, on: true, sink: false })),
+    { tsSec: 2, climb: -2, on: true, sink: false },
+  ], SR);
+  assert.ok(anyIn(sdata, 0, 0.9) > 0.05, 'sink ticks when sample sink on');
+  assert.equal(anyIn(sdata, 1.4, 1.9), 0, 'sink silent when sample sink off');
   // Degenerate input.
   assert.equal(await renderVarioSamples([], SR), null, 'empty -> null');
   assert.equal(await renderVarioSamples([{ tsSec: 0, climb: 3 }], SR), null, 'single sample -> null');

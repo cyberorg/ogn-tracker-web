@@ -83,6 +83,19 @@ const exportBeforeUnload = (e) => { e.preventDefault(); e.returnValue = 'Export 
 // Pure vario synthesis core (no DOM/AudioContext): renders climb samples to
 // mono Float32 PCM at the given rate, yielding periodically so long exports
 // do not freeze the UI. Returns null for degenerate input.
+// Whether one captured climb sample carries vario sound in the export:
+// the live beeper state at that instant (sample.on — replay vario, which
+// cinematic slow-mo forces on during strong climbs), except that plain
+// high-speed replay stays silent (selected speed > 5x with no slow-mo),
+// exactly as before. Samples without on/speed fields (direct callers)
+// keep the historic always-audible behaviour.
+export function varioSampleAudible(entry) {
+  if (!entry) return false;
+  if (entry.slomo > 0) return true;
+  if (entry.on === false) return false;
+  return !(entry.speed > 5);
+}
+
 export async function renderVarioSamples(climbData, sampleRate = 44100, opts = {}) {
   if (!climbData || climbData.length < 2) return null;
   const lastTs = climbData[climbData.length - 1].tsSec;
@@ -97,8 +110,10 @@ export async function renderVarioSamples(climbData, sampleRate = 44100, opts = {
     const entry = climbData[i];
     const now = entry.tsSec;
     const climb = entry.climb;
+    if (!varioSampleAudible(entry)) { cat = 'off'; nextBeepAt = 0; continue; }
+    const sinkOnEntry = typeof entry.sink === 'boolean' ? entry.sink : sinkOn;
     const climbProfile = varioBeepProfile(climb);
-    const profile = climbProfile || (sinkOn ? varioSinkProfile(climb) : null);
+    const profile = climbProfile || (sinkOnEntry ? varioSinkProfile(climb) : null);
     if (!profile) { cat = 'off'; continue; }
     const newCat = climbProfile ? 'climb' : 'sink';
     if (newCat !== cat) nextBeepAt = 0;
@@ -556,9 +571,10 @@ export function initExport(ctx) {
     manualMediabunny = null;
     manualUseMediabunny = false;
     if (mbData) {
-      // Mediabunny path: synthesize vario audio (skip at high replay speeds), close source, finalize, download
-      const replaySpeed = ctx.replaySpeed?.() ?? 1;
-      if (replaySpeed <= 5 && (ctx.hudVarioSoundOn?.() ?? true) && mbData.audioSource && mbData.climbData && mbData.climbData.length > 0) {
+      // Mediabunny path: synthesize vario audio for the spans where the
+      // live beeper was on (incl. slow-mo-forced strong climbs at any
+      // selected speed), close source, finalize, download
+      if (mbData.audioSource && mbData.climbData?.some(varioSampleAudible)) {
         try {
           const audioBuffer = await synthesizeVarioAudio(mbData.climbData, manualStartedAt);
           if (audioBuffer) await mbData.audioSource.add(audioBuffer);
@@ -1084,7 +1100,24 @@ export function initExport(ctx) {
         const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
         captureLastFrameTs = now;
         const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
-        manualMediabunny.climbData.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
+        // Record the live vario state at this instant so the synthesized
+        // track matches what was heard: replay vario (forced on by
+        // cinematic slow-mo while it caps speed in strong climbs), its
+        // sink toggle, the slow-mo factor and the selected speed.
+        const inReplay = !!ctx.replayActive?.();
+        const slomoFactor = Number(ctx.cineSlowmoFactor?.() || 0);
+        // Slomo forces the replay vario on during strong climbs even when the
+        // user's vario toggle is off; record it as audible so the exported
+        // track carries those beeps. CineSlowmoChanged is not wired into
+        // cineExtraCtx, so ctx.varioSoundOn may still read false here.
+        manualMediabunny.climbData.push({
+          tsSec,
+          climb: Number.isFinite(climb) ? climb : 0,
+          on: inReplay ? (!!ctx.varioSoundOn?.() || slomoFactor > 0) : !!ctx.hudVarioSoundOn?.(),
+          sink: inReplay ? !!ctx.varioSoundSinkOn?.() : true,
+          slomo: slomoFactor,
+          speed: Number(ctx.replaySpeed?.() || 1),
+        });
         // Backpressure: never queue encodes faster than the encoder drains.
         if (captureAddPending) return;
         captureAddPending = true;

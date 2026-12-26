@@ -4832,7 +4832,9 @@ initCinematic({
   s3dViewportSize,
   camEyeFromCenter,
   inferActivityFor,
-  getDisplayStatus
+  getDisplayStatus,
+  cineSlowmoEnabled: () => cineSlowmoOn,
+  cineSlowmoChanged: on => handleCineSlowmoChanged(on),
 });
 let fetching = false;
 let wasDisconnected = false;
@@ -10218,6 +10220,9 @@ initExport({
   stopReplayPlayback: () => stopReplayPlayback(),
   seekReplayTo: (...a) => seekReplayToMs(...a),
   hudVarioSoundOn: () => hudVarioSoundOn,
+  varioSoundOn: () => varioSoundOn,
+  varioSoundSinkOn: () => varioSoundSinkOn,
+  cineSlowmoFactor: (...a) => cineSlowmoFactor(...a),
   cineResetDirector: (...a) => cineResetDirector(...a),
   cinematicMode: () => cinematicMode,
   setCinematicMode: (v) => { cinematicMode = v; },
