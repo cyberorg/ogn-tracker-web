@@ -648,7 +648,14 @@ export function initExport(ctx) {
     btn.disabled = true;
     btn.textContent = '⏳ Loading...';
 
-    // --- Overlay + pause replay ---
+    // Activate playback first if paused, then pause for prep below:
+    // recording should capture a playing replay, and wasPlaying (which
+    // drives resume after prep) must see the just-activated playback.
+    if (ctx.replayRafId?.() === null && ctx.startReplayPlayback) { try { ctx.startReplayPlayback(); } catch (_) {} }
+    const wasPlaying = ctx.replayRafId?.() !== null;
+    if (ctx.stopReplayPlayback) { try { ctx.stopReplayPlayback(); } catch (_) {} }
+
+    // --- Overlay ---
     const overlay = document.createElement('div');
     overlay.className = 'export-overlay';
     overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,15,25,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:system-ui,sans-serif;color:#e2e8f0;pointer-events:auto;touch-action:manipulation;';
@@ -723,8 +730,6 @@ export function initExport(ctx) {
     overlay.appendChild(btnRow);
 
     // --- Start prefetch + Mediabunny download immediately (background) ---
-    const wasPlaying = ctx.replayRafId?.() !== null;
-    if (ctx.stopReplayPlayback) { try { ctx.stopReplayPlayback(); } catch (_) {} }
 
     // Prefetch points: the focused track, or (IGC, unfocused/multi-track)
     // every visible IGC track merged in content-time order so tour subjects
