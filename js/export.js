@@ -35,6 +35,36 @@ export function exportCropRect(srcW, srcH, outW, outH, focusX = null, focusY = n
 // estimated time remaining are derived from captured frames vs wall time so
 // the progress bar is honest even when frame capture stalls (background tab,
 // tile waits).
+// Content-time (ms) of a track point: server/IGC arrays carry seconds in
+// slot 3; object points carry tsMs, or ts in seconds. Pure.
+export function trackPointTsMs(pt) {
+  if (Array.isArray(pt)) return Number.isFinite(pt[3]) ? pt[3] * 1000 : null;
+  if (pt && typeof pt === 'object') {
+    if (Number.isFinite(pt.tsMs)) return pt.tsMs;
+    if (Number.isFinite(pt.ts)) return pt.ts * 1000;
+  }
+  return null;
+}
+
+// End-of-track detection for capture auto-stop (pure): crossing-based, not
+// tolerance-based (a 50x playhead jumps straight over any tolerance band).
+// `wrapTs` is the far window edge the playhead wraps to (window start going
+// forward, window end in reverse); a backward jump counts as a wrap when it
+// lands near that edge or when the previous sample was within 10 min of the
+// end. The caller threads prevTs (previous sample) between calls.
+export function captureEndReached(prevTs, tsMs, endTs, dir = 1, wrapTs = null) {
+  if (!Number.isFinite(tsMs) || !Number.isFinite(endTs)) return false;
+  const hasPrev = prevTs !== null && prevTs !== undefined && Number.isFinite(prevTs);
+  if (dir >= 0) {
+    if (tsMs >= endTs) return true;
+    return hasPrev && prevTs < endTs && tsMs < prevTs && wrapTs != null &&
+      (Math.abs(tsMs - wrapTs) < 5000 || prevTs >= endTs - 600000);
+  }
+  if (tsMs <= endTs) return true;
+  return hasPrev && prevTs > endTs && tsMs > prevTs && wrapTs != null &&
+    (Math.abs(tsMs - wrapTs) < 5000 || prevTs <= endTs + 600000);
+}
+
 export const EXPORT_TARGET_FPS = 30;
 export const EXPORT_CAPTURE_FPS = 30; // capture rate for background export
 
@@ -411,7 +441,7 @@ export function initExport(ctx) {
     manualStarting = false, manualStartCancel = false,
     manualMediabunny = null, manualUseMediabunny = false,
     manualWasCine = null, manualWasChase = false, manualWasFpv = false,
-    manualComp = null, captureLastFrameTs = 0, manualDisk = null, manualMrWrite = null, manualMrDiskFailed = false,
+    manualComp = null, captureLastFrameTs = 0, captureAddPending = false, manualCaptureStartPerf = 0, manualDisk = null, manualMrWrite = null, manualMrDiskFailed = false,
     manualQuality = 'standard',
     manualCaptureTimer = null,
     manualPaused = false,
@@ -929,12 +959,16 @@ export function initExport(ctx) {
             if (manualMediabunny) {
               if (!drawComposite()) return;
               const now = performance.now();
-              const tsSec = Math.max(0, (now - manualStartedAt) / 1000);
+              const tsSec = Math.max(0, (now - manualCaptureStartPerf) / 1000);
               const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
               captureLastFrameTs = now;
               const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
               manualMediabunny.climbData?.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
-              manualMediabunny.videoSource.add(tsSec, durSec).catch(e => console.warn('CanvasSource.add failed:', e));
+              if (captureAddPending) return;
+              captureAddPending = true;
+              manualMediabunny.videoSource.add(tsSec, durSec)
+                .catch(e => console.warn('CanvasSource.add failed:', e))
+                .finally(() => { captureAddPending = false; });
             } else if (manualRec) {
               if (!drawComposite()) return;
               try { manualStream?.getVideoTracks?.()[0]?.requestFrame?.(); } catch (_) {}
@@ -1003,9 +1037,6 @@ export function initExport(ctx) {
     // A wrap-to-window-start past the end also counts, since the playhead
     // never actually reaches >= end when it wraps.
     reachedCaptureEnd = (() => {
-      const pointTsMs = (pt) => Array.isArray(pt)
-        ? (Number.isFinite(pt[3]) ? pt[3] * 1000 : null)
-        : (Number.isFinite(pt?.tsMs) ? pt.tsMs : (Number.isFinite(pt?.ts) ? pt.ts * 1000 : null));
       let prevTs = null;
       let cachedEnd = null;
       let cachedDir = 1;
@@ -1014,7 +1045,7 @@ export function initExport(ctx) {
         let pts = ctx.replayTrackPoints?.();
         if (!pts?.length) { try { pts = ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points; } catch (_) {} }
         if (pts?.length) {
-          const end = pointTsMs(pts[pts.length - 1]);
+          const end = trackPointTsMs(pts[pts.length - 1]);
           if (Number.isFinite(end)) { cachedEnd = end; return; }
         }
         const rw = ctx.replayWindow?.();
@@ -1024,21 +1055,20 @@ export function initExport(ctx) {
       return (ts) => {
         refresh();
         if (!Number.isFinite(ts) || !Number.isFinite(cachedEnd)) return false;
-        const prev = prevTs; prevTs = ts;
-        if (cachedDir >= 0) {
-          if (ts >= cachedEnd) return true;
-          if (prev !== null && prev < cachedEnd && ts < prev) {
-            const rw = ctx.replayWindow?.();
-            if (rw && (Math.abs(ts - rw.start) < 5000 || prev >= cachedEnd - 600000)) return true;
-          }
-          return false;
-        }
-        if (ts <= cachedEnd) return true;
-        if (prev !== null && prev > cachedEnd && ts > prev) {
+        // Only fetch the window on a backward jump (wrap detection needs the
+        // far edge; replayWindow() can scan IGC bounds and must stay off the
+        // per-tick path).
+        let wrapTs = null;
+        const jumped = cachedDir >= 0
+          ? (prevTs !== null && prevTs < cachedEnd && ts < prevTs)
+          : (prevTs !== null && prevTs > cachedEnd && ts > prevTs);
+        if (jumped) {
           const rw = ctx.replayWindow?.();
-          if (rw && (Math.abs(ts - rw.end) < 5000 || prev <= cachedEnd + 600000)) return true;
+          wrapTs = rw ? (cachedDir >= 0 ? rw.start : rw.end) : null;
         }
-        return false;
+        const reached = captureEndReached(prevTs, ts, cachedEnd, cachedDir, wrapTs);
+        prevTs = ts;
+        return reached;
       };
     })();
 
@@ -1100,7 +1130,9 @@ export function initExport(ctx) {
         await output.start();
         const climbData = [];
         manualStartedAt = Date.now();
+        manualCaptureStartPerf = performance.now();
         captureLastFrameTs = 0;
+        captureAddPending = false;
         manualMediabunny = { output, videoSource, target, format, codec, climbData, audioSource, disk };
         rewindToCaptureAnchor();
         // Capture on render: draw composite, then add frame with wall-clock timestamp
@@ -1114,13 +1146,20 @@ export function initExport(ctx) {
           try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
           if (!drawComposite()) return;
           const now = performance.now();
-          const tsSec = Math.max(0, (now - manualStartedAt) / 1000);
+          const tsSec = Math.max(0, (now - manualCaptureStartPerf) / 1000);
           const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
           captureLastFrameTs = now;
           // Collect climb rate for vario audio synthesis
           const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
           manualMediabunny.climbData.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
-          videoSource.add(tsSec, durSec).catch(e => console.warn('CanvasSource.add failed:', e));
+          // Backpressure: never queue encodes faster than the encoder drains
+          // (a lagging software encoder would otherwise accumulate unbounded
+          // VideoFrames). Dropping ticks keeps wall timestamps honest.
+          if (captureAddPending) return;
+          captureAddPending = true;
+          videoSource.add(tsSec, durSec)
+            .catch(e => console.warn('CanvasSource.add failed:', e))
+            .finally(() => { captureAddPending = false; });
 
         }, Math.round(1000 / EXPORT_TARGET_FPS));
         manualOnRender = null; // no render-event listener needed
@@ -1150,6 +1189,7 @@ export function initExport(ctx) {
       manualMrDiskFailed = false;
       manualMrWrite = Promise.resolve();
       manualStartedAt = Date.now();
+      manualCaptureStartPerf = performance.now();
       captureLastFrameTs = 0;
       manualStream = comp.captureStream(0);
       const track = manualStream.getVideoTracks()[0];

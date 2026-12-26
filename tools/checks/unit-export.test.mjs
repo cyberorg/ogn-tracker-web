@@ -7,7 +7,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { exportCropRect } = await import('file://' + resolve(repo, 'js', 'export.js'));
+const { exportCropRect, captureEndReached, trackPointTsMs } = await import('file://' + resolve(repo, 'js', 'export.js'));
 
 // 16:9 from a wide canvas: full width, vertically centred by default.
 {
@@ -47,6 +47,61 @@ const { exportCropRect } = await import('file://' + resolve(repo, 'js', 'export.
 {
   for (const c of [exportCropRect(0, 0, 0, 0), exportCropRect(NaN, 100, 720, 1280), exportCropRect(100, 100, 0, 0, NaN, NaN)]) {
     assert.ok(c.sw > 0 && c.sh > 0 && Number.isFinite(c.sx) && Number.isFinite(c.sy), 'sane rect');
+  }
+}
+
+
+// trackPointTsMs: array points carry epoch seconds in slot 3; object points
+// carry tsMs or ts (seconds).
+{
+  assert.equal(trackPointTsMs([0, 0, 0, 1797798155]), 1797798155000, 'array seconds -> ms');
+  assert.equal(trackPointTsMs({ tsMs: 123 }), 123, 'object tsMs');
+  assert.equal(trackPointTsMs({ ts: 45 }), 45000, 'object ts seconds -> ms');
+  assert.equal(trackPointTsMs({}), null, 'no ts -> null');
+  assert.equal(trackPointTsMs(null), null, 'null pt -> null');
+  assert.equal(trackPointTsMs([0, 0, 0]), null, 'short array -> null');
+}
+
+// captureEndReached: crossing-based detection (a tolerance band is jumped
+// straight over at 50x - this is the regression it guards).
+{
+  const START = 1_000_000, END = START + 9_060_000; // 2.52 h track
+  // Mid-track: never fires.
+  assert.equal(captureEndReached(START, START + 60_000, END, 1, START), false, 'mid-track forward');
+  assert.equal(captureEndReached(null, START + 60_000, END, 1, START), false, 'first sample mid-track');
+  // Forward crossing in one 50x step (12.5 s of content): fires.
+  assert.equal(captureEndReached(END - 20_000, END - 7_500, END, 1, START), false, 'before crossing');
+  assert.equal(captureEndReached(END - 7_500, END + 5_000, END, 1, START), true, 'crossing step fires');
+  assert.equal(captureEndReached(null, END, END, 1, START), true, 'exact end, first sample');
+  // Wrap: playhead jumps to window start without ever reading >= end.
+  assert.equal(captureEndReached(END - 7_500, START, END, 1, START), true, 'wrap to start fires');
+  assert.equal(captureEndReached(END - 7_500, START + 25_000, END, 1, START), true, 'late wrap detection (prev within 10 min of end)');
+  assert.equal(captureEndReached(END - 600_001, START + 25_000, END, 1, START), false, 'backward jump far from end is not a wrap');
+  assert.equal(captureEndReached(END - 600_000, START + 25_000, END, 1, START), true, 'prev exactly 10 min before end counts');
+  // Scrubbing backwards mid-track does not stop capture.
+  assert.equal(captureEndReached(START + 3_600_000, START + 3_000_000, END, 1, START), false, 'mid-track scrub back');
+  // Degenerate inputs.
+  assert.equal(captureEndReached(0, NaN, END, 1, START), false, 'NaN ts');
+  assert.equal(captureEndReached(0, START, NaN, 1, START), false, 'NaN end');
+  assert.equal(captureEndReached(END - 7_500, START, END, 1, null), false, 'wrap needs the far edge');
+  // Reverse playback: end is the track start; wrap lands on the window end.
+  const REND = START;
+  assert.equal(captureEndReached(START + 60_000, START + 7_500, REND, -1, END), false, 'reverse before crossing');
+  assert.equal(captureEndReached(START + 7_500, START - 5_000, REND, -1, END), true, 'reverse crossing fires');
+  assert.equal(captureEndReached(START + 7_500, END, REND, -1, END), true, 'reverse wrap fires');
+  assert.equal(captureEndReached(START + 3_600_000, START + 3_700_000, REND, -1, END), false, 'reverse scrub forward mid-track');
+  // Threaded simulation at 50x (250 ms frames = 12.5 s steps) from end-20s:
+  // must fire on the crossing step, not drift into a second loop.
+  {
+    let prev = null, ts = END - 20_000, firedAt = null;
+    for (let i = 0; i < 10 && firedAt === null; i++) {
+      if (captureEndReached(prev, ts, END, 1, START)) firedAt = ts;
+      prev = ts;
+      ts += 12_500;
+      if (ts > END) ts = START; // replay wrap
+    }
+    assert.ok(firedAt !== null, '50x simulation fires');
+    assert.ok(firedAt >= END || firedAt === START, 'fires at crossing/wrap, not early: ' + firedAt);
   }
 }
 
