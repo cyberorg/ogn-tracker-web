@@ -206,7 +206,28 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
       <div id="toolbarMenuPanel" class="toolbar-menu-panel" role="group" aria-label="Toolbar tools" hidden>
         <button id="btnReplay" title="24-hour time-lapse replay" aria-pressed="false">▶ Replay</button>
         <button id="btnMeasure" type="button" title="Measure distance and bearing between points" aria-pressed="false">📏 Measure</button>
-        <button id="btnShareView" type="button" title="Copy a link to the current view"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.7 10.8 10.3 5.2M6 4h6v6"/></svg> Share view</button>
+        <div class="shortcuts-control" id="shareViewControl">
+          <button id="btnShareView" type="button" title="Share a link to the current view" aria-expanded="false" aria-controls="shareViewModal"><svg viewBox="0 0 16 16" width="14" height="14" aria-hidden="true" focusable="false" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" style="vertical-align:-2px"><circle cx="4" cy="12" r="2"/><circle cx="12" cy="4" r="2"/><circle cx="12" cy="12" r="2"/><path d="M5.7 10.8 10.3 5.2M6 4h6v6"/></svg> Share view</button>
+          <div id="shareViewModal" class="shortcuts-modal share-modal" role="dialog" aria-label="Share view" aria-modal="false" hidden>
+            <div class="shortcuts-head"><strong>Share view</strong><button type="button" id="shareViewClose" class="shortcuts-close icon-close icon-close--corner" title="Close" aria-label="Close share options">×</button></div>
+            <div class="share-modal-body">
+              <div class="share-modal-hint">Choose what to include in the link.</div>
+              <label class="share-opt"><input type="checkbox" id="shareOptPosition" checked><span>Position &amp; view</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptAircraft" checked><span>Selected aircraft</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptReplay" checked><span>Replay moment</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptCine" checked><span>Cine mode</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptLayers" checked><span>Map layers</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptTrack" checked><span>Track preference</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptComp" checked><span>Active competition</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptRadio" checked><span>Radio station</span></label>
+              <label class="share-opt share-opt-code"><span>Short code (optional)</span><input type="text" id="shareShortCode" class="share-code-input" maxlength="32" placeholder="e.g. bir2026" autocomplete="off" spellcheck="false"></label>
+              <div class="share-modal-actions">
+                <button type="button" class="comp-btn" id="btnShareCopy">Copy short link</button>
+                <span id="shareCopyStatus" class="share-copy-status" aria-live="polite"></span>
+              </div>
+            </div>
+          </div>
+        </div>
         <button id="btnCompetitions" type="button" title="Competition tasks" aria-expanded="false" aria-controls="competitionsModal">🏆 Competitions</button>
         <a class="tool-link" href="insights.php" title="24-hour network insights">📊 Insights</a>
         <a class="tool-link" href="guide.html" title="Read the guide — flying, tracking and replay">📖 Guide</a>

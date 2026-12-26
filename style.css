@@ -1505,3 +1505,37 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .leaflet-control-radio-launcher-btn{width:30px;height:30px;padding:0;display:grid;place-items:center;background:var(--control-bg);border:1px solid var(--focus);border-radius:7px;box-shadow:0 1px 5px #0009;color:var(--text);line-height:1;cursor:pointer}
 .leaflet-control-radio-launcher-btn svg{display:block;width:20px;height:20px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .leaflet-control-radio-launcher-btn:hover,.leaflet-control-radio-launcher-btn:active{background:var(--hover);border-color:var(--accent);color:var(--accent)}
+
+/* Share view options panel */
+.share-modal { min-width: 220px; }
+.share-modal-body { display: flex; flex-direction: column; gap: 8px; font-size: 12px; }
+.share-modal-hint { color: var(--muted-light); font-size: 11px; line-height: 1.35; }
+.share-opt { display: flex; align-items: center; gap: 8px; cursor: pointer; color: var(--text); }
+.share-opt input { margin: 0; }
+.share-modal-actions { display: flex; align-items: center; gap: 8px; margin-top: 4px; }
+.share-copy-status { color: var(--muted-light); font-size: 11px; min-height: 1em; }
+
+/* Shared-radio one-tap prompt */
+.radio-shared-prompt {
+  position: absolute;
+  left: 50%;
+  bottom: 72px;
+  transform: translateX(-50%);
+  z-index: 1200;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--panel);
+  border: 1px solid var(--line);
+  box-shadow: 0 8px 24px rgba(0,0,0,.28);
+  color: var(--text);
+  font-size: 12px;
+  max-width: min(92vw, 420px);
+}
+.radio-shared-prompt-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.radio-shared-prompt .comp-btn { flex: 0 0 auto; }
+.share-opt-code { flex-direction: column; align-items: stretch; gap: 4px; }
+.share-code-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
+.share-code-input::placeholder { color: var(--muted-light); }

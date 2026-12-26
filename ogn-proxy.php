@@ -480,6 +480,71 @@ function open_db(string $dbFile): PDO {
     return $pdo;
 }
 
+function share_db_file(string $dbFile): string {
+    return rtrim(dirname($dbFile), '/\\') . '/ogn-sharelinks.sqlite';
+}
+
+function open_share_db(string $dbFile): PDO {
+    $file = share_db_file($dbFile);
+    $pdo = new PDO('sqlite:' . $file, null, null, [
+        PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+    ]);
+    $pdo->exec('PRAGMA busy_timeout=10000;');
+    $pdo->exec('PRAGMA journal_mode=WAL;');
+    $pdo->exec('CREATE TABLE IF NOT EXISTS share_links (
+        id TEXT PRIMARY KEY,
+        payload_json TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        expires_at INTEGER NOT NULL
+    )');
+    $pdo->exec('CREATE INDEX IF NOT EXISTS idx_share_links_expires_at ON share_links(expires_at)');
+    return $pdo;
+}
+
+function share_prune(PDO $pdo, int $now): void {
+    $stmt = $pdo->prepare('DELETE FROM share_links WHERE expires_at <= :now');
+    $stmt->execute([':now' => $now]);
+}
+
+function share_random_id(int $len = 6): string {
+    $alphabet = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ';
+    $out = '';
+    $max = strlen($alphabet) - 1;
+    for ($i = 0; $i < $len; $i++) {
+        $out .= $alphabet[random_int(0, $max)];
+    }
+    return $out;
+}
+
+function share_normalize_id(string $id): string {
+    $id = trim($id);
+    if ($id === '') return '';
+    if (!preg_match('/^[A-Za-z0-9_-]{3,32}$/', $id)) return '';
+    return $id;
+}
+
+function share_pick_available_id(PDO $pdo, string $requested, int $now): string {
+    $base = share_normalize_id($requested);
+    if ($base === '') return '';
+    $candidate = $base;
+    for ($n = 2; $n <= 9999; $n++) {
+        $stmt = $pdo->prepare('SELECT expires_at FROM share_links WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $candidate]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) return $candidate;
+        if ((int)$row['expires_at'] <= $now) {
+            $del = $pdo->prepare('DELETE FROM share_links WHERE id = :id');
+            $del->execute([':id' => $candidate]);
+            return $candidate;
+        }
+        $candidate = $base . '-' . $n;
+        if (strlen($candidate) > 32) {
+            $candidate = substr($base, 0, max(3, 32 - strlen('-' . $n))) . '-' . $n;
+        }
+    }
+    return '';
+}
+
 /** Admin token from env or conf.php (never shipped to the client). */
 function ogn_admin_token(): string {
     $t = trim((string)(getenv('OGN_COMP_ADMIN_TOKEN') ?: ''));
@@ -5941,6 +6006,98 @@ if (isset($_GET['cloudtile'])) {
         http_response_code(502);
         header('Content-Type: text/plain');
         echo 'cloud tile unavailable';
+    }
+    exit;
+}
+
+// --- Share shortlinks (separate DB, 24h TTL) ---
+if (isset($_GET['share_get'])) {
+    header('Cache-Control: no-store');
+    $id = share_normalize_id((string)$_GET['share_get']);
+    if ($id === '') { http_response_code(400); echo json_encode(['error' => 'invalid_id']); exit; }
+    try {
+        $pdo = open_share_db($dbFile);
+        $now = time();
+        share_prune($pdo, $now);
+        $stmt = $pdo->prepare('SELECT id, payload_json, expires_at FROM share_links WHERE id = :id LIMIT 1');
+        $stmt->execute([':id' => $id]);
+        $row = $stmt->fetch(PDO::FETCH_ASSOC);
+        if (!$row) { http_response_code(404); echo json_encode(['error' => 'not_found']); exit; }
+        if ((int)$row['expires_at'] <= $now) {
+            $del = $pdo->prepare('DELETE FROM share_links WHERE id = :id');
+            $del->execute([':id' => $id]);
+            http_response_code(410); echo json_encode(['error' => 'expired']); exit;
+        }
+        $payload = json_decode((string)$row['payload_json'], true);
+        if (!is_array($payload)) { http_response_code(500); echo json_encode(['error' => 'invalid_payload']); exit; }
+        echo json_encode(['ok' => true, 'id' => (string)$row['id'], 'expires_at' => (int)$row['expires_at'], 'state' => $payload], JSON_UNESCAPED_SLASHES);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['error' => 'share_lookup_failed']);
+    }
+    exit;
+}
+
+if (isset($_GET['share_put'])) {
+    header('Cache-Control: no-store');
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') !== 'POST') {
+        http_response_code(405);
+        echo json_encode(['error' => 'method_not_allowed']);
+        exit;
+    }
+    $raw = file_get_contents('php://input');
+    if (!is_string($raw) || $raw === '' || strlen($raw) > 65536) {
+        http_response_code(400);
+        echo json_encode(['error' => 'invalid_body']);
+        exit;
+    }
+    $body = json_decode($raw, true);
+    if (!is_array($body)) { http_response_code(400); echo json_encode(['error' => 'invalid_json']); exit; }
+    $state = $body['state'] ?? ($body['payload'] ?? null);
+    if (!is_array($state)) { http_response_code(400); echo json_encode(['error' => 'invalid_state']); exit; }
+    // Only allow the expected share-state shape/keys.
+    $allowed = ['v','lat','lon','zoom','addr','view','replay','cine','layers','track','radio'];
+    $clean = [];
+    foreach ($allowed as $k) {
+        if (array_key_exists($k, $state)) $clean[$k] = $state[$k];
+    }
+    if (empty($clean)) { http_response_code(400); echo json_encode(['error' => 'empty_state']); exit; }
+    $clean['v'] = 1;
+    $payloadJson = json_encode($clean, JSON_UNESCAPED_SLASHES);
+    if (!is_string($payloadJson) || strlen($payloadJson) > 65536) {
+        http_response_code(400); echo json_encode(['error' => 'state_too_large']); exit;
+    }
+    $requested = isset($body['id']) ? (string)$body['id'] : '';
+    try {
+        $pdo = open_share_db($dbFile);
+        $now = time();
+        share_prune($pdo, $now);
+        $expires = $now + 2592000; // 30 days
+        $id = '';
+        if (trim($requested) !== '') {
+            $id = share_pick_available_id($pdo, $requested, $now);
+            if ($id === '') { http_response_code(400); echo json_encode(['error' => 'invalid_id']); exit; }
+        } else {
+            for ($i = 0; $i < 20; $i++) {
+                $candidate = share_random_id(6);
+                $stmt = $pdo->prepare('SELECT expires_at FROM share_links WHERE id = :id LIMIT 1');
+                $stmt->execute([':id' => $candidate]);
+                $row = $stmt->fetch(PDO::FETCH_ASSOC);
+                if (!$row || (int)$row['expires_at'] <= $now) { $id = $candidate; break; }
+            }
+            if ($id === '') { http_response_code(500); echo json_encode(['error' => 'id_alloc_failed']); exit; }
+        }
+        $stmt = $pdo->prepare('INSERT OR REPLACE INTO share_links (id, payload_json, created_at, expires_at) VALUES (:id, :payload, :created, :expires)');
+        $stmt->execute([
+            ':id' => $id,
+            ':payload' => $payloadJson,
+            ':created' => $now,
+            ':expires' => $expires,
+        ]);
+        echo json_encode(['ok' => true, 'id' => $id, 'expires_at' => $expires, 'hash' => '#c=' . $id], JSON_UNESCAPED_SLASHES);
+    } catch (Throwable $e) {
+        http_response_code(500);
+        echo json_encode(['error' => 'share_put_failed']);
     }
     exit;
 }

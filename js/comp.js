@@ -765,6 +765,12 @@ export function activeTaskBounds() {
   if (!bb) return null;
   return { south:bb.getSouth(), west:bb.getWest(), north:bb.getNorth(), east:bb.getEast() };
 }
+
+export function activeCompServerId() {
+  const e = activeEntry();
+  const id = e?.serverId || null;
+  return id ? String(id) : null;
+}
 function aircraftInActiveTaskArea(a) {
   const b = activeTaskBounds();
   if (!b || !a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
@@ -6525,7 +6531,7 @@ async function pollSharedNewCompetitions() {
   finally { compBannerPollInFlight = false; }
 }
 let compSharedLoadSeq = 0;
-async function loadSharedCompetitionById(id, opts = {}) {
+export async function loadSharedCompetitionById(id, opts = {}) {
   if (!id) return;
   const seq = ++compSharedLoadSeq;
   try {

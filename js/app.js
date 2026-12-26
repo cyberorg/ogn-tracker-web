@@ -31,7 +31,7 @@ import { initWeather, sanitizeWeather, parseAprsWeather, mergeWeather } from './
 import { initLiveData, applyCachedAircraftMeta, mergeDuplicateAircraftMeta, rebuildAircraftArray, fetchLive } from './live-data.js';
 import { initWindAloft, windAloftSoundingKeyForView, windAloftSpoke, windAloftTerrainForPoint, windAloftCircleRing, windAloftBoundsArea, windAloftBoundsContainsPoint, windAloftHasCenterCell, windAloftBoundsIntersects, fetchWindAloftGrid, windAloftGridStepForZoom, windAloftAggregateCells, windAloftCellStyle, windAloftChipActionsHtml, windAloftChipIconHtml, windAloftBuildSurfaceHtml, windAloftBuildInfoHtml, windAloftBuildReadingsHtml, syncWindAloftChipLauncher, applyWindAloftChipPosition, persistWindAloftChipPosition, wrapWindAloftChipScroll, setWindAloftChipCollapsed, ensureWindAloftChip, updateWindAloftChip, updateWindAloftLayer, maybeRefreshWindAloft } from './wind-flow.js';
 import { initSkewt, openSkewtPanel, syncSkewtPanel, skewtMaybeRefresh, skewtSetCrosshair } from './skewt.js';
-import { initRadio, openRadioPanel, syncRadioPanel, setRadioCollapsed, radioMaybeRefresh } from './radio.js';
+import { initRadio, openRadioPanel, syncRadioPanel, setRadioCollapsed, radioMaybeRefresh, getRadioShareState, promptSharedRadioStation } from './radio.js';
 import { initReplayUi, replayBarActivePos, setReplayBarActivePos, applyReplayBarPosition, persistReplayBarPosition, replayRangeIndexForActiveWindow, adjustReplaySpeed, syncReplaySpeedUi, handleReplayScrub, syncReplayLabelsToggle, setReplayLabelsMode, setReplayLabelsHidden, keyboardScrubReplay, seekReplayToMs, bindReplaySpeedHold } from './replay-ui.js';
 import { initReplayCamera, s3dReplayCameraCenter, replayCameraCenterNow, clearReplayFollowOffset, beginReplayManualPan, endReplayManualPan, scheduleReplayPanEnd, replayFocusCourse, replayLeadScreenTarget, replayLeadCameraCenter, replaySmoothedLeadCenter, replayChaseCameraPose, replayChaseTerrainObstructed, replayChasePitchTarget, syncReplayChaseTerrainPitch, replayCourseSmoothed } from './camera.js';
 import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderAircraftList, onAircraftRowClick, onAircraftRowKeydown } from './aircraft-list.js';
@@ -46,7 +46,7 @@ import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from 
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
 import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
-import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap } from './navigation.js';
+import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap, decodeShareState, buildShareState, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS } from './navigation.js';
 import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
 import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-map.js';
@@ -70,7 +70,8 @@ const {
   sync3DTask, syncTaskLayer, refreshTaskBulk, s3dUpdateTaskLabels, s3dUpdateTaskBulkLabels, s3dTaskClearLabels, s3dCloseTaskPopup, toggleCompetitionPilot,
   taskTpPopupHtml, taskTpPopupHtmlForIndex,
   isCompetitionsOpen, closeCompetitions, evaluateCompetitionReplay, compTrackSinceSecFor,
-  compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync, compNameForAddress, compParticipantPopupInfo, setCompSearchQuery
+  compReplayRosterIds, compReplayClear, compReplayShareServerId, openCompReplayByServerId, suppressAutoTopSync, compNameForAddress, compParticipantPopupInfo, setCompSearchQuery,
+  activeCompServerId, loadSharedCompetitionById
 } = __compModule;
 
 // Wire G for cross-module access
@@ -732,6 +733,13 @@ function fmtClimb(mps) {
 }
 
 let initialCenter = BIR, initialZoom = 11, pendingHashSelect = null, hashSelectAddress = null, pendingHashView = null, pendingHashReplay = null, hashHadCoords = false, initialFromSavedViewport = false;
+let pendingHashCine = null;
+let pendingHashLayers = null;
+let pendingHashTrack = null;
+let pendingHashComp = null;
+let pendingHashRadio = null;
+let pendingHashShortId = null;
+let shareOptions = loadShareOptions();
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -766,7 +774,44 @@ function applyHashView() {
   updateUrlHash();
 }
 if (location.hash.length > 1) {
-  const parts = location.hash.slice(1).split(',');
+  const rawHash = location.hash.slice(1);
+  if (rawHash.startsWith('c=')) {
+    try { pendingHashShortId = decodeURIComponent(rawHash.slice(2).trim()); } catch (_) { pendingHashShortId = rawHash.slice(2).trim(); }
+  } else {
+  const compact = decodeShareState(rawHash);
+  if (compact) {
+    if (Number.isFinite(compact.lat) && Number.isFinite(compact.lon)) {
+      initialCenter = [compact.lat, compact.lon];
+      initialZoom = Math.max(1, Math.min(18, Number.isFinite(compact.zoom) ? compact.zoom : initialZoom));
+      hashHadCoords = true;
+    }
+    if (compact.addr) {
+      try {
+        const decoded = decodeURIComponent(String(compact.addr)).toLowerCase();
+        if (decoded) {
+          const canonical = canonicalAddress(decoded);
+          pendingHashSelect = canonical;
+          hashSelectAddress = canonical;
+        }
+      } catch (_) {}
+    }
+    pendingHashView = parseHashViewToken(compact.view);
+    if (compact.replay && (Number.isFinite(compact.replay.ts) || compact.replay.comp)) {
+      pendingHashReplay = {
+        tsMs: Number.isFinite(compact.replay.ts) && compact.replay.ts > 0 ? compact.replay.ts * 1000 : null,
+        range: Number.isFinite(compact.replay.range) ? compact.replay.range : null,
+        cam: (compact.replay.cam === 'cc' || compact.replay.cam === 'fpv') ? compact.replay.cam : '',
+        comp: typeof compact.replay.comp === 'string' ? compact.replay.comp : '',
+        speed: Number.isFinite(compact.replay.speed) && compact.replay.speed > 0 ? compact.replay.speed : null
+      };
+    }
+    if (compact.cine && compact.cine.on) pendingHashCine = { on: true, shot: compact.cine.shot || null };
+    if (compact.layers) pendingHashLayers = compact.layers;
+    if (compact.track) pendingHashTrack = compact.track;
+    if (compact.comp && compact.comp.id) pendingHashComp = { id: String(compact.comp.id) };
+    if (compact.radio && compact.radio.uuid) pendingHashRadio = compact.radio;
+  } else {
+  const parts = rawHash.split(',');
   const lat = parseFloat(parts[0]), lon = parseFloat(parts[1]), z = parseInt(parts[2], 10);
   if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(z)) {
     initialCenter = [lat, lon];
@@ -815,6 +860,28 @@ if (location.hash.length > 1) {
         comp: rpComp
       };
     }
+  }
+  }
+  }
+
+  // Shared-link layer state overrides saved prefs (pendingHashView applies later).
+  if (pendingHashLayers && typeof pendingHashLayers === 'object') {
+    if (typeof pendingHashLayers.base === 'string' && pendingHashLayers.base) {
+      savedBaseLayer = pendingHashLayers.base;
+    }
+    if (Array.isArray(pendingHashLayers.overlays)) {
+      savedOverlays = pendingHashLayers.overlays.filter(v => typeof v === 'string');
+      if (!savedOverlays.includes('atmosphere')) savedOverlays.push('atmosphere');
+    }
+  }
+  if (pendingHashTrack && typeof pendingHashTrack === 'object') {
+    if (typeof pendingHashTrack.visible === 'boolean') { tracksVisible = pendingHashTrack.visible; savedTracksVisible = pendingHashTrack.visible; }
+    // varioTrackMode is declared later (initialized from savedVarioTrackMode), so only set the saved value here.
+    if (typeof pendingHashTrack.vario === 'boolean') { savedVarioTrackMode = pendingHashTrack.vario; }
+    if (pendingHashTrack.window != null && pendingHashTrack.window !== '') { savedTrackWindow = String(pendingHashTrack.window); }
+  }
+  if (pendingHashCine && pendingHashCine.on) {
+    cinematicMode = true;
   }
 }
 
@@ -5345,6 +5412,23 @@ initNavigation({
   s3dPositionPopup: (...a) => s3dPositionPopup(...a),
   centerPopupInView: (...a) => centerPopupInView(...a),
   clusterGroup: () => clusterGroup,
+  getShareOptions: () => shareOptions,
+  currentLayerSelection: () => currentLayerSelection(),
+  cinematicMode: () => cinematicMode,
+  cineShotId: () => (typeof cineButtonState === 'function' ? (cineButtonState().shot || '') : ''),
+  replaySpeed: () => replaySpeed,
+  getTrackShareState: () => ({
+    visible: !!tracksVisible,
+    vario: !!varioTrackMode,
+    window: String($('trackWindow')?.value || savedTrackWindow || '43200')
+  }),
+  getCompShareState: () => {
+    try {
+      const id = typeof activeCompServerId === 'function' ? activeCompServerId() : null;
+      return id ? { id: String(id) } : null;
+    } catch (_) { return null; }
+  },
+  getRadioShareState: () => { try { return getRadioShareState(); } catch (_) { return null; } },
 });
 
 let _urlHashLastMs = 0;
@@ -8787,6 +8871,10 @@ initRadio({
   proxyFetch: (...a) => proxyFetch(...a),
   esc: (...a) => esc(...a),
 });
+if (pendingHashRadio) {
+  try { promptSharedRadioStation(pendingHashRadio); } catch (_) {}
+  pendingHashRadio = null;
+}
 
 // Offset a coordinate by a distance on a bearing. Used for the DEM relief
 // samples and for drawing the local wind circle.
@@ -9736,6 +9824,7 @@ function closeToolbarMenu(restoreFocus = false) {
   if (!toolbarMenuPanel || toolbarMenuPanel.hidden) return;
   toolbarMenuPanel.hidden = true;
   toolbarMenuToggle?.setAttribute('aria-expanded', 'false');
+  try { closeShareViewModal(); } catch (_) {}
   if (restoreFocus) toolbarMenuToggle?.focus();
 }
 function toggleToolbarMenu(restoreFocus = false) {
@@ -9750,7 +9839,7 @@ toolbarMenuToggle?.addEventListener('click', event => {
 toolbarMenuPanel?.addEventListener('click', event => {
   event.stopPropagation();
   const button = event.target.closest && event.target.closest('button');
-  if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl')) closeToolbarMenu(false);
+  if (button && !button.closest('#shortcutsControl') && !button.closest('#installAppControl') && !button.closest('#shareViewControl')) closeToolbarMenu(false);
 });
 // Boot-complete signal for the index.html SW watchdog: by here the map, layers
 // and toolbar bindings all exist, so a still-dead UI after this point is a
@@ -10285,10 +10374,109 @@ $('replayTime').addEventListener('click', () => {
   }
 });
 $('btnMeasure').addEventListener('click', () => setMeasureMode(!measureMode));
-$('btnShareView')?.addEventListener('click', (event) => {
+const shareViewModal = $('shareViewModal');
+const btnShareView = $('btnShareView');
+function syncShareOptionsUi() {
+  const o = normalizeShareOptions(shareOptions);
+  const set = (id, v) => { const el = $(id); if (el) el.checked = !!v; };
+  set('shareOptPosition', o.position);
+  set('shareOptAircraft', o.aircraft);
+  set('shareOptReplay', o.replay);
+  set('shareOptCine', o.cine);
+  set('shareOptLayers', o.layers);
+  set('shareOptTrack', o.track);
+  set('shareOptComp', o.comp);
+  set('shareOptRadio', o.radio);
+}
+function readShareOptionsFromUi() {
+  shareOptions = saveShareOptions({
+    position: !!$('shareOptPosition')?.checked,
+    aircraft: !!$('shareOptAircraft')?.checked,
+    replay: !!$('shareOptReplay')?.checked,
+    cine: !!$('shareOptCine')?.checked,
+    layers: !!$('shareOptLayers')?.checked,
+    track: !!$('shareOptTrack')?.checked,
+    comp: !!$('shareOptComp')?.checked,
+    radio: !!$('shareOptRadio')?.checked,
+  });
+  return shareOptions;
+}
+function openShareViewModal() {
+  if (!shareViewModal) return;
+  syncShareOptionsUi();
+  shareViewModal.hidden = false;
+  btnShareView?.setAttribute('aria-expanded', 'true');
+  const status = $('shareCopyStatus');
+  if (status) status.textContent = '';
+}
+function closeShareViewModal() {
+  if (!shareViewModal || shareViewModal.hidden) return;
+  shareViewModal.hidden = true;
+  btnShareView?.setAttribute('aria-expanded', 'false');
+}
+btnShareView?.addEventListener('click', (event) => {
   event.preventDefault();
-  closeToolbarMenu();
-  copyTextToClipboard(getShareUrl(), 'View link copied');
+  event.stopPropagation();
+  if (shareViewModal && !shareViewModal.hidden) closeShareViewModal();
+  else openShareViewModal();
+});
+$('shareViewClose')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  closeShareViewModal();
+});
+shareViewModal?.addEventListener('click', (event) => event.stopPropagation());
+for (const id of ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio']) {
+  $(id)?.addEventListener('change', () => {
+    readShareOptionsFromUi();
+    updateUrlHash(true);
+  });
+}
+async function createShareShortlink(state, customId) {
+  const body = { state };
+  const id = String(customId || '').trim();
+  if (id) body.id = id;
+  const res = await proxyFetch('ogn-proxy.php?share_put=1', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  const data = await res.json().catch(() => null);
+  if (!res.ok || !data || !data.ok || !data.id) throw new Error((data && data.error) || `HTTP ${res.status}`);
+  return data; // {ok,id,expires_at,hash}
+}
+
+$('btnShareCopy')?.addEventListener('click', async (event) => {
+  event.preventDefault();
+  readShareOptionsFromUi();
+  const status = $('shareCopyStatus');
+  const customId = String($('shareShortCode')?.value || '').trim();
+  if (status) status.textContent = 'Creating short link…';
+  try {
+    const state = buildShareState();
+    const opts = normalizeShareOptions(shareOptions);
+    // Store only selected categories in the shortlink payload.
+    const filtered = JSON.parse(JSON.stringify(state || {}));
+    if (!opts.position) { delete filtered.lat; delete filtered.lon; delete filtered.zoom; delete filtered.view; }
+    if (!opts.aircraft) delete filtered.addr;
+    if (!opts.replay) delete filtered.replay;
+    if (!opts.cine) delete filtered.cine;
+    if (!opts.layers) delete filtered.layers;
+    if (!opts.track) delete filtered.track;
+    if (!opts.comp) delete filtered.comp;
+    if (!opts.radio) delete filtered.radio;
+    filtered.v = 1;
+    const data = await createShareShortlink(filtered, customId);
+    const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
+    const ok = await copyTextToClipboard(shortUrl, 'Link copied', { silent: true });
+    if (status) status.textContent = ok ? `Copied: #c=${data.id}` : `Copy failed (#c=${data.id})`;
+    if (ok) showToast(`Short link copied: #c=${data.id}`);
+  } catch (err) {
+    // Fallback to local compact hash when server shortlink fails.
+    const url = getShareUrl();
+    const ok = await copyTextToClipboard(url, 'Link copied', { silent: true });
+    if (status) status.textContent = ok ? 'Shortlink failed; copied long link.' : 'Copy failed.';
+    if (ok) showToast('Shortlink failed; copied long link');
+  }
 });
 $('profileToggle')?.addEventListener('click', (e) => {
   e.stopPropagation();
@@ -10783,6 +10971,136 @@ initBookmarks({
 });
 renderFeedStatusBanner();
 $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
+async function applyResolvedShareState(state) {
+  const st = (state && typeof state === 'object') ? state : {};
+  // Layers first so view/base changes make sense.
+  if (st.layers && typeof st.layers === 'object') {
+    if (typeof st.layers.base === 'string' && st.layers.base) savedBaseLayer = st.layers.base;
+    if (Array.isArray(st.layers.overlays)) {
+      savedOverlays = st.layers.overlays.filter(v => typeof v === 'string');
+      if (!savedOverlays.includes('atmosphere')) savedOverlays.push('atmosphere');
+    }
+    try { applySavedLayers(); saveMenuPrefs(); } catch (_) {}
+  }
+  if (st.track && typeof st.track === 'object') {
+    if (typeof st.track.visible === 'boolean') { tracksVisible = st.track.visible; savedTracksVisible = st.track.visible; }
+    if (typeof st.track.vario === 'boolean') { varioTrackMode = st.track.vario; savedVarioTrackMode = st.track.vario; }
+    if (st.track.window != null && st.track.window !== '') {
+      savedTrackWindow = String(st.track.window);
+      const tw = $('trackWindow');
+      if (tw && [...tw.options].some(o => o.value === savedTrackWindow)) tw.value = savedTrackWindow;
+    }
+    try { syncTrackLayersOnMap(); syncTrackModeButtons(); } catch (_) {}
+  }
+  if (st.cine && st.cine.on) {
+    cinematicMode = true;
+    try { syncCineButton(); } catch (_) {}
+  }
+  if (typeof st.view === 'string' && st.view) {
+    const view = parseHashViewToken(st.view);
+    if (view) {
+      pendingHashView = view;
+      try { applyHashView(); } catch (_) {}
+    }
+  }
+  if (Number.isFinite(st.lat) && Number.isFinite(st.lon)) {
+    const z = Number.isFinite(st.zoom) ? Math.max(1, Math.min(18, st.zoom)) : map.getZoom();
+    map.setView([st.lat, st.lon], z, { animate: false });
+  }
+  const addr = st.addr ? canonicalAddress(String(st.addr).toLowerCase()) : '';
+  if (addr) {
+    hashSelectAddress = addr;
+    try { await loadHashAircraft(addr); } catch (_) {}
+  }
+  const rp = st.replay && typeof st.replay === 'object' ? st.replay : null;
+  if (rp && (Number.isFinite(rp.ts) || rp.comp)) {
+    const rpAddr = addr || (hashSelectAddress ? canonicalAddress(hashSelectAddress) : '');
+    const engageCam = () => {
+      if (!rp.cam || !rpAddr) return;
+      let tries = 0;
+      const attempt = () => {
+        if (!replayActive || tries >= 20) return;
+        tries++;
+        let okCam = false;
+        try { okCam = setReplayCameraMode(rp.cam); } catch (e) {}
+        if (!okCam) setTimeout(attempt, 1500);
+      };
+      setTimeout(attempt, 1500);
+    };
+    const applyReplaySpeed = () => {
+      if (Number.isFinite(rp.speed) && rp.speed > 0) {
+        replaySpeedValue = Math.max(1, Math.min(50, Math.round(rp.speed)));
+        try { syncReplaySpeedUi(); } catch (_) {}
+      }
+    };
+    try {
+      if (rp.comp && typeof openCompReplayByServerId === 'function') {
+        const ok = await openCompReplayByServerId(String(rp.comp), { tsMs: Number.isFinite(rp.ts) && rp.ts > 0 ? rp.ts * 1000 : null, rangeIndex: Number.isFinite(rp.range) ? rp.range : null });
+        if (ok) {
+          applyReplaySpeed();
+          if (rpAddr) focusReplayAircraft(rpAddr);
+          engageCam();
+        } else if (Number.isFinite(rp.ts) && rp.ts > 0) {
+          setReplayMode(true);
+          if (Number.isFinite(rp.range)) { replayRangeIndex = Math.max(0, Math.min(REPLAY_RANGE_MINUTES.length - 1, rp.range)); syncReplayRangeButton(); }
+          applyReplaySpeed();
+          replayWindowStartMs = replayWindowStartForAnchor(rp.ts * 1000, replaySpanMs(), serverNow());
+          replayTsMs = rp.ts * 1000;
+          updateReplaySliderFromTs();
+          lastReplaySliceMinute = null;
+          loadReplaySlice();
+          if (rpAddr) focusReplayAircraft(rpAddr);
+          engageCam();
+        }
+      } else if (Number.isFinite(rp.ts) && rp.ts > 0) {
+        setReplayMode(true);
+        if (Number.isFinite(rp.range)) { replayRangeIndex = Math.max(0, Math.min(REPLAY_RANGE_MINUTES.length - 1, rp.range)); syncReplayRangeButton(); }
+        applyReplaySpeed();
+        replayWindowStartMs = replayWindowStartForAnchor(rp.ts * 1000, replaySpanMs(), serverNow());
+        replayTsMs = rp.ts * 1000;
+        updateReplaySliderFromTs();
+        lastReplaySliceMinute = null;
+        loadReplaySlice();
+        if (rpAddr) focusReplayAircraft(rpAddr);
+        engageCam();
+      }
+    } catch (e) { console.warn('shared replay restore failed', e); }
+  }
+  if (st.comp && st.comp.id && !(st.replay && st.replay.comp) && typeof loadSharedCompetitionById === 'function') {
+    try { await loadSharedCompetitionById(String(st.comp.id), { sole: true }); } catch (e) { console.warn('shared comp restore failed', e); }
+  }
+  if (st.radio && st.radio.uuid) {
+    try { promptSharedRadioStation(st.radio); } catch (_) {}
+  }
+}
+
+if (pendingHashComp && pendingHashComp.id && !pendingHashShortId) {
+  const cid = pendingHashComp.id;
+  pendingHashComp = null;
+  if (typeof loadSharedCompetitionById === 'function') {
+    loadSharedCompetitionById(cid, { sole: true }).catch(e => console.warn('shared comp restore failed', e));
+  }
+}
+
+if (pendingHashShortId) {
+  const shortId = pendingHashShortId;
+  pendingHashShortId = null;
+  (async () => {
+    try {
+      const res = await proxyFetch(`ogn-proxy.php?share_get=${encodeURIComponent(shortId)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok || !data.state) {
+        showToast('Shared link not found or expired.');
+        return;
+      }
+      await applyResolvedShareState(data.state);
+    } catch (e) {
+      console.warn('share shortlink resolve failed', e);
+      showToast('Could not load shared link.');
+    }
+  })();
+}
+
 {
   const rp = pendingHashReplay;
   pendingHashReplay = null;
@@ -10807,9 +11125,16 @@ $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBi
         };
         setTimeout(attempt, 1500);
       };
+      const applyReplaySpeed = () => {
+        if (Number.isFinite(rp.speed) && rp.speed > 0) {
+          replaySpeedValue = Math.max(1, Math.min(50, Math.round(rp.speed)));
+          try { syncReplaySpeedUi(); } catch (_) {}
+        }
+      };
       const plainMoment = () => {
         setReplayMode(true);
         if (rp.range != null) { replayRangeIndex = Math.max(0, Math.min(REPLAY_RANGE_MINUTES.length - 1, rp.range)); syncReplayRangeButton(); }
+        applyReplaySpeed();
         replayWindowStartMs = replayWindowStartForAnchor(rp.tsMs, replaySpanMs(), serverNow());
         replayTsMs = rp.tsMs;
         updateReplaySliderFromTs();
@@ -10823,6 +11148,7 @@ $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBi
           if (rp.comp && typeof openCompReplayByServerId === 'function') {
             const ok = await openCompReplayByServerId(rp.comp, { tsMs: rp.tsMs, rangeIndex: rp.tsMs ? rp.range : null });
             if (ok) {
+              applyReplaySpeed();
               if (rpAddr) focusReplayAircraft(rpAddr);
               engageCam();
               return;

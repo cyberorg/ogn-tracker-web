@@ -4,6 +4,177 @@
 
 let ctx = null;
 
+const SHARE_OPTS_KEY = 'ogn_share_opts';
+const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true };
+// Stable overlay key order for compact encoding (must match app OVERLAY_KEYS).
+const SHARE_OVERLAY_KEYS = ['atmosphere', 'thermals1h', 'thermals', 'coverage', 'windAloft', 'windFlow', 'airspace', 'task', 'satelliteLabels', 'clouds', 'radar', 'profile', 'trackProfile', 'radio'];
+const SHARE_BASES = ['terrain', 'satellite', 'osm'];
+
+function b64uEncode(str) {
+  const bytes = new TextEncoder().encode(str);
+  let bin = '';
+  for (let i = 0; i < bytes.length; i++) bin += String.fromCharCode(bytes[i]);
+  return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/g, '');
+}
+function b64uDecode(s) {
+  s = String(s || '').replace(/-/g, '+').replace(/_/g, '/');
+  while (s.length % 4) s += '=';
+  const bin = atob(s);
+  const bytes = new Uint8Array(bin.length);
+  for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+  return new TextDecoder().decode(bytes);
+}
+
+function normalizeShareOptions(opts) {
+  const o = (opts && typeof opts === 'object') ? opts : {};
+  const out = {};
+  for (const k of Object.keys(SHARE_DEFAULTS)) out[k] = typeof o[k] === 'boolean' ? o[k] : SHARE_DEFAULTS[k];
+  return out;
+}
+function loadShareOptions() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(SHARE_OPTS_KEY) || 'null');
+    return normalizeShareOptions(raw);
+  } catch (_) {
+    return { ...SHARE_DEFAULTS };
+  }
+}
+function saveShareOptions(opts) {
+  const clean = normalizeShareOptions(opts);
+  try { localStorage.setItem(SHARE_OPTS_KEY, JSON.stringify(clean)); } catch (_) {}
+  return clean;
+}
+
+function encodeShareState(state, opts) {
+  const o = normalizeShareOptions(opts);
+  const s = state || {};
+  const d = { v: 1 };
+  if (o.position) {
+    if (Number.isFinite(s.lat) && Number.isFinite(s.lon)) {
+      d.la = +Number(s.lat).toFixed(5);
+      d.ln = +Number(s.lon).toFixed(5);
+    }
+    if (Number.isFinite(s.zoom)) d.z = Math.max(1, Math.min(18, Math.round(s.zoom)));
+    if (s.view) d.vw = String(s.view);
+  }
+  if (o.aircraft && s.addr) d.a = String(s.addr);
+  if (o.replay && s.replay && (Number.isFinite(s.replay.ts) || s.replay.comp)) {
+    const rp = { };
+    if (Number.isFinite(s.replay.ts) && s.replay.ts > 0) rp.t = Math.floor(s.replay.ts); // seconds
+    if (Number.isFinite(s.replay.range)) rp.r = Math.max(0, Math.round(s.replay.range));
+    if (s.replay.cam === 'cc' || s.replay.cam === 'fpv') rp.c = s.replay.cam;
+    if (s.replay.comp) rp.i = String(s.replay.comp);
+    if (Number.isFinite(s.replay.speed) && s.replay.speed > 0) rp.s = +Number(s.replay.speed).toFixed(3);
+    if (Object.keys(rp).length) d.rp = rp;
+  }
+  if (o.cine && s.cine && s.cine.on) {
+    d.cn = { on: 1 };
+    if (s.cine.shot) d.cn.sh = String(s.cine.shot);
+  }
+  if (o.layers && s.layers) {
+    const ly = {};
+    if (s.layers.base && SHARE_BASES.includes(s.layers.base)) ly.b = s.layers.base;
+    if (Array.isArray(s.layers.overlays)) {
+      const set = new Set(s.layers.overlays.filter(k => SHARE_OVERLAY_KEYS.includes(k)));
+      // store as bitmask string in base36 for compactness
+      let mask = 0n;
+      SHARE_OVERLAY_KEYS.forEach((k, i) => { if (set.has(k)) mask |= (1n << BigInt(i)); });
+      ly.o = mask.toString(36);
+    }
+    if (Object.keys(ly).length) d.ly = ly;
+  }
+  if (o.track && s.track && typeof s.track === 'object') {
+    const tr = {};
+    if (typeof s.track.visible === 'boolean') tr.v = s.track.visible ? 1 : 0;
+    if (typeof s.track.vario === 'boolean') tr.m = s.track.vario ? 1 : 0;
+    if (s.track.window != null && s.track.window !== '') tr.w = String(s.track.window);
+    if (Object.keys(tr).length) d.tr = tr;
+  }
+  if (o.comp && s.comp && typeof s.comp === 'object') {
+    if (s.comp.id) d.ac = String(s.comp.id);
+  }
+  if (o.radio && s.radio && s.radio.uuid && s.radio.playing) {
+    d.rd = { u: String(s.radio.uuid), p: 1 };
+    if (s.radio.name) d.rd.n = String(s.radio.name).slice(0, 120);
+    if (s.radio.url) d.rd.l = String(s.radio.url).slice(0, 500);
+  }
+  return '#s=' + b64uEncode(JSON.stringify(d));
+}
+
+function decodeShareState(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  if (!raw.startsWith('s=')) return null;
+  try {
+    const obj = JSON.parse(b64uDecode(raw.slice(2)));
+    if (!obj || typeof obj !== 'object' || obj.v !== 1) return null;
+    const out = { v: 1 };
+    if (Number.isFinite(obj.la) && Number.isFinite(obj.ln)) { out.lat = Number(obj.la); out.lon = Number(obj.ln); }
+    if (Number.isFinite(obj.z)) out.zoom = Math.max(1, Math.min(18, Math.round(Number(obj.z))));
+    if (typeof obj.vw === 'string' && obj.vw) out.view = obj.vw;
+    if (typeof obj.a === 'string' && obj.a) out.addr = obj.a;
+    if (obj.rp && typeof obj.rp === 'object') {
+      const rp = {};
+      if (Number.isFinite(obj.rp.t) && obj.rp.t > 0) rp.ts = Math.floor(Number(obj.rp.t));
+      if (Number.isFinite(obj.rp.r)) rp.range = Math.max(0, Math.round(Number(obj.rp.r)));
+      if (obj.rp.c === 'cc' || obj.rp.c === 'fpv') rp.cam = obj.rp.c;
+      if (typeof obj.rp.i === 'string' && obj.rp.i) rp.comp = obj.rp.i;
+      if (Number.isFinite(obj.rp.s) && obj.rp.s > 0) rp.speed = Number(obj.rp.s);
+      if (Object.keys(rp).length) out.replay = rp;
+    }
+    if (obj.cn && typeof obj.cn === 'object' && obj.cn.on) {
+      out.cine = { on: true };
+      if (typeof obj.cn.sh === 'string' && obj.cn.sh) out.cine.shot = obj.cn.sh;
+    }
+    if (obj.ly && typeof obj.ly === 'object') {
+      const ly = {};
+      if (typeof obj.ly.b === 'string' && SHARE_BASES.includes(obj.ly.b)) ly.base = obj.ly.b;
+      if (typeof obj.ly.o === 'string') {
+        try {
+          const mask = BigInt('0x0'); // placeholder
+        } catch (_) {}
+        try {
+          const mask = parseBigInt36(String(obj.ly.o));
+          ly.overlays = SHARE_OVERLAY_KEYS.filter((k, i) => (mask & (1n << BigInt(i))) !== 0n);
+        } catch (_) { ly.overlays = []; }
+      } else if (Array.isArray(obj.ly.o)) {
+        ly.overlays = obj.ly.o.filter(k => SHARE_OVERLAY_KEYS.includes(String(k))).map(String);
+      }
+      if (Object.keys(ly).length) out.layers = ly;
+    }
+    if (obj.tr && typeof obj.tr === 'object') {
+      const tr = {};
+      if (obj.tr.v === 1 || obj.tr.v === 0) tr.visible = obj.tr.v === 1;
+      if (obj.tr.m === 1 || obj.tr.m === 0) tr.vario = obj.tr.m === 1;
+      if (typeof obj.tr.w === 'string' || typeof obj.tr.w === 'number') tr.window = String(obj.tr.w);
+      if (Object.keys(tr).length) out.track = tr;
+    }
+    if (typeof obj.ac === 'string' && obj.ac) {
+      out.comp = { id: obj.ac };
+    }
+    if (obj.rd && typeof obj.rd === 'object' && typeof obj.rd.u === 'string' && obj.rd.u) {
+      out.radio = { uuid: obj.rd.u, playing: !!obj.rd.p };
+      if (typeof obj.rd.n === 'string') out.radio.name = obj.rd.n;
+      if (typeof obj.rd.l === 'string') out.radio.url = obj.rd.l;
+    }
+    return out;
+  } catch (_) {
+    return null;
+  }
+}
+
+function parseBigInt36(s) {
+  const str = String(s || '0').toLowerCase();
+  let n = 0n;
+  const digits = '0123456789abcdefghijklmnopqrstuvwxyz';
+  for (const ch of str) {
+    const v = BigInt(digits.indexOf(ch));
+    if (v < 0n) break;
+    n = n * 36n + v;
+  }
+  return n;
+}
+
+
 async function loadHashAircraft(id) {
   const requestedId = ctx.canonicalAddress(id);
   if (!requestedId) return;
@@ -119,36 +290,57 @@ async function loadHashAircraft(id) {
     ctx.showHashLookupMessage('Could not load last known position');
   }
 }
+function buildShareState() {
+  const c = ctx.map().getCenter();
+  const serverReplay = ctx.replayActive() && ctx.replaySource() === 'server' && ctx.replayFollowAddress();
+  const compServerId = (ctx.replayActive() && ctx.replaySource() === 'server' && typeof ctx.compReplayShareServerId === 'function')
+    ? String(ctx.compReplayShareServerId() || '')
+    : '';
+  const addr = serverReplay
+    ? String(ctx.replayFollowAddress() || '')
+    : (compServerId ? '' : String(ctx.activeTrackAddress() || ''));
+  const view = typeof ctx.getCurrentViewToken === 'function' ? ctx.getCurrentViewToken() : '';
+  const replay = (serverReplay || compServerId) ? {} : null;
+  if (replay) {
+    if (Number.isFinite(ctx.replayTsMs()) && ctx.replayTsMs() > 0) replay.ts = Math.floor(ctx.replayTsMs() / 1000);
+    if (Number.isFinite(ctx.replayRangeIndex())) replay.range = ctx.replayRangeIndex();
+    const cam = typeof ctx.replayCameraModeName === 'function' ? ctx.replayCameraModeName() : '';
+    if (cam === 'cc' || cam === 'fpv') replay.cam = cam;
+    if (compServerId) replay.comp = compServerId;
+    if (typeof ctx.replaySpeed === 'function') {
+      const sp = Number(ctx.replaySpeed());
+      if (Number.isFinite(sp) && sp > 0) replay.speed = sp;
+    }
+  }
+  const cine = (typeof ctx.cinematicMode === 'function' && ctx.cinematicMode()) ? { on: true } : { on: false };
+  if (cine.on && typeof ctx.cineShotId === 'function') {
+    const shot = ctx.cineShotId();
+    if (shot) cine.shot = String(shot);
+  }
+  const layers = (typeof ctx.currentLayerSelection === 'function') ? ctx.currentLayerSelection() : null;
+  const track = (typeof ctx.getTrackShareState === 'function') ? ctx.getTrackShareState() : null;
+  const comp = (typeof ctx.getCompShareState === 'function') ? ctx.getCompShareState() : null;
+  const radio = (typeof ctx.getRadioShareState === 'function') ? ctx.getRadioShareState() : null;
+  return {
+    lat: c.lat, lon: c.lng, zoom: ctx.map().getZoom(),
+    addr, view,
+    replay: (replay && Object.keys(replay).length) ? replay : null,
+    cine,
+    layers: layers ? { base: layers.baseLayer, overlays: layers.overlays || [] } : null,
+    track,
+    comp,
+    radio
+  };
+}
+
 function updateUrlHash(force = false) {
   const doUpdate = () => {
     ctx._urlHashLastMs = Date.now();
     ctx._urlHashTimer = null;
     const c = ctx.map().getCenter();
-    // F1: during server replay the link carries the moment itself — followed
-    // aircraft, playhead ts, range and camera mode — so a shared URL reopens
-    // the exact sky. IGC replay is browser-local and is never linkable.
-    const serverReplay = ctx.replayActive() && ctx.replaySource() === 'server' && ctx.replayFollowAddress();
-    // Comp roster replay: carry the task serverId even when no aircraft is
-    // focused, so a copied link reopens the roster replay. Without a ts
-    // token the recipient starts at SSS (see the hash-replay apply path).
-    const compServerId = (ctx.replayActive() && ctx.replaySource() === 'server' && typeof ctx.compReplayShareServerId === 'function')
-      ? String(ctx.compReplayShareServerId() || '')
-      : '';
-    const aircraft = serverReplay
-      ? encodeURIComponent(ctx.replayFollowAddress())
-      : (compServerId ? '' : (ctx.activeTrackAddress() ? encodeURIComponent(ctx.activeTrackAddress()) : ''));
-    const view = typeof ctx.getCurrentViewToken === 'function' ? ctx.getCurrentViewToken() : '';
-    let replaySuffix = '';
-    if ((serverReplay || compServerId) && Number.isFinite(ctx.replayTsMs()) && ctx.replayTsMs() > 0) {
-      const cam = ctx.replayCameraModeName();
-      replaySuffix = `,${Math.floor(ctx.replayTsMs() / 1000)},${ctx.replayRangeIndex()},${(cam === 'cc' || cam === 'fpv') ? cam : ''}`;
-    }
-    if (compServerId) {
-      replaySuffix = replaySuffix
-        ? `${replaySuffix},${encodeURIComponent(compServerId)}`
-        : `,,,,${encodeURIComponent(compServerId)}`;
-    }
-    const hash = `#${c.lat.toFixed(4)},${c.lng.toFixed(4)},${ctx.map().getZoom()},${aircraft},${view}${replaySuffix}`;
+    const opts = (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS;
+    const state = buildShareState();
+    const hash = encodeShareState(state, opts);
     // Preserve any list-mode history marker when the map hash changes.
     if (location.hash !== hash) history.replaceState(history.state, '', hash);
     try { localStorage.setItem('ogn_viewport', JSON.stringify({ lat: c.lat, lon: c.lng, zoom: ctx.map().getZoom() })); } catch (_) {}
@@ -284,4 +476,4 @@ export function initNavigation(c) {
   ctx = c;
 }
 
-export { loadHashAircraft, updateUrlHash, openAircraftOnMap };
+export { loadHashAircraft, updateUrlHash, openAircraftOnMap, encodeShareState, decodeShareState, buildShareState, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS, SHARE_OPTS_KEY };

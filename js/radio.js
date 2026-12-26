@@ -987,4 +987,59 @@ export function initRadio(c) {
   // the manual refresh button cover viewport changes.
 }
 
-export { syncRadioPanel, setRadioCollapsed, openRadioPanel, radioMaybeRefresh };
+function getRadioShareState() {
+  if (S.playing < 0 || !S.stations || !S.stations[S.playing]) return null;
+  const st = S.stations[S.playing];
+  const url = st.url_resolved || st.url || '';
+  const uuid = st.stationuuid || '';
+  if (!uuid && !url) return null;
+  // Only advertise as "playing" when audio is actually playing/trying to play.
+  const playing = !!(S.audio && !S.audio.paused);
+  if (!playing) return null;
+  return { uuid, name: st.name || '', url, playing: true };
+}
+
+function playRadioStationSnapshot(station) {
+  if (!station || (!station.uuid && !station.url)) return false;
+  const uuid = String(station.uuid || '');
+  const url = String(station.url || '');
+  const name = String(station.name || 'Shared station');
+  // Find in known stations first.
+  let idx = uuid ? S.stations.findIndex(s => s.stationuuid === uuid) : -1;
+  if (idx < 0 && url) idx = S.stations.findIndex(s => (s.url_resolved || s.url) === url);
+  if (idx < 0) {
+    const stub = { stationuuid: uuid || `shared:${url}`, name, url_resolved: url, url, country: '' };
+    S.stations.unshift(stub);
+    idx = 0;
+  }
+  playIndex(idx);
+  return true;
+}
+
+function promptSharedRadioStation(station) {
+  if (!station || (!station.uuid && !station.url)) return;
+  if (S._sharedPromptEl) { try { S._sharedPromptEl.remove(); } catch (_) {} S._sharedPromptEl = null; }
+  const wrap = S.ctx?.$ ? S.ctx.$('mapWrap') : document.getElementById('mapWrap');
+  if (!wrap) return;
+  const el = document.createElement('div');
+  el.className = 'radio-shared-prompt';
+  const name = String(station.name || 'Radio station');
+  el.innerHTML = `<span class="radio-shared-prompt-text">Play radio: <b>${esc(name)}</b>?</span>` +
+    `<button type="button" class="comp-btn" data-act="play">Play</button>` +
+    `<button type="button" class="comp-btn" data-act="dismiss" aria-label="Dismiss">×</button>`;
+  el.addEventListener('click', (e) => {
+    const act = e.target?.closest?.('[data-act]')?.dataset?.act;
+    if (act === 'play') {
+      playRadioStationSnapshot(station);
+      el.remove(); S._sharedPromptEl = null;
+    } else if (act === 'dismiss') {
+      el.remove(); S._sharedPromptEl = null;
+    }
+  });
+  wrap.appendChild(el);
+  S._sharedPromptEl = el;
+  // Auto-dismiss after 20s (no autoplay).
+  setTimeout(() => { if (S._sharedPromptEl === el) { try { el.remove(); } catch (_) {} S._sharedPromptEl = null; } }, 20000);
+}
+
+export { syncRadioPanel, setRadioCollapsed, openRadioPanel, radioMaybeRefresh, getRadioShareState, promptSharedRadioStation };
