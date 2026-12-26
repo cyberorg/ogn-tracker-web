@@ -3059,6 +3059,10 @@ initS3dArrowLayer({
   S3D_PG_LINES_MIN_PX: () => S3D_PG_LINES_MIN_PX,
   replaySpeed: (...a) => replaySpeed(...a),
   replayTsMs: () => replayTsMs,
+  replayWindow: () => replayWindow(),
+  replayDirection: () => replayDirection,
+  replayTrackPoints: () => replayTrackPoints,
+  igcTracks: () => igcTracks,
   replayRafId: () => replayRafId,
   replayDirection: () => replayDirection,
   s3dBankCapRad: (...a) => s3dBankCapRad(...a),
@@ -3254,6 +3258,8 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
 initReplayCamera({
   map3dReady: () => map3dReady,
   map3d: () => map3d,
+  map3dBaseKey: () => map3dBaseKey,
+  set3DBaseStyle: (key) => set3DBaseStyle(key),
   s3dTerrainMaxM: (...a) => s3dTerrainMaxM(...a),
   s3dCameraCenterForPoint: (...a) => s3dCameraCenterForPoint(...a),
   replayFollowAddress: () => replayFollowAddress,
@@ -3958,17 +3964,9 @@ function syncBottomBarOffset() {
   const hasBar = !!bar;
   wrap.classList.toggle('has-bottom-bar', hasBar);
 
-  // On mobile the replay bar floats over the map; shrinking the map would leave a dark
-  // empty band between the map and the aircraft sidebar. Only shrink on desktop.
-  // The scroll-to-list button stays pinned to the bottom of the map (CSS), so an
-  // expanded mobile bar can cover it — the bottom-edge swipe is the other way in.
-  const overlayBar = window.matchMedia('(max-width:800px)').matches;
+  // The replay bar always floats over the map (desktop + mobile) so the map
+  // stays full height at all times. Never shrink the map to make room for it.
   let space = 0;
-  if (hasBar && !overlayBar) {
-    const wrapRect = wrap.getBoundingClientRect();
-    const barRect = bar.getBoundingClientRect();
-    space = Math.max(0, Math.ceil(wrapRect.bottom - barRect.top + 8));
-  }
 
   const spaceChanged = space !== lastBottomBarSpace;
   if (spaceChanged) {
@@ -4388,6 +4386,8 @@ initProfileChart({
   trackProfileLauncherControl: () => trackProfileLauncherControl,
   replayFollowAddress: () => replayFollowAddress,
   replayTsMs: () => replayTsMs,
+  replayWindow: () => replayWindow(),
+  replayDirection: () => replayDirection,
   replayTrackPoints: () => replayTrackPoints,
   igcAlignMode: () => igcAlignMode,
   igcTimeBounds: (...a) => igcTimeBounds(...a),
@@ -7481,6 +7481,8 @@ initLiveData({
   readCachedWeather: (...a) => readCachedWeather(...a),
   sanitizeWeather: (...a) => sanitizeWeather(...a),
   bircomNodes: () => bircomNodes,
+  currentBounds: (...a) => currentBounds(...a),
+  isInCurrentViewport: (...a) => isInCurrentViewport(...a),
   stationaryDisplayPosFor: (...a) => stationaryDisplayPosFor(...a),
   record24hAlerts: (...a) => record24hAlerts(...a),
   checkPinnedNotifications: (...a) => checkPinnedNotifications(...a),
@@ -9822,6 +9824,15 @@ function collectDiagnostics() {
   let styleLoaded = '?';
   try { styleLoaded = map3d ? !!map3d.isStyleLoaded?.() : '?'; } catch (_) {}
   const cineLine = cineTraceSummary();
+  const errLog = Array.isArray(window.__OGN_ERRLOG) ? window.__OGN_ERRLOG : [];
+  const errLogLines = errLog.length
+    ? errLog.slice(-30).map((e) => {
+        const age = Math.max(0, Math.round((now - (Number(e && e.t) || now)) / 1000));
+        const head = `[${(e && e.level) || 'error'} ${age}s ago] ${(e && e.msg) || ''}`;
+        const extra = e && e.extra ? String(e.extra).split('\n')[0].slice(0, 300) : '';
+        return extra ? `${head}\n  ${extra}` : head;
+      })
+    : ['none'];
   return [
     `Paratracker diagnostics — ${new Date().toISOString()}`,
     `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
@@ -9829,6 +9840,8 @@ function collectDiagnostics() {
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,
     `last fetch error: ${lastLiveFetchError ? `${lastLiveFetchError.msg} (${errAge}s ago)` : 'none'}`,
+    `console errors (${errLog.length}):`,
+    ...errLogLines,
     `map3d: ${map3d ? `ready=${map3dReady} active=${map3dActive} lost=${s3dContextLost}/${glLost} styleLoaded=${styleLoaded} canvas=${map3d.getCanvas?.()?.width ?? '?'}x${map3d.getCanvas?.()?.height ?? '?'} css=${map3d.getCanvas?.()?.clientWidth ?? '?'}x${map3d.getCanvas?.()?.clientHeight ?? '?'} created=${s3dMapCreatedAtMs ? Math.round((now - s3dMapCreatedAtMs) / 1000) + 's ago' : '?'} recreates=${s3dRecreate3DCount} satVec=${s3dSatVectorStatus} layerJs=${s3dRenderJsEmaMs ? s3dRenderJsEmaMs.toFixed(1) : '?'}ms dom=${s3dRenderDomEmaMs ? s3dRenderDomEmaMs.toFixed(1) : '?'}ms gap=${s3dRenderGapEmaMs ? s3dRenderGapEmaMs.toFixed(0) : '?'}ms calls=${s3dRenderCalls} tris=${Math.round(s3dRenderTris / 1000)}k` : 'not created'}`,
     ...(last3DError ? [`3d error: ${last3DError}`] : []),
     ...(cineLine ? [cineLine] : []),
@@ -10214,12 +10227,33 @@ initExport({
     return { x: item.s3dProjX, y: item.s3dProjY };
   },
   replayTsMs: () => replayTsMs,
+  replayWindow: () => replayWindow(),
+  replayDirection: () => replayDirection,
+  replayTrackPoints: () => replayTrackPoints,
+  igcTracks: () => igcTracks,
   replayRafId: () => replayRafId,
+  replaySpeed: (...a) => replaySpeed(...a),
+  replayClimbAverage: (...a) => replayClimbAverage(...a),
+  focusClimbRate: (...a) => focusClimbRate(...a),
+  startReplayPlayback: () => startReplayPlayback(),
+  stopReplayPlayback: () => stopReplayPlayback(),
+  seekReplayTo: (...a) => seekReplayToMs(...a),
+  hudVarioSoundOn: () => hudVarioSoundOn,
+  cineResetDirector: (...a) => cineResetDirector(...a),
+  cinematicMode: () => cinematicMode,
+  setCinematicMode: (v) => { cinematicMode = v; },
+  setReplayChase: (v) => { try { setReplayChase(v); } catch (_) {} },
+  replayChaseActive: () => replayChaseActive,
+  replayFpvActive: () => replayFpvActive,
+  setReplayFpv: (v) => { try { setReplayCameraMode(v ? 'fpv' : 'off'); } catch (_) {} },
   watchHudCollapsed: () => watchHudCollapsed,
   profileGeom: () => profileGeom,
   profileCollapsed: () => profileCollapsed,
   THEME,
   showToast,
+  // Replay bar always floats over the map (desktop + mobile) so the map
+  // stays full height at all times. Never shrink the map to make room for it.
+  // (space is kept at 0 — see syncBottomBarOffset).
 });
 $('replayExit').addEventListener('click', () => setReplayMode(false));
 $('replayIgcImport').addEventListener('click', () => $('replayIgcInput').click());

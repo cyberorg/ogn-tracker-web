@@ -24,6 +24,7 @@ const PAIRS = [
   { module: 'js/camera.js', init: 'initCamera', prefix: 'ctx' },
   { module: 'js/camera.js', init: 'initFollowCamera', prefix: 'followCtx' },
   { module: 'js/camera.js', init: 'initReplayCamera', prefix: 'replayCtx' },
+  { module: 'js/export.js', init: 'initExport', prefix: 'ctx' },
 ];
 
 const appSrc = readFileSync(resolve(repo, 'js/app.js'), 'utf8');

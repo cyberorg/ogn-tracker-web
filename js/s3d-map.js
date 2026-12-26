@@ -710,6 +710,119 @@ function s3dPrefetchReplayCorridor(points) {
     .then(() => { if (s3dCorridorAbort === ctl) s3dCorridorAbort = null; });
 }
 
+// --- Export corridor pre-warm -------------------------------------------------
+// Like s3dPrefetchReplayCorridor but for background video export: no
+// connection/saveData checks (the user explicitly asked for this export),
+// a higher tile cap, and its own abort/state so it never disturbs the live
+// corridor prefetch. The caller must ensure map3d is active (we reuse the
+// live instance). Fetch jobs are fire-and-forget; readiness is polled via
+// s3dExportTilesReady.
+let s3dExportAbort = null;
+let s3dExportKey = '';
+let s3dExportBucketState = [];
+let s3dExportFingerprint = '';
+let s3dExportJobs = { total: 0, done: 0 };
+const S3D_CORRIDOR_EXPORT_MAX_TILES = 4000;
+
+export function s3dCancelExportCorridor() {
+  if (s3dExportAbort) { s3dExportAbort.abort(); s3dExportAbort = null; }
+  s3dExportKey = '';
+  s3dExportBucketState = [];
+  s3dExportFingerprint = '';
+}
+
+export function s3dPrefetchExportCorridor(points) {
+  const m = ctx.map3d;
+  if (!m) return;
+  if (!Array.isArray(points) || points.length < 2) return;
+  const sources = (m.getStyle?.() || {}).sources || {};
+  const imagery = sources.esri ? ctx.ESRI_SAT_TEMPLATE() : null;
+  const dem = ctx.MAP3D_DEM_URL();
+  if (!imagery && !dem) return;
+  const ll = pt => Array.isArray(pt) ? { lat: pt[0], lon: pt[1] } : { lat: pt?.lat, lon: pt?.lon };
+  const first = ll(points[0]), last = ll(points[points.length - 1]);
+  const fingerprint = `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}`;
+  const buckets = corridorBuckets(points);
+  if (!buckets.length) return;
+  const key = `${fingerprint}:${imagery ? 'i' : ''}${dem ? 'd' : ''}:b${buckets.length}:export`;
+  if (key === s3dExportKey) return;
+  s3dCancelExportCorridor();
+  s3dExportKey = key;
+  s3dExportFingerprint = fingerprint;
+  s3dExportBucketState = buckets.map(b => ({ startMs: b.startMs, demTotal: 0, demDone: 0, imgTotal: 0, imgDone: 0 }));
+  const jobs = [];
+  const pushBox = (level, pt, urlTemplate, mode, cap, bucketIdx, kind) => {
+    const st = s3dExportBucketState[bucketIdx];
+    const dLat = S3D_CORRIDOR_PAD_M / 111320;
+    const dLon = S3D_CORRIDOR_PAD_M / (111320 * Math.max(0.1, Math.cos(pt.lat * Math.PI / 180)));
+    const a = s3dCorridorTile(level, pt.lat - dLat, pt.lon - dLon);
+    const b = s3dCorridorTile(level, pt.lat + dLat, pt.lon + dLon);
+    const y0 = Math.min(a.y, b.y), y1 = Math.max(a.y, b.y);
+    for (let x = a.x; x <= b.x; x++) {
+      for (let y = y0; y <= y1; y++) {
+        if (st) { if (kind === 'dem') st.demTotal++; else st.imgTotal++; }
+        if (jobs.length >= cap) continue;
+        const tkey = `exp/${level}/${x}/${y}`;
+        if (s3dPrefetched.has(tkey)) { if (st) { if (kind === 'dem') st.demDone++; else st.imgDone++; } continue; }
+        s3dPrefetched.add(tkey);
+        jobs.push({ url: urlTemplate.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode, bucketIdx, kind });
+      }
+    }
+  };
+  // DEM first (terrain mesh + camera elevation), then imagery ascending.
+  buckets.forEach((bucket, bi) => {
+    if (dem) for (const pt of bucket.pts) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', S3D_CORRIDOR_EXPORT_MAX_TILES, bi, 'dem');
+  });
+  if (imagery) {
+    for (const level of S3D_CORRIDOR_LEVELS) {
+      for (let bi = 0; bi < buckets.length; bi++) {
+        if (jobs.length >= S3D_CORRIDOR_EXPORT_MAX_TILES) break;
+        for (const pt of buckets[bi].pts) pushBox(level, pt, imagery, 'no-cors', S3D_CORRIDOR_EXPORT_MAX_TILES, bi, 'img');
+      }
+    }
+  }
+  if (s3dPrefetched.size > 8000) s3dPrefetched.clear();
+  s3dExportJobs = { total: jobs.length, done: 0 };
+  if (!jobs.length) return;
+  const ctl = new AbortController();
+  s3dExportAbort = ctl;
+  let idx = 0;
+  const conc = 3;
+  const worker = async () => {
+    while (idx < jobs.length && !ctl.signal.aborted) {
+      const job = jobs[idx++];
+      let fetched = false;
+      try {
+        const res = await fetch(job.url, { signal: ctl.signal, mode: job.mode });
+        // Opaque (no-cors) responses report ok=false even on success; only
+        // CORS DEM responses can be verified. Aborts/failures stay not-done.
+        fetched = job.mode === 'no-cors' || !res || res.ok;
+      } catch (err) { fetched = false; }
+      if (!fetched) continue;
+      s3dExportJobs.done++;
+      const st = s3dExportBucketState[job.bucketIdx];
+      if (st) { if (job.kind === 'dem') st.demDone++; else st.imgDone++; }
+    }
+  };
+  Promise.allSettled(Array.from({ length: Math.min(conc, jobs.length) }, worker))
+    .then(() => { if (s3dExportAbort === ctl) s3dExportAbort = null; });
+}
+
+// True when every DEM bucket for the export corridor is fully fetched.
+// Imagery is best-effort (DEM is the hard requirement for terrain rendering).
+export function s3dExportTilesReady(points) {
+  if (!Array.isArray(points) || points.length < 2 || !s3dExportBucketState.length) return false;
+  if (corridorFingerprint(points) !== s3dExportFingerprint) return false;
+  for (const b of s3dExportBucketState) {
+    if (b.demTotal > 0 && b.demDone < b.demTotal) return false;
+  }
+  return true;
+}
+
+export function s3dExportDebugState() {
+  return { key: s3dExportKey, jobs: { ...s3dExportJobs }, buckets: s3dExportBucketState.map(b => ({ ...b })) };
+}
+
 export { s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, s3dCorridorJobs, corridorBuckets, s3dCorridorReadyAt, s3dCorridorReadyThrough, S3D_CORRIDOR_BUCKET_MS };
 // Diagnostics snapshot (bucket counters never otherwise leave the module).
 export function s3dCorridorDebugState() {
@@ -1066,6 +1179,10 @@ async function ensure3DMap() {
       // Tile URLs are effectively immutable (versioned paths): don't burn
       // requests re-fetching them just because HTTP headers say they expired.
       refreshExpiredTiles: false,
+      // Preserve the drawing buffer so captureStream/drawImage can read the
+      // WebGL canvas without a GPU->CPU readback stall (export capture).
+      // Minor perf cost for normal rendering; significant win for export.
+      preserveDrawingBuffer: true,
       // High-spec devices get extra in-view cache headroom so a zoom-out can
       // keep the finer fallback tiles longer (the dynamic cache is viewport
       // tiles x this count). Weak devices must stay on the default 5 - the

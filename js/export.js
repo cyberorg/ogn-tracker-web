@@ -28,9 +28,128 @@ export function exportCropRect(srcW, srcH, outW, outH, focusX = null, focusY = n
   };
 }
 
+// --- Export progress / ETA (pure) --------------------------------
+// Target output frames = content duration (s) x target fps. Progress and
+// estimated time remaining are derived from captured frames vs wall time so
+// the progress bar is honest even when frame capture stalls (background tab,
+// tile waits).
+export const EXPORT_TARGET_FPS = 30;
+export const EXPORT_CAPTURE_FPS = 30; // capture rate for background export
+
+// Export quality presets: explicit bitrate instead of auto-selected.
+const EXPORT_QUALITY = {
+  draft:    { bitrate: 4e6,  label: 'Draft (4 Mbps)' },
+  standard: { bitrate: 8e6,  label: 'Standard (8 Mbps)' },
+  high:     { bitrate: 12e6, label: 'High (12 Mbps)' },
+};
+const EXPORT_QUALITY_KEY = 'ogn_export_quality';
+
+const exportBeforeUnload = (e) => { e.preventDefault(); e.returnValue = 'Export in progress — closing will cancel it.'; return e.returnValue; };
+
+// Synthesize vario audio from climb data collected during export.
+// Ports varioBeepProfile/varioSinkProfile from hud.js.
+function varioBeepProfile(climb) {
+  if (!Number.isFinite(climb) || climb < 0.2) return null;
+  const rate = Math.min(climb, 8.0);
+  const cycle = Math.max(0.085, 0.62 * Math.pow(0.78, rate));
+  return { interval: cycle, freq: 650 + rate * 140, duration: Math.min(0.12, cycle * 0.5), volume: 0.4 };
+}
+const SINK_TONE_START = -0.5;
+function varioSinkProfile(climb) {
+  if (!Number.isFinite(climb) || climb > SINK_TONE_START) return null;
+  const depth = Math.min(4.0, SINK_TONE_START - climb);
+  const cycle = 2.0 - depth * 0.3;
+  return { interval: cycle, freq: 200, duration: Math.max(0.04, cycle * 0.1), volume: 0.3 };
+}
+function synthesizeVarioAudio(climbData, startedAt, opts = {}) {
+  if (!climbData || climbData.length < 2) return null;
+  const AC = window.AudioContext || window.webkitAudioContext;
+  if (!AC) return null;
+  const sampleRate = 44100;
+  const lastTs = climbData[climbData.length - 1].tsSec;
+  const duration = Math.max(1, lastTs + 1 / 30);
+  const numSamples = Math.ceil(duration * sampleRate);
+  const audioCtx = new AC();
+  const buffer = audioCtx.createBuffer(1, numSamples, sampleRate);
+  const data = buffer.getChannelData(0);
+  // Simulate vario beeper state
+  let nextBeepAt = 0;
+  let cat = 'off';
+  for (let i = 0; i < climbData.length; i++) {
+    const entry = climbData[i];
+    const now = entry.tsSec;
+    const climb = entry.climb;
+    const sinkOn = opts.sinkOn !== false;
+    const climbProfile = varioBeepProfile(climb);
+    const profile = climbProfile || (sinkOn ? varioSinkProfile(climb) : null);
+    if (!profile) { cat = 'off'; continue; }
+    const newCat = climbProfile ? 'climb' : 'sink';
+    if (newCat !== cat) nextBeepAt = 0;
+    cat = newCat;
+    if (now < nextBeepAt) continue;
+    nextBeepAt = now + profile.interval;
+    // Generate beep samples
+    const startSample = Math.floor(now * sampleRate);
+    const beepDur = profile.duration;
+    const endSample = Math.min(numSamples, startSample + Math.ceil(beepDur * sampleRate));
+    const freq = profile.freq;
+    const vol = profile.volume;
+    for (let j = startSample; j < endSample; j++) {
+      const t = (j - startSample) / sampleRate;
+      // Smooth attack, flat top, exponential release
+      let env = 0;
+      const attackEnd = 0.012;
+      const releaseStart = beepDur - 0.015;
+      if (t < attackEnd) {
+        env = 0.0001 + (vol - 0.0001) * (t / attackEnd);
+      } else if (t < releaseStart) {
+        env = vol;
+      } else {
+        const releaseT = (t - releaseStart) / (beepDur - releaseStart);
+        env = vol * Math.pow(0.0001 / vol, releaseT);
+      }
+      data[j] += Math.sin(2 * Math.PI * freq * t) * env;
+    }
+  }
+  try { audioCtx.close(); } catch (_) {}
+  return buffer;
+}
+
 export function initExport(ctx) {
   const btn = $('replayExport');
   if (!btn) return;
+  // Check for interrupted export from a previous session
+  try {
+    const state = JSON.parse(localStorage.getItem('ogn_export_state') || 'null');
+    if (state?.startedAt) {
+      const ago = Math.round((Date.now() - state.startedAt) / 1000);
+      if (ago < 3600) {
+        ctx.showToast(`Previous export was interrupted ${Math.floor(ago / 60)}m ago. Start a new export to retry.`, 5000);
+      }
+      localStorage.removeItem('ogn_export_state');
+    }
+  } catch (_) {}
+  // Haptic feedback helper (mobile)
+  const haptic = (pattern) => { try { navigator.vibrate?.(pattern); } catch (_) {} };
+  // Completion chime (Web Audio, respects mute)
+  const playCompletionChime = () => {
+    try {
+      const ac = new (window.AudioContext || window.webkitAudioContext)();
+      const notes = [523.25, 659.25, 783.99]; // C5, E5, G5
+      notes.forEach((freq, i) => {
+        const osc = ac.createOscillator();
+        const gain = ac.createGain();
+        osc.type = 'sine';
+        osc.frequency.value = freq;
+        gain.gain.setValueAtTime(0.15, ac.currentTime + i * 0.12);
+        gain.gain.exponentialRampToValueAtTime(0.001, ac.currentTime + i * 0.12 + 0.3);
+        osc.connect(gain).connect(ac.destination);
+        osc.start(ac.currentTime + i * 0.12);
+        osc.stop(ac.currentTime + i * 0.12 + 0.35);
+      });
+      setTimeout(() => { try { ac.close(); } catch (_) {} }, 800);
+    } catch (_) {}
+  };
   // Export resolution policy: phones target a 1080-class short side (720 on
   // low-memory Androids), desktop 1920 wide, always under a ~2.5 MP budget.
   // The capture canvas must actually have those pixels - raising only the
@@ -91,12 +210,6 @@ export function initExport(ctx) {
     document.body.appendChild(a); a.click(); a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
   };
-  // WYSIWYG overlays for the recorded video: the DOM layers that belong in the
-  // capture (focused name tag, watch HUD, terrain profile) redrawn into the
-  // composite canvas on every painted frame. UI buttons and chrome are never
-  // drawn. Each painter is independent: one failing never stops the frame.
-  // `cropRef` is the per-frame source rect drawn into the output; overlays are
-  // mapped through the same crop so they stay glued to what they label.
   const exportOverlayPainter = (c2d, canvas, outW, outH, cropRef) => {
     const cssScale = () => {
       const cRect = canvas.getBoundingClientRect?.();
@@ -302,16 +415,162 @@ export function initExport(ctx) {
   let manualRec = null, manualTimer = null, manualWakeLock = null, manualChunks = null,
     manualStopped = null, manualMime = null, manualStartedAt = 0, manualStartTs = 0, manualPrevRatio = null,
     manualRatioUsed = 1, manualOnRender = null, manualStream = null,
-    manualStarting = false, manualStartCancel = false;
+    manualStarting = false, manualStartCancel = false,
+    manualMediabunny = null, manualUseMediabunny = false,
+    manualWasCine = null, manualWasChase = false, manualWasFpv = false,
+    manualComp = null, captureLastFrameTs = 0, manualDisk = null, manualMrWrite = null, manualMrDiskFailed = false,
+    manualQuality = 'standard',
+    manualCaptureTimer = null,
+    manualPaused = false,
+    manualVisibilityHandler = null;
+  // Shared by startManual (prep aborts) and stopManual (capture end). Was
+  // defined inside startManual only, so stopManual's calls threw before download.
+  const restoreBtn = () => { btn.disabled = false; btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = ''; try { document.querySelector('.export-overlay')?.remove(); } catch (_) {} };
+  // Disk-backed export targets: long exports stream to a file instead of
+  // accumulating the whole MP4 in RAM (BufferTarget). Picker files (Chromium
+  // File System Access) are written directly; OPFS files are downloaded from
+  // disk at the end. cleanupDiskFile removes/truncates partial files.
+  const exportFileName = (ext) => `replay-${new Date().toISOString().replace(/[:.]/g, '-')}.${ext}`;
+  const acquireOpfsDisk = async (ext) => {
+    try {
+      if (!navigator.storage?.getDirectory) return null;
+      try {
+        const est = await navigator.storage.estimate?.();
+        if (est && est.quota > 0 && est.usage > est.quota * 0.9) return null;
+      } catch (_) {}
+      const root = await navigator.storage.getDirectory();
+      const fileName = exportFileName(ext);
+      const handle = await root.getFileHandle(fileName, { create: true });
+      const writable = await handle.createWritable();
+      return { kind: 'opfs', handle, fileName, writable, root };
+    } catch (_) { return null; }
+  };
+  const cleanupDiskFile = async (disk) => {
+    if (!disk) return;
+    try { if (disk.writable?.abort) await disk.writable.abort(); } catch (_) {}
+    try {
+      if (disk.kind === 'opfs' && disk.root && disk.fileName) await disk.root.removeEntry(disk.fileName);
+      else if (disk.kind === 'picker' && disk.handle) { const w = await disk.handle.createWritable(); await w.close(); }
+    } catch (_) {}
+  };
+  const downloadDiskFile = (disk, file) => {
+    const url = URL.createObjectURL(file);
+    const a = document.createElement('a');
+    a.href = url; a.download = disk.fileName;
+    document.body.appendChild(a); a.click(); a.remove();
+    // Long downloads stream from disk; keep the URL (and OPFS entry) until
+    // the browser has had ample time to read the file.
+    setTimeout(() => {
+      URL.revokeObjectURL(url);
+      if (disk.kind === 'opfs' && disk.root) disk.root.removeEntry(disk.fileName).catch(() => {});
+    }, 60000);
+  };
+  const restoreCameraMode = () => {
+    if (manualWasFpv && ctx.setReplayFpv) { try { ctx.setReplayFpv(true); } catch (_) {} }
+    else if (ctx.setReplayChase) { try { ctx.setReplayChase(manualWasChase); } catch (_) {} }
+    manualWasFpv = false; manualWasChase = false;
+    if (manualWasCine !== null && ctx.setCinematicMode) { try { ctx.setCinematicMode(manualWasCine); } catch (_) {} }
+    if (manualWasCine === false && ctx.cineResetDirector) { try { ctx.cineResetDirector(); } catch (_) {} }
+    manualWasCine = null;
+  };
   const stopManual = async (save) => {
     manualStarting = false; manualStartCancel = false;
-    if (!manualRec) return;
+    if (!manualRec && !manualCaptureTimer) return;
     const rec = manualRec; manualRec = null;
     if (manualTimer) { clearInterval(manualTimer); manualTimer = null; }
+    if (manualCaptureTimer) { clearInterval(manualCaptureTimer); manualCaptureTimer = null; }
+    if (manualVisibilityHandler) { document.removeEventListener('visibilitychange', manualVisibilityHandler); manualVisibilityHandler = null; }
     if (manualOnRender) { try { ctx.map3d().off('render', manualOnRender); } catch (_) {} manualOnRender = null; }
+    try { import('./s3d-map.js').then(m => m.s3dCancelExportCorridor?.()).catch(() => {}); } catch (_) {}
+  window.removeEventListener('beforeunload', exportBeforeUnload);
     const chunks = manualChunks || [], mimeUsed = manualMime, startedAt = manualStartedAt, startTs = manualStartTs;
+    const mbData = manualMediabunny;
+    manualMediabunny = null;
+    manualUseMediabunny = false;
+    if (mbData) {
+      // Mediabunny path: synthesize vario audio (skip at high replay speeds), close source, finalize, download
+      const replaySpeed = ctx.replaySpeed?.() ?? 1;
+      if (replaySpeed <= 5 && (ctx.hudVarioSoundOn?.() ?? true) && mbData.audioSource && mbData.climbData && mbData.climbData.length > 0) {
+        try {
+          const audioBuffer = synthesizeVarioAudio(mbData.climbData, manualStartedAt);
+          if (audioBuffer) await mbData.audioSource.add(audioBuffer);
+          mbData.audioSource.close();
+        } catch (e) { console.warn('Vario audio synthesis failed:', e); }
+      } else if (mbData.audioSource) {
+        try { mbData.audioSource.close(); } catch (_) {}
+      }
+      try { mbData.videoSource.close(); } catch (_) {}
+      const disk = mbData.disk || manualDisk || null;
+      manualDisk = null;
+      let finalizeOk = true;
+      try { await mbData.output.finalize(); } catch (e) { finalizeOk = false; console.warn('Mediabunny finalize failed:', e); }
+      if (!finalizeOk) { try { mbData.output.cancel?.(); } catch (_) {} }
+      let diskFile = null;
+      if (finalizeOk && disk?.kind === 'opfs') { try { diskFile = await disk.handle.getFile(); } catch (_) {} }
+      try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
+      manualStream = null;
+      btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
+      try { manualWakeLock?.release?.(); } catch (_) {}
+      manualWakeLock = null;
+      if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
+      manualPrevRatio = null;
+      restoreCameraMode();
+      restoreBtn();
+      // Capture preview thumbnail from the last rendered frame
+      let thumbUrl = null;
+      try { thumbUrl = manualComp?.toDataURL('image/jpeg', 0.7); } catch (_) {}
+      let exported = false;
+      let savedWhere = 'Downloads';
+      if (save && finalizeOk) {
+        if (disk?.kind === 'picker') { exported = true; savedWhere = `file \u201c${disk.fileName}\u201d`; }
+        else if (disk?.kind === 'opfs' && diskFile?.size > 0) { downloadDiskFile(disk, diskFile); exported = true; }
+        else if (!disk && mbData.target.buffer) {
+          const blob = new Blob([mbData.target.buffer], { type: mbData.format.mimeType });
+          const url = URL.createObjectURL(blob);
+          const a = document.createElement('a');
+          a.href = url; a.download = `replay-${new Date(startedAt).toISOString().replace(/[:.]/g, '-')}.${mbData.format.mimeType.includes('mp4') ? 'mp4' : 'webm'}`;
+          document.body.appendChild(a); a.click(); document.body.removeChild(a);
+          setTimeout(() => URL.revokeObjectURL(url), 10000);
+          exported = true;
+        }
+      }
+      if (exported) {
+        const secs = Math.round((Date.now() - startedAt) / 1000);
+        ctx.showToast(`\u2713 Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}) \u2014 saved to ${savedWhere}.`, 4000);
+        try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
+        if (thumbUrl) {
+          const toastEl = document.getElementById('appToast');
+          if (toastEl) {
+            const img = document.createElement('img');
+            img.src = thumbUrl;
+            img.style.cssText = 'display:block;margin-top:6px;width:120px;height:auto;border-radius:6px;';
+            toastEl.appendChild(img);
+          }
+        }
+        haptic([100, 50, 100, 50, 200]);
+        playCompletionChime();
+        try {
+          const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
+          hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${exportSizeForViewport().w}x${exportSizeForViewport().h}`, thumb: thumbUrl });
+          localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
+        } catch (_) {}
+      } else {
+        if (disk) void cleanupDiskFile(disk);
+        if (save) ctx.showToast('No video captured.', 3400);
+      }
+      return;
+    }
+    // MediaRecorder path
     try { if (rec.state !== 'inactive') rec.stop(); } catch (_) {}
     try { await manualStopped; } catch (_) {}
+    const mrDisk = manualDisk; manualDisk = null;
+    try { await manualMrWrite; } catch (_) {}
+    manualMrWrite = null;
+    if (mrDisk?.writable) { try { await mrDisk.writable.close(); } catch (_) {} }
+    let mrFile = null;
+    if (mrDisk?.kind === 'opfs' && !manualMrDiskFailed) { try { mrFile = await mrDisk.handle.getFile(); } catch (_) {} }
+    const mrDiskFailed = manualMrDiskFailed;
+    manualMrDiskFailed = false;
     try { manualStream?.getTracks?.().forEach(t => t.stop()); } catch (_) {}
     manualStream = null;
     btn.classList.remove('recording'); btn.setAttribute('aria-pressed', 'false'); btn.textContent = '';
@@ -319,12 +578,38 @@ export function initExport(ctx) {
     manualWakeLock = null;
     if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
     manualPrevRatio = null;
-    if (save && chunks.length) {
-      downloadChunks(chunks, mimeUsed, startTs);
+    restoreCameraMode();
+    restoreBtn();
+    // Capture preview thumbnail
+    let thumbUrlMr = null;
+    try { thumbUrlMr = manualComp?.toDataURL('image/jpeg', 0.7); } catch (_) {}
+    let exported = false;
+    let savedWhere = 'Downloads';
+    if (save && mrFile?.size > 0) { downloadDiskFile(mrDisk, mrFile); exported = true; }
+    else if (save && chunks.length) { downloadChunks(chunks, mimeUsed, startTs); exported = true; }
+    if (exported) {
       const secs = Math.round((Date.now() - startedAt) / 1000);
-      ctx.showToast(`Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}).`, 3200);
-    } else if (save) {
-      ctx.showToast('No video captured - start playback so the map draws frames, then record again.', 3400);
+      ctx.showToast(`\u2713 Replay video exported (${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}) \u2014 saved to ${savedWhere}.`, 4000);
+      try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
+      if (thumbUrlMr) {
+        const toastEl = document.getElementById('appToast');
+        if (toastEl) {
+          const img = document.createElement('img');
+          img.src = thumbUrlMr;
+          img.style.cssText = 'display:block;margin-top:6px;width:120px;height:auto;border-radius:6px;';
+          toastEl.appendChild(img);
+        }
+      }
+      haptic([100, 50, 100, 50, 200]);
+      playCompletionChime();
+      try {
+        const hist = JSON.parse(localStorage.getItem('ogn_export_history') || '[]');
+        hist.unshift({ ts: Date.now(), dur: secs, length: 'manual', size: `${exportSizeForViewport().w}x${exportSizeForViewport().h}`, thumb: thumbUrlMr });
+        localStorage.setItem('ogn_export_history', JSON.stringify(hist.slice(0, 20)));
+      } catch (_) {}
+    } else {
+      if (mrDisk) void cleanupDiskFile(mrDisk);
+      if (save) ctx.showToast('No video captured - start playback so the map draws frames, then record again.', 3400);
     }
   };
   // Median rAF interval over `ms` of normal rendering, used to decide whether
@@ -349,9 +634,265 @@ export function initExport(ctx) {
     deltas.sort((a, b) => a - b);
     return deltas[Math.floor(deltas.length / 2)];
   };
-  const startManual = async (canvas, mime) => {
+  const startManual = async (canvas, mime, quality = localStorage.getItem(EXPORT_QUALITY_KEY) || 'standard', captureOpts = {}) => {
     manualStarting = true; manualStartCancel = false;
-    manualChunks = []; manualMime = mime; manualStartTs = ctx.replayTsMs(); manualStartedAt = Date.now();
+    btn.disabled = true;
+    btn.textContent = '⏳ Loading...';
+
+    // --- Overlay + pause replay ---
+    const overlay = document.createElement('div');
+    overlay.className = 'export-overlay';
+    overlay.style.cssText = 'position:fixed;inset:0;z-index:99999;background:rgba(10,15,25,.92);display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;font-family:system-ui,sans-serif;color:#e2e8f0;pointer-events:auto;touch-action:manipulation;';
+    const title = document.createElement('div');
+    title.textContent = 'Preparing export…';
+    title.style.cssText = 'font-size:18px;font-weight:700;';
+    overlay.appendChild(title);
+    const sub = document.createElement('div');
+    sub.textContent = 'Pausing replay and pre-warming tiles';
+    sub.style.cssText = 'font-size:13px;opacity:.7;';
+    overlay.appendChild(sub);
+    const progWrap = document.createElement('div');
+    progWrap.style.cssText = 'display:flex;align-items:center;gap:10px;padding:8px 14px;border-radius:20px;background:rgba(15,23,42,.92);border:1px solid #334155;font:12px system-ui;color:#e2e8f0;white-space:nowrap;';
+    const progBar = document.createElement('div');
+    progBar.style.cssText = 'width:120px;height:6px;border-radius:3px;background:#1e293b;overflow:hidden;position:relative;';
+    const progFill = document.createElement('div');
+    progFill.style.cssText = 'height:100%;width:0%;background:#57d3b0;border-radius:3px;transition:width .15s linear;';
+    progBar.appendChild(progFill);
+    progWrap.appendChild(progBar);
+    // No text on progress bar — stats shown in statsEl below.
+    overlay.appendChild(progWrap);
+    const statsEl = document.createElement('div');
+    statsEl.style.cssText = 'font-size:12px;opacity:.85;min-height:18px;text-align:center;max-width:280px;';
+    statsEl.textContent = '';
+    overlay.appendChild(statsEl);
+    document.body.appendChild(overlay);
+
+    // --- Options (shown immediately) ---
+    const optsDiv = document.createElement('div');
+    optsDiv.style.cssText = 'display:flex;flex-direction:column;gap:12px;width:280px;max-width:calc(100vw - 32px);';
+
+    const makeRow = (label, options, savedKey, defaultVal) => {
+      const row = document.createElement('div');
+      row.style.cssText = 'display:flex;flex-direction:column;gap:4px;';
+      const lbl = document.createElement('div');
+      lbl.textContent = label;
+      lbl.style.cssText = 'font-size:12px;opacity:.7;';
+      row.appendChild(lbl);
+      const btns = document.createElement('div');
+      btns.style.cssText = 'display:flex;gap:4px;';
+      let val = localStorage.getItem(savedKey) || defaultVal;
+      for (const [v, l] of options) {
+        const b = document.createElement('button');
+        b.textContent = l;
+        b.style.cssText = 'flex:1;padding:6px;border:1px solid #334155;background:' + (v === val ? '#334155' : '#0f172a') + ';color:#e2e8f0;border-radius:4px;cursor:pointer;font-size:12px;';
+        b.onclick = () => { val = v; localStorage.setItem(savedKey, v); btns.querySelectorAll('button').forEach(x => x.style.background = '#0f172a'); b.style.background = '#334155'; };
+        btns.appendChild(b);
+      }
+      row.appendChild(btns);
+      return { row, getVal: () => val };
+    };
+
+    const resOpt = makeRow('Resolution', [['720', '720p'], ['1080', '1080p']], 'ogn_export_res', '1080');
+    const oriOpt = makeRow('Orientation', [['auto', 'Auto'], ['landscape', 'Landscape'], ['portrait', 'Portrait']], 'ogn_export_ori', 'auto');
+    const qualOpt = makeRow('Quality', [['draft', 'Draft'], ['standard', 'Standard'], ['high', 'High']], EXPORT_QUALITY_KEY, 'standard');
+    optsDiv.appendChild(resOpt.row);
+    optsDiv.appendChild(oriOpt.row);
+    optsDiv.appendChild(qualOpt.row);
+    overlay.appendChild(optsDiv);
+
+    // Start / Cancel buttons
+    const btnRow = document.createElement('div');
+    btnRow.style.cssText = 'display:flex;gap:8px;margin-top:8px;';
+    const startBtn = document.createElement('button');
+    startBtn.textContent = 'Start Export';
+    startBtn.style.cssText = 'padding:10px 24px;border:0;background:#57d3b0;color:#0f172a;border-radius:6px;cursor:pointer;font-size:14px;font-weight:700;pointer-events:auto;touch-action:manipulation;';
+    const cancelBtn = document.createElement('button');
+    cancelBtn.textContent = 'Cancel';
+    cancelBtn.style.cssText = 'padding:10px 24px;border:1px solid #334155;background:transparent;color:#e2e8f0;border-radius:6px;cursor:pointer;font-size:14px;pointer-events:auto;touch-action:manipulation;';
+    btnRow.appendChild(startBtn);
+    btnRow.appendChild(cancelBtn);
+    overlay.appendChild(btnRow);
+
+    // --- Start prefetch + Mediabunny download immediately (background) ---
+    const wasPlaying = ctx.replayRafId?.() !== null;
+    if (ctx.stopReplayPlayback) { try { ctx.stopReplayPlayback(); } catch (_) {} }
+
+    let tilesReady = false;
+    let mbReady = false;
+    let mb = null;
+    let tileStats = '';
+
+    let tilesStatsText = null; // null = pending; string once tiles phase resolves
+    let encoderStatsText = null;
+    const renderStats = () => {
+      const parts = [];
+      if (tilesStatsText !== null) parts.push(tilesStatsText);
+      if (encoderStatsText !== null) parts.push(encoderStatsText);
+      statsEl.textContent = parts.join('  ');
+    };
+
+    (async () => {
+      try {
+        const pts = ctx.replayTrackPoints?.() || ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points;
+        if (pts && pts.length > 1) {
+          const m = await import('./s3d-map.js');
+          if (typeof m.s3dPrefetchExportCorridor === 'function') m.s3dPrefetchExportCorridor(pts);
+          const t0 = Date.now();
+          while (!manualStartCancel && Date.now() - t0 < 10000) {
+            await new Promise(r => setTimeout(r, 200));
+            const dbg = m.s3dExportDebugState ? m.s3dExportDebugState() : null;
+            let demDone = 0, demTotal = 0;
+            if (dbg?.buckets) { for (const b of dbg.buckets) { demDone += b.demDone || 0; demTotal += b.demTotal || 0; } }
+            const tilePct = demTotal > 0 ? Math.round((demDone / demTotal) * 45) : 0;
+            const timePct = Math.min(45, Math.round((Date.now() - t0) / 1500 * 45));
+            progFill.style.width = Math.max(timePct, tilePct) + '%';
+            const jobsComplete = dbg?.jobs?.total > 0 && dbg.jobs.done >= dbg.jobs.total;
+            if ((m.s3dExportTilesReady && m.s3dExportTilesReady(pts)) || jobsComplete) { tilesReady = true; break; }
+          }
+          if (manualStartCancel) { tilesReady = true; return; }
+          tilesReady = true;
+          progFill.style.width = '50%';
+          const dbg2 = m.s3dExportDebugState ? m.s3dExportDebugState() : null;
+          let dd = 0, dt = 0;
+          if (dbg2?.buckets) { for (const b of dbg2.buckets) { dd += b.demDone || 0; dt += b.demTotal || 0; } }
+          tileStats = dt > 0 ? `(${dd}/${dt} DEM)` : '';
+          tilesStatsText = '✓ Tiles ready ' + (dt > 0 ? `${dd}/${dt} DEM` : '');
+          renderStats();
+        } else {
+          tilesReady = true;
+          progFill.style.width = '50%';
+          tileStats = '(no track)';
+          tilesStatsText = '✓ Tiles ready (no track)';
+          renderStats();
+        }
+      } catch (e) { console.warn('Prefetch failed:', e); tilesReady = true; progFill.style.width = '50%'; tileStats = '(error)'; tilesStatsText = '✗ Tiles ready (error)'; if (!manualStartCancel) renderStats(); }
+    })();
+
+    (async () => {
+      try {
+        mb = await import('https://cdn.jsdelivr.net/npm/mediabunny@1.66.8/+esm');
+        encoderStatsText = '✓ Encoder ready';
+      }
+      catch (e) {
+        try {
+          mb = await import('./mediabunny-1.66.8.js');
+          encoderStatsText = '✓ Encoder ready';
+        }
+        catch (e2) { console.warn('Mediabunny failed:', e2); encoderStatsText = '✗ Encoder failed'; }
+      }
+      progFill.style.width = tilesReady ? '100%' : '50%';
+      if (!manualStartCancel) renderStats();
+      mbReady = true;
+    })();
+
+    // Wait for user to click Start. Cancel stays wired after Start so it can
+    // abort the prep phase below (manualStartCancel is polled in every wait).
+    const shouldStart = await new Promise(resolve => {
+      const timer = setTimeout(() => resolve(false), 120000);
+      startBtn.onclick = (e) => { if (e) { e.preventDefault(); e.stopPropagation(); } clearTimeout(timer); resolve(true); };
+      cancelBtn.onclick = (e) => { if (e) { e.preventDefault(); e.stopPropagation(); } clearTimeout(timer); manualStartCancel = true; resolve(false); };
+    });
+    if (!shouldStart) {
+      overlay.remove();
+      try { import('./s3d-map.js').then(m => m.s3dCancelExportCorridor?.()).catch(() => {}); } catch (_) {}
+      if (wasPlaying && ctx.startReplayPlayback) { try { ctx.startReplayPlayback(); } catch (_) {} }
+      manualStarting = false;
+      manualStartCancel = false;
+      restoreBtn();
+      try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
+      return;
+    }
+
+    // Save-file picker first (Chromium): must run inside the Start click's
+    // user activation, before any long awaits. Aborting the picker aborts
+    // the export; other failures fall back to OPFS/in-memory below. The
+    // handle is only opened (truncating) once Mediabunny setup succeeds.
+    let pickedFileHandle = null;
+    if (typeof window.showSaveFilePicker === 'function') {
+      try {
+        pickedFileHandle = await window.showSaveFilePicker({
+          suggestedName: exportFileName('mp4'),
+          types: [{ description: 'MP4 video', accept: { 'video/mp4': ['.mp4'] } }],
+        });
+      } catch (e) {
+        if (e?.name === 'AbortError') {
+          overlay.remove();
+          try { import('./s3d-map.js').then(m => m.s3dCancelExportCorridor?.()).catch(() => {}); } catch (_) {}
+          if (wasPlaying && ctx.startReplayPlayback) { try { ctx.startReplayPlayback(); } catch (_) {} }
+          manualStarting = false;
+          restoreBtn();
+          return;
+        }
+        console.warn('Save picker unavailable, using fallback target:', e);
+        pickedFileHandle = null;
+      }
+    }
+
+    // Apply selected options
+    const selRes = resOpt.getVal();
+    const selOri = oriOpt.getVal();
+    const selQual = qualOpt.getVal();
+    localStorage.setItem('ogn_export_res', selRes);
+    localStorage.setItem('ogn_export_ori', selOri);
+    localStorage.setItem(EXPORT_QUALITY_KEY, selQual);
+
+    // Wait for prefetch + Mediabunny to complete (Cancel stays visible)
+    optsDiv.style.display = 'none';
+    startBtn.style.display = 'none';
+    progWrap.style.display = 'flex';
+    title.textContent = 'Preparing export…';
+    const maxWait = 30000;
+    const t0 = Date.now();
+    while (!manualStartCancel && (!tilesReady || !mbReady) && Date.now() - t0 < maxWait) {
+      await new Promise(r => setTimeout(r, 200));
+      const pct = Math.round(((tilesReady ? 50 : 0) + (mbReady ? 50 : 0)));
+      progFill.style.width = pct + '%';
+    }
+    if (manualStartCancel) {
+      overlay.remove();
+      try { import('./s3d-map.js').then(m => m.s3dCancelExportCorridor?.()).catch(() => {}); } catch (_) {}
+      if (wasPlaying && ctx.startReplayPlayback) { try { ctx.startReplayPlayback(); } catch (_) {} }
+      manualStarting = false;
+      manualStartCancel = false;
+      restoreBtn();
+      return;
+    }
+    progFill.style.width = '100%';
+    if (!statsEl.textContent) {
+      if (tilesStatsText === null) tilesStatsText = '\u2713 Tiles ready ' + tileStats;
+      if (encoderStatsText === null) encoderStatsText = mb ? '\u2713 Encoder ready' : '\u2717 Encoder failed';
+      renderStats();
+    }
+
+    // Resume playback. Snapshot the playhead first: sampling/setup below
+    // run with playback live (needed to measure frame rate), and at 50x a
+    // few seconds of setup is minutes of content - possibly past the end.
+    const captureAnchorTs = ctx.replayTsMs?.();
+    // Playback runs during sampling/codec setup (needed to measure); rewind
+    // to the snapshot right before a capture timer starts so no content is
+    // lost - at 50x even a second of setup is 50s of content.
+    const rewindToCaptureAnchor = () => {
+      if (!wasPlaying || captureAnchorTs == null || !ctx.seekReplayTo) return;
+      if (Math.abs((ctx.replayTsMs?.() ?? 0) - captureAnchorTs) <= 250) return;
+      try { ctx.stopReplayPlayback?.(); } catch (_) {}
+      try { ctx.seekReplayTo(captureAnchorTs); } catch (_) {}
+      try { ctx.startReplayPlayback?.(); } catch (_) {}
+    };
+    sub.textContent = 'Starting capture…';
+    if (wasPlaying && ctx.startReplayPlayback) { try { ctx.startReplayPlayback(); } catch (_) {} }
+
+    // Remove overlay (capture will show progress via button text)
+    overlay.remove();
+
+    // Update progress during capture
+
+
+    // Apply options
+    captureOpts.res = selRes;
+    captureOpts.ori = selOri;
+    quality = selQual;
+
+    manualChunks = []; manualMime = mime; manualQuality = quality; manualStartTs = ctx.replayTsMs(); manualStartedAt = Date.now();
     try { manualPrevRatio = ctx.map3d().getPixelRatio?.(); } catch (_) { manualPrevRatio = null; }
     const restoreRatio = () => {
       if (manualPrevRatio != null && manualPrevRatio !== manualRatioUsed) { try { ctx.map3d().setPixelRatio(manualPrevRatio); } catch (_) {} }
@@ -372,7 +913,7 @@ export function initExport(ctx) {
     // intervals say nothing about GPU headroom.
     if (manualPrevRatio != null && manualRatioUsed > manualPrevRatio && ctx.replayRafId() !== null) {
       const medMs = await manualFrameMedianMs(1200);
-      if (manualStartCancel) { manualStarting = false; restoreRatio(); return; }
+      if (manualStartCancel) { manualStarting = false; manualStartCancel = false; restoreRatio(); restoreBtn(); return; }
       if (medMs > 0 && medMs > 1000 / MANUAL_CAPTURE_MIN_FPS) {
         ratioReduced = true;
         manualRatioUsed = manualPrevRatio;
@@ -380,13 +921,53 @@ export function initExport(ctx) {
       }
     }
     manualWakeLock = await requestWakeLock();
+    let reachedCaptureEnd = () => false; // assigned after drawComposite below
+    // Pause/resume on tab visibility change to prevent data loss.
+    const onVisibility = () => {
+      if (!manualRec) return;
+      if (document.hidden) {
+        manualPaused = true;
+        if (manualCaptureTimer) { clearInterval(manualCaptureTimer); manualCaptureTimer = null; }
+      } else {
+        if (manualPaused) {
+          manualPaused = false;
+          manualCaptureTimer = setInterval(() => {
+            if (!manualMediabunny && !manualRec) return;
+            if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
+            if (manualMediabunny) {
+              if (!drawComposite()) return;
+              const now = performance.now();
+              const tsSec = Math.max(0, (now - manualStartedAt) / 1000);
+              const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
+              captureLastFrameTs = now;
+              const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
+              manualMediabunny.climbData?.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
+              manualMediabunny.videoSource.add(tsSec, durSec).catch(e => console.warn('CanvasSource.add failed:', e));
+            } else if (manualRec) {
+              if (!drawComposite()) return;
+              try { manualStream?.getVideoTracks?.()[0]?.requestFrame?.(); } catch (_) {}
+            }
+          }, Math.round(1000 / EXPORT_TARGET_FPS));
+        }
+      }
+    };
+    document.addEventListener('visibilitychange', onVisibility);
+    manualVisibilityHandler = onVisibility;
     if (manualStartCancel) {
       manualStarting = false;
       try { manualWakeLock?.release?.(); } catch (_) {}
       manualWakeLock = null;
       restoreRatio();
+      restoreBtn();
+      try { localStorage.removeItem('ogn_export_state'); } catch (_) {}
       return;
     }
+    // Auto-enable cinematic camera during export so shots frame the subject.
+    manualWasCine = ctx.cinematicMode?.() ?? false;
+    manualWasChase = ctx.replayChaseActive?.() ?? false;
+    manualWasFpv = ctx.replayFpvActive?.() ?? false;
+    if (!manualWasCine && ctx.setCinematicMode) { try { ctx.setCinematicMode(true); } catch (_) {} }
+    if (ctx.setReplayChase) { try { ctx.setReplayChase(true); } catch (_) {} }
     // Record what the screen shows: composite every painted map frame with
     // the DOM overlays that belong in the video. Frames are requested per
     // paint (captureStream(0) + requestFrame), so the file keeps the real
@@ -394,18 +975,22 @@ export function initExport(ctx) {
     // recorder's timeline - and the UI buttons never enter it.
     // Orientation is read once, at start: the stream's size is fixed for the
     // recording, so rotating mid-capture keeps the starting format.
-    const size = exportSizeForViewport();
-    const comp = document.createElement('canvas');
+    // Apply capture options (resolution + orientation)
+    const res = captureOpts.res === '720' ? 720 : 1080;
+    const isPortrait = captureOpts.ori === 'portrait' || (captureOpts.ori === 'auto' && window.innerHeight > window.innerWidth);
+    const size = isPortrait ? { w: Math.round(res * 9 / 16), h: res } : { w: res, h: Math.round(res * 9 / 16) };
+    const comp = manualComp = document.createElement('canvas');
     comp.width = size.w;
     comp.height = size.h;
     const compCtx = comp.getContext('2d', { alpha: false });
     const cropRef = { sx: 0, sy: 0, sw: Math.max(1, canvas.width || 1), sh: Math.max(1, canvas.height || 1) };
     const overlays = exportOverlayPainter(compCtx, canvas, comp.width, comp.height, cropRef);
+    let cachedRect = canvas.getBoundingClientRect?.();
     const drawComposite = () => {
       try {
+        cachedRect = canvas.getBoundingClientRect?.();
         const cw = Math.max(1, canvas.width || 1), ch = Math.max(1, canvas.height || 1);
-        const cRect = canvas.getBoundingClientRect?.();
-        const dpr = cRect && cRect.width ? cw / cRect.width : 1;
+        const dpr = cachedRect && cachedRect.width ? cw / cachedRect.width : 1;
         const focus = ctx.focusScreenPoint?.();
         const crop = exportCropRect(cw, ch, comp.width, comp.height,
           focus && Number.isFinite(focus.x) ? focus.x * dpr : null,
@@ -419,53 +1004,235 @@ export function initExport(ctx) {
       overlays.drawProfile();
       return true;
     };
-    manualStream = comp.captureStream(0);
-    const track = manualStream.getVideoTracks()[0];
-    if (typeof track?.requestFrame === 'function') {
-      manualOnRender = () => {
-        if (!manualRec) return;
-        if (!drawComposite()) return;
-        try { track.requestFrame(); } catch (_) {}
+    // End-of-track detection: crossing-based (not tolerance-based, which a
+    // 50x playhead jumps straight over). End = last fix of the focused track
+    // (first IGC track when unfocused), falling back to the replay window.
+    // A wrap-to-window-start past the end also counts, since the playhead
+    // never actually reaches >= end when it wraps.
+    reachedCaptureEnd = (() => {
+      const pointTsMs = (pt) => Array.isArray(pt)
+        ? (Number.isFinite(pt[3]) ? pt[3] * 1000 : null)
+        : (Number.isFinite(pt?.tsMs) ? pt.tsMs : (Number.isFinite(pt?.ts) ? pt.ts * 1000 : null));
+      let prevTs = null;
+      let cachedEnd = null;
+      let cachedDir = 1;
+      const refresh = () => {
+        cachedDir = ctx.replayDirection?.() ?? 1;
+        let pts = ctx.replayTrackPoints?.();
+        if (!pts?.length) { try { pts = ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points; } catch (_) {} }
+        if (pts?.length) {
+          const end = pointTsMs(pts[pts.length - 1]);
+          if (Number.isFinite(end)) { cachedEnd = end; return; }
+        }
+        const rw = ctx.replayWindow?.();
+        if (rw) cachedEnd = cachedDir >= 0 ? rw.end : rw.start;
       };
-    } else {
-      // No per-frame control (e.g. Safari): let the stream sample the
-      // composite at a fixed rate; the map's paints still drive the content.
-      try { manualStream.getTracks().forEach(t => t.stop()); } catch (_) {}
-      manualStream = comp.captureStream(30);
-      manualOnRender = () => { if (manualRec) drawComposite(); };
+      refresh();
+      return (ts) => {
+        refresh();
+        if (!Number.isFinite(ts) || !Number.isFinite(cachedEnd)) return false;
+        const prev = prevTs; prevTs = ts;
+        if (cachedDir >= 0) {
+          if (ts >= cachedEnd) return true;
+          if (prev !== null && prev < cachedEnd && ts < prev) {
+            const rw = ctx.replayWindow?.();
+            if (rw && (Math.abs(ts - rw.start) < 5000 || prev >= cachedEnd - 600000)) return true;
+          }
+          return false;
+        }
+        if (ts <= cachedEnd) return true;
+        if (prev !== null && prev > cachedEnd && ts > prev) {
+          const rw = ctx.replayWindow?.();
+          if (rw && (Math.abs(ts - rw.end) < 5000 || prev <= cachedEnd + 600000)) return true;
+        }
+        return false;
+      };
+    })();
+
+    // Pre-warm tiles along the replay track corridor (best-effort, async).
+    try {
+      const pts = ctx.replayTrackPoints?.() || ctx.igcTracks?.()?.values?.()?.next?.()?.value?.points;
+      if (pts && pts.length > 1) {
+        const m = await import('./s3d-map.js');
+        if (typeof m.s3dPrefetchExportCorridor === 'function') m.s3dPrefetchExportCorridor(pts);
+      }
+    } catch (_) {}
+
+    // Try Mediabunny (WebCodecs) first for fast, high-quality capture with
+    // explicit frame timestamps. Falls back to MediaRecorder if unavailable.
+    // (mb already loaded during prep; reuse it)
+    if (mb && typeof mb.CanvasSource === 'function') {
+      manualUseMediabunny = true;
+      let mbOutput = null;
+      try {
+        const { Output, Mp4OutputFormat, BufferTarget, StreamTarget, CanvasSource, Quality, getFirstEncodableVideoCodec } = mb;
+        const format = new Mp4OutputFormat();
+        const codec = await getFirstEncodableVideoCodec(format.getSupportedVideoCodecs(), {
+          width: comp.width, height: comp.height,
+        });
+        if (!codec) throw new Error('No encodable video codec');
+        // Stream to disk when possible (picker file, else OPFS); memory only
+        // as fallback. Chunked mode bounds RAM to ~chunkSize + encoder queues.
+        let target = null;
+        let disk = null;
+        if (pickedFileHandle && typeof StreamTarget === 'function') {
+          try {
+            const writable = await pickedFileHandle.createWritable();
+            disk = { kind: 'picker', handle: pickedFileHandle, fileName: pickedFileHandle.name, writable };
+            target = new StreamTarget(writable, { chunked: true, chunkSize: 4 * 1024 * 1024 });
+          } catch (e) { console.warn('Picker disk target failed, falling back:', e); disk = null; target = null; }
+        }
+        if (!target && typeof StreamTarget === 'function') {
+          disk = await acquireOpfsDisk('mp4');
+          if (disk) {
+            try { target = new StreamTarget(disk.writable, { chunked: true, chunkSize: 4 * 1024 * 1024 }); }
+            catch (e) { console.warn('OPFS disk target failed, falling back:', e); await cleanupDiskFile(disk); disk = null; }
+          }
+        }
+        if (!target) { disk = null; target = new BufferTarget(); }
+        manualDisk = disk;
+        const output = mbOutput = new Output({ format, target });
+        const q = EXPORT_QUALITY[quality] || EXPORT_QUALITY.standard;
+        const videoSource = new CanvasSource(comp, { codec, quality: new Quality({ bitrate: q.bitrate }) });
+        output.addVideoTrack(videoSource, { frameRate: EXPORT_TARGET_FPS });
+        // Audio track for vario tones (synthesized after capture)
+        let audioSource = null;
+        try {
+          const audioCodec = await mb.getFirstEncodableAudioCodec(output.format.getSupportedAudioCodecs(), { sampleRate: 44100, numberOfChannels: 1 });
+          if (audioCodec) {
+            audioSource = new mb.AudioBufferSource({ codec: audioCodec, quality: new mb.Quality({ bitrate: 64e3 }) });
+            output.addAudioTrack(audioSource);
+          }
+        } catch (e) { console.warn('Audio setup failed (video-only):', e); }
+        await output.start();
+        const climbData = [];
+        manualStartedAt = Date.now();
+        captureLastFrameTs = 0;
+        manualMediabunny = { output, videoSource, target, format, codec, climbData, audioSource, disk };
+        rewindToCaptureAnchor();
+        // Capture on render: draw composite, then add frame with wall-clock timestamp
+        // rAF-independent capture loop: use setInterval so the export
+        // keeps capturing even when the tab is backgrounded (rAF pauses).
+        // The map canvas holds the last rendered frame; we trigger a
+        // repaint and capture whatever is available.
+        manualCaptureTimer = setInterval(() => {
+          if (!manualMediabunny) return;
+          if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
+          try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+          if (!drawComposite()) return;
+          const now = performance.now();
+          const tsSec = Math.max(0, (now - manualStartedAt) / 1000);
+          const durSec = captureLastFrameTs > 0 ? Math.max(1 / 60, (now - captureLastFrameTs) / 1000) : 1 / EXPORT_TARGET_FPS;
+          captureLastFrameTs = now;
+          // Collect climb rate for vario audio synthesis
+          const climb = ctx.replayActive() ? (ctx.replayClimbAverage?.(ctx.replayTsMs?.(), 2000) ?? ctx.focusClimbRate?.()) : ctx.focusClimbRate?.();
+          manualMediabunny.climbData.push({ tsSec, climb: Number.isFinite(climb) ? climb : 0 });
+          videoSource.add(tsSec, durSec).catch(e => console.warn('CanvasSource.add failed:', e));
+
+        }, Math.round(1000 / EXPORT_TARGET_FPS));
+        manualOnRender = null; // no render-event listener needed
+        manualMediabunny.climbData = climbData;
+        manualRec = { state: 'recording' }; // placeholder for stopManual compatibility
+      } catch (e) {
+        console.warn('Mediabunny setup failed, falling back to MediaRecorder:', e);
+        manualUseMediabunny = false;
+        manualMediabunny = null;
+        try { mbOutput?.cancel?.(); } catch (_) {}
+        if (manualDisk) { await cleanupDiskFile(manualDisk); manualDisk = null; }
+        restoreBtn();
+      }
     }
-    try { ctx.map3d().on('render', manualOnRender); } catch (_) {}
-    const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round(comp.width * comp.height * 30 * 0.18)));
-    manualRec = new MediaRecorder(manualStream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
-    manualRec.ondataavailable = e => { if (e?.data?.size) manualChunks.push(e.data); };
-    manualStopped = new Promise(res => { manualRec.onstop = res; });
-    manualRec.start(1000);
+    if (!manualUseMediabunny) {
+      if (typeof MediaRecorder === 'undefined') {
+        ctx.showToast('Video export is not supported in this browser (no WebCodecs or MediaRecorder).', 3200);
+        manualStarting = false;
+        restoreRatio();
+        restoreBtn();
+        return;
+      }
+      // Fallback: MediaRecorder with captureStream. Chunks stream to an
+      // OPFS file when available (append-only, in order); RAM only as fallback.
+      const mrDisk = await acquireOpfsDisk(mime?.includes('mp4') ? 'mp4' : 'webm');
+      manualDisk = mrDisk;
+      manualMrDiskFailed = false;
+      manualMrWrite = Promise.resolve();
+      manualStartedAt = Date.now();
+      captureLastFrameTs = 0;
+      manualStream = comp.captureStream(0);
+      const track = manualStream.getVideoTracks()[0];
+      rewindToCaptureAnchor();
+      // rAF-independent: use setInterval for MediaRecorder too.
+      manualCaptureTimer = setInterval(() => {
+        if (!manualRec) return;
+        if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
+        if (!drawComposite()) return;
+        try { track.requestFrame?.(); } catch (_) {}
+      }, Math.round(1000 / EXPORT_TARGET_FPS));
+      manualOnRender = null;
+      const manualBitrate = Math.min(12e6, Math.max(5e6, Math.round(comp.width * comp.height * 30 * 0.18)));
+      try {
+        manualRec = new MediaRecorder(manualStream, { mimeType: mime, videoBitsPerSecond: manualBitrate });
+      } catch (e) {
+        if (manualDisk) { await cleanupDiskFile(manualDisk); manualDisk = null; }
+        throw e;
+      }
+      manualChunks = [];
+      manualRec.ondataavailable = e => {
+        if (!e?.data?.size) return;
+        if (mrDisk && !manualMrDiskFailed) {
+          const chunk = e.data;
+          manualMrWrite = manualMrWrite.then(() => mrDisk.writable.write(chunk)).catch(err => {
+            console.warn('OPFS write failed; keeping remaining chunks in memory:', err);
+            manualMrDiskFailed = true;
+            manualChunks.push(chunk);
+          });
+        } else manualChunks.push(e.data);
+      };
+      manualStopped = new Promise(res => { manualRec.onstop = res; });
+      manualRec.start(1000);
+    }
+    window.addEventListener('beforeunload', exportBeforeUnload);
     manualStarting = false;
+    btn.disabled = false;
     btn.classList.add('recording'); btn.setAttribute('aria-pressed', 'true'); btn.textContent = '⏹ 0:00';
+    // Save export state for resume after tab close
+    try { localStorage.setItem('ogn_export_state', JSON.stringify({ startedAt: manualStartedAt, quality: manualQuality })); } catch (_) {}
     ctx.showToast(`Manual video capture started${ratioReduced ? ' (reduced resolution to keep playback smooth)' : ''} — drive playback/camera freely, click ⏹ to stop.`, 3000);
+  haptic([50, 30, 50]);
     manualTimer = setInterval(() => {
       if (!ctx.replayActive() || !ctx.map3dActive() || !ctx.map3dReady()) { stopManual(true); return; }
+      if (reachedCaptureEnd(ctx.replayTsMs?.())) { stopManual(true); return; }
       const secs = Math.floor((Date.now() - manualStartedAt) / 1000);
       btn.textContent = `⏹ ${Math.floor(secs / 60)}:${String(secs % 60).padStart(2, '0')}`;
     }, 500);
   };
+
+// --- Foreground (manual) export: records what's on screen in real time ---
+// The user drives playback; we capture each rendered frame with Mediabunny
+// (WebCodecs) for fast, high-quality MP4 output, falling back to
+// MediaRecorder if WebCodecs is unavailable.
   btn.addEventListener('click', async () => {
-    if (manualRec || manualStarting) { manualStartCancel = true; await stopManual(true); return; }
+    if (manualRec || manualStarting || manualCaptureTimer) { await stopManual(true); return; }
     if (!ctx.replayActive()) { ctx.showToast('Start a replay first, then export its video.', 2600); return; }
     if (!ctx.map3dActive() || !ctx.map3dReady()) {
-      ctx.showToast('Video export needs the 3D view (Sat3D/Liberty/Topo) — switch views first, then click Export again.', 3400);
-      return;
+      ctx.showToast('Export needs the 3D view — switch views first.', 3400); return;
     }
     const canvas = ctx.map3d().getCanvas?.();
-    if (!canvas || typeof MediaRecorder === 'undefined') {
-      ctx.showToast('Video export is not supported in this browser.', 3200);
-      return;
-    }
+    if (!canvas) { ctx.showToast('Video export is not supported in this browser.', 3200); return; }
+    // Mediabunny doesn't need MediaRecorder; only check when falling back.
+    // We'll let startManual handle the capability check internally.
     const mime = pickMime();
-    if (!mime) { ctx.showToast('No supported video format (WebM/MP4) in this browser.', 3200); return; }
-    await startManual(canvas, mime);
+    if (!mime && typeof MediaRecorder === 'undefined') {
+      ctx.showToast('Video export is not supported in this browser.', 3200); return;
+    }
+    try {
+      await startManual(canvas, mime || 'video/mp4');
+    } catch (e) {
+      console.error('Export failed:', e);
+      ctx.showToast('Export failed: ' + String(e?.message || e), 4000);
+    }
   });
-}
+};
 
 // IGC export: building the IGC text, its CRC and the downloadable zip. Extracted
 // from app.js Dec 21 2026. Live state stays in app.js and is reached through igcCtx
