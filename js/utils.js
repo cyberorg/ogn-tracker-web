@@ -59,3 +59,34 @@ export function reanchorPanelPos(pos, w, h, panelW, panelH) {
     top: top == null ? pos.top : top
   };
 }
+
+// Vario tone profiles (pure): shared by the live HUD beeper (hud.js) and
+// the offline export synthesis (export.js) so both sound identical.
+export function varioBeepProfile(climb) {
+  if (!Number.isFinite(climb) || climb < 0.2) return null;
+  // Pitch scales ~650 Hz at +0.2 m/s up to ~1750 Hz at +8 m/s. Cadence is
+  // exponential (~22% shorter per m/s, floored at 85 ms) so a 2-4 m/s thermal
+  // already chirps quickly instead of staying slow until high climb, and beeps
+  // stay short at high rates (<=120 ms) so they read as distinct fast ticks
+  // instead of fusing into a warble. Sink is silent.
+  const rate = Math.min(climb, 8.0);
+  const cycle = Math.max(0.085, 0.62 * Math.pow(0.78, rate));
+  return {
+    interval: cycle,
+    freq: 650 + rate * 140,
+    duration: Math.min(0.12, cycle * 0.5),
+    volume: 0.4
+  };
+}
+
+// XC Tracer style sink: one low ~200 Hz tick, slow near the deadband (2 s
+// cycle) and quicker in strong sink (0.8 s), 10% duty - a sparse low pulse,
+// never a drone. Silent above the sink threshold.
+export const SINK_TONE_START = -0.5; // m/s
+export function varioSinkProfile(climb) {
+  if (!Number.isFinite(climb) || climb > SINK_TONE_START) return null;
+  const depth = Math.min(4.0, SINK_TONE_START - climb); // 0 at -0.5, 4 at -4.5
+  const cycle = 2.0 - depth * 0.3; // 2.0 s -> 0.8 s
+  return { interval: cycle, freq: 200, duration: Math.max(0.04, cycle * 0.1), volume: 0.3 };
+}
+

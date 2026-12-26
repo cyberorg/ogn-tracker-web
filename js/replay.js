@@ -2246,8 +2246,15 @@ export function startReplayPlayback() {
       G.replayLastPanAtMs = wallNow;
     }
     mark('cam');
-    // Instrument HUD (follow/CC/FPV) rides the replay tick; throttled internally.
-    G.syncWatchHud?.();
+    // Instrument HUD (follow/CC/FPV) — syncWatchHud has an internal 250 ms gate
+    // but it only helps when the tick runs faster than 4 Hz. At slow tick rates
+    // (caused by the HUD cost itself) the gate passes every tick, creating a
+    // feedback loop. Gate it here independently so it never blocks consecutive
+    // ticks. The attitude ball inside syncWatchHud is gated at 100 ms on its own.
+    if (!G.replayLastHudMs || wallNow - G.replayLastHudMs >= 250) {
+      G.syncWatchHud?.();
+      G.replayLastHudMs = wallNow;
+    }
     mark('hud');
     syncReplayTrackUi();
     mark('ui');

@@ -39,15 +39,16 @@ async function loadHashAircraft(id) {
     }
 
     // If the live poll just landed this aircraft, focus it directly and skip
-    // the last-known fallback entirely.
-    if (ctx.markers().has(ctx.canonicalAddress(requestedId))) {
-      const cid = ctx.canonicalAddress(requestedId);
-      if (ctx.pendingHashSelect === requestedId) ctx.pendingHashSelect = cid;
-      if (ctx.hashSelectAddress === requestedId) ctx.hashSelectAddress = cid;
-      if (ctx.pendingHashSelect === cid) ctx.pendingHashSelect = null;
-      if (!ctx.selectedTracks().has(cid)) ctx.toggleSelection(cid, false);
+    // the last-known fallback entirely. requestedId is already canonical;
+    // still honour the pending guard so a newer navigation during the await
+    // is not overridden by this (now stale) lookup.
+    if (ctx.markers().has(requestedId)) {
+      const stillPending = ctx.pendingHashSelect === requestedId || ctx.hashSelectAddress === requestedId;
+      if (!stillPending) return;
+      if (ctx.pendingHashSelect === requestedId) ctx.pendingHashSelect = null;
+      if (!ctx.selectedTracks().has(requestedId)) ctx.toggleSelection(requestedId, false);
       ctx.revealMapForListAction();
-      openAircraftOnMap(cid);
+      openAircraftOnMap(requestedId, null, null, true, true);
       return;
     }
 
@@ -165,7 +166,7 @@ function updateUrlHash(force = false) {
     ctx._urlHashTimer = setTimeout(doUpdate, wait);
   }
 }
-function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true, centerExact = true) {
+function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = null, openPopup = true, centerExact = false) {
   if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive()) return false;
   address = ctx.canonicalAddress(address);
   if (!address) return false;

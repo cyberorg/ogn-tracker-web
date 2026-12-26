@@ -522,15 +522,26 @@ const S3D_CORRIDOR_PAD_M = 1200;          // camera corridor half-width around t
 const S3D_CORRIDOR_STEP_M = 400;          // track sampling for the tile walk
 const S3D_CORRIDOR_LEVELS = [13, 14, 15]; // framing zooms of the 3D follow camera
 const S3D_CORRIDOR_DEM_LEVEL = 12;        // Mapterhorn native maxzoom
-let s3dCorridorAbort = null;
-let s3dCorridorKey = '';
-let s3dCorridorJobs = { total: 0, done: 0 };
+// Corridor prefetch state: one object per variant (live replay / export).
+// The replay variant never disturbs the live one and vice versa.
+function makeCorridorState() {
+  return { abort: null, key: '', fingerprint: '', buckets: [], jobs: { total: 0, done: 0 } };
+}
+const s3dCorridorState = makeCorridorState();
+const s3dExportState = makeCorridorState();
+// Exported live view of the replay variant's job counters (mutated in place).
+const s3dCorridorJobs = s3dCorridorState.jobs;
+const S3D_CORRIDOR_EXPORT_MAX_TILES = 4000;
+
+function cancelCorridorState(st) {
+  if (st.abort) { st.abort.abort(); st.abort = null; }
+  st.key = '';
+  st.buckets = [];
+  st.fingerprint = '';
+}
 
 function s3dCancelReplayCorridor() {
-  if (s3dCorridorAbort) { s3dCorridorAbort.abort(); s3dCorridorAbort = null; }
-  s3dCorridorKey = '';
-  s3dCorridorBucketState = [];
-  s3dCorridorFingerprint = '';
+  cancelCorridorState(s3dCorridorState);
 }
 
 const s3dCorridorTile = (level, lat, lon) => {
@@ -545,8 +556,6 @@ const s3dCorridorTile = (level, lat, lon) => {
 const S3D_CORRIDOR_BUCKET_MS = 120000; // content-time bucket for ready-frontier queries
 // Per-bucket fetch state for the current corridor (parallel to its buckets):
 // [{startMs, demTotal, demDone, imgTotal, imgDone}]. Reset on cancel/re-key.
-let s3dCorridorBucketState = [];
-let s3dCorridorFingerprint = '';
 
 // Decimated track walk grouped into content-time buckets. Points may be
 // {lat, lon, tsMs} objects or [lat, lon, alt, tsSec] arrays; points without
@@ -594,10 +603,11 @@ function corridorFingerprint(points) {
 // True when every bucket overlapping [tsMs, tsMs+aheadMs] has its DEM tiles.
 // Fingerprint mismatch (different track than the running prefetch) -> false.
 function s3dCorridorReadyAt(points, tsMs, aheadMs = S3D_CORRIDOR_BUCKET_MS) {
-  if (!Array.isArray(points) || points.length < 2 || !s3dCorridorBucketState.length) return false;
-  if (corridorFingerprint(points) !== s3dCorridorFingerprint) return false;
+  const st = s3dCorridorState;
+  if (!Array.isArray(points) || points.length < 2 || !st.buckets.length) return false;
+  if (corridorFingerprint(points) !== st.fingerprint) return false;
   const end = tsMs + aheadMs;
-  for (const b of s3dCorridorBucketState) {
+  for (const b of st.buckets) {
     const overlaps = b.startMs == null || (b.startMs < end && b.startMs + S3D_CORRIDOR_BUCKET_MS > tsMs);
     if (overlaps && b.demTotal > 0 && b.demDone < b.demTotal) return false;
   }
@@ -609,10 +619,11 @@ function s3dCorridorReadyAt(points, tsMs, aheadMs = S3D_CORRIDOR_BUCKET_MS) {
 // the first not-ready bucket (>= tsMs; tsMs itself when its bucket is not
 // ready). Fingerprint mismatch / no state -> tsMs (no advance granted).
 function s3dCorridorReadyThrough(points, tsMs) {
-  if (!Array.isArray(points) || points.length < 2 || !s3dCorridorBucketState.length) return tsMs;
-  if (corridorFingerprint(points) !== s3dCorridorFingerprint) return tsMs;
+  const st = s3dCorridorState;
+  if (!Array.isArray(points) || points.length < 2 || !st.buckets.length) return tsMs;
+  if (corridorFingerprint(points) !== st.fingerprint) return tsMs;
   let through = tsMs;
-  for (const b of s3dCorridorBucketState) {
+  for (const b of st.buckets) {
     if (b.startMs == null) {
       if (b.demTotal > 0 && b.demDone < b.demTotal) return through;
       return Infinity;
@@ -624,13 +635,20 @@ function s3dCorridorReadyThrough(points, tsMs) {
   return through;
 }
 
-function s3dPrefetchReplayCorridor(points) {
+// Shared corridor prefetch. Replay variant: best-effort with link checks and
+// the small cap. Export variant (skipLinkChecks): user explicitly asked for
+// the export, higher cap, own state/abort so it never disturbs the live one.
+function prefetchCorridor(points, st, { maxTiles, tkeyPrefix, keySuffix, skipLinkChecks }) {
   const m = ctx.map3d;
-  if (!m || !ctx.map3dActive() || ctx.map3dPaused()) return;
+  if (!m) return;
+  let eff = '';
+  if (!skipLinkChecks) {
+    if (!ctx.map3dActive() || ctx.map3dPaused()) return;
+    if (navigator.connection?.saveData) return;
+    eff = navigator.connection?.effectiveType || '';
+    if (eff === 'slow-2g' || eff === '2g') return;
+  }
   if (!Array.isArray(points) || points.length < 2) return;
-  if (navigator.connection?.saveData) return;
-  const eff = navigator.connection?.effectiveType || '';
-  if (eff === 'slow-2g' || eff === '2g') return;
   const sources = (m.getStyle?.() || {}).sources || {};
   const imagery = sources.esri ? ctx.ESRI_SAT_TEMPLATE() : null;
   const dem = ctx.MAP3D_DEM_URL();
@@ -640,23 +658,21 @@ function s3dPrefetchReplayCorridor(points) {
   // able to add the imagery pass; the shared dedupe set skips repeats).
   // Track points come as {lat, lon, ...} objects (IGC) or [lat, lon, ...]
   // arrays (server tracks): normalise once.
-  const ll = pt => Array.isArray(pt) ? { lat: pt[0], lon: pt[1] } : { lat: pt?.lat, lon: pt?.lon };
-  const first = ll(points[0]), last = ll(points[points.length - 1]);
-  const fingerprint = `${points.length}:${first.lat?.toFixed(4)},${first.lon?.toFixed(4)}:${last.lat?.toFixed(4)},${last.lon?.toFixed(4)}`;
+  const fingerprint = corridorFingerprint(points);
   // Decimate to a fixed spacing (local metres) grouped into content-time
   // buckets: a 100 km flight walks a few hundred samples, not tens of
   // thousands of fixes, and readiness can be queried per bucket ahead.
   const buckets = corridorBuckets(points);
   if (!buckets.length) return;
-  const key = `${fingerprint}:${imagery ? 'i' : ''}${dem ? 'd' : ''}:b${buckets.length}`;
-  if (key === s3dCorridorKey) return;
-  s3dCancelReplayCorridor();
-  s3dCorridorKey = key;
-  s3dCorridorFingerprint = fingerprint;
-  s3dCorridorBucketState = buckets.map(b => ({ startMs: b.startMs, demTotal: 0, demDone: 0, imgTotal: 0, imgDone: 0 }));
+  const key = `${fingerprint}:${imagery ? 'i' : ''}${dem ? 'd' : ''}:b${buckets.length}${keySuffix}`;
+  if (key === st.key) return;
+  cancelCorridorState(st);
+  st.key = key;
+  st.fingerprint = fingerprint;
+  st.buckets = buckets.map(b => ({ startMs: b.startMs, demTotal: 0, demDone: 0, imgTotal: 0, imgDone: 0 }));
   const jobs = [];
   const pushBox = (level, pt, urlTemplate, mode, cap, bucketIdx, kind) => {
-    const st = s3dCorridorBucketState[bucketIdx];
+    const bst = st.buckets[bucketIdx];
     const dLat = S3D_CORRIDOR_PAD_M / 111320;
     const dLon = S3D_CORRIDOR_PAD_M / (111320 * Math.max(0.1, Math.cos(pt.lat * Math.PI / 180)));
     const a = s3dCorridorTile(level, pt.lat - dLat, pt.lon - dLon);
@@ -667,10 +683,10 @@ function s3dPrefetchReplayCorridor(points) {
       for (let y = y0; y <= y1; y++) {
         // Count every examined tile BEFORE the cap check (review I9): tiles
         // skipped at the cap must stay un-ready, never silently "done".
-        if (st) { if (kind === 'dem') st.demTotal++; else st.imgTotal++; }
+        if (bst) { if (kind === 'dem') bst.demTotal++; else bst.imgTotal++; }
         if (jobs.length >= cap) continue;
-        const tkey = `${level}/${x}/${y}`;
-        if (s3dPrefetched.has(tkey)) { if (st) { if (kind === 'dem') st.demDone++; else st.imgDone++; } continue; }
+        const tkey = `${tkeyPrefix}${level}/${x}/${y}`;
+        if (s3dPrefetched.has(tkey)) { if (bst) { if (kind === 'dem') bst.demDone++; else bst.imgDone++; } continue; }
         s3dPrefetched.add(tkey);
         jobs.push({ url: urlTemplate.replace('{z}', level).replace('{x}', x).replace('{y}', y), mode, bucketIdx, kind });
       }
@@ -680,40 +696,83 @@ function s3dPrefetchReplayCorridor(points) {
   // levels ascending - wide framings are the first warmed. Buckets ascend in
   // content time so the playhead's neighbourhood warms first.
   buckets.forEach((bucket, bi) => {
-    if (dem) for (const pt of bucket.pts) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', S3D_CORRIDOR_MAX_TILES, bi, 'dem');
+    if (dem) for (const pt of bucket.pts) pushBox(S3D_CORRIDOR_DEM_LEVEL, pt, dem, 'cors', maxTiles, bi, 'dem');
   });
   if (imagery) {
     for (const level of S3D_CORRIDOR_LEVELS) {
       for (let bi = 0; bi < buckets.length; bi++) {
-        if (jobs.length >= S3D_CORRIDOR_MAX_TILES) break;
-        for (const pt of buckets[bi].pts) pushBox(level, pt, imagery, 'no-cors', S3D_CORRIDOR_MAX_TILES, bi, 'img');
+        if (jobs.length >= maxTiles) break;
+        for (const pt of buckets[bi].pts) pushBox(level, pt, imagery, 'no-cors', maxTiles, bi, 'img');
       }
     }
   }
   if (s3dPrefetched.size > 8000) s3dPrefetched.clear();
-  s3dCorridorJobs = { total: jobs.length, done: 0 };
+  st.jobs.total = jobs.length; st.jobs.done = 0;
   if (!jobs.length) return;
   const ctl = new AbortController();
-  s3dCorridorAbort = ctl;
+  st.abort = ctl;
   let idx = 0;
-  const conc = eff.endsWith('3g') ? 2 : S3D_CORRIDOR_CONCURRENCY;
+  const conc = skipLinkChecks ? 3 : (eff.endsWith('3g') ? 2 : S3D_CORRIDOR_CONCURRENCY);
   const worker = async () => {
     while (idx < jobs.length && !ctl.signal.aborted) {
       const job = jobs[idx++];
-      try { await fetch(job.url, { signal: ctl.signal, mode: job.mode }); } catch (err) {}
-      s3dCorridorJobs.done++;
-      const st = s3dCorridorBucketState[job.bucketIdx];
-      if (st) { if (job.kind === 'dem') st.demDone++; else st.imgDone++; }
+      let fetched = false;
+      try {
+        const res = await fetch(job.url, { signal: ctl.signal, mode: job.mode });
+        // Opaque (no-cors) responses report ok=false even on success; only
+        // CORS DEM responses can be verified. Aborts/failures stay not-done.
+        fetched = job.mode === 'no-cors' || !res || res.ok;
+      } catch (err) { fetched = false; }
+      if (!fetched) continue;
+      st.jobs.done++;
+      const bst = st.buckets[job.bucketIdx];
+      if (bst) { if (job.kind === 'dem') bst.demDone++; else bst.imgDone++; }
     }
   };
   Promise.allSettled(Array.from({ length: Math.min(conc, jobs.length) }, worker))
-    .then(() => { if (s3dCorridorAbort === ctl) s3dCorridorAbort = null; });
+    .then(() => { if (st.abort === ctl) st.abort = null; });
+}
+
+function s3dPrefetchReplayCorridor(points) {
+  prefetchCorridor(points, s3dCorridorState, { maxTiles: S3D_CORRIDOR_MAX_TILES, tkeyPrefix: '', keySuffix: '', skipLinkChecks: false });
+}
+
+// --- Export corridor pre-warm -------------------------------------------------
+// Video-export variant of the corridor prefetch: no connection/saveData
+// checks (the user explicitly asked for this export), a higher tile cap, and
+// its own abort/state so it never disturbs the live corridor prefetch. The
+// caller must ensure map3d is active (we reuse the live instance). Fetch
+// jobs are fire-and-forget; readiness is polled via s3dExportTilesReady.
+export function s3dCancelExportCorridor() {
+  cancelCorridorState(s3dExportState);
+}
+
+export function s3dPrefetchExportCorridor(points) {
+  prefetchCorridor(points, s3dExportState, { maxTiles: S3D_CORRIDOR_EXPORT_MAX_TILES, tkeyPrefix: 'exp/', keySuffix: ':export', skipLinkChecks: true });
+}
+
+// True when every DEM bucket for the export corridor is fully fetched.
+// Imagery is best-effort (DEM is the hard requirement for terrain rendering).
+export function s3dExportTilesReady(points) {
+  const st = s3dExportState;
+  if (!Array.isArray(points) || points.length < 2 || !st.buckets.length) return false;
+  if (corridorFingerprint(points) !== st.fingerprint) return false;
+  for (const b of st.buckets) {
+    if (b.demTotal > 0 && b.demDone < b.demTotal) return false;
+  }
+  return true;
+}
+
+export function s3dExportDebugState() {
+  const st = s3dExportState;
+  return { key: st.key, jobs: { ...st.jobs }, buckets: st.buckets.map(b => ({ ...b })) };
 }
 
 export { s3dPrefetchReplayCorridor, s3dCancelReplayCorridor, s3dCorridorJobs, corridorBuckets, s3dCorridorReadyAt, s3dCorridorReadyThrough, S3D_CORRIDOR_BUCKET_MS };
 // Diagnostics snapshot (bucket counters never otherwise leave the module).
 export function s3dCorridorDebugState() {
-  return { key: s3dCorridorKey, jobs: { ...s3dCorridorJobs }, buckets: s3dCorridorBucketState.map(b => ({ ...b })) };
+  const st = s3dCorridorState;
+  return { key: st.key, jobs: { ...st.jobs }, buckets: st.buckets.map(b => ({ ...b })) };
 }
 
 function setup3DLayers() {

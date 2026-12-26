@@ -1,7 +1,7 @@
 // Precache (N4): code assets are network-first, so CACHE only needs a bump
 // when something in SHELL must reach *offline* users fresh — icons, manifest,
 // or offline-fallback-critical files. Index/code changes do NOT require it.
-const CACHE = 'ogn-shell-v338-live';
+const CACHE = 'ogn-shell-v343-live';
 const SHELL = [
   './',
   './index.html',
@@ -22,6 +22,7 @@ const SHELL = [
   './js/camera.js',
   './js/measure.js',
   './js/export.js',
+  './js/mediabunny-1.66.8.js',
   './js/hud.js',
   './js/igc-store.js',
   './js/mobile-ui.js',
@@ -130,6 +131,21 @@ self.addEventListener('fetch', (event) => {
         }
         return (await caches.match('./index.html')) || Response.error();
       }
+    })());
+    return;
+  }
+
+  // Mediabunny: cache-first (large, versioned, no need to re-download).
+  if (sameOrigin && /mediabunny[^/]*\.m?js$/i.test(url.pathname)) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      const cached = await cache.match(req, { ignoreSearch: true });
+      if (cached) return cached;
+      try {
+        const fresh = await fetch(req);
+        if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
+        return fresh;
+      } catch (_) { return Response.error(); }
     })());
     return;
   }
