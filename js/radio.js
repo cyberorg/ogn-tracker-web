@@ -223,7 +223,8 @@ async function fetchStations(pt) {
         S.allCountryStations = Array.isArray(cc.all) ? cc.all : [...cc.stations];
         S.currentRadius = cc.radius || 200;
         const shown = new Set(S.stations.map(x => x.stationuuid));
-        S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid));
+        const geoAll3 = S.allCountryStations.filter(st => { const la=parseFloat(st.geo_lat); const lo=parseFloat(st.geo_long); return Number.isFinite(la)&&Number.isFinite(lo); });
+        S.hasMore = (S.currentRadius !== Infinity) || geoAll3.some(st => !shown.has(st.stationuuid));
         S.lastKey = cc.key; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts;
         S.lastState = cc.state || S.lastState;
         S.cacheTs = cc.ts; S.cacheKey = cc.key;
@@ -320,7 +321,8 @@ async function fetchStations(pt) {
   const shown0 = new Set(data.map(x => x.stationuuid));
   S.stations = data;
   S.locationStations = [...data];
-  S.hasMore = S.allCountryStations.some(st => !shown0.has(st.stationuuid));
+  const geoAll = S.allCountryStations.filter(st => { const la=parseFloat(st.geo_lat); const lo=parseFloat(st.geo_long); return Number.isFinite(la)&&Number.isFinite(lo); });
+  S.hasMore = geoAll.some(st => !shown0.has(st.stationuuid));
   if (prevPlayingUuid) {
     const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid);
     if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
@@ -575,31 +577,40 @@ async function doGlobalSearch() {
 async function loadMore() {
   if (!S.hasMore || S.loading) return;
   if (!S.allCountryStations.length) return;
-  // Widen radius.
-  let nextRadius = S.currentRadius;
-  if (nextRadius === 200) nextRadius = 500;
-  else if (nextRadius === 500) nextRadius = Infinity;
-  else return; // nothing more to widen
   S.loading = true;
   renderList();
   const pt = currentCenter();
-  const withDist = S.allCountryStations.map(st => {
-    const la = parseFloat(st.geo_lat); const lo = parseFloat(st.geo_long);
-    const d = (pt && Number.isFinite(la) && Number.isFinite(lo)) ? haversineKm(+pt.lat, +pt.lon, la, lo) : Infinity;
-    return { st, d };
-  });
-  let filtered;
-  if (nextRadius === Infinity) filtered = withDist.filter(x => Number.isFinite(x.d)).map(x => x.st);
-  else filtered = withDist.filter(x => x.d <= nextRadius).map(x => x.st);
-  // If still none, include all country stations.
-  if (filtered.length === 0) { nextRadius = Infinity; filtered = S.allCountryStations; }
   const existing = new Set(S.stations.map(x => x.stationuuid));
-  const toAdd = filtered.filter(st => !existing.has(st.stationuuid));
-  S.currentRadius = nextRadius;
-  S.stations = S.stations.concat(toAdd);
-  // hasMore if there are still stations not shown
+  // Try successively wider radii until we find new stations or exhaust.
+  const levels = [];
+  if (S.currentRadius === 200) levels.push(500, Infinity);
+  else if (S.currentRadius === 500) levels.push(Infinity);
+  else levels.push(Infinity);
+  let added = [];
+  let newRadius = S.currentRadius;
+  for (const r of levels) {
+    const filtered = S.allCountryStations.filter(st => {
+      const la = parseFloat(st.geo_lat); const lo = parseFloat(st.geo_long);
+      if (!Number.isFinite(la) || !Number.isFinite(lo)) return r === Infinity; // include non-geo only at Infinity
+      if (r === Infinity) return true;
+      return pt ? haversineKm(+pt.lat, +pt.lon, la, lo) <= r : true;
+    });
+    const toAdd = filtered.filter(st => !existing.has(st.stationuuid));
+    if (toAdd.length) { added = toAdd; newRadius = r; break; }
+    newRadius = r;
+  }
+  if (!added.length) {
+    // include all remaining country stations as last resort
+    const remaining = S.allCountryStations.filter(st => !existing.has(st.stationuuid));
+    if (remaining.length) { added = remaining; newRadius = Infinity; }
+  }
+  S.currentRadius = newRadius;
+  S.stations = S.stations.concat(added);
   const shown = new Set(S.stations.map(x => x.stationuuid));
-  S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid));
+  const geoAll = S.allCountryStations.filter(st => { const la=parseFloat(st.geo_lat); const lo=parseFloat(st.geo_long); return Number.isFinite(la)&&Number.isFinite(lo); });
+  S.hasMore = geoAll.some(st => !shown.has(st.stationuuid)) || S.allCountryStations.some(st => !shown.has(st.stationuuid));
+  // If no new stations were added, stop further attempts.
+  if (!added.length) S.hasMore = false;
   S.loading = false;
   renderList();
 }
