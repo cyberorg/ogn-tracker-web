@@ -767,7 +767,7 @@ export function activeTaskBounds() {
 }
 
 export function activeCompServerId() {
-  const e = activeEntry();
+  const e = getActiveTaskEntry();
   const id = e?.serverId || null;
   return id ? String(id) : null;
 }
@@ -3334,7 +3334,7 @@ export async function openCompReplayByServerId(serverId, opts = {}) {
     await loadSharedCompetitionById(serverId);
     entry = savedTasks.find(t => t.serverId === serverId || t.id === serverId);
   }
-  if (!entry?.task) { ctx.showToast('Shared competition not found (may have expired).', 3200); return false; }
+  if (!entry?.task) { ctx.showToast(`Shared competition not found (may have expired): ${serverId}`, 3200); return false; }
   return startCompReplay(entry.id, opts);
 }
 function setTaskActionStatus(msg) { const el=$('taskActionStatus'); if (el) el.textContent = msg || ''; }
@@ -6541,7 +6541,7 @@ export async function loadSharedCompetitionById(id, opts = {}) {
     // applying this response would overwrite it with older state.
     if (seq !== compSharedLoadSeq) return;
     const comp = data?.competition;
-    if (!res.ok || !comp || !comp.task) { ctx.showToast('Competition not found (may have expired).', 3200); return; }
+    if (!res.ok || !comp || !comp.task) { ctx.showToast(`Competition not found (may have expired): ${id}`, 3200); return; }
     const task = comp.task;
     task.name = comp.name || task.name || 'Competition task';
     if (comp.starts_at) {

@@ -46,7 +46,7 @@ import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from 
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
 import { initEnhanceSelect, enhanceSelect } from './aircraft-list.js';
-import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap, decodeShareState, buildShareState, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS } from './navigation.js';
+import { initNavigation, loadHashAircraft, updateUrlHash, openAircraftOnMap, decodeShareState, parseExtendedHash, buildShareState, buildShareUrl, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS } from './navigation.js';
 import { initCineExtra, cineTraceSummary, cineButtonUiState } from './cine.js';
 import { initWindOwm, windAloftOwmHtml } from './wind-flow.js';
 import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-map.js';
@@ -778,90 +778,40 @@ if (location.hash.length > 1) {
   if (rawHash.startsWith('c=')) {
     try { pendingHashShortId = decodeURIComponent(rawHash.slice(2).trim()); } catch (_) { pendingHashShortId = rawHash.slice(2).trim(); }
   } else {
-  const compact = decodeShareState(rawHash);
-  if (compact) {
-    if (Number.isFinite(compact.lat) && Number.isFinite(compact.lon)) {
-      initialCenter = [compact.lat, compact.lon];
-      initialZoom = Math.max(1, Math.min(18, Number.isFinite(compact.zoom) ? compact.zoom : initialZoom));
-      hashHadCoords = true;
-    }
-    if (compact.addr) {
-      try {
-        const decoded = decodeURIComponent(String(compact.addr)).toLowerCase();
-        if (decoded) {
-          const canonical = canonicalAddress(decoded);
-          pendingHashSelect = canonical;
-          hashSelectAddress = canonical;
-        }
-      } catch (_) {}
-    }
-    pendingHashView = parseHashViewToken(compact.view);
-    if (compact.replay && (Number.isFinite(compact.replay.ts) || compact.replay.comp)) {
-      pendingHashReplay = {
-        tsMs: Number.isFinite(compact.replay.ts) && compact.replay.ts > 0 ? compact.replay.ts * 1000 : null,
-        range: Number.isFinite(compact.replay.range) ? compact.replay.range : null,
-        cam: (compact.replay.cam === 'cc' || compact.replay.cam === 'fpv') ? compact.replay.cam : '',
-        comp: typeof compact.replay.comp === 'string' ? compact.replay.comp : '',
-        speed: Number.isFinite(compact.replay.speed) && compact.replay.speed > 0 ? compact.replay.speed : null
-      };
-    }
-    if (compact.cine && compact.cine.on) pendingHashCine = { on: true, shot: compact.cine.shot || null };
-    if (compact.layers) pendingHashLayers = compact.layers;
-    if (compact.track) pendingHashTrack = compact.track;
-    if (compact.comp && compact.comp.id) pendingHashComp = { id: String(compact.comp.id) };
-    if (compact.radio && compact.radio.uuid) pendingHashRadio = compact.radio;
-  } else {
-  const parts = rawHash.split(',');
-  const lat = parseFloat(parts[0]), lon = parseFloat(parts[1]), z = parseInt(parts[2], 10);
-  if (Number.isFinite(lat) && Number.isFinite(lon) && Number.isFinite(z)) {
-    initialCenter = [lat, lon];
-    initialZoom = Math.max(1, Math.min(18, z));
-    hashHadCoords = true;
-    const p3 = parts[3] ?? '';
-    const p4 = parts[4] ?? '';
-    const p3View = parseHashViewToken(p3);
-    const p4View = parseHashViewToken(p4);
-    // Backward compat: #lat,lon,zoom,aircraft or #lat,lon,zoom,view
-    const aircraftToken = p4View ? p3 : (p3View ? '' : p3);
-    const viewToken = p4View ? p4 : (p3View ? p3 : '');
-    if (aircraftToken) {
-      try {
-        const decoded = decodeURIComponent(aircraftToken).toLowerCase();
-        if (decoded) {
-          const canonical = canonicalAddress(decoded);
-          pendingHashSelect = canonical;
-          hashSelectAddress = canonical;
-        }
-      } catch (err) {
-        // Ignore malformed percent-encoding in a shared/bookmarked URL.
+    const compact = decodeShareState(rawHash);
+    const parsed = compact || parseExtendedHash(rawHash);
+    if (parsed) {
+      if (Number.isFinite(parsed.lat) && Number.isFinite(parsed.lon)) {
+        initialCenter = [parsed.lat, parsed.lon];
+        initialZoom = Math.max(1, Math.min(18, Number.isFinite(parsed.zoom) ? parsed.zoom : initialZoom));
+        hashHadCoords = true;
       }
+      if (parsed.addr) {
+        try {
+          const decoded = decodeURIComponent(String(parsed.addr)).toLowerCase();
+          if (decoded) {
+            const canonical = canonicalAddress(decoded);
+            pendingHashSelect = canonical;
+            hashSelectAddress = canonical;
+          }
+        } catch (_) {}
+      }
+      pendingHashView = parseHashViewToken(parsed.view);
+      if (parsed.replay && (Number.isFinite(parsed.replay.ts) || parsed.replay.comp)) {
+        pendingHashReplay = {
+          tsMs: Number.isFinite(parsed.replay.ts) && parsed.replay.ts > 0 ? parsed.replay.ts * 1000 : null,
+          range: Number.isFinite(parsed.replay.range) ? parsed.replay.range : null,
+          cam: (parsed.replay.cam === 'cc' || parsed.replay.cam === 'fpv') ? parsed.replay.cam : '',
+          comp: typeof parsed.replay.comp === 'string' ? parsed.replay.comp : '',
+          speed: Number.isFinite(parsed.replay.speed) && parsed.replay.speed > 0 ? parsed.replay.speed : null
+        };
+      }
+      if (parsed.cine && parsed.cine.on) pendingHashCine = { on: true, shot: parsed.cine.shot || null };
+      if (parsed.layers) pendingHashLayers = parsed.layers;
+      if (parsed.track) pendingHashTrack = parsed.track;
+      if (parsed.comp && parsed.comp.id) pendingHashComp = { id: String(parsed.comp.id) };
+      if (parsed.radio && parsed.radio.uuid) pendingHashRadio = parsed.radio;
     }
-    pendingHashView = parseHashViewToken(viewToken);
-    // F1 shareable replay links: #lat,lon,zoom,addr,view,ts,range,cam,comp —
-    // written by updateUrlHash during server replay. Older parsers (and
-    // corner-chip coordinate hashes) ignore the extras, so plain links stay
-    // fully compatible. Token 8 is the comp-replay task serverId; a comp
-    // token without a ts starts the roster replay at SSS (apply-time rule).
-    const rpTs = parseInt(parts[5] ?? '', 10);
-    // NaN -> null: links written by the pre-fix updateUrlHash carry function
-    // source in this field; a NaN here poisoned replayRangeIndex downstream.
-    const rpRangeParsed = parseInt(parts[6] ?? '', 10);
-    const rpRange = Number.isFinite(rpRangeParsed) ? rpRangeParsed : null;
-    const rpCam = String(parts[7] ?? '').toLowerCase();
-    let rpComp = String(parts[8] ?? '').trim();
-    try { rpComp = decodeURIComponent(rpComp).trim(); } catch (_) {}
-    if ((Number.isFinite(rpTs) && rpTs > 0) || rpComp) {
-      // Store the range raw — REPLAY_RANGE_MINUTES is declared later in the
-      // module (TDZ here); the apply-time hook clamps it.
-      pendingHashReplay = {
-        tsMs: Number.isFinite(rpTs) && rpTs > 0 ? rpTs * 1000 : null,
-        range: Number.isFinite(rpRange) ? rpRange : null,
-        cam: (rpCam === 'cc' || rpCam === 'fpv') ? rpCam : '',
-        comp: rpComp
-      };
-    }
-  }
-  }
   }
 
   // Shared-link layer state overrides saved prefs (pendingHashView applies later).
@@ -10411,16 +10361,32 @@ function readShareOptionsFromUi() {
 }
 function syncShareUrlPreview(url) {
   const el = $('shareUrlPreview');
-  if (el) el.value = url || getShareUrl();
+  if (el) el.value = url || buildShareUrl(readShareOptionsFromUi ? normalizeShareOptions(shareOptions) : shareOptions);
+}
+function activeShareOptions() {
+  const replayOn = !!(typeof replayActive !== 'undefined' && replayActive && (replayFollowAddress || (typeof compReplayShareServerId === 'function' && compReplayShareServerId())));
+  const radioPlaying = (() => { try { const r = getRadioShareState(); return !!(r && r.playing); } catch (_) { return false; } })();
+  const compActive = !!(typeof activeCompServerId === 'function' && activeCompServerId());
+  return normalizeShareOptions({
+    position: true,
+    aircraft: !!(typeof activeTrackAddress === 'function' ? activeTrackAddress() : activeTrackAddress),
+    replay: replayOn,
+    cine: !!(typeof cinematicMode !== 'undefined' && cinematicMode),
+    layers: true,
+    track: true,
+    comp: compActive,
+    radio: radioPlaying,
+  });
 }
 function openShareViewModal() {
   if (!shareViewModal) return;
+  shareOptions = saveShareOptions(activeShareOptions());
   syncShareOptionsUi();
   shareViewModal.hidden = false;
   btnShareView?.setAttribute('aria-expanded', 'true');
   const status = $('shareCopyStatus');
   if (status) status.textContent = '';
-  syncShareUrlPreview(getShareUrl());
+  syncShareUrlPreview();
 }
 function closeShareViewModal() {
   if (!shareViewModal || shareViewModal.hidden) return;
@@ -10442,7 +10408,7 @@ for (const id of ['shareOptPosition','shareOptAircraft','shareOptReplay','shareO
   $(id)?.addEventListener('change', () => {
     readShareOptionsFromUi();
     updateUrlHash(true);
-    syncShareUrlPreview(getShareUrl());
+    syncShareUrlPreview();
   });
 }
 $('shareUrlPreview')?.addEventListener('click', async (event) => {
@@ -10498,7 +10464,7 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     if (ok) showToast(`Short link copied: #c=${data.id}`);
   } catch (err) {
     // Fallback to local compact hash when server shortlink fails.
-    const url = getShareUrl();
+    const url = buildShareUrl(normalizeShareOptions(shareOptions));
     syncShareUrlPreview(url);
     const ok = await copyTextToClipboard(url, 'Link copied', { silent: true });
     if (status) status.textContent = ok ? 'Shortlink failed; copied long link.' : 'Copy failed.';

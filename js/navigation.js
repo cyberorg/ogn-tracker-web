@@ -333,14 +333,112 @@ function buildShareState() {
   };
 }
 
+function buildExtendedHash(state, opts) {
+  const o = normalizeShareOptions(opts);
+  const s = state || buildShareState();
+  const lat = Number.isFinite(s.lat) ? Number(s.lat).toFixed(4) : '';
+  const lon = Number.isFinite(s.lon) ? Number(s.lon).toFixed(4) : '';
+  const zoom = Number.isFinite(s.zoom) ? String(Math.max(1, Math.min(18, Math.round(s.zoom)))) : '';
+  const addr = (o.aircraft && s.addr) ? encodeURIComponent(String(s.addr)) : '';
+  const view = (o.position && s.view) ? String(s.view) : '';
+  let replaySuffix = '';
+  const rp = (o.replay && s.replay) ? s.replay : null;
+  const compId = rp && rp.comp ? String(rp.comp) : '';
+  if (rp && (Number.isFinite(rp.ts) || compId)) {
+    const cam = (rp.cam === 'cc' || rp.cam === 'fpv') ? rp.cam : '';
+    const ts = (Number.isFinite(rp.ts) && rp.ts > 0) ? String(Math.floor(rp.ts)) : '';
+    const range = Number.isFinite(rp.range) ? String(Math.max(0, Math.round(rp.range))) : '';
+    replaySuffix = `,${ts},${range},${cam}`;
+  }
+  if (compId) {
+    replaySuffix = replaySuffix ? `${replaySuffix},${encodeURIComponent(compId)}` : `,,,,${encodeURIComponent(compId)}`;
+  }
+  const parts = [`${lat},${lon},${zoom},${addr},${view}${replaySuffix}`];
+  if (o.cine) parts.push(`cine=${s.cine && s.cine.on ? 1 : 0}`);
+  if (o.layers && s.layers) {
+    if (s.layers.base && SHARE_BASES.includes(s.layers.base)) parts.push(`base=${encodeURIComponent(s.layers.base)}`);
+    if (Array.isArray(s.layers.overlays)) {
+      const ovs = s.layers.overlays.filter(k => SHARE_OVERLAY_KEYS.includes(k));
+      parts.push(`ly=${encodeURIComponent(ovs.join('.'))}`);
+    }
+  }
+  if (o.track && s.track) {
+    const tv = s.track.visible ? 1 : 0;
+    const tm = s.track.vario ? 1 : 0;
+    const tw = encodeURIComponent(String(s.track.window ?? '43200'));
+    parts.push(`trk=${tv}.${tm}.${tw}`);
+  }
+  if (o.comp && s.comp && s.comp.id) parts.push(`ac=${encodeURIComponent(String(s.comp.id))}`);
+  if (o.radio && s.radio && s.radio.uuid && s.radio.playing) parts.push(`rad=${encodeURIComponent(String(s.radio.uuid))}`);
+  if (o.replay && rp && Number.isFinite(rp.speed) && rp.speed > 0) parts.push(`rsp=${encodeURIComponent(String(Math.round(rp.speed)))}`);
+  return '#' + parts.join(',');
+}
+
+function parseExtendedHash(hash) {
+  const raw = String(hash || '').replace(/^#/, '');
+  if (!raw || raw.startsWith('s=') || raw.startsWith('c=')) return null;
+  const parts = raw.split(',');
+  const lat = parseFloat(parts[0]), lon = parseFloat(parts[1]), z = parseInt(parts[2], 10);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon) || !Number.isFinite(z)) return null;
+  const p3 = parts[3] ?? '';
+  const p4 = parts[4] ?? '';
+  // Backward compat positional parsing (same as old).
+  const viewTokens = new Set(['osm','terrain','sat','liberty','topo','sat3d']);
+  const p3View = viewTokens.has(String(p3).trim().toLowerCase());
+  const p4View = viewTokens.has(String(p4).trim().toLowerCase());
+  const aircraftToken = p4View ? p3 : (p3View ? '' : p3);
+  const viewToken = p4View ? p4 : (p3View ? p3 : '');
+  const rpTs = parseInt(parts[5] ?? '', 10);
+  const rpRangeParsed = parseInt(parts[6] ?? '', 10);
+  const rpCam = String(parts[7] ?? '').toLowerCase();
+  let rpComp = String(parts[8] ?? '').trim();
+  try { rpComp = decodeURIComponent(rpComp).trim(); } catch (_) {}
+  const out = { v: 1, lat, lon, zoom: Math.max(1, Math.min(18, z)), view: viewToken, addr: aircraftToken };
+  if ((Number.isFinite(rpTs) && rpTs > 0) || rpComp) {
+    out.replay = {};
+    if (Number.isFinite(rpTs) && rpTs > 0) out.replay.ts = rpTs;
+    if (Number.isFinite(rpRangeParsed)) out.replay.range = rpRangeParsed;
+    if (rpCam === 'cc' || rpCam === 'fpv') out.replay.cam = rpCam;
+    if (rpComp) out.replay.comp = rpComp;
+  }
+  // Named extension tokens after the 9 positional slots.
+  for (let i = 9; i < parts.length; i++) {
+    const tok = parts[i];
+    if (!tok || tok.indexOf('=') === -1) continue;
+    const eq = tok.indexOf('=');
+    const k = tok.slice(0, eq);
+    const v = tok.slice(eq + 1);
+    if (k === 'cine') out.cine = { on: v === '1' };
+    else if (k === 'base') { out.layers = out.layers || {}; if (SHARE_BASES.includes(v)) out.layers.base = v; }
+    else if (k === 'ly') { out.layers = out.layers || {}; out.layers.overlays = v ? decodeURIComponent(v).split('.').filter(x => SHARE_OVERLAY_KEYS.includes(x)) : []; }
+    else if (k === 'trk') {
+      const [tv, tm, ...twRest] = v.split('.');
+      const tw = twRest.join('.');
+      out.track = { visible: tv === '1', vario: tm === '1', window: decodeURIComponent(tw || '43200') };
+    }
+    else if (k === 'ac') out.comp = { id: decodeURIComponent(v) };
+    else if (k === 'rad') out.radio = { uuid: decodeURIComponent(v), playing: true };
+    else if (k === 'rsp') { out.replay = out.replay || {}; const n = Number(v); if (Number.isFinite(n) && n > 0) out.replay.speed = n; }
+  }
+  return out;
+}
+
+function buildLegacyHash() {
+  return buildExtendedHash(buildShareState(), (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS);
+}
+
+function buildShareUrl(opts) {
+  const state = buildShareState();
+  const hash = buildExtendedHash(state, opts || ((typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS));
+  return `${location.origin}${location.pathname}${hash}`;
+}
+
 function updateUrlHash(force = false) {
   const doUpdate = () => {
     ctx._urlHashLastMs = Date.now();
     ctx._urlHashTimer = null;
     const c = ctx.map().getCenter();
-    const opts = (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS;
-    const state = buildShareState();
-    const hash = encodeShareState(state, opts);
+    const hash = buildLegacyHash();
     // Preserve any list-mode history marker when the map hash changes.
     if (location.hash !== hash) history.replaceState(history.state, '', hash);
     try { localStorage.setItem('ogn_viewport', JSON.stringify({ lat: c.lat, lon: c.lng, zoom: ctx.map().getZoom() })); } catch (_) {}
@@ -476,4 +574,4 @@ export function initNavigation(c) {
   ctx = c;
 }
 
-export { loadHashAircraft, updateUrlHash, openAircraftOnMap, encodeShareState, decodeShareState, buildShareState, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS, SHARE_OPTS_KEY };
+export { loadHashAircraft, updateUrlHash, openAircraftOnMap, encodeShareState, decodeShareState, buildShareState, buildShareUrl, buildExtendedHash, parseExtendedHash, loadShareOptions, saveShareOptions, normalizeShareOptions, SHARE_DEFAULTS, SHARE_OPTS_KEY };
