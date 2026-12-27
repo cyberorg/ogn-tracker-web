@@ -1505,6 +1505,11 @@ function stepLiveFollowSmooth(nowMs) {
   s.confidence = Number.isFinite(s.confidence)
     ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
   const confidence = s.confidence;
+  // Stale once past the same cutoff that stops motion below: the pose is
+  // frozen by design, but renderers should show it as last-known, not live.
+  // (No stale descent here — a followed aircraft keeps its frozen pose so
+  // the camera never chases a ghost landing.)
+  s.stale = ageMs > maxAge * 3;
   // Motion is NOT scaled by confidence: fading it made the pose fall behind the
   // aircraft and then lurch when a packet restored it (the wall/hammer cycle).
   // A stale target only stops the steering correction; travel continues at the

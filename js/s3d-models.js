@@ -13,15 +13,15 @@ export function initS3DModels({ three, resolveColor, theme }) {
 const S3D_ARROW_LEN = 12;       // dart length in model units; also size fallback
 const S3D_ARROW_WIDTH = 9;
 const S3D_ARROW_HEIGHT = 3.5;
-const S3D_ARROW_PX = 72;        // on-screen aircraft marker size at every zoom
-const S3D_STATION_PX = 30;      // ground-station marker size
-const S3D_PARAGLIDER_PX = 72;   // paraglider marker size at every zoom
-const S3D_GLIDER_PX = 92;       // sailplane/glider marker size at every zoom
-const S3D_HANG_GLIDER_PX = 72;   // hang glider marker size at every zoom
-const S3D_HELICOPTER_PX = 72;    // helicopter marker size at every zoom
-const S3D_JET_PX = 72;           // jet/passenger aircraft marker size at every zoom
-const S3D_POWERED_PX = 72;       // powered/propeller aircraft marker size at every zoom
-const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
+const S3D_ARROW_PX = 144;        // on-screen aircraft marker size at every zoom
+const S3D_STATION_PX = 60;       // ground-station marker size
+const S3D_PARAGLIDER_PX = 144;   // paraglider marker size at every zoom
+const S3D_GLIDER_PX = 184;       // sailplane/glider marker size at every zoom
+const S3D_HANG_GLIDER_PX = 144;  // hang glider marker size at every zoom
+const S3D_HELICOPTER_PX = 144;   // helicopter marker size at every zoom
+const S3D_JET_PX = 144;          // jet/passenger aircraft marker size at every zoom
+const S3D_POWERED_PX = 144;      // powered/propeller aircraft marker size at every zoom
+const S3D_DRONE_PX = 144;        // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 2;                      // slim continuous track line (2 px)
 const S3D_PROGRESS_PX = S3D_TRACK_PX * 1.25; // replay progress is only slightly heavier
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
@@ -465,6 +465,7 @@ function s3dFlattenModel(group) {
   group.updateMatrixWorld(true);
   const meshPositions = [], meshColors = [];
   const linePositions = [], lineColors = [];
+  const keptLines = [];
   const v = new THREE.Vector3();
   group.traverse(child => {
     const pos = child.geometry?.attributes?.position;
@@ -482,16 +483,30 @@ function s3dFlattenModel(group) {
       const col = child.geometry.attributes.color;
       const materialColor = child.material?.color || new THREE.Color(0xffffff);
       const opacity = child.material?.opacity ?? 1;
+      const isSuspension = !!child.userData?.s3dSuspensionLines;
+      const lp = isSuspension ? [] : linePositions;
+      const lc = isSuspension ? [] : lineColors;
       for (let i = 0; i < pos.count; i++) {
         v.fromBufferAttribute(pos, i).applyMatrix4(matrix);
-        linePositions.push(v.x, v.y, v.z);
+        lp.push(v.x, v.y, v.z);
         if (col && col.itemSize === 4) {
-          lineColors.push(col.getX(i), col.getY(i), col.getZ(i), col.getW(i));
+          lc.push(col.getX(i), col.getY(i), col.getZ(i), col.getW(i));
         } else if (col) {
-          lineColors.push(col.getX(i), col.getY(i), col.getZ(i), opacity);
+          lc.push(col.getX(i), col.getY(i), col.getZ(i), opacity);
         } else {
-          lineColors.push(materialColor.r, materialColor.g, materialColor.b, opacity);
+          lc.push(materialColor.r, materialColor.g, materialColor.b, opacity);
         }
+      }
+      if (isSuspension) {
+        const g = new THREE.BufferGeometry();
+        g.setAttribute('position', new THREE.Float32BufferAttribute(lp, 3));
+        g.setAttribute('color', new THREE.Float32BufferAttribute(lc, 4));
+        const m = new THREE.LineBasicMaterial({ vertexColors: true, transparent: true, depthTest: true, depthWrite: false });
+        const ls = new THREE.LineSegments(g, m);
+        ls.frustumCulled = false;
+        ls.renderOrder = 2;
+        ls.userData.s3dSuspensionLines = true;
+        keptLines.push({ obj: ls, positions: lp });
       }
     }
   });
@@ -516,7 +531,8 @@ function s3dFlattenModel(group) {
 
   let minX = Infinity, minY = Infinity, minZ = Infinity;
   let maxX = -Infinity, maxY = -Infinity, maxZ = -Infinity;
-  for (const positions of [meshPositions, linePositions]) {
+  const bboxPositions = [meshPositions, linePositions, ...keptLines.map(k => k.positions)];
+  for (const positions of bboxPositions) {
     for (let i = 0; i < positions.length; i += 3) {
       const x = positions[i], y = positions[i + 1], z = positions[i + 2];
       if (x < minX) minX = x;
@@ -529,6 +545,7 @@ function s3dFlattenModel(group) {
   }
   const out = new THREE.Group();
   out.add(mesh, lines);
+  for (const k of keptLines) out.add(k.obj);
   out.userData.mesh = mesh;
   out.userData.lines = lines;
   out.userData.modelSize = Math.max(maxX - minX, maxY - minY, maxZ - minZ) || S3D_ARROW_LEN;
@@ -2994,7 +3011,7 @@ function s3dBuildMarkerTemplate(type, colorHex, lod = 'low') {
   template.userData.key = key;
   template.userData.modelId = isStation ? 'station' : (isParaglider ? 'paraglider' : (isGlider ? 'glider' : (isHangGlider ? 'hangglider' : (isHelicopter ? 'helicopter' : (isJet ? 'jet' : (isPowered ? 'powered' : (isDrone ? 'drone' : 'dart')))))));
   template.userData.markerPx = (lod === 'selected' || lod === 'selectedHi')
-    ? 72
+    ? 144
     : (isStation ? S3D_STATION_PX : (isParaglider ? S3D_PARAGLIDER_PX : (isGlider ? S3D_GLIDER_PX : (isHangGlider ? S3D_HANG_GLIDER_PX : (isHelicopter ? S3D_HELICOPTER_PX : (isJet ? S3D_JET_PX : (isPowered ? S3D_POWERED_PX : (isDrone ? S3D_DRONE_PX : S3D_ARROW_PX))))))));
   s3dMarkerTemplates.set(key, template);
   while (s3dMarkerTemplates.size > S3D_TEMPLATE_CACHE_MAX) {

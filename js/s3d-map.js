@@ -2160,10 +2160,30 @@ function s3dCreateArrowLayer() {
         // 2D icons (sustained low speed + AGL evidence) and veto with a known
         // high AGL, so only genuinely parked aircraft lose their model.
         const gAgl = arrowCtx.rawAglFor(item.popupData || {});
-        const gInferredStationary = (!gStale && Number.isFinite(gSpeed) && gSpeed < 5)
+        const gSpeedLow = !gStale && Number.isFinite(gSpeed) && gSpeed < 5;
+        let lowSpeedSamples = gSpeedLow ? 1 : 0;
+        const aglSamples = (typeof arrowCtx.lastAglPosCache === 'function' && item?.popupData?.address)
+          ? arrowCtx.lastAglPosCache().get(item.popupData.address)
+          : null;
+        if (gSpeedLow && Array.isArray(aglSamples) && aglSamples.length) {
+          lowSpeedSamples = 0;
+          for (let i = aglSamples.length - 1; i >= 0 && lowSpeedSamples < 2; i--) {
+            const sp = aglSamples[i]?.speed;
+            if (Number.isFinite(sp) && sp < 5) lowSpeedSamples++;
+            else break;
+          }
+        }
+        const gInferredStationary = (gSpeedLow && lowSpeedSamples >= 2)
           ? arrowCtx.inferActivityFor(item.popupData || {}) === 'Stationary'
           : false;
-        const gLanded = gDeviceLanded || (gInferredStationary && !(Number.isFinite(gAgl) && gAgl > 40));
+        const gLandedNow = gDeviceLanded || (gInferredStationary && Number.isFinite(gAgl) && gAgl <= 40);
+        // Hysteresis: brief slow/thermalling dips must not flip an airborne
+        // marker to the small landed DOM icon; require sustained landed state.
+        // Ungate immediately when it moves again.
+        const gNowMs = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+        if (gLandedNow) { if (!item._gLandedSince) item._gLandedSince = gNowMs; }
+        else item._gLandedSince = 0;
+        const gLanded = gLandedNow && (gNowMs - item._gLandedSince) >= 15000;
         const isRetrieveMarker = !!(item?.popupData?.address && typeof arrowCtx.compIsRetrieve === 'function' && arrowCtx.compIsRetrieve(item.popupData.address));
         // Car markers (inferred Driving / device Vehicle) and walking markers
         // (FANET/inferred Walking) are DOM markers by design: the van/walker
@@ -2171,7 +2191,15 @@ function s3dCreateArrowLayer() {
         // emphasized or not. Retrieve markers stay DOM-only too.
         const isCarMarker = !!item._isCarMarker;
         const isWalkingMarker = !!item._isWalkingMarker;
+        // Extrapolation-stale live markers (no packet past the motion
+        // cutoff) lose their model too: the DOM icon replaces it, so a
+        // silent aircraft stops hanging mid-air as a live-looking model.
+        // The followed aircraft is exempt — its pose comes from
+        // liveFollowSmooth, not _liveExtrap, and must keep its model.
+        const gStaleExtrap = !!item._liveExtrap?.stale &&
+          !(liveAddr && arrowCtx.followedAddress() === liveAddr);
         const gated = isRetrieveMarker || isCarMarker || isWalkingMarker ||
+          (gStaleExtrap && type !== arrowCtx.S3D_STATION_TYPE()) ||
           (!emphasized && type !== arrowCtx.S3D_STATION_TYPE() &&
             (zoomNow < arrowCtx.S3D_MODEL_ZOOM_GATE() || gLanded));
         if (gated) {
@@ -2260,8 +2288,7 @@ function s3dCreateArrowLayer() {
         // speed (often 0) - a data gap, not a landed aircraft. Halving there
         // made the marker flicker at half size on every gap, several times a
         // second at 20x.
-        const landedModel = type !== arrowCtx.S3D_STATION_TYPE() && !staleModel && !item._replayNoFix &&
-          Number.isFinite(speedModel) && speedModel < 5;
+        const landedModel = type !== arrowCtx.S3D_STATION_TYPE() && !staleModel && !item._replayNoFix && gLanded;
         const landedScale = landedModel ? 0.5 : 1;
         const dimModel = staleModel ? 0.78 : 1;
         // Both branches share the fleet zoomScale; emphasized keeps a constant
@@ -2295,6 +2322,15 @@ function s3dCreateArrowLayer() {
           const realSpan = arrowCtx.S3D_TRUE_SPAN_M()[model.userData.modelId || fallbackId];
           if (Number.isFinite(spanX) && spanX > 0 && Number.isFinite(realSpan) && metersPerPixel > 0) {
             markerPx = realSpan / metersPerPixel;
+          }
+        } else if (type !== arrowCtx.S3D_STATION_TYPE()) {
+          // Shrink markers with camera distance (also shrinks on zoom-out as
+          // camera pulls away); labels stay fixed via domScale.
+          const cam = this.camera?.position;
+          if (cam) {
+            const dx = mcX - cam.x, dy = mcY - cam.y, dz = mcZ - cam.z;
+            const distM = Math.sqrt(dx * dx + dy * dy + dz * dz) / Math.max(1e-9, unit);
+            markerPx *= Math.max(0.35, Math.min(1, 1600 / Math.max(1, distM)));
           }
         }
         // The DOM halo/label follow the same half-size state and scale ratio.

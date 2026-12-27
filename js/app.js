@@ -2163,7 +2163,7 @@ const S3D_VOLUME_TERRAIN_CACHE_MAX = 60000;
 const S3D_PANEL_LINE_MAX_PX = 260;
 // Suspension lines are detail: below this marker size they collapse into noise
 // dots, so hide them (the canopy/harness still read fine without them).
-const S3D_PG_LINES_MIN_PX = 60;
+const S3D_PG_LINES_MIN_PX = 45;
 // Render the 3D WebGL canvas at (up to) native device resolution. MapLibre's
 // default maxCanvasSize of 4096 px silently lowers the pixel ratio on large or
 // HiDPI displays, which makes the focused aircraft's model look soft when
@@ -2764,15 +2764,15 @@ const S3D_SIMPLIFY_TOLERANCE_M = 10;
 const S3D_ARROW_LEN = 12;       // dart length in model units; also size fallback
 const S3D_ARROW_WIDTH = 9;
 const S3D_ARROW_HEIGHT = 3.5;
-const S3D_ARROW_PX = 72;        // on-screen aircraft marker size at every zoom
-const S3D_STATION_PX = 30;      // ground-station marker size
-const S3D_PARAGLIDER_PX = 72;   // paraglider marker size at every zoom
-const S3D_GLIDER_PX = 92;       // sailplane/glider marker size at every zoom
-const S3D_HANG_GLIDER_PX = 72;   // hang glider marker size at every zoom
-const S3D_HELICOPTER_PX = 72;    // helicopter marker size at every zoom
-const S3D_JET_PX = 72;           // jet/passenger aircraft marker size at every zoom
-const S3D_POWERED_PX = 72;       // powered/propeller aircraft marker size at every zoom
-const S3D_DRONE_PX = 72;         // drone/UAV marker size at every zoom
+const S3D_ARROW_PX = 144;        // on-screen aircraft marker size at every zoom
+const S3D_STATION_PX = 60;       // ground-station marker size
+const S3D_PARAGLIDER_PX = 144;   // paraglider marker size at every zoom
+const S3D_GLIDER_PX = 184;       // sailplane/glider marker size at every zoom
+const S3D_HANG_GLIDER_PX = 144;  // hang glider marker size at every zoom
+const S3D_HELICOPTER_PX = 144;   // helicopter marker size at every zoom
+const S3D_JET_PX = 144;          // jet/passenger aircraft marker size at every zoom
+const S3D_POWERED_PX = 144;      // powered/propeller aircraft marker size at every zoom
+const S3D_DRONE_PX = 144;        // drone/UAV marker size at every zoom
 const S3D_TRACK_PX = 1.5;                    // slim continuous track line
 const S3D_PROGRESS_PX = S3D_TRACK_PX; // keep replay progress at the same constant width
 const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
@@ -3051,6 +3051,7 @@ initS3dArrowLayer({
   getDisplayStatus: (...a) => getDisplayStatus(...a),
   rawAglFor: (...a) => rawAglFor(...a),
   inferActivityFor: (...a) => inferActivityFor(...a),
+  lastAglPosCache: () => lastAglPosCache,
   compIsRetrieve: (...a) => compIsRetrieve(...a),
   S3D_STATION_TYPE: () => S3D_STATION_TYPE,
   S3D_MODEL_ZOOM_GATE: () => S3D_MODEL_ZOOM_GATE,
@@ -4747,6 +4748,13 @@ initExtrapolation({
   altCorrectionM: (...a) => altCorrectionM(...a),
   LIVE_ALT_CORRECTION_TAU_MS: () => LIVE_ALT_CORRECTION_TAU_MS,
   LIVE_CORRECTION_TAU_MS: () => LIVE_CORRECTION_TAU_MS,
+  // Terrain height (AMSL m) at a frozen stale pose, for the low/sinking
+  // stale-descent clamp in s3dStepLiveExtrapolation; null when no DEM tile
+  // covers the point yet (descent then simply stays frozen).
+  groundElevationM: (lon, lat) => {
+    const g = aglGroundElevation(lon, lat);
+    return Number.isFinite(g) && g !== 0 ? g : null;
+  },
 });
 
 

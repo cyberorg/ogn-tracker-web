@@ -548,7 +548,7 @@ function ensureMarkerSmoothRaf() {
         item._s3dTargetLat = item._s3dTargetLon = item._s3dTargetAlt = null;
         item._s3dSmoothStart = null;
         item._liveExtrap = null;
-        item.el.classList.remove('s3d-extrapolated');
+        item.el.classList.remove('s3d-extrapolated', 's3d-stale-extrap');
         if (markChanged) markChanged(item);
         return false;
       }
@@ -563,6 +563,7 @@ function ensureMarkerSmoothRaf() {
           poseChanged = item.lat !== beforeLat || item.lon !== beforeLon || item.alt !== beforeAlt;
           if (poseChanged && markChanged) markChanged(item);
           item.el.classList.toggle('s3d-extrapolated', !!pose.interpolated);
+          item.el.classList.toggle('s3d-stale-extrap', !!pose.stale);
           // The custom-layer render re-projects every marker each frame. Only
           // position the DOM here when that loop is not running (2D/paused),
           // otherwise this would double the per-frame matrix projections.
@@ -657,6 +658,10 @@ function ensureMarkerSmoothRaf() {
           if (fp && Number.isFinite(fp.lat) && Number.isFinite(fp.lon)) pose = fp;
         }
         if (!pose) pose = liveCtx.s3dStepLiveExtrapolation(m, now);
+        if (pose) {
+          const el = typeof m.getElement === 'function' ? m.getElement() : null;
+          if (el) el.classList.toggle('live-stale-extrap', !!pose.stale);
+        }
         if (pose && Number.isFinite(pose.lat) && Number.isFinite(pose.lon)) {
           const cur = m.getLatLng();
           if (!cur || cur.lat !== pose.lat || cur.lng !== pose.lon) {
@@ -1259,7 +1264,9 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     corrAlongM = Math.max(-4000, Math.min(4000, north * Math.cos(rad) + east * Math.sin(rad)));
     corrLateralM = -north * Math.sin(rad) + east * Math.cos(rad);
     poseAlt = prev.alt;
-    if (prev.alt != null && targetAlt != null) corrAltM = extrapCtx.altCorrectionM(prev.alt, targetAlt);
+    // A stale descent already in progress must not be undone by easing back
+    // up toward the (old) packet altitude on every reseed of the same fix.
+    if (prev.alt != null && targetAlt != null && !prev.staleDescent) corrAltM = extrapCtx.altCorrectionM(prev.alt, targetAlt);
     // A pose seeded before any altitude was known (altitude-less packet at
     // creation) would keep corrAltM at 0 forever and render at the ground;
     // snap it to the first finite packet altitude instead.
@@ -1291,6 +1298,8 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     tFeedTurnDps: turnRateDps, tTurnRateDps: turnRateDps,
     corrAlongM, corrLateralM, corrAltM,
     speedFactor: keepPose && Number.isFinite(prev.speedFactor) ? prev.speedFactor : 1,
+    staleDescent: keepPose ? !!prev.staleDescent : false,
+    groundM: keepPose && Number.isFinite(prev.groundM) ? prev.groundM : null,
     targetLat, targetLon,
     confidence: keepPose ? (prev.confidence ?? 1) : 1,
     lastStepMs: performance.now(),
@@ -1305,7 +1314,7 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   const dt = Math.max(0, Math.min(200, nowMs - (s.lastStepMs || nowMs))) / 1000;
   s.lastStepMs = nowMs;
   if (s.alt == null && Number.isFinite(s.lastPacketAlt)) s.alt = s.lastPacketAlt;
-  if (Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
+  if (!s.staleDescent && Number.isFinite(s.corrAltM) && s.corrAltM !== 0) {
     const k = 1 - Math.exp(-Math.max(0, Math.min(200, dt * 1000)) / extrapCtx.LIVE_ALT_CORRECTION_TAU_MS());
     if (s.alt == null) s.alt = s.lastPacketAlt;
     if (s.alt != null) { s.alt += s.corrAltM * k; s.corrAltM *= (1 - k); }
@@ -1355,7 +1364,13 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   // within ~2 missed fixes.
   const motionCutoffMs = Math.max(extrapCtx.S3D_LIVE_EXTRAP_MAX_AGE_MS() * 4,
     Math.min(180000, Math.max(2 * (Number.isFinite(s.pktIntervalMs) ? s.pktIntervalMs : 0), maxAgeMs)));
-  const motionScale = ageMs > motionCutoffMs ? 0 : 0.4 + 0.6 * confidence;
+  // Past the cutoff the pose is no longer a live estimate but a last-known
+  // fix: flag it stale so renderers can drop the model/dim the marker
+  // instead of showing a frozen aircraft as live airborne. A genuinely new
+  // packet (age back under the cutoff) clears it on the next step.
+  const stale = ageMs > motionCutoffMs;
+  s.stale = stale;
+  const motionScale = stale ? 0 : 0.4 + 0.6 * confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
   if (moving && motionScale > 0 && dt > 0) {
     // Heading: bounded first-order follower toward the bearing to the target.
@@ -1406,7 +1421,36 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     // The next packet re-anchors (gap check in s3dSeedLiveExtrapolation).
     s.turnRateDps *= Math.exp(-dt / 1.5);
   }
-  return { lat: s.lat, lon: s.lon, alt: s.alt, interpolated: moving && confidence > 0 && dt > 0 };
+  // Stale + low + sinking: keep descending at the last smoothed sink rate
+  // until terrain contact instead of hanging mid-air forever (the classic
+  // "landed and tracker off" signature). Horizontal pose stays frozen —
+  // only altitude integrates — and the ground clamp needs a DEM value at
+  // the frozen pose; without one (or above 250 m AGL) the pose simply
+  // stays frozen and stale. Runs outside the moving branch because a
+  // stale-but-fast last packet still has moving=true with motionScale 0.
+  const wasStaleDescent = !!s.staleDescent;
+  s.staleDescent = false;
+  if (stale && dt > 0 && Number.isFinite(s.alt) && Number.isFinite(s.climbMps) && s.climbMps < -0.3) {
+    if (!Number.isFinite(s.groundM) && typeof extrapCtx.groundElevationM === 'function') {
+      const g = extrapCtx.groundElevationM(s.lon, s.lat);
+      if (Number.isFinite(g)) s.groundM = g;
+    }
+    if (Number.isFinite(s.groundM)) {
+      const agl = s.alt - s.groundM;
+      if (agl > 0 && agl < 250) {
+        s.alt = Math.max(s.groundM, s.alt + s.climbMps * dt);
+        s.staleDescent = true;
+      } else if (agl <= 0 && wasStaleDescent) {
+        // Touchdown latch: stay on the ground (and keep the alt correction
+        // suppressed) until a fresh packet unstales the marker.
+        s.alt = s.groundM;
+        s.staleDescent = true;
+      }
+    } else if (wasStaleDescent) {
+      s.staleDescent = true;
+    }
+  }
+  return { lat: s.lat, lon: s.lon, alt: s.alt, stale, interpolated: moving && confidence > 0 && dt > 0 && !stale };
 }
 
 export function initExtrapolation(c) {
