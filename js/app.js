@@ -738,6 +738,7 @@ let pendingHashLayers = null;
 let pendingHashTrack = null;
 let pendingHashComp = null;
 let pendingHashRadio = null;
+let pendingHashSettings = null;
 let pendingShareSettings = null; // shared-link layers/track/cine awaiting recipient confirmation
 let shareSettingsPromptEl = null;
 let pendingHashShortId = null;
@@ -813,15 +814,16 @@ if (location.hash.length > 1) {
       if (parsed.track) pendingHashTrack = parsed.track;
       if (parsed.comp && parsed.comp.id) pendingHashComp = { id: String(parsed.comp.id) };
       if (parsed.radio && parsed.radio.uuid) pendingHashRadio = parsed.radio;
+      if (parsed.settings && typeof parsed.settings === 'object') pendingHashSettings = parsed.settings;
     }
   }
 
-  // Shared-link settings (layers/track/cine) are NOT applied here: capture
-  // them as pending and let the recipient accept the differing ones in the
-  // share-settings prompt (shown once recipient prefs are in effect).
-  if (pendingHashLayers || pendingHashTrack || pendingHashCine) {
-    pendingShareSettings = captureShareSettings({ layers: pendingHashLayers, track: pendingHashTrack, cine: pendingHashCine });
-    pendingHashLayers = null; pendingHashTrack = null; pendingHashCine = null;
+  // Shared-link settings (layers/track/cine + app settings) are NOT applied
+  // here: capture them as pending and let the recipient accept the differing
+  // ones in the share-settings prompt (shown once recipient prefs are in effect).
+  if (pendingHashLayers || pendingHashTrack || pendingHashCine || pendingHashSettings) {
+    pendingShareSettings = captureShareSettings({ layers: pendingHashLayers, track: pendingHashTrack, cine: pendingHashCine, settings: pendingHashSettings });
+    pendingHashLayers = null; pendingHashTrack = null; pendingHashCine = null; pendingHashSettings = null;
   }
 }
 
@@ -5382,6 +5384,7 @@ initNavigation({
     } catch (_) { return null; }
   },
   getRadioShareState: () => { try { return getRadioShareState(); } catch (_) { return null; } },
+  getShareSettingsBlock: () => { try { return captureAppSettings(); } catch (_) { return null; } },
 });
 
 let _urlHashLastMs = 0;
@@ -10357,6 +10360,8 @@ function syncShareOptionsUi() {
   set('shareOptTrack', o.track);
   set('shareOptComp', o.comp);
   set('shareOptRadio', o.radio);
+  set('shareOptSettings', o.settings);
+  syncShareAllUi();
 }
 function readShareOptionsFromUi() {
   shareOptions = saveShareOptions({
@@ -10368,13 +10373,89 @@ function readShareOptionsFromUi() {
     track: !!$('shareOptTrack')?.checked,
     comp: !!$('shareOptComp')?.checked,
     radio: !!$('shareOptRadio')?.checked,
+    settings: !!$('shareOptSettings')?.checked,
   });
   return shareOptions;
+}
+const SHARE_OPT_IDS = ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio','shareOptSettings'];
+function syncShareAllUi() {
+  const all = $('shareOptAll');
+  if (!all) return;
+  const boxes = SHARE_OPT_IDS.map(id => $(id)).filter(Boolean);
+  all.checked = boxes.length > 0 && boxes.every(b => b.checked);
 }
 // --- Shared-link settings prompt ---
 // Layers/track/cine from a shared link are deferred: if they differ from the
 // recipient's current settings, a checklist card lets them apply only the
 // items they accept. Position/aircraft/view/replay/comp/radio apply as usual.
+function captureAppSettings() {
+  const mw = $('markerWindow')?.value || savedMarkerWindow || '900';
+  return {
+    u: { a: altUnit, s: speedUnit, t: tempUnit, c: climbUnit },
+    mw: String(mw),
+    lb: String(labelsMode || 'declutter'),
+    ls: String(listSort || 'name'),
+    rt: String(replayTimeMode || 'browser'),
+    vs: !!varioSoundOn,
+    vk: !!varioSoundSinkOn,
+    sl: !!cineSlowmoOn,
+    br: !!baroEnabled,
+    al: !!s3dAltitudeLine,
+    hc: !!s3dHighContrast,
+    hl: !!s3dHaloEnabled,
+    sh: !!s3dTrackShadow,
+    ms: String(s3dMarkerSize || 'L'),
+    np: !!notifyPinnedEnabled,
+    ns: !!notifyStarredEnabled,
+  };
+}
+function applyAppSettings(s) {
+  if (!s || typeof s !== 'object') return;
+  const u = (s.u && typeof s.u === 'object') ? s.u : null;
+  if (u) {
+    if (u.a === 'm' || u.a === 'ft') altUnit = u.a;
+    if (u.s === 'kmh' || u.s === 'kt' || u.s === 'mph') speedUnit = u.s;
+    if (u.t === 'c' || u.t === 'f') tempUnit = u.t;
+    if (u.c === 'mps' || u.c === 'fpm') climbUnit = u.c;
+  }
+  if (typeof s.mw === 'string' && [...($('markerWindow')?.options || [])].some(o => o.value === s.mw)) {
+    savedMarkerWindow = s.mw;
+    $('markerWindow').value = s.mw;
+  }
+  if (s.lb === 'none' || s.lb === 'declutter' || s.lb === 'all') {
+    labelsMode = s.lb;
+    savedLabelsMode = s.lb;
+    replayLabelsHidden = s.lb === 'none';
+    savedReplayLabelsHidden = replayLabelsHidden;
+  }
+  if (['name', 'type', 'climb', 'speed', 'status', 'latest'].includes(s.ls)) {
+    listSort = s.ls;
+    const sel = $('listSort');
+    if (sel) sel.value = s.ls;
+  }
+  if (s.rt === 'browser' || s.rt === 'track') replayTimeMode = s.rt;
+  if (typeof s.vs === 'boolean') { varioSoundOn = s.vs; varioSoundSinkOn = !!(s.vk && s.vs); }
+  if (typeof s.sl === 'boolean') setCineSlowmo(s.sl);
+  if (typeof s.br === 'boolean') setBaroEnabled(s.br);
+  if (typeof s.al === 'boolean') setS3dAltitudeLine(s.al);
+  if (typeof s.hc === 'boolean') setS3dHighContrast(s.hc);
+  if (typeof s.hl === 'boolean') setS3dHaloEnabled(s.hl);
+  if (typeof s.sh === 'boolean') setS3dTrackShadow(s.sh);
+  if (['S', 'M', 'L', 'true'].includes(s.ms)) setS3dMarkerSize(s.ms);
+  if (typeof s.np === 'boolean') notifyPinnedEnabled = s.np;
+  if (typeof s.ns === 'boolean') notifyStarredEnabled = s.ns;
+  try { syncUnitButtons(); } catch (_) {}
+  try { syncNotifyState(); } catch (_) {}
+  try { syncReplayLabelsToggle(); } catch (_) {}
+  try { syncReplayTimeToggle(); } catch (_) {}
+  try { syncVarioSoundState(); } catch (_) {}
+  try { syncS3dMarkerPrefs(); } catch (_) {}
+  try { syncReplaySlowmoButton(); } catch (_) {}
+  try { updateSearchUi(); } catch (_) {}
+  try { renderAircraftList(); } catch (_) {}
+  try { render(); } catch (_) {}
+  try { saveMenuPrefs(); } catch (_) {}
+}
 function captureShareSettings(src) {
   const out = {};
   if (src?.layers && typeof src.layers === 'object') {
@@ -10387,6 +10468,7 @@ function captureShareSettings(src) {
   }
   if (src?.track && typeof src.track === 'object') out.track = { ...src.track };
   if (src?.cine && typeof src.cine === 'object') out.cine = { on: !!src.cine.on };
+  if (src?.settings && typeof src.settings === 'object' && !Array.isArray(src.settings)) out.settings = { ...src.settings };
   return Object.keys(out).length ? out : null;
 }
 function currentShareSettings() {
@@ -10394,6 +10476,7 @@ function currentShareSettings() {
     layers: { base: savedBaseLayer, overlays: [...savedOverlays] },
     track: { visible: tracksVisible, vario: varioTrackMode, window: savedTrackWindow },
     cine: { on: cinematicMode },
+    settings: captureAppSettings(),
   };
 }
 function trackWindowLabel(v) {
@@ -10427,7 +10510,36 @@ function shareSettingsDiffs(p) {
       diffs.push({ key: 'trackWindow', label: `Track window: ${trackWindowLabel(cur.track.window)} → ${trackWindowLabel(p.track.window)}` });
     }
   }
+  if (p.settings && typeof p.settings === 'object') {
+    const a = JSON.stringify(normalizeAppSettings(cur.settings));
+    const b = JSON.stringify(normalizeAppSettings(p.settings));
+    if (a !== b) {
+      diffs.push({ key: 'settings', label: 'App settings: units, windows, labels, 3D & alerts' });
+    }
+  }
   return diffs;
+}
+function normalizeAppSettings(s) {
+  const src = (s && typeof s === 'object') ? s : {};
+  const u = (src.u && typeof src.u === 'object') ? src.u : {};
+  return {
+    u: { a: u.a || '', s: u.s || '', t: u.t || '', c: u.c || '' },
+    mw: String(src.mw ?? ''),
+    lb: String(src.lb ?? ''),
+    ls: String(src.ls ?? ''),
+    rt: String(src.rt ?? ''),
+    vs: !!src.vs,
+    vk: !!src.vk,
+    sl: !!src.sl,
+    br: !!src.br,
+    al: !!src.al,
+    hc: !!src.hc,
+    hl: !!src.hl,
+    sh: !!src.sh,
+    ms: String(src.ms ?? ''),
+    np: !!src.np,
+    ns: !!src.ns,
+  };
 }
 function applyPendingShareSettings(keys) {
   const p = pendingShareSettings;
@@ -10444,6 +10556,9 @@ function applyPendingShareSettings(keys) {
     if (keys.has('cine') && p.cine) {
       cinematicMode = !!p.cine.on;
       try { syncCineButton(); } catch (_) {}
+    }
+    if (keys.has('settings') && p.settings) {
+      applyAppSettings(p.settings);
     }
     let trackChanged = false;
     if (keys.has('trackVisible') && typeof p.track?.visible === 'boolean') { tracksVisible = p.track.visible; savedTracksVisible = p.track.visible; trackChanged = true; }
@@ -10507,6 +10622,7 @@ function activeShareOptions() {
     track: true,
     comp: compActive,
     radio: radioPlaying,
+    settings: true,
   });
 }
 function openShareViewModal() {
@@ -10535,13 +10651,24 @@ $('shareViewClose')?.addEventListener('click', (event) => {
   closeShareViewModal();
 });
 shareViewModal?.addEventListener('click', (event) => event.stopPropagation());
-for (const id of ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio']) {
+for (const id of SHARE_OPT_IDS) {
   $(id)?.addEventListener('change', () => {
     readShareOptionsFromUi();
+    syncShareAllUi();
     updateUrlHash(true);
     syncShareUrlPreview();
   });
 }
+$('shareOptAll')?.addEventListener('change', () => {
+  const on = !!$('shareOptAll')?.checked;
+  for (const id of SHARE_OPT_IDS) {
+    const el = $(id);
+    if (el) el.checked = on;
+  }
+  readShareOptionsFromUi();
+  updateUrlHash(true);
+  syncShareUrlPreview();
+});
 $('shareUrlPreview')?.addEventListener('click', async (event) => {
   event.preventDefault();
   const el = $('shareUrlPreview');
@@ -10552,6 +10679,60 @@ $('shareUrlPreview')?.addEventListener('click', async (event) => {
   const status = $('shareCopyStatus');
   if (status) status.textContent = ok ? 'Copied.' : 'Copy failed.';
   if (ok) showToast('Link copied');
+});
+function parseSharedLinkInputRaw(raw) {
+  const s = String(raw || '').trim();
+  if (!s) return null;
+  let hash = '';
+  if (s.includes('#')) hash = s.slice(s.indexOf('#') + 1);
+  else if (/^[cs]=/.test(s)) hash = s;
+  else if (/^[\w-]{4,32}$/.test(s)) return { shortId: s };
+  else if (s.includes(',')) hash = s;
+  else return null;
+  if (hash.startsWith('c=')) {
+    let id = hash.slice(2).trim();
+    try { id = decodeURIComponent(id); } catch (_) {}
+    return id ? { shortId: id } : null;
+  }
+  const compact = decodeShareState(hash);
+  const parsed = compact || parseExtendedHash(hash);
+  return parsed ? { state: parsed } : null;
+}
+async function applySharedLinkFromInput() {
+  const input = $('shareOpenUrlInput');
+  const status = $('shareOpenStatus');
+  const parsed = parseSharedLinkInputRaw(input?.value);
+  if (!parsed) {
+    if (status) status.textContent = 'Paste a shared link or #c= code.';
+    input?.focus();
+    return;
+  }
+  if (status) status.textContent = 'Loading…';
+  try {
+    let state = parsed.state || null;
+    if (parsed.shortId) {
+      const res = await proxyFetch(`ogn-proxy.php?share_get=${encodeURIComponent(parsed.shortId)}`, { cache: 'no-store' });
+      const data = await res.json().catch(() => null);
+      if (!res.ok || !data || !data.ok || !data.state) throw new Error('not found');
+      state = data.state;
+    }
+    if (!state) throw new Error('empty');
+    closeShareViewModal();
+    if (input) input.value = '';
+    if (status) status.textContent = '';
+    await applyResolvedShareState(state);
+    showToast('Shared view/settings opened');
+  } catch (_) {
+    if (status) status.textContent = 'Shared link not found or expired.';
+    showToast('Could not load shared link.');
+  }
+}
+$('btnShareOpen')?.addEventListener('click', (event) => {
+  event.preventDefault();
+  applySharedLinkFromInput();
+});
+$('shareOpenUrlInput')?.addEventListener('keydown', (event) => {
+  if (event.key === 'Enter') { event.preventDefault(); applySharedLinkFromInput(); }
 });
 async function createShareShortlink(state, customId) {
   const body = { state };
@@ -10586,6 +10767,7 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     if (!opts.track) delete filtered.track;
     if (!opts.comp) delete filtered.comp;
     if (!opts.radio) delete filtered.radio;
+    if (!opts.settings) delete filtered.settings;
     filtered.v = 1;
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;

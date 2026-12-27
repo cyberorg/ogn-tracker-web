@@ -5,7 +5,7 @@
 let ctx = null;
 
 const SHARE_OPTS_KEY = 'ogn_share_opts';
-const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true };
+const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, settings: true };
 // Stable overlay key order for compact encoding (must match app OVERLAY_KEYS).
 const SHARE_OVERLAY_KEYS = ['atmosphere', 'thermals1h', 'thermals', 'coverage', 'windAloft', 'windFlow', 'airspace', 'task', 'satelliteLabels', 'clouds', 'radar', 'profile', 'trackProfile', 'radio'];
 const SHARE_BASES = ['terrain', 'satellite', 'osm'];
@@ -98,6 +98,9 @@ function encodeShareState(state, opts) {
     if (s.radio.name) d.rd.n = String(s.radio.name).slice(0, 120);
     if (s.radio.url) d.rd.l = String(s.radio.url).slice(0, 500);
   }
+  if (o.settings && s.settings && typeof s.settings === 'object' && Object.keys(s.settings).length) {
+    d.st = s.settings;
+  }
   return '#s=' + b64uEncode(JSON.stringify(d));
 }
 
@@ -156,6 +159,7 @@ function decodeShareState(hash) {
       if (typeof obj.rd.n === 'string') out.radio.name = obj.rd.n;
       if (typeof obj.rd.l === 'string') out.radio.url = obj.rd.l;
     }
+    if (obj.st && typeof obj.st === 'object' && !Array.isArray(obj.st)) out.settings = obj.st;
     return out;
   } catch (_) {
     return null;
@@ -321,6 +325,7 @@ function buildShareState() {
   const track = (typeof ctx.getTrackShareState === 'function') ? ctx.getTrackShareState() : null;
   const comp = (typeof ctx.getCompShareState === 'function') ? ctx.getCompShareState() : null;
   const radio = (typeof ctx.getRadioShareState === 'function') ? ctx.getRadioShareState() : null;
+  const settings = (typeof ctx.getShareSettingsBlock === 'function') ? ctx.getShareSettingsBlock() : null;
   return {
     lat: c.lat, lon: c.lng, zoom: ctx.map().getZoom(),
     addr, view,
@@ -329,7 +334,8 @@ function buildShareState() {
     layers: layers ? { base: layers.baseLayer, overlays: layers.overlays || [] } : null,
     track,
     comp,
-    radio
+    radio,
+    settings
   };
 }
 
@@ -361,6 +367,9 @@ function buildExtendedHash(state, opts) {
   if (o.comp && s.comp && s.comp.id) namedParts.push(`ac=${encodeURIComponent(String(s.comp.id))}`);
   if (o.radio && s.radio && s.radio.uuid && s.radio.playing) namedParts.push(`rad=${encodeURIComponent(String(s.radio.uuid))}`);
   if (o.replay && rp && Number.isFinite(rp.speed) && rp.speed > 0) namedParts.push(`rsp=${encodeURIComponent(String(Math.round(rp.speed)))}`);
+  if (o.settings && s.settings && typeof s.settings === 'object' && Object.keys(s.settings).length) {
+    namedParts.push(`st=${b64uEncode(JSON.stringify(s.settings))}`);
+  }
   // Positional replay slots (ts,range,cam,comp) always occupy tokens 5-8
   // when any named token follows, so named tokens start at index 9 even
   // for older parsers; parseExtendedHash also accepts them anywhere.
@@ -433,6 +442,12 @@ function parseExtendedHash(hash) {
     else if (k === 'ac') out.comp = { id: decodeURIComponent(v) };
     else if (k === 'rad') out.radio = { uuid: decodeURIComponent(v), playing: true };
     else if (k === 'rsp') { out.replay = out.replay || {}; const n = Number(v); if (Number.isFinite(n) && n > 0) out.replay.speed = n; }
+    else if (k === 'st') {
+      try {
+        const o2 = JSON.parse(b64uDecode(v));
+        if (o2 && typeof o2 === 'object' && !Array.isArray(o2)) out.settings = o2;
+      } catch (_) {}
+    }
   }
   return out;
 }
