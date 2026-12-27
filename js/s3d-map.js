@@ -2323,7 +2323,7 @@ function s3dCreateArrowLayer() {
           if (Number.isFinite(spanX) && spanX > 0 && Number.isFinite(realSpan) && metersPerPixel > 0) {
             markerPx = realSpan / metersPerPixel;
           }
-        } else if (type !== arrowCtx.S3D_STATION_TYPE()) {
+        } else {
           // Shrink markers with camera distance (also shrinks on zoom-out as
           // camera pulls away); labels stay fixed via domScale.
           const cam = this.camera?.position;

@@ -1010,8 +1010,41 @@ function getRadioShareState() {
   return { uuid, name: st.name || '', url, playing: true };
 }
 
-function playRadioStationSnapshot(station) {
+async function fetchStationByUuid(uuid) {
+  if (!uuid) return null;
+  try {
+    const res = await proxyFetch(`https://de1.api.radio-browser.info/json/stations/byuuid/${encodeURIComponent(uuid)}`);
+    if (!res?.ok) return null;
+    const data = await res.json().catch(() => null);
+    const st = Array.isArray(data) ? data[0] : (data && data.stationuuid ? data : null);
+    return st && (st.url_resolved || st.url) ? st : null;
+  } catch (_) { return null; }
+}
+
+// Fill name/url on a shared-station snapshot (extended-comma rad= tokens
+// carry only the uuid). Order: loaded list, history/favorites, API lookup.
+async function resolveSharedStation(station) {
+  if (!station) return station;
+  const uuid = String(station.uuid || '');
+  const apply = (src) => {
+    if (!src) return;
+    if (!station.name && src.name) station.name = src.name;
+    const u = src.url_resolved || src.url || '';
+    if (!station.url && u) station.url = u;
+  };
+  if (uuid) {
+    const inList = S.stations.find(s => s.stationuuid === uuid);
+    if (inList) { apply(inList); return station; }
+    const known = [...(S.history || []), ...(S.favorites || [])].find(s => s.stationuuid === uuid);
+    if (known) { apply(known); return station; }
+  }
+  if (!station.url && uuid) apply(await fetchStationByUuid(uuid));
+  return station;
+}
+
+async function playRadioStationSnapshot(station) {
   if (!station || (!station.uuid && !station.url)) return false;
+  await resolveSharedStation(station);
   const uuid = String(station.uuid || '');
   const url = String(station.url || '');
   const name = String(station.name || 'Shared station');
@@ -1019,10 +1052,13 @@ function playRadioStationSnapshot(station) {
   let idx = uuid ? S.stations.findIndex(s => s.stationuuid === uuid) : -1;
   if (idx < 0 && url) idx = S.stations.findIndex(s => (s.url_resolved || s.url) === url);
   if (idx < 0) {
+    if (!url) return false;
     const stub = { stationuuid: uuid || `shared:${url}`, name, url_resolved: url, url, country: '' };
     S.stations.unshift(stub);
     idx = 0;
   }
+  const target = S.stations[idx];
+  if (!target || !(target.url_resolved || target.url)) return false;
   playIndex(idx);
   return true;
 }
@@ -1041,14 +1077,30 @@ function promptSharedRadioStation(station) {
   el.addEventListener('click', (e) => {
     const act = e.target?.closest?.('[data-act]')?.dataset?.act;
     if (act === 'play') {
-      playRadioStationSnapshot(station);
-      el.remove(); S._sharedPromptEl = null;
+      const btn = e.target?.closest?.('[data-act="play"]');
+      if (btn) { btn.disabled = true; btn.textContent = '…'; }
+      playRadioStationSnapshot(station).then((ok) => {
+        if (ok) { el.remove(); S._sharedPromptEl = null; return; }
+        if (btn) { btn.disabled = false; btn.textContent = 'Play'; }
+        const txt = el.querySelector('.radio-shared-prompt-text');
+        if (txt) txt.textContent = 'Could not load that station.';
+      }, () => { if (btn) { btn.disabled = false; btn.textContent = 'Play'; } });
     } else if (act === 'dismiss') {
       el.remove(); S._sharedPromptEl = null;
     }
   });
   wrap.appendChild(el);
   S._sharedPromptEl = el;
+  // Resolve the real station name in the background when the share carried
+  // only a uuid (extended-comma rad= token).
+  if (!station.name && station.uuid) {
+    resolveSharedStation(station).then(() => {
+      if (S._sharedPromptEl === el && station.name) {
+        const txt = el.querySelector('.radio-shared-prompt-text');
+        if (txt) txt.innerHTML = `Play radio: <b>${esc(station.name)}</b>?`;
+      }
+    }).catch(() => {});
+  }
   // Auto-dismiss after 20s (no autoplay).
   setTimeout(() => { if (S._sharedPromptEl === el) { try { el.remove(); } catch (_) {} S._sharedPromptEl = null; } }, 20000);
 }
