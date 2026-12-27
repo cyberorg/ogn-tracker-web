@@ -341,36 +341,39 @@ function buildExtendedHash(state, opts) {
   const zoom = Number.isFinite(s.zoom) ? String(Math.max(1, Math.min(18, Math.round(s.zoom)))) : '';
   const addr = (o.aircraft && s.addr) ? encodeURIComponent(String(s.addr)) : '';
   const view = (o.position && s.view) ? String(s.view) : '';
-  let replaySuffix = '';
   const rp = (o.replay && s.replay) ? s.replay : null;
   const compId = rp && rp.comp ? String(rp.comp) : '';
-  if (rp && (Number.isFinite(rp.ts) || compId)) {
-    const cam = (rp.cam === 'cc' || rp.cam === 'fpv') ? rp.cam : '';
-    const ts = (Number.isFinite(rp.ts) && rp.ts > 0) ? String(Math.floor(rp.ts)) : '';
-    const range = Number.isFinite(rp.range) ? String(Math.max(0, Math.round(rp.range))) : '';
-    replaySuffix = `,${ts},${range},${cam}`;
-  }
-  if (compId) {
-    replaySuffix = replaySuffix ? `${replaySuffix},${encodeURIComponent(compId)}` : `,,,,${encodeURIComponent(compId)}`;
-  }
-  const parts = [`${lat},${lon},${zoom},${addr},${view}${replaySuffix}`];
-  if (o.cine) parts.push(`cine=${s.cine && s.cine.on ? 1 : 0}`);
+  const namedParts = [];
+  if (o.cine) namedParts.push(`cine=${s.cine && s.cine.on ? 1 : 0}`);
   if (o.layers && s.layers) {
-    if (s.layers.base && SHARE_BASES.includes(s.layers.base)) parts.push(`base=${encodeURIComponent(s.layers.base)}`);
+    if (s.layers.base && SHARE_BASES.includes(s.layers.base)) namedParts.push(`base=${encodeURIComponent(s.layers.base)}`);
     if (Array.isArray(s.layers.overlays)) {
       const ovs = s.layers.overlays.filter(k => SHARE_OVERLAY_KEYS.includes(k));
-      parts.push(`ly=${encodeURIComponent(ovs.join('.'))}`);
+      namedParts.push(`ly=${encodeURIComponent(ovs.join('.'))}`);
     }
   }
   if (o.track && s.track) {
     const tv = s.track.visible ? 1 : 0;
     const tm = s.track.vario ? 1 : 0;
     const tw = encodeURIComponent(String(s.track.window ?? '43200'));
-    parts.push(`trk=${tv}.${tm}.${tw}`);
+    namedParts.push(`trk=${tv}.${tm}.${tw}`);
   }
-  if (o.comp && s.comp && s.comp.id) parts.push(`ac=${encodeURIComponent(String(s.comp.id))}`);
-  if (o.radio && s.radio && s.radio.uuid && s.radio.playing) parts.push(`rad=${encodeURIComponent(String(s.radio.uuid))}`);
-  if (o.replay && rp && Number.isFinite(rp.speed) && rp.speed > 0) parts.push(`rsp=${encodeURIComponent(String(Math.round(rp.speed)))}`);
+  if (o.comp && s.comp && s.comp.id) namedParts.push(`ac=${encodeURIComponent(String(s.comp.id))}`);
+  if (o.radio && s.radio && s.radio.uuid && s.radio.playing) namedParts.push(`rad=${encodeURIComponent(String(s.radio.uuid))}`);
+  if (o.replay && rp && Number.isFinite(rp.speed) && rp.speed > 0) namedParts.push(`rsp=${encodeURIComponent(String(Math.round(rp.speed)))}`);
+  // Positional replay slots (ts,range,cam,comp) always occupy tokens 5-8
+  // when any named token follows, so named tokens start at index 9 even
+  // for older parsers; parseExtendedHash also accepts them anywhere.
+  let replaySuffix = '';
+  if (rp && (Number.isFinite(rp.ts) || compId)) {
+    const cam = (rp.cam === 'cc' || rp.cam === 'fpv') ? rp.cam : '';
+    const ts = (Number.isFinite(rp.ts) && rp.ts > 0) ? String(Math.floor(rp.ts)) : '';
+    const range = Number.isFinite(rp.range) ? String(Math.max(0, Math.round(rp.range))) : '';
+    replaySuffix = `,${ts},${range},${cam},${compId ? encodeURIComponent(compId) : ''}`;
+  } else if (namedParts.length) {
+    replaySuffix = ',,,,';
+  }
+  const parts = [`${lat},${lon},${zoom},${addr},${view}${replaySuffix}`, ...namedParts];
   return '#' + parts.join(',');
 }
 
@@ -388,10 +391,22 @@ function parseExtendedHash(hash) {
   const p4View = viewTokens.has(String(p4).trim().toLowerCase());
   const aircraftToken = p4View ? p3 : (p3View ? '' : p3);
   const viewToken = p4View ? p4 : (p3View ? p3 : '');
-  const rpTs = parseInt(parts[5] ?? '', 10);
-  const rpRangeParsed = parseInt(parts[6] ?? '', 10);
-  const rpCam = String(parts[7] ?? '').toLowerCase();
-  let rpComp = String(parts[8] ?? '').trim();
+  // Tokens from index 5: bare tokens fill the positional replay slots
+  // (ts,range,cam,comp) in order; tokens containing '=' are named
+  // extensions wherever they appear. Older builds omitted the replay
+  // slots entirely when no replay was active, shifting named tokens
+  // down into slots 5-8 — those URLs must not yield a phantom comp id.
+  const replayTokens = [];
+  const namedTokens = [];
+  for (let i = 5; i < parts.length; i++) {
+    const tok = parts[i] ?? '';
+    if (tok.includes('=')) namedTokens.push(tok);
+    else replayTokens.push(tok);
+  }
+  const rpTs = parseInt(replayTokens[0] ?? '', 10);
+  const rpRangeParsed = parseInt(replayTokens[1] ?? '', 10);
+  const rpCam = String(replayTokens[2] ?? '').toLowerCase();
+  let rpComp = String(replayTokens[3] ?? '').trim();
   try { rpComp = decodeURIComponent(rpComp).trim(); } catch (_) {}
   const out = { v: 1, lat, lon, zoom: Math.max(1, Math.min(18, z)), view: viewToken, addr: aircraftToken };
   if ((Number.isFinite(rpTs) && rpTs > 0) || rpComp) {
@@ -401,10 +416,9 @@ function parseExtendedHash(hash) {
     if (rpCam === 'cc' || rpCam === 'fpv') out.replay.cam = rpCam;
     if (rpComp) out.replay.comp = rpComp;
   }
-  // Named extension tokens after the 9 positional slots.
-  for (let i = 9; i < parts.length; i++) {
-    const tok = parts[i];
-    if (!tok || tok.indexOf('=') === -1) continue;
+  // Named extension tokens.
+  for (const tok of namedTokens) {
+    if (!tok) continue;
     const eq = tok.indexOf('=');
     const k = tok.slice(0, eq);
     const v = tok.slice(eq + 1);
