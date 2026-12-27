@@ -738,6 +738,8 @@ let pendingHashLayers = null;
 let pendingHashTrack = null;
 let pendingHashComp = null;
 let pendingHashRadio = null;
+let pendingShareSettings = null; // shared-link layers/track/cine awaiting recipient confirmation
+let shareSettingsPromptEl = null;
 let pendingHashShortId = null;
 let shareOptions = loadShareOptions();
 const HASH_VIEW_TOKENS = {
@@ -806,7 +808,7 @@ if (location.hash.length > 1) {
           speed: Number.isFinite(parsed.replay.speed) && parsed.replay.speed > 0 ? parsed.replay.speed : null
         };
       }
-      if (parsed.cine && parsed.cine.on) pendingHashCine = { on: true, shot: parsed.cine.shot || null };
+      if (parsed.cine) pendingHashCine = { on: !!parsed.cine.on, shot: parsed.cine.shot || null };
       if (parsed.layers) pendingHashLayers = parsed.layers;
       if (parsed.track) pendingHashTrack = parsed.track;
       if (parsed.comp && parsed.comp.id) pendingHashComp = { id: String(parsed.comp.id) };
@@ -814,24 +816,12 @@ if (location.hash.length > 1) {
     }
   }
 
-  // Shared-link layer state overrides saved prefs (pendingHashView applies later).
-  if (pendingHashLayers && typeof pendingHashLayers === 'object') {
-    if (typeof pendingHashLayers.base === 'string' && pendingHashLayers.base) {
-      savedBaseLayer = pendingHashLayers.base;
-    }
-    if (Array.isArray(pendingHashLayers.overlays)) {
-      savedOverlays = pendingHashLayers.overlays.filter(v => typeof v === 'string');
-      if (!savedOverlays.includes('atmosphere')) savedOverlays.push('atmosphere');
-    }
-  }
-  if (pendingHashTrack && typeof pendingHashTrack === 'object') {
-    if (typeof pendingHashTrack.visible === 'boolean') { tracksVisible = pendingHashTrack.visible; savedTracksVisible = pendingHashTrack.visible; }
-    // varioTrackMode is declared later (initialized from savedVarioTrackMode), so only set the saved value here.
-    if (typeof pendingHashTrack.vario === 'boolean') { savedVarioTrackMode = pendingHashTrack.vario; }
-    if (pendingHashTrack.window != null && pendingHashTrack.window !== '') { savedTrackWindow = String(pendingHashTrack.window); }
-  }
-  if (pendingHashCine && pendingHashCine.on) {
-    cinematicMode = true;
+  // Shared-link settings (layers/track/cine) are NOT applied here: capture
+  // them as pending and let the recipient accept the differing ones in the
+  // share-settings prompt (shown once recipient prefs are in effect).
+  if (pendingHashLayers || pendingHashTrack || pendingHashCine) {
+    pendingShareSettings = captureShareSettings({ layers: pendingHashLayers, track: pendingHashTrack, cine: pendingHashCine });
+    pendingHashLayers = null; pendingHashTrack = null; pendingHashCine = null;
   }
 }
 
@@ -1703,6 +1693,11 @@ initS3dMarkers({
   refresh3DPopup: (...a) => refresh3DPopup(...a),
   S3D_STATION_TYPE: () => S3D_STATION_TYPE,
   S3D_STATION_PX: () => S3D_STATION_PX,
+  S3D_ARROW_LEN: () => S3D_ARROW_LEN,
+  S3D_ARROW_WIDTH: () => S3D_ARROW_WIDTH,
+  S3D_ARROW_HEIGHT: () => S3D_ARROW_HEIGHT,
+  S3D_TRACK_PX: () => S3D_TRACK_PX,
+  S3D_PROGRESS_PX: () => S3D_PROGRESS_PX,
   S3D_PARAGLIDER_PX: () => S3D_PARAGLIDER_PX,
   S3D_GLIDER_PX: () => S3D_GLIDER_PX,
   S3D_HANG_GLIDER_PX: () => S3D_HANG_GLIDER_PX,
@@ -9419,6 +9414,14 @@ updateMapAttribution();
 syncBuildStamp();
 bringToFront($('mapFilterControl'));
 applySavedMenuPrefs();
+if (pendingShareSettings) {
+  // View mode applies below, but keep the recipient's base layer until the
+  // shared one is accepted in the settings prompt.
+  if (pendingHashView && shareSettingsDiffs(pendingShareSettings).some(d => d.key === 'base')) {
+    pendingHashView = { ...pendingHashView, base: savedBaseLayer };
+  }
+  showShareSettingsPrompt(pendingShareSettings);
+}
 applyHashView();
 syncListFilterPill();
 syncUnitButtons();
@@ -10368,6 +10371,125 @@ function readShareOptionsFromUi() {
   });
   return shareOptions;
 }
+// --- Shared-link settings prompt ---
+// Layers/track/cine from a shared link are deferred: if they differ from the
+// recipient's current settings, a checklist card lets them apply only the
+// items they accept. Position/aircraft/view/replay/comp/radio apply as usual.
+function captureShareSettings(src) {
+  const out = {};
+  if (src?.layers && typeof src.layers === 'object') {
+    out.layers = {};
+    if (typeof src.layers.base === 'string' && src.layers.base) out.layers.base = src.layers.base;
+    if (Array.isArray(src.layers.overlays)) {
+      out.layers.overlays = src.layers.overlays.filter(v => typeof v === 'string');
+      if (!out.layers.overlays.includes('atmosphere')) out.layers.overlays.push('atmosphere');
+    }
+  }
+  if (src?.track && typeof src.track === 'object') out.track = { ...src.track };
+  if (src?.cine && typeof src.cine === 'object') out.cine = { on: !!src.cine.on };
+  return Object.keys(out).length ? out : null;
+}
+function currentShareSettings() {
+  return {
+    layers: { base: savedBaseLayer, overlays: [...savedOverlays] },
+    track: { visible: tracksVisible, vario: varioTrackMode, window: savedTrackWindow },
+    cine: { on: cinematicMode },
+  };
+}
+function trackWindowLabel(v) {
+  const tw = $('trackWindow');
+  const opt = tw ? [...tw.options].find(o => o.value === String(v)) : null;
+  return opt ? opt.textContent.trim() : `${v}s`;
+}
+function shareSettingsDiffs(p) {
+  const diffs = [];
+  if (!p) return diffs;
+  const cur = currentShareSettings();
+  if (p.layers?.base && p.layers.base !== cur.layers.base) {
+    diffs.push({ key: 'base', label: `Base layer: ${cur.layers.base} → ${p.layers.base}` });
+  }
+  if (Array.isArray(p.layers?.overlays)) {
+    const a = [...cur.layers.overlays].sort().join(',');
+    const b = [...p.layers.overlays].sort().join(',');
+    if (a !== b) diffs.push({ key: 'overlays', label: `Overlays: ${cur.layers.overlays.join(', ') || 'none'} → ${p.layers.overlays.join(', ') || 'none'}` });
+  }
+  if (p.cine && typeof p.cine.on === 'boolean' && p.cine.on !== cur.cine.on) {
+    diffs.push({ key: 'cine', label: `Cinematic mode: ${cur.cine.on ? 'on' : 'off'} → ${p.cine.on ? 'on' : 'off'}` });
+  }
+  if (p.track && typeof p.track === 'object') {
+    if (typeof p.track.visible === 'boolean' && p.track.visible !== cur.track.visible) {
+      diffs.push({ key: 'trackVisible', label: `Tracks: ${cur.track.visible ? 'shown' : 'hidden'} → ${p.track.visible ? 'shown' : 'hidden'}` });
+    }
+    if (typeof p.track.vario === 'boolean' && p.track.vario !== cur.track.vario) {
+      diffs.push({ key: 'trackVario', label: `Track vario colour: ${cur.track.vario ? 'on' : 'off'} → ${p.track.vario ? 'on' : 'off'}` });
+    }
+    if (p.track.window != null && p.track.window !== '' && String(p.track.window) !== String(cur.track.window)) {
+      diffs.push({ key: 'trackWindow', label: `Track window: ${trackWindowLabel(cur.track.window)} → ${trackWindowLabel(p.track.window)}` });
+    }
+  }
+  return diffs;
+}
+function applyPendingShareSettings(keys) {
+  const p = pendingShareSettings;
+  if (!p) return;
+  try {
+    let layersChanged = false;
+    if (keys.has('base') && p.layers?.base) { savedBaseLayer = p.layers.base; layersChanged = true; }
+    if (keys.has('overlays') && Array.isArray(p.layers?.overlays)) { savedOverlays = [...p.layers.overlays]; layersChanged = true; }
+    if (layersChanged) {
+      applySavedLayers();
+      if (map3dActive) set3DBaseStyle(BASE_TO_3D[savedBaseLayer] || 'liberty');
+      saveMenuPrefs();
+    }
+    if (keys.has('cine') && p.cine) {
+      cinematicMode = !!p.cine.on;
+      try { syncCineButton(); } catch (_) {}
+    }
+    let trackChanged = false;
+    if (keys.has('trackVisible') && typeof p.track?.visible === 'boolean') { tracksVisible = p.track.visible; savedTracksVisible = p.track.visible; trackChanged = true; }
+    if (keys.has('trackVario') && typeof p.track?.vario === 'boolean') { varioTrackMode = p.track.vario; savedVarioTrackMode = p.track.vario; trackChanged = true; }
+    if (keys.has('trackWindow') && p.track?.window != null && p.track.window !== '') {
+      savedTrackWindow = String(p.track.window);
+      const tw = $('trackWindow');
+      if (tw && [...tw.options].some(o => o.value === savedTrackWindow)) tw.value = savedTrackWindow;
+      trackChanged = true;
+    }
+    if (trackChanged) { syncTrackLayersOnMap(); syncTrackModeButtons(); }
+    try { updateUrlHash(true); } catch (_) {}
+  } catch (_) {}
+}
+function showShareSettingsPrompt(pending) {
+  if (!pending) return;
+  const diffs = shareSettingsDiffs(pending);
+  if (!diffs.length) { if (pendingShareSettings === pending) pendingShareSettings = null; return; }
+  pendingShareSettings = pending;
+  const wrap = $('mapWrap');
+  if (!wrap) {
+    applyPendingShareSettings(new Set(diffs.map(d => d.key)));
+    pendingShareSettings = null;
+    return;
+  }
+  if (shareSettingsPromptEl) { try { shareSettingsPromptEl.remove(); } catch (_) {} shareSettingsPromptEl = null; }
+  const el = document.createElement('div');
+  el.className = 'share-settings-prompt';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Shared settings');
+  el.innerHTML = `<div class="share-settings-prompt-title">Shared settings differ from yours:</div>` +
+    diffs.map(d => `<label class="share-settings-item"><input type="checkbox" data-key="${esc(d.key)}" checked> <span>${esc(d.label)}</span></label>`).join('') +
+    `<div class="share-settings-actions"><button type="button" class="comp-btn" data-act="apply">Apply selected</button><button type="button" class="comp-btn" data-act="keep">Keep mine</button></div>`;
+  const close = () => { el.remove(); if (shareSettingsPromptEl === el) shareSettingsPromptEl = null; pendingShareSettings = null; };
+  el.addEventListener('click', (e) => {
+    const act = e.target?.closest?.('[data-act]')?.dataset?.act;
+    if (act === 'keep') { close(); return; }
+    if (act === 'apply') {
+      const keys = new Set([...el.querySelectorAll('input[type="checkbox"][data-key]')].filter(cb => cb.checked).map(cb => cb.dataset.key));
+      applyPendingShareSettings(keys);
+      close();
+    }
+  });
+  wrap.appendChild(el);
+  shareSettingsPromptEl = el;
+}
 function syncShareUrlPreview(url) {
   const el = $('shareUrlPreview');
   if (el) el.value = url || buildShareUrl(readShareOptionsFromUi ? normalizeShareOptions(shareOptions) : shareOptions);
@@ -10467,7 +10589,7 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     filtered.v = 1;
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
-    syncShareUrlPreview(shortUrl);
+    syncShareUrlPreview();
     const ok = await copyTextToClipboard(shortUrl, 'Link copied', { silent: true });
     if (status) status.textContent = ok ? `Copied: #c=${data.id}` : `Copy failed (#c=${data.id})`;
     if (ok) showToast(`Short link copied: #c=${data.id}`);
@@ -10975,33 +11097,18 @@ renderFeedStatusBanner();
 $('feedStatusRetry')?.addEventListener('click', () => { fetchLive(true); fetchBircomNodes(true); });
 async function applyResolvedShareState(state) {
   const st = (state && typeof state === 'object') ? state : {};
-  // Layers first so view/base changes make sense.
-  if (st.layers && typeof st.layers === 'object') {
-    if (typeof st.layers.base === 'string' && st.layers.base) savedBaseLayer = st.layers.base;
-    if (Array.isArray(st.layers.overlays)) {
-      savedOverlays = st.layers.overlays.filter(v => typeof v === 'string');
-      if (!savedOverlays.includes('atmosphere')) savedOverlays.push('atmosphere');
-    }
-    try { applySavedLayers(); saveMenuPrefs(); } catch (_) {}
-  }
-  if (st.track && typeof st.track === 'object') {
-    if (typeof st.track.visible === 'boolean') { tracksVisible = st.track.visible; savedTracksVisible = st.track.visible; }
-    if (typeof st.track.vario === 'boolean') { varioTrackMode = st.track.vario; savedVarioTrackMode = st.track.vario; }
-    if (st.track.window != null && st.track.window !== '') {
-      savedTrackWindow = String(st.track.window);
-      const tw = $('trackWindow');
-      if (tw && [...tw.options].some(o => o.value === savedTrackWindow)) tw.value = savedTrackWindow;
-    }
-    try { syncTrackLayersOnMap(); syncTrackModeButtons(); } catch (_) {}
-  }
-  if (st.cine && st.cine.on) {
-    cinematicMode = true;
-    try { syncCineButton(); } catch (_) {}
-  }
+  // Settings (layers/track/cine) are deferred to the share-settings prompt;
+  // view/position/replay/comp/radio below apply immediately as before.
+  pendingShareSettings = captureShareSettings(st);
+  if (pendingShareSettings) showShareSettingsPrompt(pendingShareSettings);
   if (typeof st.view === 'string' && st.view) {
     const view = parseHashViewToken(st.view);
     if (view) {
-      pendingHashView = view;
+      if (pendingShareSettings && shareSettingsDiffs(pendingShareSettings).some(d => d.key === 'base')) {
+        pendingHashView = { ...view, base: savedBaseLayer };
+      } else {
+        pendingHashView = view;
+      }
       try { applyHashView(); } catch (_) {}
     }
   }

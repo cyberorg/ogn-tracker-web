@@ -328,7 +328,6 @@ async function fetchStations(pt) {
     if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
   }
   try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, all: S.allCountryStations, radius: S.currentRadius, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon, state: regionState, cc: cc })); } catch (e) {}
-  S.playing = -1;
   S.loading = false;
   if (S.regionEl) {
     const c = (data[0]?.country || '').trim();
@@ -1004,9 +1003,8 @@ function getRadioShareState() {
   const url = st.url_resolved || st.url || '';
   const uuid = st.stationuuid || '';
   if (!uuid && !url) return null;
-  // Only advertise as "playing" when audio is actually playing/trying to play.
-  const playing = !!(S.audio && !S.audio.paused);
-  if (!playing) return null;
+  // A selected station is shareable even when paused: recipients only get
+  // the tap-to-play prompt, never autoplay, so paused must not drop it.
   return { uuid, name: st.name || '', url, playing: true };
 }
 

@@ -1540,6 +1540,16 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 }
 .radio-shared-prompt-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .radio-shared-prompt .comp-btn { flex: 0 0 auto; }
+.share-settings-prompt {
+  position: absolute; top: 56px; left: 50%; transform: translateX(-50%);
+  z-index: 1300; display: flex; flex-direction: column; gap: 6px;
+  padding: 10px 12px; border-radius: 10px; background: var(--panel);
+  border: 1px solid var(--line); box-shadow: 0 8px 24px rgba(0,0,0,.28);
+  color: var(--text); font-size: 12px; max-width: min(92vw, 420px);
+}
+.share-settings-prompt-title { font-weight: 600; }
+.share-settings-item { display: flex; gap: 6px; align-items: flex-start; cursor: pointer; }
+.share-settings-actions { display: flex; gap: 8px; justify-content: flex-end; margin-top: 4px; }
 .share-opt-code { flex-direction: column; align-items: stretch; gap: 4px; }
 .share-code-input { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--text); font: inherit; font-size: 12px; }
 .share-code-input::placeholder { color: var(--muted-light); }

@@ -3,34 +3,73 @@
 let _THREE = () => globalThis.THREE || null;
 let _resolveColor = (v, f) => f;
 let _theme = () => ({ accent: "#38bdf8" });
-export function initS3DModels({ three, resolveColor, theme }) {
+export function initS3DModels({ three, resolveColor, theme, sizes }) {
   if (three) _THREE = three;
   if (resolveColor) _resolveColor = resolveColor;
   if (theme) _theme = theme;
+  if (sizes && typeof sizes === 'object') {
+    for (const [k, v] of Object.entries(sizes)) {
+      if (Number.isFinite(v) && k in _s3dSizeConfig) _s3dSizeConfig[k] = v;
+    }
+    S3D_ARROW_LEN = _s3dSizeConfig.S3D_ARROW_LEN;
+    S3D_ARROW_WIDTH = _s3dSizeConfig.S3D_ARROW_WIDTH;
+    S3D_ARROW_HEIGHT = _s3dSizeConfig.S3D_ARROW_HEIGHT;
+    S3D_ARROW_PX = _s3dSizeConfig.S3D_ARROW_PX;
+    S3D_STATION_PX = _s3dSizeConfig.S3D_STATION_PX;
+    S3D_PARAGLIDER_PX = _s3dSizeConfig.S3D_PARAGLIDER_PX;
+    S3D_GLIDER_PX = _s3dSizeConfig.S3D_GLIDER_PX;
+    S3D_HANG_GLIDER_PX = _s3dSizeConfig.S3D_HANG_GLIDER_PX;
+    S3D_HELICOPTER_PX = _s3dSizeConfig.S3D_HELICOPTER_PX;
+    S3D_JET_PX = _s3dSizeConfig.S3D_JET_PX;
+    S3D_POWERED_PX = _s3dSizeConfig.S3D_POWERED_PX;
+    S3D_DRONE_PX = _s3dSizeConfig.S3D_DRONE_PX;
+    S3D_TRACK_PX = _s3dSizeConfig.S3D_TRACK_PX;
+    S3D_PROGRESS_PX = _s3dSizeConfig.S3D_PROGRESS_PX;
+    S3D_MARKER_CULL_MARGIN_PX = _s3dSizeConfig.S3D_MARKER_CULL_MARGIN_PX;
+    S3D_STATION_TYPE = _s3dSizeConfig.S3D_STATION_TYPE;
+  }
 }
 
-// licensed and needs no API key.
-const S3D_ARROW_LEN = 12;       // dart length in model units; also size fallback
-const S3D_ARROW_WIDTH = 9;
-const S3D_ARROW_HEIGHT = 3.5;
-const S3D_ARROW_PX = 144;        // on-screen aircraft marker size at every zoom
-const S3D_STATION_PX = 60;       // ground-station marker size
-const S3D_PARAGLIDER_PX = 144;   // paraglider marker size at every zoom
-const S3D_GLIDER_PX = 184;       // sailplane/glider marker size at every zoom
-const S3D_HANG_GLIDER_PX = 144;  // hang glider marker size at every zoom
-const S3D_HELICOPTER_PX = 144;   // helicopter marker size at every zoom
-const S3D_JET_PX = 144;          // jet/passenger aircraft marker size at every zoom
-const S3D_POWERED_PX = 144;      // powered/propeller aircraft marker size at every zoom
-const S3D_DRONE_PX = 144;        // drone/UAV marker size at every zoom
-const S3D_TRACK_PX = 2;                      // slim continuous track line (2 px)
-const S3D_PROGRESS_PX = S3D_TRACK_PX * 1.25; // replay progress is only slightly heavier
-const S3D_MARKER_CULL_MARGIN_PX = 80;        // hide DOM/WebGL markers once fully outside the map
+// licensed and needs no API key. Defaults are overridden by initS3DModels({sizes}) from app.js.
+const _s3dSizeConfig = {
+  S3D_ARROW_LEN: 12,       // dart length in model units; also size fallback
+  S3D_ARROW_WIDTH: 9,
+  S3D_ARROW_HEIGHT: 3.5,
+  S3D_ARROW_PX: 144,        // on-screen aircraft marker size at every zoom
+  S3D_STATION_PX: 30,       // ground-station marker size
+  S3D_PARAGLIDER_PX: 144,   // paraglider marker size at every zoom
+  S3D_GLIDER_PX: 184,       // sailplane/glider marker size at every zoom
+  S3D_HANG_GLIDER_PX: 144,  // hang glider marker size at every zoom
+  S3D_HELICOPTER_PX: 144,   // helicopter marker size at every zoom
+  S3D_JET_PX: 144,          // jet/passenger aircraft marker size at every zoom
+  S3D_POWERED_PX: 144,      // powered/propeller aircraft marker size at every zoom
+  S3D_DRONE_PX: 144,        // drone/UAV marker size at every zoom
+  S3D_TRACK_PX: 2,                      // slim continuous track line (2 px)
+  S3D_PROGRESS_PX: 2.5,                 // replay progress is only slightly heavier
+  S3D_MARKER_CULL_MARGIN_PX: 80,        // hide DOM/WebGL markers once fully outside the map
+  S3D_STATION_TYPE: 15,
+};
+let S3D_ARROW_LEN = _s3dSizeConfig.S3D_ARROW_LEN;
+let S3D_ARROW_WIDTH = _s3dSizeConfig.S3D_ARROW_WIDTH;
+let S3D_ARROW_HEIGHT = _s3dSizeConfig.S3D_ARROW_HEIGHT;
+let S3D_ARROW_PX = _s3dSizeConfig.S3D_ARROW_PX;
+let S3D_STATION_PX = _s3dSizeConfig.S3D_STATION_PX;
+let S3D_PARAGLIDER_PX = _s3dSizeConfig.S3D_PARAGLIDER_PX;
+let S3D_GLIDER_PX = _s3dSizeConfig.S3D_GLIDER_PX;
+let S3D_HANG_GLIDER_PX = _s3dSizeConfig.S3D_HANG_GLIDER_PX;
+let S3D_HELICOPTER_PX = _s3dSizeConfig.S3D_HELICOPTER_PX;
+let S3D_JET_PX = _s3dSizeConfig.S3D_JET_PX;
+let S3D_POWERED_PX = _s3dSizeConfig.S3D_POWERED_PX;
+let S3D_DRONE_PX = _s3dSizeConfig.S3D_DRONE_PX;
+let S3D_TRACK_PX = _s3dSizeConfig.S3D_TRACK_PX;
+let S3D_PROGRESS_PX = _s3dSizeConfig.S3D_PROGRESS_PX;
+let S3D_MARKER_CULL_MARGIN_PX = _s3dSizeConfig.S3D_MARKER_CULL_MARGIN_PX;
+let S3D_STATION_TYPE = _s3dSizeConfig.S3D_STATION_TYPE;
 
 // A procedural dart is shared by every 3D aircraft marker, tinted with the
 // resolved stripe colour. Ground stations use a tower model instead. Templates
 // are cached per model/colour and each marker holds two lightweight objects
 // referencing that template.
-const S3D_STATION_TYPE = 15;
 const s3dMarkerTemplates = new Map();
 // Templates hold full model geometry/materials. Keys include arbitrary colours
 // (manual picker, comp colours), so cap the cache LRU-style. Eviction only

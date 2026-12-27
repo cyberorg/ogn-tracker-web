@@ -1554,7 +1554,19 @@ async function ensureS3DModels() {
   if (_s3dModels) return _s3dModels;
   if (!_s3dModelsPromise) {
     _s3dModelsPromise = import('./s3d-models.js?v=20261212aft2').then(m => {
-      m.initS3DModels({ three: ctx.s3dThree, resolveColor: ctx.s3dResolveColor, theme: () => ctx.THEME });
+      m.initS3DModels({
+        three: ctx.s3dThree, resolveColor: ctx.s3dResolveColor, theme: () => ctx.THEME,
+        sizes: {
+          S3D_ARROW_LEN: ctx.S3D_ARROW_LEN(), S3D_ARROW_WIDTH: ctx.S3D_ARROW_WIDTH(), S3D_ARROW_HEIGHT: ctx.S3D_ARROW_HEIGHT(),
+          S3D_ARROW_PX: ctx.S3D_ARROW_PX(), S3D_STATION_PX: ctx.S3D_STATION_PX(),
+          S3D_PARAGLIDER_PX: ctx.S3D_PARAGLIDER_PX(), S3D_GLIDER_PX: ctx.S3D_GLIDER_PX(),
+          S3D_HANG_GLIDER_PX: ctx.S3D_HANG_GLIDER_PX(), S3D_HELICOPTER_PX: ctx.S3D_HELICOPTER_PX(),
+          S3D_JET_PX: ctx.S3D_JET_PX(), S3D_POWERED_PX: ctx.S3D_POWERED_PX(), S3D_DRONE_PX: ctx.S3D_DRONE_PX(),
+          S3D_TRACK_PX: ctx.S3D_TRACK_PX(), S3D_PROGRESS_PX: ctx.S3D_PROGRESS_PX(),
+          S3D_MARKER_CULL_MARGIN_PX: ctx.S3D_MARKER_CULL_MARGIN_PX(),
+          S3D_STATION_TYPE: ctx.S3D_STATION_TYPE(),
+        }
+      });
       _s3dModels = m;
       return m;
     }).catch(err => { _s3dModelsPromise = null; throw err; });
