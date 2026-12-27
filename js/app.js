@@ -9812,8 +9812,9 @@ toolbarMenuPanel?.addEventListener('click', event => {
 // broken module load (e.g. stale cached comp.js), not a slow device.
 globalThis.__OGN_APP_BOOTED = true;
 // F3: visible build stamp + copyable diagnostics report. The stamp is the
-// app.js ?v= mtime injected by the PHP-rendered index.html (N4) — no second,
-// hand-maintained version string to drift.
+// app.js ?v= BUILD_ID injected by the PHP-rendered index.html (N4) — no
+// second, hand-maintained version string to drift. (Numeric mtime stamps
+// from older cached index pages still parse as a date.)
 function buildStampInfo() {
   const src = document.querySelector('script[src*="app.js"]')?.getAttribute('src') || '';
   const v = new URLSearchParams(src.split('?')[1] || '').get('v') || '';
@@ -9821,8 +9822,8 @@ function buildStampInfo() {
   const date = (/^\d+$/.test(v) && Number.isFinite(mtime) && mtime > 0) ? new Date(mtime * 1000) : null;
   // Compact display ID (YYMMDD + letters). Local nginx serves the PHP-backed
   // ?v literally, but the ES module still ships the real ID.
-  const id = /^\d{6}[a-z]+$/.test(BUILD_ID) ? BUILD_ID : null;
-  return { raw: v || 'unknown', date, id };
+  const id = /^\d{6}[a-z]+$/.test(BUILD_ID) ? BUILD_ID : (/^\d{6}[a-z]+$/.test(v) ? v : null);
+  return { raw: v || 'unknown', date, id, stamped: !!date || /^\d{6}[a-z]+$/.test(v) };
 }
 let lastClientsConnected = null;
 function syncClientsConnected(n) {
@@ -9841,11 +9842,11 @@ function syncBuildStamp() {
   const { raw, date, id } = buildStampInfo();
   el.textContent = `build ${id || 'dev'}`;
   el.title = id
-    ? `${id} · app.js mtime ${raw}${date ? ` — ${date.toUTCString()}` : ''}`
+    ? `${id} · app.js?v=${raw}${date ? ` — ${date.toUTCString()}` : ''}`
     : 'unstamped local build';
 }
 function collectDiagnostics() {
-  const { raw, date, id } = buildStampInfo();
+  const { raw, date, id, stamped } = buildStampInfo();
   const now = Date.now();
   const dataAge = Number.isFinite(feedDataUpdatedMs) ? Math.max(0, Math.round((now - feedDataUpdatedMs) / 1000)) : null;
   const errAge = lastLiveFetchError ? Math.round((now - lastLiveFetchError.at) / 1000) : null;
@@ -9871,7 +9872,7 @@ function collectDiagnostics() {
     : ['none'];
   return [
     `Paratracker diagnostics — ${new Date().toISOString()}`,
-    `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : ' (unstamped local build)'}`,
+    `build: ${id || 'dev'} · app.js?v=${raw}${date ? ` (${date.toISOString()})` : (stamped ? '' : ' (unstamped local build)')}`,
     `sw: ${('serviceWorker' in navigator) ? (navigator.serviceWorker.controller ? 'active' : 'none') : 'unsupported'}`,
     `view: ${cam} | replay: ${replayActive ? 'on' : 'off'} | online: ${navigator.onLine}`,
     `live: ${aircraft.length} aircraft | data age: ${dataAge != null ? dataAge + 's' : 'none'} | collector paused: ${collectorPaused ? 'yes' : 'no'} | consecutive failures: ${liveFailures} | clients connected: ${lastClientsConnected ?? 'n/a'}`,

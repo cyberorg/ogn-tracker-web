@@ -38,6 +38,21 @@ function writeId(id) {
   fs.writeFileSync(file, src.replace(RE, `export const BUILD_ID = '${id}';`));
 }
 
+// Rewrite the SW CACHE name with the new BUILD_ID so sw.js bytes change on
+// every commit: installed PWAs then always find a worker update to install
+// (the pre-commit hook stages sw.js alongside build-id.js).
+const SW_CACHE_RE = /const CACHE = '[^']+';/;
+function bumpSwCache(id) {
+  const swFile = path.join(repo, 'sw.js');
+  if (!fs.existsSync(swFile)) return;
+  const src = fs.readFileSync(swFile, 'utf8');
+  if (!SW_CACHE_RE.test(src)) {
+    console.error(`build-id: sw.js CACHE declaration not found in ${swFile}`);
+    process.exit(1);
+  }
+  fs.writeFileSync(swFile, src.replace(SW_CACHE_RE, `const CACHE = 'ogn-shell-${id}-live';`));
+}
+
 const current = readId();
 if (!current) {
   console.error(`build-id: invalid or missing BUILD_ID in ${file}`);
@@ -52,6 +67,7 @@ if (mode === 'bump') {
     ? today + nextLetters(letters)
     : today + 'a';
   writeId(next);
+  bumpSwCache(next);
   console.log(next);
 } else if (mode === 'check') {
   const datePart = current.slice(0, 6);

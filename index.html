@@ -17,7 +17,8 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
-<link rel="stylesheet" href="style.css?v=<?php echo filemtime(__DIR__ . '/style.css'); ?>">
+<?php $__ognBuildId = 'dev'; $__ognBuildSrc = @file_get_contents(__DIR__ . '/js/build-id.js'); if (is_string($__ognBuildSrc) && preg_match("/BUILD_ID\\s*=\\s*'([0-9]{6}[a-z]+)'/", $__ognBuildSrc, $__ognBuildMatch)) { $__ognBuildId = $__ognBuildMatch[1]; } ?>
+<link rel="stylesheet" href="style.css?v=<?php echo $__ognBuildId; ?>">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -703,7 +704,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
 <script src="js/leaflet-heat.js"></script>
-<script src="js/tz-lookup.js?v=<?php echo filemtime(__DIR__ . '/js/tz-lookup.js'); ?>"></script>
+<script src="js/tz-lookup.js?v=<?php echo $__ognBuildId; ?>"></script>
 <script>
 window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -792,7 +793,7 @@ window.addEventListener('appinstalled', () => {
     }
   } catch {}
 </script>
-<script type="module" src="js/app.js?v=<?php echo filemtime(__DIR__ . '/js/app.js'); ?>"></script>
+<script type="module" src="js/app.js?v=<?php echo $__ognBuildId; ?>"></script>
 <script>
 // Dead-boot diagnostics (phones have no console): remember the first
 // errors and show them in the fallback box, so a blank map can be reported

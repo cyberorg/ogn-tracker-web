@@ -1,7 +1,7 @@
-// Precache (N4): code assets are network-first, so CACHE only needs a bump
-// when something in SHELL must reach *offline* users fresh — icons, manifest,
-// or offline-fallback-critical files. Index/code changes do NOT require it.
-const CACHE = 'ogn-shell-v344-live';
+// Precache (N4): code assets are network-first. The build-id hook rewrites
+// CACHE with the new BUILD_ID on every commit, so sw.js bytes change per
+// deploy and installed PWAs always find a worker update to install.
+const CACHE = 'ogn-shell-261227d-live';
 const SHELL = [
   './',
   './index.html',
