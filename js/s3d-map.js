@@ -2304,10 +2304,14 @@ function s3dCreateArrowLayer() {
               (gStale ? 0.78 : 1) *
               (emphasized ? 1 : arrowCtx.S3D_UNSELECTED_MARKER_SCALE()) * arrowCtx.s3dMarkerSizeFactor();
             item.el.style.setProperty('--marker-scale', gatedScale.toFixed(3));
+            // Apparent on-screen span (px) for the click picker: the DOM wrap
+            // is base-px × gatedScale, so half of that is the pick radius.
+            // (Inside this block: gatedScale is block-scoped — referencing it
+            // outside threw ReferenceError per gated marker, aborting the
+            // whole arrow-layer render and freezing SVG marker positions
+            // while panning/zooming. Regression from the pick-radius fix.)
+            item._s3dApparentPx = (Number(item.s3dMarkerPx) > 0 ? Number(item.s3dMarkerPx) : 30) * gatedScale;
           }
-          // Apparent on-screen span (px) for the click picker: the DOM wrap
-          // is base-px × gatedScale, so half of that is the pick radius.
-          item._s3dApparentPx = (Number(item.s3dMarkerPx) > 0 ? Number(item.s3dMarkerPx) : 30) * gatedScale;
           continue;
         }
         // Selected/focused/followed aircraft always use their high-detail
