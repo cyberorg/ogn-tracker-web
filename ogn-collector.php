@@ -1416,6 +1416,9 @@ while (microtime(true) < $deadline) {
             if ($callsign === '') {
                 continue;
             }
+            if (preg_match('/^RND/i', $callsign)) {
+                continue;
+            }
             $id = strtolower($callsign);
 
             $ddbId = '';
