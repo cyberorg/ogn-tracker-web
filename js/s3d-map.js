@@ -1357,12 +1357,26 @@ async function ensure3DMap() {
       let bestDist2 = Infinity;
       for (const [markerKey, candidate] of ctx.map3dDomMarkers()) {
         if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
+        if (candidate.onScreen === false || candidate.s3dLastDisplay === 'none') continue;
         const cpos = ctx.s3dEffectiveMarkerPos(candidate);
         const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate));
         if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
         const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
         const dist2 = dx * dx + dy * dy;
-        const r = Math.max(18, ((candidate.s3dMarkerPx || ctx.s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.9);
+        // Pick radius = half the model's apparent on-screen span (set per
+        // frame by the arrow layer / gated branch), floored for touch. The
+        // old base-px × 0.9 radius (166px for gliders) ignored zoom/distance
+        // shrink and selected aircraft tapped far from the visible model.
+        let r;
+        if (Number.isFinite(candidate._s3dApparentPx) && candidate._s3dApparentPx > 0) {
+          r = Math.max(20, candidate._s3dApparentPx * 0.5);
+        } else {
+          let rectW = 0;
+          try { rectW = candidate.el?.getBoundingClientRect?.().width || 0; } catch (_) {}
+          r = rectW > 0
+            ? Math.max(20, rectW * 0.5)
+            : Math.max(18, ((candidate.s3dMarkerPx || ctx.s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.45);
+        }
         if (dist2 <= r * r && dist2 < bestDist2) {
           bestDist2 = dist2;
           key = markerKey;
@@ -1380,6 +1394,15 @@ async function ensure3DMap() {
     if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && typeof key === 'string' &&
         (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
       if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
+      else if (item?.onClick) item.onClick();
+      return;
+    }
+    // Model-visible DOM wraps are pointer-events:none (style.css), so canvas
+    // taps reach here instead of the element handler. Honor onClick-only
+    // markers (e.g. the last-known alert pin, popupData null by design)
+    // exactly as the DOM handler does.
+    if (item?.onClick && !item?.popupData) {
+      item.onClick();
       return;
     }
     if (!item?.popupData) {
@@ -1505,6 +1528,8 @@ async function ensure3DMap() {
       }
       return;
     }
+    if (item.onClick) item.onClick();
+    if (item._suppressNextPopup) { delete item._suppressNextPopup; return; }
     const popupAddress = ctx.canonicalAddress(item.popupData.address);
     if (popupAddress && !ctx.selectedTracks().has(popupAddress)) {
       ctx.toggleSelection(popupAddress, false);
@@ -2216,6 +2241,9 @@ function s3dCreateArrowLayer() {
               (emphasized ? 1 : arrowCtx.S3D_UNSELECTED_MARKER_SCALE()) * arrowCtx.s3dMarkerSizeFactor();
             item.el.style.setProperty('--marker-scale', gatedScale.toFixed(3));
           }
+          // Apparent on-screen span (px) for the click picker: the DOM wrap
+          // is base-px × gatedScale, so half of that is the pick radius.
+          item._s3dApparentPx = (Number(item.s3dMarkerPx) > 0 ? Number(item.s3dMarkerPx) : 30) * gatedScale;
           continue;
         }
         // Selected/focused/followed aircraft always use their high-detail
@@ -2354,6 +2382,11 @@ function s3dCreateArrowLayer() {
           item._s3dScaleSmooth = scaleFactor;
         }
         item._s3dScaleAt = nowS;
+        // Apparent on-screen span (px) of the applied (smoothed) model for
+        // the click picker: back out of scaleFactor's definition.
+        item._s3dApparentPx = metersPerPixel > 0 && Number.isFinite(appliedScale)
+          ? appliedScale * model.userData.modelSize / metersPerPixel
+          : markerPx;
         // WebGL line width is always 1 px, so panel/outline lines cannot scale
         // with the model. Once the marker is large they only alias and shimmer,
         // so drop them above this size instead of pretending they scale.

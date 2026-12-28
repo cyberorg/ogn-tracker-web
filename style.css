@@ -570,6 +570,7 @@ input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertic
 .ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after,.ogn-3d-dom-marker.starred::after{opacity:1}
 .focus-hud .hud-line{font-variant-numeric:tabular-nums}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap{background:transparent;border-color:transparent;box-shadow:none}
+.ogn-3d-dom-marker.s3d-model-visible{pointer-events:none}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap > svg{opacity:0}
 .menu-check{display:flex;align-items:center;gap:8px;padding:6px 12px;font-size:12px;color:var(--text);cursor:pointer}
 .ogn-3d-dom-marker.stale .glider-wrap{opacity:.45}

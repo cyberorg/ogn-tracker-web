@@ -742,7 +742,7 @@ let pendingHashSettings = null;
 let pendingShareSettings = null; // shared-link layers/track/cine awaiting recipient confirmation
 let shareSettingsPromptEl = null;
 let pendingHashShortId = null;
-let shareOptions = loadShareOptions();
+let shareOptions = normalizeShareOptions({ ...loadShareOptions(), settings: false });
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -2292,6 +2292,7 @@ const CINE_GIMBAL_CENTER_TAU_GUARD_S = 0.35; // ...tightened while the subject i
 const CINE_GIMBAL_CENTER_TAU_MIN_S = 0.12; // wall floor: at 50x the scaled tau is 18 ms and a slice step snaps in one apply; 120 ms spreads it over several applies (lag at 50x ≈ 120 ms of wall travel, subject stays framed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
 let cineGimbalHeadingAtMs = 0;
+let cineGimbalInDeadband = false;       // hysteresis state for the gimbal deadband gate (camera.js)
 // Extra low-pass on the gimbal TARGET: the course can step 20-50 deg at a fix
 // boundary, which drove the gimbal straight into its slew cap - velocity
 // jumping 0 -> 18 deg/s in one frame (measured 600+ deg/s^2 acceleration
@@ -5749,6 +5750,8 @@ initFollowCamera({
   },
   get cineGimbalHeading() { return cineGimbalHeading; },
   set cineGimbalHeading(v) { cineGimbalHeading = v; },
+  get cineGimbalInDeadband() { return cineGimbalInDeadband; },
+  set cineGimbalInDeadband(v) { cineGimbalInDeadband = v; },
   chaseUserAdjusted: () => chaseUserAdjusted,
   get cineBaseZoom() { return cineBaseZoom; },
   set cineBaseZoom(v) { cineBaseZoom = v; },
@@ -10622,7 +10625,7 @@ function activeShareOptions() {
     track: true,
     comp: compActive,
     radio: radioPlaying,
-    settings: true,
+    settings: false,
   });
 }
 function openShareViewModal() {

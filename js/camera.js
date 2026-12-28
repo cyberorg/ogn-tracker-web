@@ -2108,11 +2108,24 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           // correction. The total is capped at a watchable rate, so no replay
           // speed can spin the camera; the correction alone keeps its slow
           // helicopter cap so a shot change still pans calmly.
-          const ff = Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS;
+          // Hysteresis deadband (Dec 28 2026 reversal fix): the old gate
+          // zeroed only the correction inside the deadband while feed-forward
+          // kept pushing, so the heading overshot, exited on the far side and
+          // the correction reversed — a limit cycle that dithered the applied
+          // bearing ±2° at ~5Hz during packet-stepped courses (measured on PC:
+          // 104 eps-reversals/182s, subject course constant). Gate BOTH terms
+          // behind one hysteretic state: enter at half the deadband, exit at
+          // the full deadband, so boundary chatter cannot restart the cycle.
+          const absD = Math.abs(d);
+          let inDeadband = !!followCtx.cineGimbalInDeadband;
+          if (inDeadband && absD > gimbalDeadband) inDeadband = false;
+          else if (!inDeadband && absD < gimbalDeadband * 0.5) inDeadband = true;
+          followCtx.cineGimbalInDeadband = inDeadband;
+          const ff = inDeadband ? 0 : Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS;
           const corrMax = gimbalCorrMaxRate * dtS;
-          const corr = Math.abs(d) >= gimbalDeadband
-            ? Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))))
-            : 0;
+          const corr = inDeadband
+            ? 0
+            : Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))));
           const maxStep = gimbalTrackMaxRate * dtS;
           followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, (ff + corr) * (1 - lockW)))) + 360) % 360;
         }
@@ -2197,6 +2210,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineGimbalHeading = null; followCtx.cineGimbalHeadingAtMs = 0;
     followCtx.cineGimbalCenter = null;
     followCtx.cineGimbalTargetSm = null; followCtx.cineGimbalTargetAtMs = 0;
+    followCtx.cineGimbalInDeadband = false;
     followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
@@ -2257,6 +2271,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     followCtx.cineGimbalHeading = null; followCtx.cineGimbalHeadingAtMs = 0;
     followCtx.cineGimbalCenter = null;
     followCtx.cineGimbalTargetSm = null; followCtx.cineGimbalTargetAtMs = 0;
+    followCtx.cineGimbalInDeadband = false;
     followCtx.cineSubjectErrZoom = 0; followCtx.cineSubjectErrLatched = false;
     followCtx.cineSubjectGuardOn = false;
     followCtx.cineFrameTrimDeg = 0; followCtx.cineFrameTrimAtMs = 0; followCtx.cineFrameWidenUntilMs = 0;
