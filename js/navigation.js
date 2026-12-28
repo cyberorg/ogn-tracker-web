@@ -5,7 +5,7 @@
 let ctx = null;
 
 const SHARE_OPTS_KEY = 'ogn_share_opts';
-const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, settings: true };
+const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, settings: false };
 // Stable overlay key order for compact encoding (must match app OVERLAY_KEYS).
 const SHARE_OVERLAY_KEYS = ['atmosphere', 'thermals1h', 'thermals', 'coverage', 'windAloft', 'windFlow', 'airspace', 'task', 'satelliteLabels', 'clouds', 'radar', 'profile', 'trackProfile', 'radio'];
 const SHARE_BASES = ['terrain', 'satellite', 'osm'];
