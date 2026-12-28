@@ -10396,6 +10396,7 @@ function captureAppSettings() {
   return {
     u: { a: altUnit, s: speedUnit, t: tempUnit, c: climbUnit },
     mw: String(mw),
+    tps: getCurrentTypesArray(),
     lb: String(labelsMode || 'declutter'),
     ls: String(listSort || 'name'),
     rt: String(replayTimeMode || 'browser'),
@@ -10424,6 +10425,20 @@ function applyAppSettings(s) {
   if (typeof s.mw === 'string' && [...($('markerWindow')?.options || [])].some(o => o.value === s.mw)) {
     savedMarkerWindow = s.mw;
     $('markerWindow').value = s.mw;
+  }
+  if (Array.isArray(s.tps) && $('type')) {
+    const boxes = [...$('type').querySelectorAll('input[type="checkbox"]')];
+    const valid = new Set(boxes.map(b => b.value));
+    const list = s.tps.map(String);
+    const wanted = list.filter(v => v !== 'all' && valid.has(v));
+    const useAll = !wanted.length || list.includes('all');
+    boxes.forEach(b => {
+      if (b.value === 'all') b.checked = useAll;
+      else b.checked = !useAll && wanted.includes(b.value);
+    });
+    savedTypes = useAll ? ['all'] : wanted;
+    try { redrawAllTracks(); } catch (_) {}
+    needMeta = true;
   }
   if (s.lb === 'none' || s.lb === 'declutter' || s.lb === 'all') {
     labelsMode = s.lb;
@@ -10517,7 +10532,7 @@ function shareSettingsDiffs(p) {
     const a = JSON.stringify(normalizeAppSettings(cur.settings));
     const b = JSON.stringify(normalizeAppSettings(p.settings));
     if (a !== b) {
-      diffs.push({ key: 'settings', label: 'App settings: units, windows, labels, 3D & alerts' });
+      diffs.push({ key: 'settings', label: 'App settings: aircraft filter, units, windows, labels, 3D & alerts' });
     }
   }
   return diffs;
@@ -10528,6 +10543,7 @@ function normalizeAppSettings(s) {
   return {
     u: { a: u.a || '', s: u.s || '', t: u.t || '', c: u.c || '' },
     mw: String(src.mw ?? ''),
+    tps: Array.isArray(src.tps) ? src.tps.map(String).sort() : [],
     lb: String(src.lb ?? ''),
     ls: String(src.ls ?? ''),
     rt: String(src.rt ?? ''),
