@@ -1593,6 +1593,7 @@ initS3dMap({
   s3dEffectiveMarkerPos: (...a) => s3dEffectiveMarkerPos(...a),
   s3dInspectFocusedGlider: (...a) => s3dInspectFocusedGlider(...a),
   s3dMarkerClearanceForItem: (...a) => s3dMarkerClearanceForItem(...a),
+  s3dFpvLiftSkip: (...a) => s3dFpvLiftSkip(...a),
   s3dMarkerPxForType: (...a) => s3dMarkerPxForType(...a),
   s3dRunDeferredLabelSync: (...a) => s3dRunDeferredLabelSync(...a),
   s3dScheduleLabelUpdate: (...a) => s3dScheduleLabelUpdate(...a),

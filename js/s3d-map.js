@@ -1396,7 +1396,7 @@ async function ensure3DMap() {
           if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
           if (candidate.onScreen === false || candidate.s3dLastDisplay === 'none') continue;
           const cpos = ctx.s3dEffectiveMarkerPos(candidate);
-          const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate), ctx.s3dFpvLiftSkip(candidate));
+          const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate), ctx.s3dFpvLiftSkip?.(candidate));
           if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
           const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
           const dist2 = dx * dx + dy * dy;
