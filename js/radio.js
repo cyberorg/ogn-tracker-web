@@ -26,6 +26,7 @@ const S = {
   fetchState: null,
   searchQuery: '',
   collapsed: true,
+  sectionOpen: { fav: true, nearby: true },
   pos: null,
   el: null,
   listEl: null,
@@ -728,39 +729,44 @@ function renderList() {
     return hay.includes(q);
   }) : locStations;
 
-  if (!favFiltered.length && !locFiltered.length) {
-    if (S.stations.length || favStations.length) {
-      S.listEl.innerHTML = `<div class="radio-empty">No stations match “${esc(q)}”.</div>`;
+  // Favorites live in their own scroll container so they don't scroll away
+  // when the nearby list scrolls.
+  if (S.favListEl) {
+    if (favFiltered.length) {
+      S.favListEl.innerHTML = `<summary class="radio-section">★ Favorites</summary>` + favFiltered.map(st => favRowHtml(st)).join('');
+      S.favListEl.hidden = false;
+      S.favListEl.open = (S.sectionOpen.fav !== false);
     } else {
-      S.listEl.innerHTML = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
+      S.favListEl.innerHTML = '';
+      S.favListEl.hidden = true;
     }
-    return;
   }
   let html = '';
-  if (favFiltered.length) {
-    html += `<div class="radio-section">★ Favorites</div>`;
-    html += favFiltered.map(st => favRowHtml(st)).join('');
-  }
-  if (locFiltered.length) {
-    if (favFiltered.length) html += `<div class="radio-section">Nearby</div>`;
-    // map back to indices in S.stations for playIndex
-    html += locFiltered.map(st => {
+  if (!favFiltered.length && !locFiltered.length) {
+    if (S.stations.length || (S.favorites || []).length) {
+      html = `<div class="radio-empty">No stations match “${esc(S.searchQuery || '')}”.</div>`;
+    } else {
+      html = `<div class="radio-empty">No stations found nearby. Try panning.</div>`;
+    }
+  } else if (locFiltered.length) {
+    html = locFiltered.map(st => {
       const i = S.stations.indexOf(st);
       return stationRowHtml(st, i >= 0 ? i : 0);
     }).join('');
   }
-  S.listEl.innerHTML = html;
-
-  // wire fav toggles in location rows (already handled by delegation? stationRowHtml rows need data-idx)
-  // wire fav toggles in favorite rows
-  S.listEl.querySelectorAll('[data-act="fav-row"]').forEach(btn => {
-    btn.addEventListener('click', (e) => {
-      e.stopPropagation();
-      const uuid = btn.dataset.uuid;
-      const st = (S.favorites || []).find(f => f.stationuuid === uuid);
-      if (st) toggleFavorite(st);
+  if (S.listEl) S.listEl.innerHTML = html;
+ 
+  // wire fav toggles in favorite rows (now in favListEl)
+  if (S.favListEl) {
+    S.favListEl.querySelectorAll('[data-act="fav-row"]').forEach(btn => {
+      btn.addEventListener('click', (e) => {
+        e.stopPropagation();
+        const uuid = btn.dataset.uuid;
+        const st = (S.favorites || []).find(f => f.stationuuid === uuid);
+        if (st) toggleFavorite(st);
+      });
     });
-  });
+  }
 }
 
 function ensureRadioDom() {
@@ -785,6 +791,7 @@ function ensureRadioDom() {
         `<button type="button" class="radio-search-clear" aria-label="Clear search" title="Clear">×</button>` +
         `<button type="button" class="radio-search-btn" aria-label="Search all stations">⌕</button>` +
       `</div>` +
+      `<details class="radio-fav-list" open></details>` +
       `<div class="radio-list"></div>` +
     `</div>` +
     `<details class="radio-history">` +
@@ -802,6 +809,48 @@ function ensureRadioDom() {
   wrap.appendChild(el);
   S.el = el;
   S.listEl = el.querySelector('.radio-list');
+  S.favListEl = el.querySelector('.radio-fav-list');
+  if (S.favListEl) {
+    S.favListEl.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    S.favListEl.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+    S.favListEl.addEventListener('toggle', () => { S.sectionOpen.fav = S.favListEl.open; });
+    // delegation for favorite rows
+    S.favListEl.addEventListener('click', (e) => {
+      const favPlay = e.target.closest?.('[data-act="fav-play"]');
+      if (favPlay) {
+        const url = favPlay.dataset.url;
+        const name = favPlay.dataset.name;
+        const uuid = favPlay.dataset.uuid;
+        if (!url) return;
+        const st = (S.favorites || []).find(f => f.stationuuid === uuid) || { stationuuid: uuid, name: name, url: url, url_resolved: url };
+        if (uuid && S.playingStation && S.playingStation.stationuuid === uuid) { stopPlayback(); return; }
+        playStationObject(st);
+        return;
+      }
+      const favBtn = e.target.closest?.('[data-act="fav-row"]');
+      if (favBtn) {
+        e.stopPropagation();
+        const uuid = favBtn.dataset.uuid;
+        const st = (S.favorites || []).find(f => f.stationuuid === uuid);
+        if (st) toggleFavorite(st);
+        return;
+      }
+      const row = e.target.closest?.('.radio-row');
+      if (row && row.dataset.favUuid) {
+        const st = (S.favorites || []).find(f => f.stationuuid === row.dataset.favUuid);
+        if (st) {
+          if (S.playingStation && S.playingStation.stationuuid === st.stationuuid) { stopPlayback(); return; }
+          playStationObject(st);
+        }
+        return;
+      }
+    });
+  }
+  if (S.listEl) {
+    // Keep wheel/touch scrolling inside the list instead of zooming the map.
+    S.listEl.addEventListener('wheel', (e) => e.stopPropagation(), { passive: true });
+    S.listEl.addEventListener('touchmove', (e) => e.stopPropagation(), { passive: true });
+  }
   S.searchInput = el.querySelector('.radio-search');
   S.searchClearBtn = el.querySelector('.radio-search-clear');
   S.searchBtn = el.querySelector('.radio-search-btn');
@@ -837,6 +886,14 @@ function ensureRadioDom() {
         loadMore();
       }
     });
+    S.listEl.addEventListener('toggle', (e) => {
+      const d = e.target && e.target.closest ? e.target.closest('.radio-section-details') : null;
+      if (!d) return;
+      const key = d.dataset.section;
+      if (key === 'fav' || key === 'nearby') {
+        S.sectionOpen[key] = d.open;
+      }
+    }, true);
   }
   if (S.playPauseBtn) { S.playPauseBtn.addEventListener('click', togglePlayPause); }
   if (S.randomBtn) { S.randomBtn.addEventListener('click', playRandom); }

@@ -1475,6 +1475,14 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-collapse:hover,.radio-collapse:focus-visible{background:transparent;color:#fff;outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-body{flex:1 1 auto;min-height:0;overflow:hidden;display:flex;flex-direction:column}
 .radio-list{flex:1 1 auto;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;padding-right:2px}
+.radio-fav-list{flex:0 0 auto;max-height:150px;min-height:0;overflow:auto;overscroll-behavior:contain;touch-action:pan-y;padding-right:2px;margin-bottom:4px;border:1px solid color-mix(in srgb,var(--line) 50%,transparent);border-radius:6px}
+.radio-fav-list[hidden]{display:none}
+.radio-fav-list:not([open]){max-height:none;overflow:visible}
+.radio-fav-list>summary.radio-section{display:flex;align-items:center;justify-content:space-between;cursor:pointer;list-style:none;user-select:none}
+.radio-fav-list>summary.radio-section::-webkit-details-marker{display:none}
+.radio-fav-list>summary.radio-section::after{content:'▾';font-size:9px;line-height:1;color:var(--muted-dim);transition:transform .15s ease;margin-left:auto}
+.radio-fav-list[open]>summary.radio-section::after{transform:rotate(180deg)}
+.radio-fav-list>summary.radio-section:hover{color:var(--text)}
 .radio-row{display:flex;align-items:center;gap:6px;padding:4px 2px;border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);cursor:pointer}
 .radio-row.is-playing{background:color-mix(in srgb,var(--focus) 14%,transparent)}
 .radio-row.is-dead{opacity:.45}
@@ -1485,6 +1493,12 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-fav{flex:0 0 auto;width:22px;height:22px;padding:0;border:0;background:transparent;color:var(--muted);cursor:pointer;font-size:14px;line-height:1}
 .radio-fav.is-fav{color:var(--accent)}
 .radio-section{padding:6px 2px 2px;font-size:9px;font-weight:800;letter-spacing:.06em;text-transform:uppercase;color:var(--muted);border-bottom:1px solid color-mix(in srgb,var(--line) 60%,transparent);margin-bottom:2px}
+.radio-section-details{margin:0;border:0}
+.radio-section-details>.radio-section{display:flex;align-items:center;justify-content:space-between;cursor:pointer;list-style:none;user-select:none}
+.radio-section-details>.radio-section::-webkit-details-marker{display:none}
+.radio-section-details>.radio-section::after{content:'▾';font-size:9px;line-height:1;color:var(--muted-dim);transition:transform .15s ease;margin-left:auto}
+.radio-section-details[open]>.radio-section::after{transform:rotate(180deg)}
+.radio-section-details>.radio-section:hover{color:var(--text)}
 .radio-history{margin-top:4px;border:1px solid var(--line);border-radius:6px;padding:2px 6px;flex:0 0 auto;max-height:160px;overflow:auto;touch-action:pan-y;overscroll-behavior:contain}
 .radio-history[open]{max-height:160px;overflow:auto}
 .radio-history summary{cursor:pointer;font-size:10px;font-weight:700;color:var(--muted-light);list-style:none;padding:2px 0}
