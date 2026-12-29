@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { encodeShareState, decodeShareState, SHARE_DEFAULTS, normalizeShareOptions } from '../../js/navigation.js';
+import { encodeShareState, decodeShareState, buildExtendedHash, parseExtendedHash, SHARE_DEFAULTS, normalizeShareOptions } from '../../js/navigation.js';
 
 function roundTrip(state, opts = SHARE_DEFAULTS) {
   const hash = encodeShareState(state, opts);
@@ -71,6 +71,21 @@ function roundTrip(state, opts = SHARE_DEFAULTS) {
   assert.equal(n.position, false);
   assert.equal(n.aircraft, true);
   assert.equal(n.radio, true);
+}
+
+{
+  // Aircraft type filter is its own share option (default on): with App
+  // settings off, only tps rides along; with both off it is omitted; with
+  // settings on the full block is kept (back-compat with pre-types links).
+  assert.equal(SHARE_DEFAULTS.types, true);
+  const off = { position: true, aircraft: false, replay: false, cine: false, layers: false, track: false, comp: false, radio: false, settings: false };
+  const state = { lat: 1, lon: 2, zoom: 5, view: 'osm', settings: { tps: ['glider', 'pg'], u: { a: 'ft' }, mw: '900' } };
+  assert.deepEqual(roundTrip(state, { ...off, types: true }).settings, { tps: ['glider', 'pg'] });
+  assert.equal(roundTrip(state, { ...off, types: false }).settings, undefined);
+  assert.deepEqual(roundTrip(state, { ...off, types: true, settings: true }).settings, state.settings);
+  // Extended-hash form carries the same types-only block.
+  const parsed = parseExtendedHash(buildExtendedHash(state, { ...off, types: true }));
+  assert.deepEqual(parsed.settings, { tps: ['glider', 'pg'] });
 }
 
 console.log('unit-share-hash: ok');

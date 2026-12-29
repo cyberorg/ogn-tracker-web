@@ -5,7 +5,7 @@
 let ctx = null;
 
 const SHARE_OPTS_KEY = 'ogn_share_opts';
-const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, settings: false };
+const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, types: true, settings: false };
 // Stable overlay key order for compact encoding (must match app OVERLAY_KEYS).
 const SHARE_OVERLAY_KEYS = ['atmosphere', 'thermals1h', 'thermals', 'coverage', 'windAloft', 'windFlow', 'airspace', 'task', 'satelliteLabels', 'clouds', 'radar', 'profile', 'trackProfile', 'radio'];
 const SHARE_BASES = ['terrain', 'satellite', 'osm'];
@@ -43,6 +43,16 @@ function saveShareOptions(opts) {
   const clean = normalizeShareOptions(opts);
   try { localStorage.setItem(SHARE_OPTS_KEY, JSON.stringify(clean)); } catch (_) {}
   return clean;
+}
+
+// Settings block to put on the wire: the full block when "App settings" is
+// on, otherwise just the aircraft-type filter (tps) when its separate option
+// is on; null when neither belongs in the link.
+function shareSettingsToEncode(s, o) {
+  if (!s || typeof s !== 'object' || Array.isArray(s)) return null;
+  if (o.settings) return Object.keys(s).length ? s : null;
+  if (o.types && Array.isArray(s.tps)) return { tps: s.tps };
+  return null;
 }
 
 function encodeShareState(state, opts) {
@@ -98,9 +108,8 @@ function encodeShareState(state, opts) {
     if (s.radio.name) d.rd.n = String(s.radio.name).slice(0, 120);
     if (s.radio.url) d.rd.l = String(s.radio.url).slice(0, 500);
   }
-  if (o.settings && s.settings && typeof s.settings === 'object' && Object.keys(s.settings).length) {
-    d.st = s.settings;
-  }
+  const stBlock = shareSettingsToEncode(s.settings, o);
+  if (stBlock) d.st = stBlock;
   return '#s=' + b64uEncode(JSON.stringify(d));
 }
 
@@ -367,9 +376,8 @@ function buildExtendedHash(state, opts) {
   if (o.comp && s.comp && s.comp.id) namedParts.push(`ac=${encodeURIComponent(String(s.comp.id))}`);
   if (o.radio && s.radio && s.radio.uuid && s.radio.playing) namedParts.push(`rad=${encodeURIComponent(String(s.radio.uuid))}`);
   if (o.replay && rp && Number.isFinite(rp.speed) && rp.speed > 0) namedParts.push(`rsp=${encodeURIComponent(String(Math.round(rp.speed)))}`);
-  if (o.settings && s.settings && typeof s.settings === 'object' && Object.keys(s.settings).length) {
-    namedParts.push(`st=${b64uEncode(JSON.stringify(s.settings))}`);
-  }
+  const stBlock = shareSettingsToEncode(s.settings, o);
+  if (stBlock) namedParts.push(`st=${b64uEncode(JSON.stringify(stBlock))}`);
   // Positional replay slots (ts,range,cam,comp) always occupy tokens 5-8
   // when any named token follows, so named tokens start at index 9 even
   // for older parsers; parseExtendedHash also accepts them anywhere.
@@ -453,12 +461,13 @@ function parseExtendedHash(hash) {
 }
 
 function buildLegacyHash() {
-  // The live address bar is not a share link: keep the base64 app-settings
-  // block out of it so toggling "All settings" doesn't bloat the URL or make
-  // a plain reload trigger the shared-settings prompt. Copied/preview links
-  // (buildShareUrl) still include it when settings sharing is enabled.
+  // The live address bar is not a share link: keep the base64 settings block
+  // (incl. a types-only aircraft-filter block) out of it so toggling "All
+  // settings" doesn't bloat the URL or make a plain reload trigger the
+  // shared-settings prompt. Copied/preview links (buildShareUrl) still
+  // include it when settings/filter sharing is enabled.
   const opts = (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS;
-  return buildExtendedHash(buildShareState(), { ...opts, settings: false });
+  return buildExtendedHash(buildShareState(), { ...opts, settings: false, types: false });
 }
 
 function buildShareUrl(opts) {

@@ -10363,6 +10363,7 @@ function syncShareOptionsUi() {
   set('shareOptTrack', o.track);
   set('shareOptComp', o.comp);
   set('shareOptRadio', o.radio);
+  set('shareOptTypes', o.types);
   set('shareOptSettings', o.settings);
   syncShareAllUi();
 }
@@ -10376,11 +10377,12 @@ function readShareOptionsFromUi() {
     track: !!$('shareOptTrack')?.checked,
     comp: !!$('shareOptComp')?.checked,
     radio: !!$('shareOptRadio')?.checked,
+    types: !!$('shareOptTypes')?.checked,
     settings: !!$('shareOptSettings')?.checked,
   });
   return shareOptions;
 }
-const SHARE_OPT_IDS = ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio','shareOptSettings'];
+const SHARE_OPT_IDS = ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio','shareOptTypes','shareOptSettings'];
 function syncShareAllUi() {
   const all = $('shareOptAll');
   if (!all) return;
@@ -10533,10 +10535,15 @@ function shareSettingsDiffs(p) {
     }
   }
   if (p.settings && typeof p.settings === 'object') {
-    const a = JSON.stringify(normalizeAppSettings(cur.settings));
-    const b = JSON.stringify(normalizeAppSettings(p.settings));
-    if (a !== b) {
-      diffs.push({ key: 'settings', label: 'App settings: aircraft filter, units, windows, labels, 3D & alerts' });
+    const aFull = normalizeAppSettings(cur.settings);
+    const bFull = normalizeAppSettings(p.settings);
+    if (JSON.stringify(aFull.tps) !== JSON.stringify(bFull.tps)) {
+      diffs.push({ key: 'types', label: `Aircraft type filter: ${aFull.tps.join(', ') || 'all'} → ${bFull.tps.join(', ') || 'all'}` });
+    }
+    const aRest = { ...aFull }; delete aRest.tps;
+    const bRest = { ...bFull }; delete bRest.tps;
+    if (JSON.stringify(aRest) !== JSON.stringify(bRest)) {
+      diffs.push({ key: 'settings', label: 'App settings: units, windows, labels, 3D & alerts' });
     }
   }
   return diffs;
@@ -10580,8 +10587,12 @@ function applyPendingShareSettings(keys) {
       cinematicMode = !!p.cine.on;
       try { syncCineButton(); } catch (_) {}
     }
+    if (keys.has('types') && Array.isArray(p.settings?.tps)) {
+      applyAppSettings({ tps: p.settings.tps });
+    }
     if (keys.has('settings') && p.settings) {
-      applyAppSettings(p.settings);
+      const rest = { ...p.settings }; delete rest.tps;
+      applyAppSettings(rest);
     }
     let trackChanged = false;
     if (keys.has('trackVisible') && typeof p.track?.visible === 'boolean') { tracksVisible = p.track.visible; savedTracksVisible = p.track.visible; trackChanged = true; }
@@ -10645,6 +10656,7 @@ function activeShareOptions() {
     track: true,
     comp: compActive,
     radio: radioPlaying,
+    types: !!shareOptions.types,
     settings: !!shareOptions.settings,
   });
 }
