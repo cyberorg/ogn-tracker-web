@@ -6056,7 +6056,7 @@ if (isset($_GET['share_put'])) {
     $state = $body['state'] ?? ($body['payload'] ?? null);
     if (!is_array($state)) { http_response_code(400); echo json_encode(['error' => 'invalid_state']); exit; }
     // Only allow the expected share-state shape/keys.
-    $allowed = ['v','lat','lon','zoom','addr','view','replay','cine','layers','track','radio'];
+    $allowed = ['v','lat','lon','zoom','addr','view','replay','cine','layers','track','comp','radio','settings'];
     $clean = [];
     foreach ($allowed as $k) {
         if (array_key_exists($k, $state)) $clean[$k] = $state[$k];

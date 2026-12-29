@@ -1326,10 +1326,17 @@ function s3dEnsureReplayLineStrip(enriched) {
   // exactly the per-frame hitch the strip exists to remove (review I6).
   const sig = replayStripSignature(enriched);
   if (!sig) return null;
-  if (replayLineStrip?.sig === sig) return replayLineStrip;
+  if (replayLineStrip?.sig === sig) {
+    // Same layer-recreation orphaning as the live strips (Dec 28 2026):
+    // re-attach to the current progress group after a style/map rebuild.
+    if (replayLineStrip.mesh.parent !== group) {
+      group.add(replayLineStrip.mesh);
+      s3dScheduleGroundTrackFlush();
+    }
+    return replayLineStrip;
+  }
   const plan = replayLineStripPlan(enriched);
-  if (!plan) return null;
-  s3dClearReplayLineStrip();
+  if (!plan) return replayLineStrip;
   const fallback = ctx.s3dResolveColor(ctx.replayColorFor?.(ctx.replayFollowAddress?.()), ctx.THEME.accent);
   // Chaikin-smoothed points (pure function of the plan — no live terrain or
   // zoom sampling anywhere in the build, so the shape cannot morph on
@@ -1337,7 +1344,10 @@ function s3dEnsureReplayLineStrip(enriched) {
   // terrain lift at build-time zoom/DEM state and rebuilt on signature
   // changes, both of which read as shape-changing-while-panning).
   const smoothed = s3dDedupeStripPoints(smoothStripPoints(dropHairpinApexes(plan.pts)));
-  if (smoothed.length < 2) return null;
+  if (smoothed.length < 2) return replayLineStrip;
+  // Clear the previous strip only once its replacement exists (Dec 28 2026,
+  // same transient-vanish guard as the live strips).
+  s3dClearReplayLineStrip();
   const drawPlan = {
     tsMs: Float64Array.from(smoothed.map(p => p.tsMs)),
     cumDistM: Float32Array.from(smoothed.map(p => p.cumDistM)),
@@ -1457,19 +1467,35 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
   if (!sig) return null;
   const key = `${address}#${segIndex}`;
   const existing = liveLineStrips.get(key);
-  if (existing?.sig === sig) return existing;
+  if (existing?.sig === sig) {
+    // Layer recreation (base-style swap / WebGL-loss map recreate) builds a
+    // NEW arrow-layer group; the cached mesh is still parented to the dead
+    // group and never renders. Re-attach it (THREE.add reparents) and force
+    // the ground-shadow body flush into the new sources. Without this the
+    // track vanished until the next fix changed the signature (Dec 28 2026).
+    if (existing.mesh.parent !== group) {
+      group.add(existing.mesh);
+      s3dScheduleGroundTrackFlush();
+    }
+    return existing;
+  }
+  const fallback = ctx.s3dResolveColor(color, ctx.THEME.accent);
+  const enriched = enrichTrackPoints(points);
+  const plan = replayLineStripPlan(enriched);
+  if (!plan) return existing || null;
+  const smoothed = s3dDedupeStripPoints(smoothStripPoints(dropHairpinApexes(plan.pts)));
+  if (smoothed.length < 2) return existing || null;
+  // Dispose the previous mesh only once its replacement has been built: the
+  // old order removed it first, so a transient plan failure (trimmed tail
+  // segment, decimation to <2 points) made the track vanish until the next
+  // fix. Keeping the old mesh draws slightly stale geometry for one poll
+  // instead of nothing. (Dec 28 2026)
   if (existing) {
     group.remove(existing.mesh);
     ctx.s3dDisposeObject(existing.mesh);
     liveLineStrips.delete(key);
     if (existing.shadow) s3dGroundTrackDelete(existing.shadow.key);
   }
-  const fallback = ctx.s3dResolveColor(color, ctx.THEME.accent);
-  const enriched = enrichTrackPoints(points);
-  const plan = replayLineStripPlan(enriched);
-  if (!plan) return null;
-  const smoothed = s3dDedupeStripPoints(smoothStripPoints(dropHairpinApexes(plan.pts)));
-  if (smoothed.length < 2) return null;
   const drawPlan = {
     tsMs: Float64Array.from(smoothed.map(p => p.tsMs)),
     cumDistM: Float32Array.from(smoothed.map(p => p.cumDistM)),
@@ -1600,7 +1626,18 @@ function s3dSyncLiveLineStrips() {
   for (const [address, entry] of ctx.selectedTracks().entries()) {
     if (address === fpvFollowAddr) continue; // FPV forward view stays clean
     const strip = s3dEnsureLiveLineStrip(address, entry);
-    if (!strip) continue;
+    if (!strip) {
+      // Newest segment produced no strip (gap-trimmed below 2 points right
+      // after a coverage gap, or a transient plan failure): keep the older
+      // segment strips instead of letting the drop loop below remove the
+      // whole track. The head simply waits for the segment to grow.
+      // (Dec 28 2026)
+      const prefix = address + '#';
+      for (const key of liveLineStrips.keys()) {
+        if (key.startsWith(prefix)) { seen.add(address); break; }
+      }
+      continue;
+    }
     seen.add(address);
     // The anchor is the gap-trimmed end (what the strip and its shadow end
     // at), not the raw last fix - the head segment keeps the 40 px gap.

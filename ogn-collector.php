@@ -367,6 +367,26 @@ if (!in_array('first_ts', $alertCols, true)) {
 // or APRS loop can open a transaction. New databases skip the full VACUUM.
 ensure_auto_vacuum_migration($pdo, $dbFile, $dbExistedBeforeOpen, $autoVacuum);
 
+// One-time purge of legacy RND* test-aircraft rows (dropped at ingestion since
+// Dec 28 2026). Stations and station weather are left intact in case an RND*
+// receiver exists; their normal TTL handles those.
+try {
+    if ($pdo->query("SELECT value FROM meta WHERE key = 'rnd_aircraft_purged_v1'")->fetchColumn() === false) {
+        $pdo->beginTransaction();
+        foreach (['aircraft', 'tracks', 'thermals', 'alerts', 'telemetry', 'names'] as $rndTable) {
+            $pdo->exec("DELETE FROM {$rndTable} WHERE id LIKE 'rnd%'");
+        }
+        $pdo->exec("DELETE FROM station_heard WHERE aircraft_id LIKE 'rnd%'");
+        $stmtRndPurgeMeta = $pdo->prepare('INSERT INTO meta (key, value) VALUES (:k, :v)');
+        $stmtRndPurgeMeta->execute([':k' => 'rnd_aircraft_purged_v1', ':v' => (string)time()]);
+        $pdo->commit();
+        clog('ogn-collector: purged legacy RND* aircraft rows');
+    }
+} catch (Throwable $e) {
+    if ($pdo->inTransaction()) $pdo->rollBack();
+    clog('ogn-collector: RND purge failed: ' . $e->getMessage());
+}
+
 function clean_ogn_name($value): string {
     $raw = (string)$value;
     // APRS name fields can carry bytes from legacy or corrupted encodings. Reject
@@ -1416,9 +1436,10 @@ while (microtime(true) < $deadline) {
             if ($callsign === '') {
                 continue;
             }
-            if (preg_match('/^RND/i', $callsign)) {
-                continue;
-            }
+            // RND* is the synthetic/random aircraft test prefix; identify it
+            // here but only drop aircraft (non-station) traffic after the
+            // APRS symbol is parsed, so RND* receivers/weather still ingest.
+            $isRnd = (bool)preg_match('/^RND/i', $callsign);
             $id = strtolower($callsign);
 
             $ddbId = '';
@@ -1460,6 +1481,9 @@ while (microtime(true) < $deadline) {
 
                 $sym = $bm[9][0];
                 $isStation = ($sym === '_' || $sym === '&' || $sym === '#' || $sym === 'r');
+                if ($isRnd && !$isStation) {
+                    continue;
+                }
                 $type = $isStation ? 15 : 0;
 
                 if (preg_match('/\bid([0-9a-fA-F]{2})[0-9a-fA-F]{6,8}\b/i', $line, $idm)) {
@@ -1742,6 +1766,11 @@ while (microtime(true) < $deadline) {
                     }
                 }
             } else {
+                // Non-position RND* status/message packets are test aircraft;
+                // keep weather telemetry in case an RND* station sent it.
+                if ($isRnd && $wxFields === null) {
+                    continue;
+                }
                 $touchBatch[$id] = $now;
                 if ($alertStatus !== null) {
                     $pos = $lastKnownPos[$id] ?? ['lat' => null, 'lon' => null, 'alt' => null];

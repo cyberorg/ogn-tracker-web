@@ -742,7 +742,7 @@ let pendingHashSettings = null;
 let pendingShareSettings = null; // shared-link layers/track/cine awaiting recipient confirmation
 let shareSettingsPromptEl = null;
 let pendingHashShortId = null;
-let shareOptions = normalizeShareOptions({ ...loadShareOptions(), settings: false });
+let shareOptions = loadShareOptions();
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -10431,14 +10431,18 @@ function applyAppSettings(s) {
     const valid = new Set(boxes.map(b => b.value));
     const list = s.tps.map(String);
     const wanted = list.filter(v => v !== 'all' && valid.has(v));
-    const useAll = !wanted.length || list.includes('all');
-    boxes.forEach(b => {
-      if (b.value === 'all') b.checked = useAll;
-      else b.checked = !useAll && wanted.includes(b.value);
-    });
-    savedTypes = useAll ? ['all'] : wanted;
-    try { redrawAllTracks(); } catch (_) {}
-    needMeta = true;
+    const useAll = list.includes('all');
+    // An unrecognized-only tps list carries no usable filter: keep the
+    // recipient's current type selection instead of silently resetting to all.
+    if (useAll || wanted.length) {
+      boxes.forEach(b => {
+        if (b.value === 'all') b.checked = useAll;
+        else b.checked = !useAll && wanted.includes(b.value);
+      });
+      savedTypes = useAll ? ['all'] : wanted;
+      try { redrawAllTracks(); } catch (_) {}
+      needMeta = true;
+    }
   }
   if (s.lb === 'none' || s.lb === 'declutter' || s.lb === 'all') {
     labelsMode = s.lb;
@@ -10641,7 +10645,7 @@ function activeShareOptions() {
     track: true,
     comp: compActive,
     radio: radioPlaying,
-    settings: false,
+    settings: !!shareOptions.settings,
   });
 }
 function openShareViewModal() {

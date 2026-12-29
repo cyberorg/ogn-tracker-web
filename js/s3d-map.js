@@ -1277,269 +1277,333 @@ async function ensure3DMap() {
   ctx.map3d.on('error', e => {
     if (s3dIsDemErrorEvent(e)) s3dMarkTerrainDegraded();
   });
-  ctx.map3d.on('click', e => {
-    ctx.noteMapClick?.(e.point);
-    ctx.s3dCloseTaskPopup();
-    const origEvent = e?.originalEvent;
-    const domTarget = origEvent?.target;
-    // A tap on a full 3D DOM marker: on touch/MapLibre gesture paths the
-    // element click listener may not fire, so handle it here too.
-    const domMarkerEl = domTarget && typeof domTarget.closest === 'function' ? domTarget.closest('.ogn-3d-dom-marker') : null;
-    if (domMarkerEl) {
-      origEvent.stopPropagation?.();
-      const domKey = domMarkerEl.dataset?.s3dKey;
-      const domItem = domKey ? ctx.map3dDomMarkers().get(domKey) : null;
-      if (domItem) {
-        const currentLat = Number.isFinite(domItem.lat) ? domItem.lat : e.lngLat.lat;
-        const currentLon = Number.isFinite(domItem.lon) ? domItem.lon : e.lngLat.lng;
-        const isReplayMarker = typeof domKey === 'string' && (domKey.startsWith('rpts:') || domKey.startsWith('rfocus:'));
-        if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
-          if (domKey.startsWith('rpts:')) ctx.focusReplayAircraft(domItem?.popupData?.address || domKey.slice(5));
-          return;
-        }
-        if (measureMode) { addMeasurePoint(currentLat, currentLon); return; }
-        if (domItem?.onClick) domItem.onClick();
-        const currentPopup = domItem?.popupData;
-        if (currentPopup) {
-          const popupAddress = ctx.canonicalAddress(currentPopup.address);
-          if (popupAddress && !ctx.selectedTracks().has(popupAddress)) ctx.toggleSelection(popupAddress, false);
-          ctx.s3dOpenPopupForKey(domKey, currentPopup);
-        }
-      }
-      return;
-    }
-    // Popup targets the 3D marker, NOT the separate ground shadow
-    // (ogn-3d-marker-ground). Query only bulk layers here; full markers
-    // come from ctx.map3dDomMarkers() + altitude-aware s3dProject3DPoint.
-    const hit = ctx.map3d.queryRenderedFeatures(e.point, {
-      layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
-    })[0];
-    const hitLayer = hit?.layer?.id;
-    if (hitLayer === 'ogn-3d-bulk-clusters') {
-      if (measureMode) {
-        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
-        if (ll) addMeasurePoint(ll.lat, ll.lng);
-        return;
-      }
-      const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
-      const curZoom = Number(ctx.map3d.getZoom());
-      // The clustered source stops clustering at S3D_BULK_CLUSTER_MAX_ZOOM and
-      // bulk mode only exits ABOVE S3D_BULK_EXIT_ZOOM, so a cluster tap has one
-      // useful destination: the first zoom past the exit, where the tapped
-      // cluster's contents are individual markers. Asking the source for the
-      // expansion zoom added a worker round-trip that can hang forever on a
-      // stale cluster id (the live source re-indexes every few seconds) - the
-      // tap was then a silent no-op - and its value is bounded by the cluster
-      // max anyway.
-      const targetZoom = Math.min(18, Math.max(curZoom + 1, ctx.S3D_BULK_EXIT_ZOOM() + 1));
-      ctx.map3d.easeTo({ center, zoom: targetZoom, duration: 300 });
-      return;
-    }
-    if (hitLayer === 'ogn-3d-bulk-points') {
-      if (measureMode) {
-        const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
-        if (ll) addMeasurePoint(ll.lat, ll.lng);
-        return;
-      }
-      // Extra dot `ogn-3d-bulk-points` should not be there / should not open popup.
-      // Don't reset bulk data for single points - just select the aircraft.
-      // The bulk layer will be refreshed on next sync.
-      const address = String(hit.properties?.address || '').toLowerCase();
-      if (address) ctx.toggleSelection(address, true);
-      return;   // never fall through to ctx.s3dOpenPopupForKey / never open popup here
-    }
-    let key = hit?.properties?.id;
-    let item = key ? ctx.map3dDomMarkers().get(key) : null;
-    if (!measureMode && !item) {
-      // The ground circle is small and sits below elevated 3D models. Fall back
-      // to the nearest projected marker in screen space so clicks on the model
-      // still select/open it. Use marker size for pick radius (paragliders are wider).
-      let bestDist2 = Infinity;
-      for (const [markerKey, candidate] of ctx.map3dDomMarkers()) {
-        if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
-        if (candidate.onScreen === false || candidate.s3dLastDisplay === 'none') continue;
-        const cpos = ctx.s3dEffectiveMarkerPos(candidate);
-        const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate));
-        if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
-        const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
-        const dist2 = dx * dx + dy * dy;
-        // Pick radius = half the model's apparent on-screen span (set per
-        // frame by the arrow layer / gated branch), floored for touch. The
-        // old base-px × 0.9 radius (166px for gliders) ignored zoom/distance
-        // shrink and selected aircraft tapped far from the visible model.
-        let r;
-        if (Number.isFinite(candidate._s3dApparentPx) && candidate._s3dApparentPx > 0) {
-          r = Math.max(20, candidate._s3dApparentPx * 0.5);
-        } else {
-          let rectW = 0;
-          try { rectW = candidate.el?.getBoundingClientRect?.().width || 0; } catch (_) {}
-          r = rectW > 0
-            ? Math.max(20, rectW * 0.5)
-            : Math.max(18, ((candidate.s3dMarkerPx || ctx.s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.45);
-        }
-        if (dist2 <= r * r && dist2 < bestDist2) {
-          bestDist2 = dist2;
-          key = markerKey;
-          item = candidate;
-        }
-      }
-    }
-    if (measureMode) {
-      const ll = item && Number.isFinite(item.lat) && Number.isFinite(item.lon)
-        ? L.latLng(item.lat, item.lon)
-        : s3dUnproject3DPoint(e.point.x, e.point.y);
-      if (ll) addMeasurePoint(ll.lat, ll.lng);
-      return;
-    }
-    if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && typeof key === 'string' &&
-        (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
-      if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
-      else if (item?.onClick) item.onClick();
-      return;
-    }
-    // Model-visible DOM wraps are pointer-events:none (style.css), so canvas
-    // taps reach here instead of the element handler. Honor onClick-only
-    // markers (e.g. the last-known alert pin, popupData null by design)
-    // exactly as the DOM handler does.
-    if (item?.onClick && !item?.popupData) {
-      item.onClick();
-      return;
-    }
-    if (!item?.popupData) {
-      const airspaceHit = ctx.map3d.queryRenderedFeatures(e.point, {
-        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
-      })[0];
-      const airHits = [];
-      const seenAir = new Set();
-      const addAirHit = (p) => {
-        if (!p) return;
-        const name = p.name || p.title;
-        if (!name) return;
-        const k = `${name}|${ctx.airspaceClassRaw(p)}|${p.floorLabel||p.floorM||''}|${p.ceilingLabel||p.ceilingM||''}`;
-        if (seenAir.has(k)) return;
-        seenAir.add(k);
-        airHits.push(p);
-      };
-      const renderedAir = ctx.map3d.queryRenderedFeatures(e.point, {
-        layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
-      });
-      for (const h of renderedAir) addAirHit(h?.properties);
-      if (!airHits.length && ctx.airspacePrefs().mode3d !== 'flat' && ctx.s3dArrowLayer?.airspaceGroup?.children?.length) {
-        try {
-          const THREE = ctx.s3dThree();
-          const canvas = ctx.map3d.getCanvas();
-          const rect = canvas.getBoundingClientRect();
-          const x = ((e.point.x) / rect.width) * 2 - 1;
-          const y = -((e.point.y) / rect.height) * 2 + 1;
-          if (THREE && s3dLastMainMatrix) {
-            // Inverse of the layer's VP matrix maps NDC back to mercator world
-            // space. Do NOT use THREE's unproject() with the layer camera: the
-            // arrow layer keeps camera.matrixWorld at inv(VP) with an identity
-            // projection for its own rendering (re-set every frame), so
-            // unproject's extra matrixWorld application collapsed near and far
-            // into the same point — a zero-length ray that hit nothing.
-            const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
-            const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
-            const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
-            const ray = new THREE.Raycaster();
-            ray.params.Line.threshold = 0.00005;
-            ray.set(near, far.sub(near).normalize());
-            const targets = ctx.s3dArrowLayer.airspaceGroup.children.filter(c => c.isMesh);
-            const hits = ray.intersectObjects(targets, false);
-            for (const hit of hits) addAirHit(hit?.object?.userData?.airspaceProps);
-          }
-        } catch (_) {}
-      }
-      if (airHits.length) {
-        for (const [otherKey, st] of ctx.map3dDomPopupState().entries()) {
-          if (st.popup && st.popup.isOpen()) st.popup.remove();
-        }
-        const aKey = '__airspace__';
-        let st = ctx.map3dDomPopupState().get(aKey) || { popup: null, detailsOpen: false, data: null };
-        if (!st.popup) st.popup = ctx.s3dCreatePopupController(aKey);
-        st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        const show = airHits.slice(0, 5);
-        const html = show.ctx.map()(ctx.airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
-          (airHits.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${airHits.length - show.length} more</div>` : '');
-        st.popup.setHTML(html, html);
-        st.popup.addTo(ctx.map3d);
-        ctx.map3dDomPopupState().set(aKey, st);
-        requestAnimationFrame(() => ctx.s3dPositionPopup(st.popup.getElement()));
-        return;
-      }
-      // Competition task 3D hit (flat layers or volume group)
-      const taskHits = [];
-      const seenTask = new Set();
-      const addTaskHit = (p, isPoint = false) => {
-        if (!p) return;
-        const kind = String(p.kind || p.__kind || '').toUpperCase();
-        const name = p.name || kind;
-        if (!name) return;
-        const k = `${kind}|${name}|${p.tpIndex ?? ''}|${p.radiusM ?? ''}|${isPoint ? 'pt' : ''}`;
-        if (seenTask.has(k)) return;
-        seenTask.add(k);
-        taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM, num: p.num ?? null, tpNum: p.tpNum ?? null, tpIndex: p.tpIndex != null ? Number(p.tpIndex) : null, isPoint: !!isPoint });
-      };
-      for (const h of ctx.map3d.queryRenderedFeatures(e.point, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course', 'ogn-3d-task-point'].filter(id => ctx.map3d.getLayer(id)) })) addTaskHit(h?.properties, h?.layer?.id === 'ogn-3d-task-point');
-      if (!taskHits.length && ctx.compTaskMode3d() !== 'flat' && ctx.s3dArrowLayer?.taskGroup?.children?.length) {
-        try {
-          const THREE = ctx.s3dThree();
-          const canvas = ctx.map3d.getCanvas();
-          const rect = canvas.getBoundingClientRect();
-          const x = ((e.point.x) / rect.width) * 2 - 1;
-          const y = -((e.point.y) / rect.height) * 2 + 1;
-          if (THREE && s3dLastMainMatrix) {
-            const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
-            const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
-            const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
-            const ray = new THREE.Raycaster();
-            ray.params.Line.threshold = 0.00005;
-            ray.set(near, far.sub(near).normalize());
-            const hits = ray.intersectObjects(ctx.s3dArrowLayer.taskGroup.children.filter(c => c.isMesh), false);
-            for (const hit of hits) addTaskHit(hit?.object?.userData?.taskProps);
-          }
-        } catch (_) {}
-      }
-      if (taskHits.length) {
-        for (const [otherKey, st] of ctx.map3dDomPopupState().entries()) {
-          if (st.popup && st.popup.isOpen()) st.popup.remove();
-        }
-        const tKey = '__task__';
-        let st = ctx.map3dDomPopupState().get(tKey) || { popup: null, detailsOpen: false, data: null };
-        if (!st.popup) st.popup = ctx.s3dCreatePopupController(tKey);
-        st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
-        // A diamond (point-symbol) hit wins over the cylinder/course hits at
-        // the same spot: its popup already lists every grouped turnpoint.
-        const pointHit = taskHits.find(h => h.isPoint && h.tpIndex != null);
-        const show = pointHit ? [pointHit] : taskHits.slice(0, 5);
-        // One shared TP popup builder (comp.js): TPn titles for TP-kind
-        // hits, #diamondnum prefix otherwise. Point hits rebuild the
-        // group-aware popup from the task (rendered features can't carry
-        // the __group member list). app.js only dedupes/stacks.
-        const html = show.ctx.map()(p => (p.isPoint && p.tpIndex != null ? (ctx.taskTpPopupHtmlForIndex?.(p.tpIndex) || ctx.taskTpPopupHtml(p)) : ctx.taskTpPopupHtml(p))).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
-        st.popup.setHTML(html, html);
-        st.popup.addTo(ctx.map3d);
-        ctx.map3dDomPopupState().set(tKey, st);
-        requestAnimationFrame(() => ctx.s3dPositionPopup(st.popup.getElement()));
-        return;
-      }
-      if (ctx.airspacePrefs().mode3d !== 'flat' && ctx.map().hasLayer(ctx.airspaceLayer())) {
-        console.debug('[airspace3d] no hit', { children: ctx.s3dArrowLayer?.airspaceGroup?.children?.length || 0, hasMatrix: !!s3dLastMainMatrix });
-      }
-      return;
-    }
-    if (item.onClick) item.onClick();
-    if (item._suppressNextPopup) { delete item._suppressNextPopup; return; }
-    const popupAddress = ctx.canonicalAddress(item.popupData.address);
-    if (popupAddress && !ctx.selectedTracks().has(popupAddress)) {
-      ctx.toggleSelection(popupAddress, false);
-    }
-    ctx.s3dOpenPopupForKey(key, item.popupData);
-  });
-  // setup3DLayers() also runs after every base-style swap; bind the hover/zoom/
-  // render listeners once so style changes do not stack duplicate handlers.
+  // setup3DLayers() also runs after every base-style swap; bind the pick and
+  // hover/zoom/render listeners once so style changes do not stack handlers.
   if (!ctx.s3dLayerEventsBound) {
     ctx.s3dLayerEventsBound = true;
+    // Jitter-proof tap: track last real click / synthesized pick for dedup
+    // when MapLibre suppresses click after a finger drag. (Dec 28 2026)
+    let s3dLastClickPoint = null; // {x, y, t}
+    let s3dLastSyntheticPick = null; // {x, y, t}
+    const s3dIsCoarsePointer = (orig) => !!(orig && (
+      orig.pointerType === 'touch' ||
+      (typeof orig.type === 'string' && /^touch/.test(orig.type)) ||
+      (typeof TouchEvent !== 'undefined' && orig instanceof TouchEvent)
+    ));
+    // Pick radius for the nearest-marker fallback: coarse (touch) pointers get
+    // a touch-sized floor (44px) and a wider factor (0.6x) so a real finger's
+    // aim drift still lands inside the pick area; fine (mouse) pointers keep
+    // the 20px / 0.5x design. (Dec 28 2026 tap fix)
+    const s3dPickRadius = (candidate, isCoarse) => {
+      const rFloor = isCoarse ? 44 : 20;
+      const rFactor = isCoarse ? 0.6 : 0.5;
+      if (Number.isFinite(candidate._s3dApparentPx) && candidate._s3dApparentPx > 0) {
+        return Math.max(rFloor, candidate._s3dApparentPx * rFactor);
+      }
+      let rectW = 0;
+      try { rectW = candidate.el?.getBoundingClientRect?.().width || 0; } catch (_) {}
+      return rectW > 0
+        ? Math.max(rFloor, rectW * rFactor)
+        : Math.max(isCoarse ? 24 : 18, ((candidate.s3dMarkerPx || ctx.s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.45);
+    };
+    // One pick path for real clicks and synthesized taps: both honor
+    // measureMode, onClick-only markers, _suppressNextPopup and cluster/bulk
+    // /airspace/task hits.
+    const s3dHandleMapPick = (e, isCoarse) => {
+      ctx.noteMapClick?.(e.point);
+      ctx.s3dCloseTaskPopup();
+      const origEvent = e?.originalEvent;
+      const domTarget = origEvent?.target;
+      // A tap on a full 3D DOM marker: on touch/MapLibre gesture paths the
+      // element click listener may not fire, so handle it here too.
+      const domMarkerEl = domTarget && typeof domTarget.closest === 'function' ? domTarget.closest('.ogn-3d-dom-marker') : null;
+      if (domMarkerEl) {
+        origEvent.stopPropagation?.();
+        const domKey = domMarkerEl.dataset?.s3dKey;
+        const domItem = domKey ? ctx.map3dDomMarkers().get(domKey) : null;
+        if (domItem) {
+          const currentLat = Number.isFinite(domItem.lat) ? domItem.lat : e.lngLat.lat;
+          const currentLon = Number.isFinite(domItem.lon) ? domItem.lon : e.lngLat.lng;
+          const isReplayMarker = typeof domKey === 'string' && (domKey.startsWith('rpts:') || domKey.startsWith('rfocus:'));
+          if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
+            if (domKey.startsWith('rpts:')) ctx.focusReplayAircraft(domItem?.popupData?.address || domKey.slice(5));
+            return;
+          }
+          if (measureMode) { addMeasurePoint(currentLat, currentLon); return; }
+          if (domItem?.onClick) domItem.onClick();
+          const currentPopup = domItem?.popupData;
+          if (currentPopup) {
+            const popupAddress = ctx.canonicalAddress(currentPopup.address);
+            if (popupAddress && !ctx.selectedTracks().has(popupAddress)) ctx.toggleSelection(popupAddress, false);
+            ctx.s3dOpenPopupForKey(domKey, currentPopup);
+          }
+        }
+        return;
+      }
+      // Popup targets the 3D marker, NOT the separate ground shadow
+      // (ogn-3d-marker-ground). Query only bulk layers here; full markers
+      // come from ctx.map3dDomMarkers() + altitude-aware s3dProject3DPoint.
+      const hit = ctx.map3d.queryRenderedFeatures(e.point, {
+        layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
+      })[0];
+      const hitLayer = hit?.layer?.id;
+      if (hitLayer === 'ogn-3d-bulk-clusters') {
+        if (measureMode) {
+          const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
+          if (ll) addMeasurePoint(ll.lat, ll.lng);
+          return;
+        }
+        const center = hit.geometry?.coordinates || [e.lngLat.lng, e.lngLat.lat];
+        const curZoom = Number(ctx.map3d.getZoom());
+        // The clustered source stops clustering at S3D_BULK_CLUSTER_MAX_ZOOM and
+        // bulk mode only exits ABOVE S3D_BULK_EXIT_ZOOM, so a cluster tap has one
+        // useful destination: the first zoom past the exit, where the tapped
+        // cluster's contents are individual markers. Asking the source for the
+        // expansion zoom added a worker round-trip that can hang forever on a
+        // stale cluster id (the live source re-indexes every few seconds) - the
+        // tap was then a silent no-op - and its value is bounded by the cluster
+        // max anyway.
+        const targetZoom = Math.min(18, Math.max(curZoom + 1, ctx.S3D_BULK_EXIT_ZOOM() + 1));
+        ctx.map3d.easeTo({ center, zoom: targetZoom, duration: 300 });
+        return;
+      }
+      if (hitLayer === 'ogn-3d-bulk-points') {
+        if (measureMode) {
+          const ll = s3dUnproject3DPoint(e.point.x, e.point.y);
+          if (ll) addMeasurePoint(ll.lat, ll.lng);
+          return;
+        }
+        // Extra dot `ogn-3d-bulk-points` should not be there / should not open popup.
+        // Don't reset bulk data for single points - just select the aircraft.
+        // The bulk layer will be refreshed on next sync.
+        const address = String(hit.properties?.address || '').toLowerCase();
+        if (address) ctx.toggleSelection(address, true);
+        return;   // never fall through to ctx.s3dOpenPopupForKey / never open popup here
+      }
+      let key = hit?.properties?.id;
+      let item = key ? ctx.map3dDomMarkers().get(key) : null;
+      if (!measureMode && !item) {
+        // The ground circle is small and sits below elevated 3D models. Fall back
+        // to the nearest projected marker in screen space so clicks on the model
+        // still select/open it. Use marker size for pick radius (paragliders are wider).
+        let bestDist2 = Infinity;
+        for (const [markerKey, candidate] of ctx.map3dDomMarkers()) {
+          if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
+          if (candidate.onScreen === false || candidate.s3dLastDisplay === 'none') continue;
+          const cpos = ctx.s3dEffectiveMarkerPos(candidate);
+          const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate), ctx.s3dFpvLiftSkip(candidate));
+          if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
+          const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
+          const dist2 = dx * dx + dy * dy;
+          // Pick radius: coarse (touch) pointers get a 44px floor / 0.6x span;
+          // fine (mouse) pointers keep 20px / 0.5x. (Dec 28 2026 tap fix)
+          const r = s3dPickRadius(candidate, isCoarse);
+          if (dist2 <= r * r && dist2 < bestDist2) {
+            bestDist2 = dist2;
+            key = markerKey;
+            item = candidate;
+          }
+        }
+      }
+      if (measureMode) {
+        const ll = item && Number.isFinite(item.lat) && Number.isFinite(item.lon)
+          ? L.latLng(item.lat, item.lon)
+          : s3dUnproject3DPoint(e.point.x, e.point.y);
+        if (ll) addMeasurePoint(ll.lat, ll.lng);
+        return;
+      }
+      if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && typeof key === 'string' &&
+          (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
+        if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
+        else if (item?.onClick) item.onClick();
+        return;
+      }
+      // Model-visible DOM wraps are pointer-events:none (style.css), so canvas
+      // taps reach here instead of the element handler. Honor onClick-only
+      // markers (e.g. the last-known alert pin, popupData null by design)
+      // exactly as the DOM handler does.
+      if (item?.onClick && !item?.popupData) {
+        item.onClick();
+        return;
+      }
+      if (!item?.popupData) {
+        const airspaceHit = ctx.map3d.queryRenderedFeatures(e.point, {
+          layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
+        })[0];
+        const airHits = [];
+        const seenAir = new Set();
+        const addAirHit = (p) => {
+          if (!p) return;
+          const name = p.name || p.title;
+          if (!name) return;
+          const k = `${name}|${ctx.airspaceClassRaw(p)}|${p.floorLabel||p.floorM||''}|${p.ceilingLabel||p.ceilingM||''}`;
+          if (seenAir.has(k)) return;
+          seenAir.add(k);
+          airHits.push(p);
+        };
+        const renderedAir = ctx.map3d.queryRenderedFeatures(e.point, {
+          layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
+        });
+        for (const h of renderedAir) addAirHit(h?.properties);
+        if (!airHits.length && ctx.airspacePrefs().mode3d !== 'flat' && ctx.s3dArrowLayer?.airspaceGroup?.children?.length) {
+          try {
+            const THREE = ctx.s3dThree();
+            const canvas = ctx.map3d.getCanvas();
+            const rect = canvas.getBoundingClientRect();
+            const x = ((e.point.x) / rect.width) * 2 - 1;
+            const y = -((e.point.y) / rect.height) * 2 + 1;
+            if (THREE && s3dLastMainMatrix) {
+              // Inverse of the layer's VP matrix maps NDC back to mercator world
+              // space. Do NOT use THREE's unproject() with the layer camera: the
+              // arrow layer keeps camera.matrixWorld at inv(VP) with an identity
+              // projection for its own rendering (re-set every frame), so
+              // unproject's extra matrixWorld application collapsed near and far
+              // into the same point — a zero-length ray that hit nothing.
+              const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
+              const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
+              const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
+              const ray = new THREE.Raycaster();
+              ray.params.Line.threshold = 0.00005;
+              ray.set(near, far.sub(near).normalize());
+              const targets = ctx.s3dArrowLayer.airspaceGroup.children.filter(c => c.isMesh);
+              const hits = ray.intersectObjects(targets, false);
+              for (const hit of hits) addAirHit(hit?.object?.userData?.airspaceProps);
+            }
+          } catch (_) {}
+        }
+        if (airHits.length) {
+          for (const [otherKey, st] of ctx.map3dDomPopupState().entries()) {
+            if (st.popup && st.popup.isOpen()) st.popup.remove();
+          }
+          const aKey = '__airspace__';
+          let st = ctx.map3dDomPopupState().get(aKey) || { popup: null, detailsOpen: false, data: null };
+          if (!st.popup) st.popup = ctx.s3dCreatePopupController(aKey);
+          st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+          const show = airHits.slice(0, 5);
+          const html = show.ctx.map()(ctx.airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
+            (airHits.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${airHits.length - show.length} more</div>` : '');
+          st.popup.setHTML(html, html);
+          st.popup.addTo(ctx.map3d);
+          ctx.map3dDomPopupState().set(aKey, st);
+          requestAnimationFrame(() => ctx.s3dPositionPopup(st.popup.getElement()));
+          return;
+        }
+        // Competition task 3D hit (flat layers or volume group)
+        const taskHits = [];
+        const seenTask = new Set();
+        const addTaskHit = (p, isPoint = false) => {
+          if (!p) return;
+          const kind = String(p.kind || p.__kind || '').toUpperCase();
+          const name = p.name || kind;
+          if (!name) return;
+          const k = `${kind}|${name}|${p.tpIndex ?? ''}|${p.radiusM ?? ''}|${isPoint ? 'pt' : ''}`;
+          if (seenTask.has(k)) return;
+          seenTask.add(k);
+          taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM, num: p.num ?? null, tpNum: p.tpNum ?? null, tpIndex: p.tpIndex != null ? Number(p.tpIndex) : null, isPoint: !!isPoint });
+        };
+        for (const h of ctx.map3d.queryRenderedFeatures(e.point, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course', 'ogn-3d-task-point'].filter(id => ctx.map3d.getLayer(id)) })) addTaskHit(h?.properties, h?.layer?.id === 'ogn-3d-task-point');
+        if (!taskHits.length && ctx.compTaskMode3d() !== 'flat' && ctx.s3dArrowLayer?.taskGroup?.children?.length) {
+          try {
+            const THREE = ctx.s3dThree();
+            const canvas = ctx.map3d.getCanvas();
+            const rect = canvas.getBoundingClientRect();
+            const x = ((e.point.x) / rect.width) * 2 - 1;
+            const y = -((e.point.y) / rect.height) * 2 + 1;
+            if (THREE && s3dLastMainMatrix) {
+              const invVP = new THREE.Matrix4().fromArray(s3dLastMainMatrix).invert();
+              const near = new THREE.Vector3(x, y, -1).applyMatrix4(invVP);
+              const far = new THREE.Vector3(x, y, 1).applyMatrix4(invVP);
+              const ray = new THREE.Raycaster();
+              ray.params.Line.threshold = 0.00005;
+              ray.set(near, far.sub(near).normalize());
+              const hits = ray.intersectObjects(ctx.s3dArrowLayer.taskGroup.children.filter(c => c.isMesh), false);
+              for (const hit of hits) addTaskHit(hit?.object?.userData?.taskProps);
+            }
+          } catch (_) {}
+        }
+        if (taskHits.length) {
+          for (const [otherKey, st] of ctx.map3dDomPopupState().entries()) {
+            if (st.popup && st.popup.isOpen()) st.popup.remove();
+          }
+          const tKey = '__task__';
+          let st = ctx.map3dDomPopupState().get(tKey) || { popup: null, detailsOpen: false, data: null };
+          if (!st.popup) st.popup = ctx.s3dCreatePopupController(tKey);
+          st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
+          // A diamond (point-symbol) hit wins over the cylinder/course hits at
+          // the same spot: its popup already lists every grouped turnpoint.
+          const pointHit = taskHits.find(h => h.isPoint && h.tpIndex != null);
+          const show = pointHit ? [pointHit] : taskHits.slice(0, 5);
+          // One shared TP popup builder (comp.js): TPn titles for TP-kind
+          // hits, #diamondnum prefix otherwise. Point hits rebuild the
+          // group-aware popup from the task (rendered features can't carry
+          // the __group member list). app.js only dedupes/stacks.
+          const html = show.ctx.map()(p => (p.isPoint && p.tpIndex != null ? (ctx.taskTpPopupHtmlForIndex?.(p.tpIndex) || ctx.taskTpPopupHtml(p)) : ctx.taskTpPopupHtml(p))).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
+          st.popup.setHTML(html, html);
+          st.popup.addTo(ctx.map3d);
+          ctx.map3dDomPopupState().set(tKey, st);
+          requestAnimationFrame(() => ctx.s3dPositionPopup(st.popup.getElement()));
+          return;
+        }
+        if (ctx.airspacePrefs().mode3d !== 'flat' && ctx.map().hasLayer(ctx.airspaceLayer())) {
+          console.debug('[airspace3d] no hit', { children: ctx.s3dArrowLayer?.airspaceGroup?.children?.length || 0, hasMatrix: !!s3dLastMainMatrix });
+        }
+        return;
+      }
+      if (item.onClick) item.onClick();
+      if (item._suppressNextPopup) { delete item._suppressNextPopup; return; }
+      const popupAddress = ctx.canonicalAddress(item.popupData.address);
+      if (popupAddress && !ctx.selectedTracks().has(popupAddress)) {
+        ctx.toggleSelection(popupAddress, false);
+      }
+      ctx.s3dOpenPopupForKey(key, item.popupData);
+    };
+    ctx.map3d.on('click', e => {
+      s3dLastClickPoint = { x: e.point.x, y: e.point.y, t: performance.now() };
+      // A synthesized touchend pick already handled this tap; MapLibre's
+      // click can still arrive a few ms later on non-jittered taps.
+      if (s3dLastSyntheticPick &&
+          Math.hypot(e.point.x - s3dLastSyntheticPick.x, e.point.y - s3dLastSyntheticPick.y) <= 24 &&
+          performance.now() - s3dLastSyntheticPick.t <= 350) {
+        s3dLastSyntheticPick = null;
+        return;
+      }
+      s3dHandleMapPick(e, s3dIsCoarsePointer(e?.originalEvent));
+    });
+    // Jitter-proof tap: on touchend, if the finger moved little and fast and
+    // MapLibre suppressed its click (drag threshold breached), synthesize the
+    // same pick path so a jittered tap still selects the marker.
+    const map3dContainer = ctx.map3d.getContainer();
+    let s3dTouchStartPt = null; // {x, y, t, id}
+    map3dContainer.addEventListener('touchstart', ev => {
+      s3dLastSyntheticPick = null;
+      if ((ev.touches?.length || 0) > 1) { s3dTouchStartPt = null; return; }
+      const t = ev.changedTouches?.[0];
+      if (!t) return;
+      const rect = map3dContainer.getBoundingClientRect();
+      s3dTouchStartPt = { x: t.clientX - rect.left, y: t.clientY - rect.top, t: performance.now(), id: t.identifier };
+    }, { passive: true });
+    map3dContainer.addEventListener('touchcancel', () => { s3dTouchStartPt = null; }, { passive: true });
+    map3dContainer.addEventListener('touchend', ev => {
+      if (!s3dTouchStartPt || (ev.touches?.length || 0) > 0) { s3dTouchStartPt = null; return; }
+      const t = Array.from(ev.changedTouches || []).find(tt => tt.identifier === s3dTouchStartPt.id);
+      const start = s3dTouchStartPt;
+      s3dTouchStartPt = null;
+      if (!t) return;
+      const rect = map3dContainer.getBoundingClientRect();
+      const ex = t.clientX - rect.left, ey = t.clientY - rect.top;
+      const drift = Math.hypot(ex - start.x, ey - start.y);
+      const dur = performance.now() - start.t;
+      // A tap: little drift, quick. Ignore long presses / drags.
+      if (drift > 24 || dur > 600) return;
+      // Dedup: a real click already fired at this spot - don't double-pick.
+      if (s3dLastClickPoint && Math.hypot(ex - s3dLastClickPoint.x, ey - s3dLastClickPoint.y) <= 24 &&
+          performance.now() - s3dLastClickPoint.t <= 100) return;
+      let lngLat = null;
+      try { lngLat = s3dUnproject3DPoint(ex, ey) || ctx.map3d.unproject([ex, ey]); } catch (_) {}
+      if (!lngLat) return;
+      s3dLastSyntheticPick = { x: ex, y: ey, t: performance.now() };
+      s3dHandleMapPick({ point: { x: ex, y: ey }, lngLat, originalEvent: null }, true);
+    }, { passive: true });
     for (const layerId of ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters', 'ogn-3d-task-point']) {
       ctx.map3d.on('mouseenter', layerId, () => { ctx.map3d.getCanvas().style.cursor = 'pointer'; });
       ctx.map3d.on('mouseleave', layerId, () => { ctx.map3d.getCanvas().style.cursor = ''; });

@@ -453,7 +453,12 @@ function parseExtendedHash(hash) {
 }
 
 function buildLegacyHash() {
-  return buildExtendedHash(buildShareState(), (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS);
+  // The live address bar is not a share link: keep the base64 app-settings
+  // block out of it so toggling "All settings" doesn't bloat the URL or make
+  // a plain reload trigger the shared-settings prompt. Copied/preview links
+  // (buildShareUrl) still include it when settings sharing is enabled.
+  const opts = (typeof ctx.getShareOptions === 'function') ? ctx.getShareOptions() : SHARE_DEFAULTS;
+  return buildExtendedHash(buildShareState(), { ...opts, settings: false });
 }
 
 function buildShareUrl(opts) {
