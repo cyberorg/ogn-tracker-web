@@ -424,7 +424,15 @@ function windFlowStartLoop() {
 }
 function windFlowResizeCanvas() {
   const parent = windFlowCanvas.parentNode; if (!parent) return;
-  const w = parent.clientWidth || 0, h = parent.clientHeight || 0;
+  // Measure the active map's container, not the canvas parent: in 3D the
+  // parent is MapLibre's canvas-container, whose clientHeight is 0 (its
+  // canvas child is absolutely positioned), so measuring it early-returned
+  // forever and left the backing store at the default 300x150 while drawing
+  // in full CSS pixels — streaks clipped/stretched. The wind canvas itself
+  // (inset:0) also reports the true layout size as a fallback.
+  const cont = windFlowActiveMap()?.getContainer?.();
+  const w = cont?.clientWidth || windFlowCanvas.clientWidth || parent.clientWidth || 0;
+  const h = cont?.clientHeight || windFlowCanvas.clientHeight || parent.clientHeight || 0;
   if (!w || !h) return;
   const dpr = Math.min(2, window.devicePixelRatio || 1);
   const cw = Math.round(w * dpr), ch = Math.round(h * dpr);
