@@ -1418,8 +1418,10 @@ function stepLiveFollowSmooth(nowMs) {
     }
     s.lastPacketMs = pktMs;
     s.recvWallMs = followCtx.serverNow();
-    const altTarget = followCtx.smoothPacketAlt(s.pktAltSmooth, s.lastPacketAlt, pktAlt);
+    const altTarget = followCtx.smoothPacketAlt(s.pktAltSmooth, s.lastPacketAlt, pktAlt, s.pktAltDelta, s.lastPacketAlt2);
     s.pktAltSmooth = altTarget.smoothed;
+    s.pktAltDelta = altTarget.delta ?? null;
+    s.lastPacketAlt2 = s.lastPacketAlt;
     s.lastPacketLat = pktLat; s.lastPacketLon = pktLon; s.lastPacketAlt = pktAlt;
     s.lastPacketCourse = pktCourse;
     s.packetCount = (s.packetCount || 0) + 1;
