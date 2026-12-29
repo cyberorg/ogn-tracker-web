@@ -2287,10 +2287,10 @@ let cineRollApplied = false;
 //   the camera. The tau scales with 1/replaySpeed: the noise being rejected
 //   is content-synchronous (fix kinks every content second), so the filter
 //   runs on the content clock — at 50x the subject must still stay framed.
-const CINE_GIMBAL_TAU_S = 3.5;          // pointing ease (wall): very deliberate pans
-const CINE_GIMBAL_DEADBAND_DEG = 3.5;   // course-noise gate: smaller wobble never moves the camera
-const CINE_COURSE_MAX_RATE_DEG_S = 18;  // gimbal slew cap: helicopter-slow at every replay speed
-const CINE_GIMBAL_CENTER_TAU_S = 0.9;   // frame isolation at 1x (scaled by 1/replaySpeed)
+const CINE_GIMBAL_TAU_S = 4.0;          // pointing ease (wall): very deliberate pans
+const CINE_GIMBAL_DEADBAND_DEG = 6.0;   // course-noise gate: smaller wobble never moves the camera
+const CINE_COURSE_MAX_RATE_DEG_S = 14;  // gimbal slew cap: helicopter-slow at every replay speed
+const CINE_GIMBAL_CENTER_TAU_S = 1.1;   // frame isolation at 1x (scaled by 1/replaySpeed)
 const CINE_GIMBAL_CENTER_TAU_GUARD_S = 0.35; // ...tightened while the subject is out (still an ease, never a snap)
 const CINE_GIMBAL_CENTER_TAU_MIN_S = 0.12; // wall floor: at 50x the scaled tau is 18 ms and a slice step snaps in one apply; 120 ms spreads it over several applies (lag at 50x ≈ 120 ms of wall travel, subject stays framed)
 let cineGimbalHeading = null;           // gimbal course-follow component (cine only)
@@ -3243,17 +3243,18 @@ function s3dCameraCenterForPoint(lng, lat, altMSL = null, bearingOverride = null
       }
     } catch (err) {}
     // Shift slew (Dec 24 2026): on the camera-dest path (pitchOverride
-    // present) limit how fast the solved shift can change (3000 m/s) so
-    // dest does not swing km/s during orbit/pitch transitions - that swing
-    // churned tile streaming and outran the gimbal ease (centre-velocity
-    // spikes in axis traces). One-off focus calls (no pitchOverride) and
-    // long gaps (pause/seek) pass through unslewed.
+    // present) limit how fast the solved shift can change so dest does not
+    // swing km/s during orbit/pitch transitions - that swing churned tile
+    // streaming and outran the gimbal ease (centre-velocity spikes in axis
+    // traces). Lower rate (1200 m/s) keeps thermal-turn centering smooth.
+    // One-off focus calls (no pitchOverride) and long gaps (pause/seek) pass
+    // through unslewed.
     if (Number.isFinite(pitchOverride)) {
       const nowSlew = performance.now();
       const rawDtSlew = s3dShiftSlewAtMs ? (nowSlew - s3dShiftSlewAtMs) / 1000 : 0;
       s3dShiftSlewAtMs = nowSlew;
       if (s3dShiftSlewM == null || rawDtSlew > 1) s3dShiftSlewM = shiftM;
-      else s3dShiftSlewM = cineShiftSlewStep(s3dShiftSlewM, shiftM, Math.max(0, Math.min(0.5, rawDtSlew)));
+      else s3dShiftSlewM = cineShiftSlewStep(s3dShiftSlewM, shiftM, Math.max(0, Math.min(0.5, rawDtSlew)), 1200);
       shiftM = s3dShiftSlewM;
     }
     if (!Number.isFinite(shiftM)) return L.latLng(lat, lng);

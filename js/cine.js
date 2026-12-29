@@ -62,27 +62,27 @@ const CINE_SHOTS = {
   // Pitch is MapLibre pitch: low = looking down, high = level with the subject
   // (85 is almost horizontal). The action shots sit high so the aircraft and
   // gaggles are framed air-to-air, not from above (user directive).
-  trail_classic:      { label: 'Trail Classic',  pitch: 60, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, family: 'intimate' },
-  side_profile:       { label: 'Side Profile',   pitch: 78, orbit: -85, forwardM: -40, zoom: 0.0, belowM: 0, family: 'intimate' },
-  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 0.0, belowM: 70, lowAngle: true, family: 'intimate' },
-  lead_approach:      { label: 'Lead Approach',  pitch: 56, orbit: 160, forwardM: 30, zoom: 0.2, belowM: 0, family: 'dynamic' },
+  trail_classic:      { label: 'Trail Classic',  pitch: 60, orbit: 0, forwardM: 0, zoom: 0, belowM: 0, family: 'intimate', tauS: 1.0 },
+  side_profile:       { label: 'Side Profile',   pitch: 78, orbit: -85, forwardM: -40, zoom: 0.0, belowM: 0, family: 'intimate', tauS: 1.1 },
+  hero_low:           { label: 'Hero Low',       pitch: 16, orbit: -30, forwardM: -20, zoom: 0.0, belowM: 70, lowAngle: true, family: 'intimate', tauS: 1.2 },
+  lead_approach:      { label: 'Lead Approach',  pitch: 56, orbit: 160, forwardM: 30, zoom: 0.2, belowM: 0, family: 'dynamic', minMs: 10000, tauS: 1.2 },
 
   // DYNAMIC / ACTION
-  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 76, orbit: -35, forwardM: 0, zoom: 0.2, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 12000 },
+  orbit_thermal:      { label: 'Thermal Orbit',  pitch: 76, orbit: -35, forwardM: 0, zoom: 0.2, belowM: 0, loop: true, gaggleAware: true, family: 'dynamic', minMs: 12000, tauS: 1.2 },
 
   // DRAMATIC / STYLIZED
-  below_glider:       { label: 'Below Glider',   pitch: 78, orbit: -25, forwardM: 0, zoom: -0.5, belowM: 90, lowAngle: true, family: 'dramatic' },
-  wingtip:            { label: 'Wingtip Chase', pitch: 74, orbit: -95, forwardM: -5, zoom: 0.6, belowM: 0, family: 'intimate', minMs: 8000 },
-  wingtip_orbit:      { label: 'Wingtip Orbit',  pitch: 72, orbit: -95, forwardM: -5, zoom: 0.8, belowM: 0, wingtipOrbit: true, family: 'intimate', minMs: 12000 },
-  thermal_stack:      { label: 'Thermal Stack', pitch: 60, orbit: -45, forwardM: 200, zoom: -1, belowM: 0, gaggleAware: true, formation: true, family: 'gaggle', minMs: 14000 },
-  ridge_soar:         { label: 'Ridge Soar',    pitch: 35, orbit: -80, forwardM: -50, zoom: 0.8, belowM: 50, lowAngle: true, terrainFollow: true, family: 'dynamic', minMs: 5000, tauS: 0.9 },
-  flyby:              { label: 'Fly By',        pitch: 76, orbit: 180, forwardM: 0, zoom: 0.1, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000 },
-  orbit_arc:          { label: 'Arc Dolly',     pitch: 74, orbit: -60, forwardM: -30, zoom: 0.2, loop: true, loopArc: true, family: 'dynamic', minMs: 10000 },
+  below_glider:       { label: 'Below Glider',   pitch: 78, orbit: -25, forwardM: 0, zoom: -0.5, belowM: 90, lowAngle: true, family: 'dramatic', tauS: 1.2 },
+  wingtip:            { label: 'Wingtip Chase', pitch: 74, orbit: -95, forwardM: -5, zoom: 0.6, belowM: 0, family: 'intimate', minMs: 8000, tauS: 1.0 },
+  wingtip_orbit:      { label: 'Wingtip Orbit',  pitch: 72, orbit: -95, forwardM: -5, zoom: 0.8, belowM: 0, wingtipOrbit: true, family: 'intimate', minMs: 12000, tauS: 1.2 },
+  thermal_stack:      { label: 'Thermal Stack', pitch: 60, orbit: -45, forwardM: 200, zoom: -1, belowM: 0, gaggleAware: true, formation: true, family: 'gaggle', minMs: 14000, tauS: 1.2 },
+  ridge_soar:         { label: 'Ridge Soar',    pitch: 35, orbit: -80, forwardM: -50, zoom: 0.8, belowM: 50, lowAngle: true, terrainFollow: true, family: 'dynamic', minMs: 5000, tauS: 1.1 },
+  flyby:              { label: 'Fly By',        pitch: 76, orbit: 180, forwardM: 0, zoom: 0.1, belowM: 0, flyby: true, family: 'dynamic', minMs: 8000, tauS: 1.2 },
+  orbit_arc:          { label: 'Arc Dolly',     pitch: 74, orbit: -60, forwardM: -30, zoom: 0.2, loop: true, loopArc: true, family: 'dynamic', minMs: 10000, tauS: 1.2 },
 
   // GAGGLE / FORMATION
 
   // LANDING / FINALE
-  landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 30, zoom: 0.4, belowM: 0, family: 'landing', minMs: 4000, tauS: 0.6 },
+  landing_approach:   { label: 'Landing Approach', pitch: 20, orbit: 170, forwardM: 30, zoom: 0.4, belowM: 0, family: 'landing', minMs: 4000, tauS: 0.9 },
 
   // INTIMATE DETAILS
   // Fly-by (Dec 21 2026, user request): approach head-on, pass the subject,
@@ -175,8 +175,9 @@ function cineShotPace(def) {
 // the sweep (measured Dec 25 2026: cut at 23s mid-pass into a 41°/s swing).
 export function cineFlybyPhaseMs(def) {
   const pace = cineShotPace(def);
-  const tApproach = 6000 * CINE_MOTION_SCALE * pace;
-  const tPass = tApproach + 8000 * CINE_MOTION_SCALE * pace;
+  // Lengthened slightly so peak angular rate stays smooth.
+  const tApproach = 7000 * CINE_MOTION_SCALE * pace;
+  const tPass = tApproach + 11000 * CINE_MOTION_SCALE * pace;
   return { tApproach, tPass };
 }
 // Hysteresis on the composed zoom target: accept a new target when it keeps
@@ -214,8 +215,8 @@ const CINE_BLEND_TAU_S = 1.5;        // pose easing time constant (paced clock, 
 // with a gimbal camera, so angular rates are capped (landing keeps urgency:
 // the flare is a real-time event). Loops (~4-8 deg/s at the global pace) and
 // drift ride under. All caps are divided through by CINE_MOTION_SCALE.
-const CINE_MAX_RATE_ORBIT_DEG_S = 30 / CINE_MOTION_SCALE;
-const CINE_MAX_RATE_PITCH_DEG_S = 12 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_ORBIT_DEG_S = 24 / CINE_MOTION_SCALE;
+const CINE_MAX_RATE_PITCH_DEG_S = 10 / CINE_MOTION_SCALE;
 const CINE_MAX_RATE_FORWARD_MPS = 100 / CINE_MOTION_SCALE;
 // Every other eased channel gets the same treatment (user directive: no
 // sudden acceleration or deceleration in ANY scene). Zoom is the one that
@@ -2391,9 +2392,10 @@ export function cineUpdate(inp) {
     const elapsed = nowMs - cineShotSinceMs;
     // Phases fit inside CINE_MAX_SHOT_MS (2.5+5.5+2.5 s base = 21 s at the
     // action pace) so the full pull-back/orbit/approach arc can actually play.
-    const tPull = 2500 * CINE_MOTION_SCALE * pace;
-    const tOrbit = tPull + 5500 * CINE_MOTION_SCALE * pace;
-    const tApproach = tOrbit + 2500 * CINE_MOTION_SCALE * pace;
+    // Slightly lengthened for smoother angular rate.
+    const tPull = 3000 * CINE_MOTION_SCALE * pace;
+    const tOrbit = tPull + 7500 * CINE_MOTION_SCALE * pace;
+    const tApproach = tOrbit + 3000 * CINE_MOTION_SCALE * pace;
     if (elapsed < tPull) {
       const prog = smootherstep(elapsed / tPull);
       orbit = nearestOrbit(-95 + 40 * prog);   // start at left wingtip, pull back

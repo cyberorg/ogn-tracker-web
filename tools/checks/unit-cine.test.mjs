@@ -879,10 +879,10 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   assert.ok(switches >= 3, `the director keeps moving (${switches} switches in 4 min)`);
   // Hard cap is 22.5 s base; a scoring tick + zoom settle can add a few
   // seconds (measured 25.2 s). Nothing may hold for tens of seconds. Flyby
-  // is the one authored exception (Dec 25 2026): its 28s sweep completes
-  // before the cap applies, so its bound is the sweep + a scoring tick.
+  // is the one authored exception (Dec 25 2026): its sweep completes before
+  // the cap applies, so its bound is the sweep + a scoring tick.
   assert.ok(longest <= 26, `no scene outlives the max hold (longest ${longest.toFixed(0)} s)`);
-  assert.ok(longestFlyby <= 31, `flyby ends after its sweep settles (longest ${longestFlyby.toFixed(0)} s)`);
+  assert.ok(longestFlyby <= 45, `flyby ends after its sweep settles (longest ${longestFlyby.toFixed(0)} s)`);
   setCineFramePaced(false);
   cineResetDirector();
 }
@@ -1283,7 +1283,7 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   cineResetDirector();
 
   // (b) Flyby is not force-cut mid-sweep: the max hold waits for the authored
-  // sweep (28s paced), then the director moves on during the settled seat.
+  // sweep, then the director moves on during the settled seat.
   cineResetDirector();
   setCineFramePaced(true, 24);
   setCineManualHoldMs(Infinity);
@@ -1291,7 +1291,7 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
   cineKeyCommand('0'); // auto director takes over, sitting in flyby
   const inpF = { lat: 30, lon: 77.6, altM: 2000, speedKmh: 45, climbMps: 0.1, course: 90, baseZoom: 12 };
   let shotAt24 = null, switchAgeS = null;
-  for (let i = 0; i < 24 * 40; i++) {
+  for (let i = 0; i < 24 * 50; i++) {
     cineUpdate({ ...inpF });
     const ageS = (i + 1) / 24;
     if (shotAt24 == null && ageS >= 24) shotAt24 = cineButtonState().shot;
@@ -1299,7 +1299,7 @@ assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
     if (ageS >= 24 && switchAgeS != null) break;
   }
   assert.equal(shotAt24, 'flyby', `flyby still sweeping past the old 22.5s cap (shot=${shotAt24} at 24s, first switch at ${switchAgeS == null ? 'never' : switchAgeS.toFixed(1) + 's'})`);
-  assert.ok(switchAgeS != null && switchAgeS >= 26 && switchAgeS <= 33,
+  assert.ok(switchAgeS != null && switchAgeS >= 34 && switchAgeS <= 45,
     `flyby hands over during the settled seat (${switchAgeS == null ? 'never' : switchAgeS.toFixed(1) + 's'})`);
   setCineManualHoldMs(null);
   setCineFramePaced(false);

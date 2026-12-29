@@ -146,6 +146,7 @@ const CLIMB_GUARD_LIFT_DOWN_M_S = 40; // aim-lift release rate
 const CLIMB_GUARD_LIFT_CAP_M = 2500;  // never chase a subject farther than this
 let climbGuardCutDeg = 0, climbGuardLiftM = 0, climbGuardAtMs = 0;
 let cineEyeLiftM = 0, cineEyeLiftAtMs = 0;  // subject-relative eye lift (see eye-lift lever below)
+let cineEyeLiftWantSmooth = 0;  // smoothed want target (prevents lift/solver feedback oscillation)
 let cineZoomSmooth = null, cineZoomSmoothAtMs = 0;  // eased applied zoom (see dolly zoom below)
 let cineTrimAppliedDeg = null, cineTrimAppliedAtMs = 0;  // slewed applied frame trim (see cineTrimSlewStep)
 let cineBelowElevSmooth = null, cineBelowElevAtMs = 0;  // smoothed below-shot centre elevation (see below-shot block)
@@ -1876,7 +1877,7 @@ export function cineEyeLiftStep(currentM, wantM, dtS, rateMps = 300) {
 export function cineZoomSmoothStep(current, target, dtS) {
   const cur = Number.isFinite(current) ? current : target;
   if (!Number.isFinite(target) || !(dtS > 0)) return cur;
-  const next = cur + (target - cur) * (1 - Math.exp(-dtS / 0.35));
+  const next = cur + (target - cur) * (1 - Math.exp(-dtS / 0.5));
   return Math.abs(target - next) < 0.002 ? target : next;
 }
 export function cineShiftSlewStep(prevM, targetM, dtS, maxRateMps = 3000) {
@@ -2076,10 +2077,12 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // replay distance scaling (cineMinSubjectDistanceM sqrt) is what
       // actually holds the subject. 1x/live unchanged either way.
       const spinScale = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
-      const gimbalTauS = followCtx.CINE_GIMBAL_TAU_S() * Math.min(1.4, cinePace);
-      const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0);
-      const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace / spinScale;
-      const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace / spinScale;
+      const shotDamp = (Number(cine?.belowM) > 0 || cine?.terrainFollow) ? 0.5 : 1;
+      const gimbalTauS = followCtx.CINE_GIMBAL_TAU_S() * Math.min(1.4, cinePace) / shotDamp;
+      const extraDeadband = (Number(cine?.belowM) > 0 || cine?.terrainFollow) ? 4 : 0;
+      const gimbalDeadband = followCtx.CINE_GIMBAL_DEADBAND_DEG() + (cinePace > 1 ? 1 : 0) + extraDeadband;
+      const gimbalCorrMaxRate = followCtx.CINE_COURSE_MAX_RATE_DEG_S() / cinePace / spinScale * shotDamp;
+      const gimbalTrackMaxRate = followCtx.CINE_COURSE_TRACK_MAX_DEG_S() / cinePace / spinScale * shotDamp;
       const gimbalTargetRaw = ((Number.isFinite(cineCourse) ? cineCourse : chaseHeading) % 360 + 360) % 360;
       const dtTarget = Math.max(0, Math.min(0.25, (nowW - (followCtx.cineGimbalTargetAtMs || nowW)) / 1000));
       followCtx.cineGimbalTargetAtMs = nowW;
@@ -2120,16 +2123,20 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           // the full deadband, so boundary chatter cannot restart the cycle.
           const absD = Math.abs(d);
           let inDeadband = !!followCtx.cineGimbalInDeadband;
-          if (inDeadband && absD > gimbalDeadband) inDeadband = false;
-          else if (!inDeadband && absD < gimbalDeadband * 0.5) inDeadband = true;
+          if (inDeadband && absD > gimbalDeadband * 1.15) inDeadband = false;
+          else if (!inDeadband && absD < gimbalDeadband * 0.35) inDeadband = true;
           followCtx.cineGimbalInDeadband = inDeadband;
-          const ff = inDeadband ? 0 : Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS;
+          const ff = inDeadband ? 0 : Math.max(-gimbalTrackMaxRate, Math.min(gimbalTrackMaxRate, targetRate)) * dtS * 0.5;
           const corrMax = gimbalCorrMaxRate * dtS;
           const corr = inDeadband
             ? 0
             : Math.max(-corrMax, Math.min(corrMax, d * (1 - Math.exp(-dtS / gimbalTauS))));
           const maxStep = gimbalTrackMaxRate * dtS;
-          followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, (ff + corr) * (1 - lockW)))) + 360) % 360;
+          // Thermal lock: bleed the step to zero with lockW so the base
+          // freezes in a turn and the orbit owns the motion. Squared for a
+          // sharper hold on partial lock (thermal circling).
+          const lockFreeze = Math.max(0, Math.min(1, 1 - lockW));
+          followCtx.cineGimbalHeading = ((followCtx.cineGimbalHeading + Math.max(-maxStep, Math.min(maxStep, (ff + corr) * lockFreeze * lockFreeze))) + 360) % 360;
         }
       }
       followCtx.cineGimbalHeadingAtMs = nowW;
@@ -2219,6 +2226,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineZoomSmooth = null; cineZoomSmoothAtMs = 0;
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
+    cineEyeLiftWantSmooth = 0;
     cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothElev = null; cineApplySmoothAtMs = 0;
   }
   const camAltKey = `${followCtx.replayActive() ? 'r' : 'l'}:cc:${addr}`;
@@ -2228,10 +2236,29 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
   const destSpeedMps = tourSubj ? Number(tourSubj.speedKmh) / 3.6
     : (followCtx.replayActive() ? Number(subject?.speed) : Number(subject?.speed) / 3.6);
   const destReplaySpeed = followCtx.replayActive() ? Math.max(1, Number(followCtx.replaySpeed()) || 1) : 1;
+  // Proactive framing (trajectory known): aim camera at a short look-ahead so
+  // it eases into turns instead of reacting late with jerky corrections.
+  let frameLat = lat, frameLon = lon, frameAlt = camAlt;
+  if (cine && !force && !fullTaskFrame) {
+    const speedKmhF = Number(followCtx.replayActive() ? Number(subject?.speed) * 3.6 : (subject?.speed ?? subject?.gs ?? 0));
+    const speedMpsF = Number.isFinite(speedKmhF) ? speedKmhF / 3.6 : 0;
+    const courseDegF = Number(subject?.course);
+    const leadS = Math.max(0.4, Math.min(1.8, 0.8 + speedMpsF / 50));
+    if (followCtx.replayActive() && !tourSubj && typeof followCtx.interpolateReplayFocusPosition === 'function') {
+      const future = followCtx.interpolateReplayFocusPosition(followCtx.replayTsMs() + leadS * 1000);
+      if (future && Number.isFinite(future.lat) && Number.isFinite(future.lon)) {
+        frameLat = future.lat; frameLon = followCtx.s3dWrapLon(future.lon);
+        if (Number.isFinite(future.alt)) frameAlt = smoothCameraAltitude(camAltKey, Number(future.alt), 0);
+      }
+    } else if (speedMpsF > 1 && Number.isFinite(courseDegF)) {
+      frameLat = lat + (speedMpsF * leadS * Math.cos(courseDegF * Math.PI / 180)) / 111000;
+      frameLon = followCtx.s3dWrapLon(lon + (speedMpsF * leadS * Math.sin(courseDegF * Math.PI / 180)) / (111000 * Math.max(0.2, Math.cos(lat * Math.PI / 180))));
+    }
+  }
   const baseCenter = use3D
     ? ((followCtx.replayActive() && !force && !tourSubj
-        ? followCtx.s3dReplayCameraCenter(lon, lat, camAlt, chaseHeading, chasePitch, destSpeedMps, destReplaySpeed)
-        : followCtx.s3dCameraCenterForPoint(lon, lat, camAlt, chaseHeading, chasePitch, cineTargetZoom ?? undefined, destSpeedMps, destReplaySpeed)) || ground)
+        ? followCtx.s3dReplayCameraCenter(frameLon, frameLat, frameAlt, chaseHeading, chasePitch, destSpeedMps, destReplaySpeed)
+        : followCtx.s3dCameraCenterForPoint(frameLon, frameLat, frameAlt, chaseHeading, chasePitch, cineTargetZoom ?? undefined, destSpeedMps, destReplaySpeed)) || ground)
     : ground;
   let dest = baseCenter;
   // Whole-task frame: the task centroid is the subject, no altitude correction.
@@ -2280,6 +2307,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     cineTrimAppliedDeg = null; cineTrimAppliedAtMs = 0;
     climbGuardCutDeg = 0; climbGuardLiftM = 0; climbGuardAtMs = 0;
     cineBelowElevSmooth = null; cineBelowElevAtMs = 0;
+    cineEyeLiftWantSmooth = 0;
     cineApplySmoothBearing = null; cineApplySmoothPitch = null; cineApplySmoothElev = null; cineApplySmoothAtMs = 0;
   }
   if (force && frameZoom && !chaseActive) {
@@ -2410,12 +2438,14 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
     // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
-    // Live chase keeps its jumpTo: overlapping eases lag behind the subject.
+    // Live cine also eases (short duration) to avoid steppy revolve/pan at
+    // mobile apply rates; live non-cine chase keeps jumpTo to avoid lag.
     const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
-    const ease3D = isReplayCine || (animate && !(chaseActive && !force));
+    const cineEase = !!cine && chaseActive;
+    const ease3D = isReplayCine || cineEase || (animate && !(chaseActive && !force));
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : (isReplayCine ? Math.round(panDuration * 400) : Math.round(panDuration * 600));
+      : ((isReplayCine || cineEase) ? Math.max(140, Math.round(panDuration * 500)) : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
       if (!(followCtx.replayPanGestureActive && ccOnlyActive)) {
@@ -2520,7 +2550,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // elevation toward subject level (rate-limited 300 m/s) so the next
       // tick's centre solver sees an above-subject eye and centres the shot.
       // Terrain-safe: raising the eye only adds clearance. Dec 24 2026.
-      if (!cine) { cineEyeLiftM = 0; cineEyeLiftAtMs = 0; }
+      if (!cine) { cineEyeLiftM = 0; cineEyeLiftAtMs = 0; cineEyeLiftWantSmooth = 0; }
       if (cine && !(Number(cine.belowM) > 60) && Number.isFinite(alt)) {
         const zoomEL = Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(followCtx.map3d().getZoom?.());
         const pitchEL = Number.isFinite(orientation.pitch) ? orientation.pitch : chasePitch;
@@ -2554,8 +2584,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
               wantLiftEL = Math.max(wantLiftEL, (alt + marginT) - (baseElevEL + eye0T.alt));
             }
           }
-          const liftRateEL = 300 * (followCtx.replayActive() ? Math.min(3, Math.sqrt(Math.max(1, Number(followCtx.replaySpeed()) || 1))) : 1);
-          cineEyeLiftM = cineEyeLiftStep(cineEyeLiftM, wantLiftEL, dtEL, liftRateEL);
+          // Smooth the want target to prevent lift<->solver/elevation feedback
+          // oscillation (diag: elev rev52/rev15). Rise promptly, drop slowly.
+          const wantTau = wantLiftEL > cineEyeLiftWantSmooth ? 0.6 : 2.2;
+          cineEyeLiftWantSmooth += (wantLiftEL - cineEyeLiftWantSmooth) * (1 - Math.exp(-dtEL / Math.max(0.05, wantTau)));
+          if (!Number.isFinite(cineEyeLiftWantSmooth)) cineEyeLiftWantSmooth = wantLiftEL;
+          const liftRateEL = 180 * (followCtx.replayActive() ? Math.min(3, Math.sqrt(Math.max(1, Number(followCtx.replaySpeed()) || 1))) : 1);
+          cineEyeLiftM = cineEyeLiftStep(cineEyeLiftM, cineEyeLiftWantSmooth, dtEL, liftRateEL);
           if (cineEyeLiftM > 0.5) orientation.elevation = baseElevEL + cineEyeLiftM;
         }
       }
@@ -2611,13 +2646,13 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const dtApply = Math.min(0.25, Math.max(0, rawDtApply));
         if (Number.isFinite(orientation.bearing) && cineApplySmoothBearing != null) {
           const dB = ((orientation.bearing - cineApplySmoothBearing + 540) % 360) - 180;
-          const maxB = 60 * dtApply;
+          const maxB = 24 * dtApply;
           cineApplySmoothBearing = ((cineApplySmoothBearing + Math.max(-maxB, Math.min(maxB, dB))) % 360 + 360) % 360;
           orientation.bearing = cineApplySmoothBearing;
         }
         if (Number.isFinite(orientation.pitch) && cineApplySmoothPitch != null) {
           const dP = orientation.pitch - cineApplySmoothPitch;
-          const maxP = 15 * dtApply;
+          const maxP = 12 * dtApply;
           cineApplySmoothPitch += Math.max(-maxP, Math.min(maxP, dP));
           orientation.pitch = cineApplySmoothPitch;
         }
@@ -2629,7 +2664,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         // delayed (MapLibre's own collision raise remains the backstop).
         if (Number.isFinite(orientation.elevation) && cineApplySmoothElev != null) {
           const dE = orientation.elevation - cineApplySmoothElev;
-          const stepE = Math.max(-400 * dtApply, Math.min(800 * dtApply, dE));
+          const maxUp = 500 * dtApply;
+          const maxDown = 220 * dtApply;
+          const stepE = Math.max(-maxDown, Math.min(maxUp, dE));
           cineApplySmoothElev += stepE;
           orientation.elevation = cineApplySmoothElev;
         }
@@ -2733,14 +2770,15 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
         const margin = Math.max(deadLeft - p.x, p.x - deadRight, deadTop - p.y, p.y - deadBottom);
         // Pull back before leaving: widening re-frames the subject without a
         // pitch guess and is the gentlest correction available. Applies even to
-        // intentional-offset shots.
-        if (margin > -100) followCtx.cineFrameWidenUntilMs = nowW + 8000;
+        // intentional-offset shots. Trigger early (well inside 60% box) so
+        // correction is smooth/proactive.
+        if (margin > -140) followCtx.cineFrameWidenUntilMs = nowW + 8000;
         if (!isIntentionalOffset) {
-          // The guard engages just before the prediction leaves the
-          // comfortable area (20 px inside) and releases 40 px back inside.
+          // The guard engages proactively inside the comfortable 60% area
+          // and releases only when clearly back inside (hysteresis avoids pump).
           // It drops the chase lead and cinematic forward offset so the frame
           // can be re-acquired.
-          followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -40 : -20);
+          followCtx.cineSubjectGuardOn = margin > (followCtx.cineSubjectGuardOn ? -90 : -60);
           // Gentle pitch trim near the vertical edge (rate-limited below):
           // a nudge, not a snap.
           const vertOffPx = Math.max(0, deadTop - p.y, p.y - deadBottom);
