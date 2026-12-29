@@ -33,16 +33,19 @@ const S = {
   searchClearBtn: null,
   playPauseBtn: null,
   randomBtn: null,
+  favBtn: null,
   statusEl: null,
   regionEl: null,
   audio: null,
   stations: [],
   playing: -1,          // index into stations
+  playingStation: null,  // station object currently playing (incl. favorites/history)
   loading: false,
   lastKey: '',
   lastFetchMs: 0,
   lastLat: null,
   lastLon: null,
+  lastCountry: null,
   favorites: [],
   drag: null,
 };
@@ -218,9 +221,9 @@ async function fetchStations(pt) {
     if (c) {
       const cc = JSON.parse(c);
       if (cc && Array.isArray(cc.stations) && Array.isArray(cc.all) && cc.ts && Date.now() - cc.ts < 3600000 && cc.key === key && !movedFar) {
-        S.stations = cc.stations;
-        S.locationStations = [...cc.stations];
-        S.allCountryStations = Array.isArray(cc.all) ? cc.all : [...cc.stations];
+        S.stations = (cc.stations || []).filter(isHttpsStation);
+        S.locationStations = [...S.stations];
+        S.allCountryStations = (Array.isArray(cc.all) ? cc.all : [...(cc.stations || [])]).filter(isHttpsStation);
         S.currentRadius = cc.radius || 200;
         const shown = new Set(S.stations.map(x => x.stationuuid));
         const geoAll3 = S.allCountryStations.filter(st => { const la=parseFloat(st.geo_lat); const lo=parseFloat(st.geo_long); return Number.isFinite(la)&&Number.isFinite(lo); });
@@ -256,6 +259,7 @@ async function fetchStations(pt) {
   const cc = cached.cc;
   const regionState = cached.state;
   S.lastState = regionState;
+  S.lastCountry = cc || S.lastCountry;
   S.fetchMode = cc ? 'country' : 'global';
   S.fetchArg = cc || null;
   S.offset = 0;
@@ -268,6 +272,8 @@ async function fetchStations(pt) {
     if (res && res.ok) data = await res.json();
   } catch (e) { data = null; }
   if (!Array.isArray(data)) data = [];
+  // HTTPS only: avoid mixed-content / "not fully secure" on the HTTPS page.
+  data = data.filter(isHttpsStation);
   // Prioritize stations in the region's language (global).
   const langs = regionLanguagesGlobal(cc, regionState).map(x => x.toLowerCase());
   const userState = (regionState || '').toLowerCase();
@@ -314,7 +320,7 @@ async function fetchStations(pt) {
   if (data.length === 0 && cc) {
     try {
       const res2 = await proxyFetch(`https://de1.api.radio-browser.info/json/stations/search?order=votes&reverse=true&hidebroken=true&limit=1000&offset=0`);
-      if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2)) data = d2; }
+      if (res2 && res2.ok) { const d2 = await res2.json(); if (Array.isArray(d2)) data = d2.filter(isHttpsStation); }
     } catch (e) {}
   }
   const prevPlayingUuid = (S.playing >= 0 && S.stations[S.playing]) ? S.stations[S.playing].stationuuid : null;
@@ -325,7 +331,10 @@ async function fetchStations(pt) {
   S.hasMore = geoAll.some(st => !shown0.has(st.stationuuid));
   if (prevPlayingUuid) {
     const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid);
-    if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
+    if (ni >= 0) { S.playing = ni; S.playingStation = data[ni] || null; }
+    else { S.playing = -1; S.playingStation = null; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
+  } else {
+    // keep playingStation if it's a favorite not in list
   }
   try { localStorage.setItem(LS_CACHE, JSON.stringify({ stations: data, all: S.allCountryStations, radius: S.currentRadius, ts: Date.now(), key: key, lat: +pt.lat, lon: +pt.lon, state: regionState, cc: cc })); } catch (e) {}
   S.loading = false;
@@ -339,7 +348,7 @@ async function fetchStations(pt) {
 }
 
 function togglePlayPause() {
-  if (S.playing >= 0) {
+  if (S.playing >= 0 || S.playingStation) {
     stopPlayback();
     if (S.playPauseBtn) S.playPauseBtn.textContent = '▶';
   } else {
@@ -350,13 +359,7 @@ function togglePlayPause() {
       idx = S.stations.findIndex(st => st.stationuuid === last.stationuuid);
       if (idx < 0 && last.url) {
         // play from history directly
-        if (!S.audio) S.audio = new Audio();
-        S.audio.src = last.url;
-        S.audio.volume = 0.7;
-        const p = S.audio.play();
-        if (p && typeof p.catch === 'function') p.catch(() => {});
-        if (S.statusEl) S.statusEl.textContent = `▶ ${last.name || ''}`;
-        if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+        playStationObject(last);
         return;
       }
     }
@@ -377,7 +380,9 @@ function playRandom() {
 function stopPlayback() {
   if (S.audio) { try { S.audio.pause(); } catch (e) {} }
   S.playing = -1;
+  S.playingStation = null;
   updatePlayingUi();
+  renderList();
 }
 
 function playIndex(i) {
@@ -397,6 +402,7 @@ function playIndex(i) {
     S.audio.addEventListener('pause', updatePlayingUi);
   }
   S.playing = i;
+  S.playingStation = S.stations[i] || null;
   if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; }
   // record history (dedup by uuid, most recent first, cap 20)
   const snap = { stationuuid: st.stationuuid, name: st.name, url: url, country: st.country };
@@ -417,7 +423,56 @@ function playIndex(i) {
     if (S.playing !== i) return;
     if (S.statusEl) S.statusEl.textContent = `Station slow, playing next…`;
     skipNext();
-  }, 5000);
+  }, 10000);
+  renderList();
+}
+
+function playStationObject(st) {
+  if (!st) return;
+  if (!isHttpsStation(st)) return;
+  const url = st.url_resolved || st.url;
+  if (!url) return;
+  // If the station exists in the current list, delegate to playIndex so
+  // indices/highlights stay consistent.
+  const idx = (S.stations || []).findIndex(x => x && x.stationuuid && x.stationuuid === st.stationuuid);
+  if (idx >= 0) { playIndex(idx); return; }
+  // Otherwise (favorite/history/shared not in list) play directly.
+  if (!S.audio) {
+    S.audio = new Audio();
+    S.audio.addEventListener('error', () => {
+      const idx2 = S.playing;
+      if (idx2 >= 0 && idx2 < S.stations.length) S.stations[idx2]._dead = true;
+      if (S.statusEl) S.statusEl.textContent = `Failed: ${(S.playingStation && S.playingStation.name) || ''}`;
+      if (S.stations.length) skipNext(); else stopPlayback();
+    });
+    S.audio.addEventListener('playing', updatePlayingUi);
+    S.audio.addEventListener('pause', updatePlayingUi);
+  }
+  S.playing = -1;
+  S.playingStation = { ...st, url_resolved: url, url: url };
+  // record history
+  const snap = { stationuuid: S.playingStation.stationuuid, name: S.playingStation.name, url: url, country: S.playingStation.country };
+  S.history = S.history.filter(h => h.stationuuid !== snap.stationuuid);
+  S.history.unshift(snap);
+  if (S.history.length > 20) S.history = S.history.slice(0, 20);
+  try { localStorage.setItem(LS_HISTORY, JSON.stringify(S.history)); } catch (e) {}
+  renderHistory();
+  if (S.audio) { S.audio.onplaying = null; S.audio.onerror = null; }
+  S.audio.src = url;
+  S.audio.volume = 0.7;
+  if (S.statusEl) S.statusEl.textContent = `Connecting… ${S.playingStation.name || ''}`;
+  S.audio.onplaying = () => { if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; } updatePlayingUi(); };
+  S.audio.onerror = () => { if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; } if (S.statusEl) S.statusEl.textContent = `Failed: ${S.playingStation ? (S.playingStation.name || '') : ''}`; if (S.stations.length) skipNext(); else stopPlayback(); };
+  const p = S.audio.play();
+  if (p && typeof p.catch === 'function') p.catch(() => { /* autoplay blocked */ });
+  if (S.connectTimer) { clearTimeout(S.connectTimer); S.connectTimer = null; }
+  S.connectTimer = setTimeout(() => {
+    if (S.playing >= 0) return;
+    if (!S.playingStation) return;
+    if (S.statusEl) S.statusEl.textContent = `Station slow, playing next…`;
+    if (S.stations.length) skipNext(); else stopPlayback();
+  }, 10000);
+  if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
   renderList();
 }
 
@@ -439,6 +494,10 @@ function skipPrev() {
   playIndex(i);
 }
 
+function isHttpsStation(st) {
+  const u = (st?.url_resolved || st?.url || '').trim();
+  return /^https:\/\//i.test(u);
+}
 function isFav(uuid) { return (S.favorites || []).some(f => f && f.stationuuid === uuid); }
 function toggleFavorite(st) {
   if (!st) return;
@@ -447,6 +506,7 @@ function toggleFavorite(st) {
   else S.favorites = [st, ...S.favorites];
   try { localStorage.setItem(LS_FAVORITES, JSON.stringify(S.favorites)); } catch (e) {}
   renderList();
+  updateFavButton();
 }
 
 function updatePlayingUi() {
@@ -454,11 +514,29 @@ function updatePlayingUi() {
   if (S.statusEl) {
     if (S.playing >= 0 && S.stations[S.playing]) {
       S.statusEl.textContent = `▶ ${S.stations[S.playing].name || ''}`;
+    } else if (S.playingStation) {
+      S.statusEl.textContent = `▶ ${S.playingStation.name || ''}`;
     } else {
       S.statusEl.textContent = S.loading ? 'Loading…' : 'Stopped';
     }
   }
-  if (S.playPauseBtn) S.playPauseBtn.textContent = (S.playing >= 0) ? '❚❚' : '▶';
+  if (S.playPauseBtn) S.playPauseBtn.textContent = (S.playing >= 0 || S.playingStation) ? '❚❚' : '▶';
+  updateFavButton();
+}
+
+function currentStation() {
+  if (S.playing >= 0 && S.stations && S.stations[S.playing]) return S.stations[S.playing];
+  return S.playingStation;
+}
+
+function updateFavButton() {
+  if (!S.favBtn) return;
+  const st = currentStation();
+  const fav = !!(st && st.stationuuid && isFav(st.stationuuid));
+  S.favBtn.textContent = fav ? '★' : '☆';
+  S.favBtn.classList.toggle('is-fav', fav);
+  S.favBtn.disabled = !st;
+  S.favBtn.title = fav ? 'Unfavorite current station' : 'Favorite current station';
 }
 
 function renderHistory() {
@@ -492,13 +570,9 @@ function renderHistory() {
     row.addEventListener('click', () => {
       const url = row.dataset.histUrl;
       const name = row.dataset.histName;
+      const uuid = row.dataset.histUuid;
       if (!url) return;
-      if (!S.audio) S.audio = new Audio();
-      S.audio.src = url;
-      S.audio.volume = 0.7;
-      const p = S.audio.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-      if (S.statusEl) S.statusEl.textContent = `▶ ${name || ''}`;
+      playStationObject({ stationuuid: uuid, name: name, url: url, url_resolved: url });
       if (S.nowPlayingEl) { S.nowPlayingEl.hidden = false; S.nowPlayingEl.innerHTML = `<span class="radio-nowplaying-name">${esc(name || 'Unknown')}</span><button type="button" class="radio-nowplaying-stop" aria-label="Stop">⏹ Stop</button>`; const b = S.nowPlayingEl.querySelector('.radio-nowplaying-stop'); if (b) b.addEventListener('click', stopPlayback); }
     });
   });
@@ -506,8 +580,9 @@ function renderHistory() {
 
 function favRowHtml(st) {
   const meta = [st.country, (st.tags || '').split(',').filter(Boolean).slice(0,2).join(', '), st.bitrate ? `${st.bitrate}k` : ''].filter(Boolean).join(' · ');
-  return `<div class="radio-row" data-fav-uuid="${esc(st.stationuuid || '')}" role="button" tabindex="0">
-    <button type="button" class="radio-play" data-act="fav-play" data-url="${esc(st.url_resolved || st.url || '')}" data-name="${esc(st.name || '')}" aria-label="Play ${esc(st.name || '')}">▶</button>
+  const playing = !!(S.playingStation && S.playingStation.stationuuid && S.playingStation.stationuuid === st.stationuuid);
+  return `<div class="radio-row${playing ? ' is-playing' : ''}" data-fav-uuid="${esc(st.stationuuid || '')}" role="button" tabindex="0">
+    <button type="button" class="radio-play" data-act="fav-play" data-uuid="${esc(st.stationuuid || '')}" data-url="${esc(st.url_resolved || st.url || '')}" data-name="${esc(st.name || '')}" aria-label="Play ${esc(st.name || '')}">${playing ? '❚❚' : '▶'}</button>
     <div class="radio-info">
       <div class="radio-name">${esc(st.name || 'Unknown')}</div>
       <div class="radio-meta">${esc(meta)}</div>
@@ -543,7 +618,7 @@ async function doGlobalSearch() {
     try {
       const url = `https://de1.api.radio-browser.info/json/stations/search?${param}=${encodeURIComponent(q)}&order=votes&reverse=true&hidebroken=true&limit=1000`;
       const res = await pf(url);
-      if (res && res.ok) { const d = await res.json(); if (Array.isArray(d)) return d; }
+      if (res && res.ok) { const d = await res.json(); if (Array.isArray(d)) return d.filter(isHttpsStation); }
     } catch (e) {}
     return [];
   };
@@ -557,12 +632,31 @@ async function doGlobalSearch() {
     }
     if (data.length >= 50) break;
   }
+  // Sort search results: current region, then current country, then the rest.
+  // Within each tier, higher-voted stations come first.
+  const curState = (S.lastState || '').toLowerCase().trim();
+  const curCountry = (S.lastCountry || '').toUpperCase().trim();
+  const tierOf = (st) => {
+    const stState = (st.state || '').toLowerCase().trim();
+    const stCountry = (st.countrycode || '').toUpperCase().trim() || (st.country || '').toUpperCase().trim();
+    if (curState && stState && (stState === curState || stState.includes(curState) || curState.includes(stState))) return 0;
+    if (curCountry && stCountry && stCountry === curCountry) return 1;
+    return 2;
+  };
+  data.sort((a, b) => {
+    const ta = tierOf(a); const tb = tierOf(b);
+    if (ta !== tb) return ta - tb;
+    const va = Number(a.votes) || 0; const vb = Number(b.votes) || 0;
+    if (vb !== va) return vb - va;
+    return 0;
+  });
   const prevPlayingUuid2 = (S.playing >= 0 && S.stations[S.playing]) ? S.stations[S.playing].stationuuid : null;
   S.stations = data;
   S.fetchMode = 'search';
   if (prevPlayingUuid2) {
     const ni = data.findIndex(x => x.stationuuid === prevPlayingUuid2);
-    if (ni >= 0) S.playing = ni; else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } }
+    if (ni >= 0) { S.playing = ni; S.playingStation = data[ni] || null; }
+    else { S.playing = -1; if (S.audio) { try { S.audio.pause(); } catch (e) {} } /* keep playingStation (fav) */ }
   }
   S.fetchArg = q;
   S.offset = 0;
@@ -703,6 +797,7 @@ function ensureRadioDom() {
       `<button type="button" class="radio-skip" data-act="next" aria-label="Next station">›</button>` +
       `<button type="button" class="radio-playpause" aria-label="Play or pause">▶</button>` +
       `<button type="button" class="radio-random" aria-label="Play a random station" title="Random">🔀</button>` +
+      `<button type="button" class="radio-fav-foot" aria-label="Favorite current station" title="Favorite">☆</button>` +
     `</div>`;
   wrap.appendChild(el);
   S.el = el;
@@ -714,6 +809,7 @@ function ensureRadioDom() {
   S.statusEl = el.querySelector('.radio-status');
   S.playPauseBtn = el.querySelector('.radio-playpause');
   S.randomBtn = el.querySelector('.radio-random');
+  S.favBtn = el.querySelector('.radio-fav-foot');
   if (S.searchInput) {
     S.searchInput.addEventListener('input', () => {
       const v = S.searchInput.value.trim();
@@ -744,6 +840,15 @@ function ensureRadioDom() {
   }
   if (S.playPauseBtn) { S.playPauseBtn.addEventListener('click', togglePlayPause); }
   if (S.randomBtn) { S.randomBtn.addEventListener('click', playRandom); }
+  if (S.favBtn) { S.favBtn.addEventListener('click', () => {
+    const st = currentStation();
+    if (!st) return;
+    if (S.playingStation && S.playingStation.stationuuid === st.stationuuid && S.playing < 0) {
+      // toggle
+    }
+    toggleFavorite(st);
+    updateFavButton();
+  }); }
   if (S.searchClearBtn) S.searchClearBtn.addEventListener('click', () => {
     if (S.searchInput) S.searchInput.value = '';
     S.searchQuery = '';
@@ -789,14 +894,11 @@ function ensureRadioDom() {
     if (favPlay) {
       const url = favPlay.dataset.url;
       const name = favPlay.dataset.name;
+      const uuid = favPlay.dataset.uuid;
       if (!url) return;
-      if (!S.audio) S.audio = new Audio();
-      S.audio.src = url;
-      S.audio.volume = 0.7;
-      const p = S.audio.play();
-      if (p && typeof p.catch === 'function') p.catch(() => {});
-      if (S.statusEl) S.statusEl.textContent = `▶ ${name || ''}`;
-      if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+      const st = (S.favorites || []).find(f => f.stationuuid === uuid) || { stationuuid: uuid, name: name, url: url, url_resolved: url };
+      if (uuid && S.playingStation && S.playingStation.stationuuid === uuid) { stopPlayback(); return; }
+      playStationObject(st);
       return;
     }
     const row = e.target.closest?.('.radio-row');
@@ -804,13 +906,8 @@ function ensureRadioDom() {
       if (row.dataset.favUuid) {
         const st = (S.favorites || []).find(f => f.stationuuid === row.dataset.favUuid);
         if (st) {
-          if (!S.audio) S.audio = new Audio();
-          S.audio.src = st.url_resolved || st.url;
-          S.audio.volume = 0.7;
-          const p = S.audio.play();
-          if (p && typeof p.catch === 'function') p.catch(() => {});
-          if (S.statusEl) S.statusEl.textContent = `▶ ${st.name || ''}`;
-          if (S.playPauseBtn) S.playPauseBtn.textContent = '❚❚';
+          if (S.playingStation && S.playingStation.stationuuid === st.stationuuid) { stopPlayback(); return; }
+          playStationObject(st);
         }
         return;
       }
@@ -982,14 +1079,14 @@ export function initRadio(c) {
       const parsed = JSON.parse(fav);
       if (Array.isArray(parsed)) {
         S.favorites = parsed.map(x => (typeof x === 'string' ? { stationuuid: x } : x))
-          .filter(f => f && f.stationuuid && f.name && (f.url || f.url_resolved));
+          .filter(f => f && f.stationuuid && f.name && (f.url || f.url_resolved) && isHttpsStation(f));
       }
     } catch (e) { S.favorites = []; } }
     const hist = lsGet(LS_HISTORY);
     if (hist) { try { S.history = JSON.parse(hist); } catch (e) { S.history = []; } }
     if (!Array.isArray(S.history)) S.history = [];
     const c = lsGet(LS_CACHE);
-    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && Array.isArray(cc.all) && cc.ts && Date.now() - cc.ts < 3600000) { S.stations = cc.stations; S.locationStations = [...cc.stations]; S.allCountryStations = Array.isArray(cc.all) ? cc.all : [...cc.stations]; S.currentRadius = cc.radius || 200; const shown = new Set(S.stations.map(x => x.stationuuid)); S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid)); S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
+    if (c) { try { const cc = JSON.parse(c); if (cc && Array.isArray(cc.stations) && Array.isArray(cc.all) && cc.ts && Date.now() - cc.ts < 3600000) { S.stations = (cc.stations || []).filter(isHttpsStation); S.locationStations = [...S.stations]; S.allCountryStations = (Array.isArray(cc.all) ? cc.all : [...(cc.stations || [])]).filter(isHttpsStation); S.currentRadius = cc.radius || 200; const shown = new Set(S.stations.map(x => x.stationuuid)); S.hasMore = S.allCountryStations.some(st => !shown.has(st.stationuuid)); S.cacheTs = cc.ts; S.cacheKey = cc.key || ''; S.lastKey = cc.key || ''; S.lastLat = cc.lat; S.lastLon = cc.lon; S.lastFetchMs = cc.ts; } } catch (e) {} }
   } catch (e) {}
   syncRadioPanel();
   // No auto-refetch on every camera move (live follow moves the map
@@ -998,8 +1095,10 @@ export function initRadio(c) {
 }
 
 function getRadioShareState() {
-  if (S.playing < 0 || !S.stations || !S.stations[S.playing]) return null;
-  const st = S.stations[S.playing];
+  let st = null;
+  if (S.playing >= 0 && S.stations && S.stations[S.playing]) st = S.stations[S.playing];
+  else if (S.playingStation) st = S.playingStation;
+  if (!st) return null;
   const url = st.url_resolved || st.url || '';
   const uuid = st.stationuuid || '';
   if (!uuid && !url) return null;
@@ -1045,6 +1144,7 @@ async function playRadioStationSnapshot(station) {
   await resolveSharedStation(station);
   const uuid = String(station.uuid || '');
   const url = String(station.url || '');
+  if (url && !/^https:\/\//i.test(url)) return false;
   const name = String(station.name || 'Shared station');
   // Find in known stations first.
   let idx = uuid ? S.stations.findIndex(s => s.stationuuid === uuid) : -1;

@@ -1504,6 +1504,10 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .radio-random{flex:0 0 auto;min-width:26px;height:26px;padding:0 4px;border-radius:5px;border:1px solid var(--line);background:var(--control-bg);color:var(--text);cursor:pointer;font-size:12px;line-height:1}
 .radio-random:hover,.radio-random:focus-visible{color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--focus)}
 .radio-status{flex:1 1 auto;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;font-size:10px;color:var(--muted-light)}
+.radio-fav-foot{flex:0 0 auto;min-width:26px;height:26px;padding:0 3px;border-radius:5px;border:1px solid var(--line);background:var(--control-bg);color:var(--muted);cursor:pointer;font-size:14px;line-height:1}
+.radio-fav-foot.is-fav{color:var(--accent)}
+.radio-fav-foot:hover,.radio-fav-foot:focus-visible{color:var(--accent);outline:none;box-shadow:0 0 0 2px var(--focus)}
+.radio-fav-foot:disabled{opacity:.45;cursor:default}
 @media (max-width: 720px){.radio-panel{left:8px;right:8px;width:auto;min-height:320px;max-height:60vh;bottom:calc(var(--edge-gutter) + 70px);}}
 .leaflet-control-radio-launcher{margin-top:0}
 .leaflet-control-radio-launcher[hidden]{display:none!important}
