@@ -1313,12 +1313,17 @@ async function ensure3DMap() {
       ctx.noteMapClick?.(e.point);
       ctx.s3dCloseTaskPopup();
       const origEvent = e?.originalEvent;
-      const domTarget = origEvent?.target;
+      const domTarget = e?.domTarget || origEvent?.target;
+      // queryRenderedFeatures only treats a Point instance or an [x, y] array
+      // as a point query; a plain {x, y} object falls back to a whole-viewport
+      // query in MapLibre. Always pass the array form (the synthetic touchend
+      // pick has no Point instance, and real clicks accept it too).
+      const ptArr = [e.point.x, e.point.y];
       // A tap on a full 3D DOM marker: on touch/MapLibre gesture paths the
       // element click listener may not fire, so handle it here too.
       const domMarkerEl = domTarget && typeof domTarget.closest === 'function' ? domTarget.closest('.ogn-3d-dom-marker') : null;
       if (domMarkerEl) {
-        origEvent.stopPropagation?.();
+        origEvent?.stopPropagation?.();
         const domKey = domMarkerEl.dataset?.s3dKey;
         const domItem = domKey ? ctx.map3dDomMarkers().get(domKey) : null;
         if (domItem) {
@@ -1343,7 +1348,7 @@ async function ensure3DMap() {
       // Popup targets the 3D marker, NOT the separate ground shadow
       // (ogn-3d-marker-ground). Query only bulk layers here; full markers
       // come from ctx.map3dDomMarkers() + altitude-aware s3dProject3DPoint.
-      const hit = ctx.map3d.queryRenderedFeatures(e.point, {
+      const hit = ctx.map3d.queryRenderedFeatures(ptArr, {
         layers: ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters']
       })[0];
       const hitLayer = hit?.layer?.id;
@@ -1427,7 +1432,7 @@ async function ensure3DMap() {
         return;
       }
       if (!item?.popupData) {
-        const airspaceHit = ctx.map3d.queryRenderedFeatures(e.point, {
+        const airspaceHit = ctx.map3d.queryRenderedFeatures(ptArr, {
           layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
         })[0];
         const airHits = [];
@@ -1441,7 +1446,7 @@ async function ensure3DMap() {
           seenAir.add(k);
           airHits.push(p);
         };
-        const renderedAir = ctx.map3d.queryRenderedFeatures(e.point, {
+        const renderedAir = ctx.map3d.queryRenderedFeatures(ptArr, {
           layers: ['ogn-3d-airspace-fill', 'ogn-3d-airspace-line'].filter(id => ctx.map3d.getLayer(id))
         });
         for (const h of renderedAir) addAirHit(h?.properties);
@@ -1501,7 +1506,7 @@ async function ensure3DMap() {
           seenTask.add(k);
           taskHits.push({ kind, name, radiusM: p.radiusM, altM: p.altM, num: p.num ?? null, tpNum: p.tpNum ?? null, tpIndex: p.tpIndex != null ? Number(p.tpIndex) : null, isPoint: !!isPoint });
         };
-        for (const h of ctx.map3d.queryRenderedFeatures(e.point, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course', 'ogn-3d-task-point'].filter(id => ctx.map3d.getLayer(id)) })) addTaskHit(h?.properties, h?.layer?.id === 'ogn-3d-task-point');
+        for (const h of ctx.map3d.queryRenderedFeatures(ptArr, { layers: ['ogn-3d-task-fill', 'ogn-3d-task-line', 'ogn-3d-task-course', 'ogn-3d-task-point'].filter(id => ctx.map3d.getLayer(id)) })) addTaskHit(h?.properties, h?.layer?.id === 'ogn-3d-task-point');
         if (!taskHits.length && ctx.compTaskMode3d() !== 'flat' && ctx.s3dArrowLayer?.taskGroup?.children?.length) {
           try {
             const THREE = ctx.s3dThree();
@@ -1601,8 +1606,17 @@ async function ensure3DMap() {
       let lngLat = null;
       try { lngLat = s3dUnproject3DPoint(ex, ey) || ctx.map3d.unproject([ex, ey]); } catch (_) {}
       if (!lngLat) return;
+      // The synthesized event has no originalEvent.target, so resolve the DOM
+      // marker under the finger explicitly or DOM-marker taps lose the exact
+      // element hit and fall back to nearest-projection only.
+      let domTarget = null;
+      try { domTarget = document.elementFromPoint(t.clientX, t.clientY)?.closest?.('.ogn-3d-dom-marker') || null; } catch (_) {}
+      try {
+        s3dHandleMapPick({ point: { x: ex, y: ey }, lngLat, originalEvent: null, domTarget }, true);
+      } catch (_) { return; } // not handled: let the real click retry below
+      // Mark handled only after a successful pick, so a throwing synthetic
+      // pick cannot swallow the real click via the dedup check above.
       s3dLastSyntheticPick = { x: ex, y: ey, t: performance.now() };
-      s3dHandleMapPick({ point: { x: ex, y: ey }, lngLat, originalEvent: null }, true);
     }, { passive: true });
     for (const layerId of ['ogn-3d-bulk-points', 'ogn-3d-bulk-clusters', 'ogn-3d-task-point']) {
       ctx.map3d.on('mouseenter', layerId, () => { ctx.map3d.getCanvas().style.cursor = 'pointer'; });
