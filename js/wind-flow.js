@@ -540,7 +540,9 @@ export function syncWindFlow() {
   const parent3d = in3d ? (ctx.map3d().getCanvasContainer?.() || container) : container;
   if (parent3d && windFlowCanvas.parentNode !== parent3d) {
     parent3d.appendChild(windFlowCanvas);
-    windFlowCanvas.style.zIndex = in3d ? '1' : '0';
+    // 2D: 450 sits above Leaflet's tile (200) and overlay (400) panes but
+    // below the popup pane — '0' left the canvas occluded under the tiles.
+    windFlowCanvas.style.zIndex = in3d ? '1' : '450';
   }
   windFlowCanvas.style.visibility = 'visible';
   const active = windFlowOverlayOn() && !ctx.replayActive() && !(ctx.map3dActive() && ctx.map3dPaused())
