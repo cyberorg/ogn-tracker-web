@@ -10590,8 +10590,13 @@ function applyPendingShareSettings(keys) {
       saveMenuPrefs();
     }
     if (keys.has('cine') && p.cine) {
-      cinematicMode = !!p.cine.on;
-      try { syncCineButton(); } catch (_) {}
+      if (p.cine.on) {
+        cinematicMode = true;
+        try { syncCineButton(); } catch (_) {}
+        activateSharedCine();
+      } else if (cinematicMode) {
+        try { setCinematicEnabled(false); } catch (_) {}
+      }
     }
     if (keys.has('types') && Array.isArray(p.settings?.tps)) {
       applyAppSettings({ tps: p.settings.tps });
@@ -11049,6 +11054,25 @@ function maybeResumeCineActivation() {
   if (replayActive ? replayChaseActive : followChaseActive) cineActivationPending = false;
 }
 
+// Shared cine (share-settings prompt): the prompt can be accepted while the
+// shared aircraft is still loading, and setCinematicEnabled(true) needs a
+// subject to film. Retry until a subject lands (bounded, same shape as the
+// replay camera engagement) instead of only flipping the flag, which left the
+// button lit with an inert camera.
+function sharedCineSubjectReady() {
+  return (replayActive ? !!replayFollowAddress : !!followedAddress) || cineSelectedAircraft().length > 0;
+}
+function activateSharedCine(tries = 0) {
+  if (!cinematicMode) return;
+  if (cineButtonUiState().running) return; // already active (e.g., user tapped 🎬)
+  if (sharedCineSubjectReady()) {
+    try { setCinematicEnabled(true); } catch (_) {}
+    return;
+  }
+  if (tries >= 20) return;
+  setTimeout(() => activateSharedCine(tries + 1), 1500);
+}
+
 // Bounded camera preview after a shot command. The cine pose is applied by the
 // playback/follow loop, so with the replay paused a [ ] / 0 / 1-5 press (or the
 // button hold) changed director state with nothing visible - "manual cycling
@@ -11344,6 +11368,11 @@ async function applyResolvedShareState(state) {
   }
   const addr = st.addr ? canonicalAddress(String(st.addr).toLowerCase()) : '';
   if (addr) {
+    // Mirror the extended-hash boot path: filtered()'s type-filter bypass and
+    // loadHashAircraft's activateLive guard both key off pendingHashSelect, so
+    // setting only hashSelectAddress silently failed to select aircraft the
+    // recipient's type filter excludes (or that are not in the live markers).
+    pendingHashSelect = addr;
     hashSelectAddress = addr;
     try { await loadHashAircraft(addr); } catch (_) {}
   }
