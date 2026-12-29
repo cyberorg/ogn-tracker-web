@@ -149,7 +149,7 @@ function windFlowSpawn(p, randomAge) {
   for (let tries = 0; tries < 8; tries++) {
     const sx = Math.random() * W, sy = Math.random() * H;
     let ll = null;
-    try { ll = (ctx.map3dActive() && ctx.map3d()) ? m.unproject([sx, sy]) : m.containerPointToLatLng([sx, sy]); } catch (_) {}
+    try { ll = (ctx.map3dActive() && ctx.map3d()) ? (ctx.unproject3DPoint?.(sx, sy) || m.unproject([sx, sy])) : m.containerPointToLatLng([sx, sy]); } catch (_) {}
     const lat = Number(ll?.lat), lon = Number(ll?.lng);
     if (!Number.isFinite(lat) || !Number.isFinite(lon) || Math.abs(lat) > 85) continue;
     if (!windFlowSample(lat, lon)) continue;
@@ -215,7 +215,14 @@ function windFlowProject(lat, lon) {
     // which pitched over relief displaces downhill toward the viewer —
     // streaks then sit on near slopes instead of the surface at their
     // lat/lon and skew along the view direction (up/down on screen).
-    if (ctx.map3dActive() && ctx.map3d()) return ctx.projectGroundPoint(lon, lat);
+    if (ctx.map3dActive() && ctx.map3d()) {
+      // No DEM yet (null) or MapLibre's 0 no-data sentinel: skip the point
+      // (the caller breaks the streak there) instead of projecting it onto
+      // the sea-level plane, where it floats/displaces over relief.
+      const elev = ctx.terrainElevation?.(lon, lat);
+      if (ctx.terrainElevation && (elev == null || elev === 0)) return null;
+      return ctx.projectGroundPoint(lon, lat);
+    }
     return ctx.map().latLngToContainerPoint([lat, lon]);
   } catch (_) { return null; }
 }
@@ -310,22 +317,30 @@ function windFlowStepDraw(dt) {
     const edge = Math.max(0, Math.min(1, Math.min(fx, fy, 1 - fx, 1 - fy) / 0.08));
     const a = (0.16 + 0.34 * sm) * Math.min(1, p.age / 0.6, (p.life - p.age) / 0.6) * fadeZoom * edge;
     if (a <= 0.01) continue;
-    const pts = [];
+    // Project into runs of consecutive valid points. A point that fails to
+    // project (behind the camera, off-screen, or no DEM yet) breaks the
+    // streak instead of being skipped: joining across it draws a giant
+    // chord, which is what rotation produced. Each run is extended and
+    // tapered independently.
+    const runs = [];
+    let run = null;
     for (const entry of p.trail) {
       if (!entry[2] || entry[3] !== windFlowCamEpoch) {
         entry[2] = windFlowProject(entry[0], entry[1]);
         entry[3] = windFlowCamEpoch;
       }
       const pt = entry[2];
-      if (!pt || pt.x < -24 || pt.x > W + 24 || pt.y < -24 || pt.y > H + 24) continue;
-      pts.push(pt);
+      if (!pt || pt.x < -24 || pt.x > W + 24 || pt.y < -24 || pt.y > H + 24) { run = null; continue; }
+      if (!run) { run = []; runs.push(run); }
+      run.push(pt);
     }
-    if (!pts.length) continue;
-    // Extend the streak backwards along its travel direction so light
-    // winds still read as flow (single-frame segments have no texture
-    // accumulation like Forsyth's persistent trails).
-    {
-      const ext = Math.min(12, Math.max(2, spd * 2));
+    if (!runs.length) continue;
+    const ext = Math.min(12, Math.max(2, spd * 2));
+    const headW = 1.0 + 0.45 * sm;
+    runs.forEach((pts, runIdx) => {
+      // Extend the streak backwards along its travel direction so light
+      // winds still read as flow (single-frame segments have no texture
+      // accumulation like Forsyth's persistent trails).
       let extended = false;
       if (pts.length >= 2) {
         const dx = pts[0].x - pts[1].x, dy = pts[0].y - pts[1].y;
@@ -335,8 +350,8 @@ function windFlowStepDraw(dt) {
           extended = true;
         }
       }
-      if (!extended && spd > 0.01) {
-        // Degenerate/single-point trail: extend from a ground point a
+      if (!extended && runIdx === runs.length - 1 && spd > 0.01) {
+        // Degenerate/single-point head run: extend from a ground point a
         // short way upwind of the head and project it. (A screen-space
         // u/v extension assumed north-up flat and broke under pitch.)
         const backM = ext * mPerPx;
@@ -345,32 +360,31 @@ function windFlowStepDraw(dt) {
           p.lon - (u / spd) * backM / (111320 * cosLat));
         if (bp) pts.unshift(bp);
       }
-    }
-    // Tapered segments: bright wide head fading to a thin faint tail
-    // (Forsyth's texture trails taper the same way). Calm air (near-zero
-    // polyline length) draws a small dot instead of an invisible streak.
-    let totalLen = 0;
-    for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
-    if (totalLen < 2.5) {
-      const hp = pts[pts.length - 1];
-      g2d.fillStyle = `rgba(${rgb},${(a * 0.7).toFixed(3)})`;
-      g2d.beginPath();
-      g2d.arc(hp.x, hp.y, 1.0, 0, 6.2832);
-      g2d.fill();
-      continue;
-    }
-    const headW = 1.0 + 0.45 * sm;
-    for (let i = 1; i < pts.length; i++) {
-      const f = i / (pts.length - 1); // 0 at tail -> 1 at head
-      const segA = a * (0.22 + 0.78 * Math.pow(f, 1.2));
-      if (segA < 0.015) continue;
-      g2d.strokeStyle = `rgba(${rgb},${segA.toFixed(3)})`;
-      g2d.lineWidth = headW * (0.75 + 0.25 * f);
-      g2d.beginPath();
-      g2d.moveTo(pts[i - 1].x, pts[i - 1].y);
-      g2d.lineTo(pts[i].x, pts[i].y);
-      g2d.stroke();
-    }
+      // Tapered segments: bright wide head fading to a thin faint tail
+      // (Forsyth's texture trails taper the same way). Calm air (near-zero
+      // polyline length) draws a small dot instead of an invisible streak.
+      let totalLen = 0;
+      for (let i = 1; i < pts.length; i++) totalLen += Math.hypot(pts[i].x - pts[i - 1].x, pts[i].y - pts[i - 1].y);
+      if (totalLen < 2.5) {
+        const hp = pts[pts.length - 1];
+        g2d.fillStyle = `rgba(${rgb},${(a * 0.7).toFixed(3)})`;
+        g2d.beginPath();
+        g2d.arc(hp.x, hp.y, 1.0, 0, 6.2832);
+        g2d.fill();
+        return;
+      }
+      for (let i = 1; i < pts.length; i++) {
+        const f = i / (pts.length - 1); // 0 at tail -> 1 at head
+        const segA = a * (0.22 + 0.78 * Math.pow(f, 1.2));
+        if (segA < 0.015) continue;
+        g2d.strokeStyle = `rgba(${rgb},${segA.toFixed(3)})`;
+        g2d.lineWidth = headW * (0.75 + 0.25 * f);
+        g2d.beginPath();
+        g2d.moveTo(pts[i - 1].x, pts[i - 1].y);
+        g2d.lineTo(pts[i].x, pts[i].y);
+        g2d.stroke();
+      }
+    });
   }
   windFlowMask3DModels(W, H);
 }

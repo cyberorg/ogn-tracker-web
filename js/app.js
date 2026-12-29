@@ -945,6 +945,8 @@ initWindFlow({
   layer: () => windFlowLayer,
   proxyFetch,
   projectGroundPoint: (lon, lat) => s3dProjectGroundPoint(lon, lat),
+  terrainElevation: (lon, lat) => s3dQueryTerrainElevation(lon, lat),
+  unproject3DPoint: (x, y) => s3dUnproject3DPoint(x, y),
   currentBaseLayer: () => { try { return currentLayerSelection().baseLayer; } catch (_) { return null; } },
   colorSchemeQuery: () => s3dColorSchemeQuery,
   map3dDomMarkers: () => map3dDomMarkers,
