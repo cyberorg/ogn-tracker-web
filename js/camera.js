@@ -1505,16 +1505,18 @@ function stepLiveFollowSmooth(nowMs) {
   s.confidence = Number.isFinite(s.confidence)
     ? s.confidence + (targetConfidence - s.confidence) * vAlpha : targetConfidence;
   const confidence = s.confidence;
-  // Stale once past the same cutoff that stops motion below: the pose is
-  // frozen by design, but renderers should show it as last-known, not live.
-  // (No stale descent here — a followed aircraft keeps its frozen pose so
-  // the camera never chases a ghost landing.)
-  s.stale = ageMs > maxAge * 3;
+  const motionFrozen = ageMs > maxAge * 3;
+  // Visual staleness deferred to the seen-fresh window (3 min aircraft, 10 min
+  // station/Bircom) so followed markers are not marked stale before 3 minutes
+  // of silence. Motion still freezes at the existing cutoff.
+  const seenFreshMs = (typeof followCtx.liveSeenDotFreshMs === 'function')
+    ? followCtx.liveSeenDotFreshMs(a) : 180000;
+  s.stale = ageMs > seenFreshMs;
   // Motion is NOT scaled by confidence: fading it made the pose fall behind the
   // aircraft and then lurch when a packet restored it (the wall/hammer cycle).
   // A stale target only stops the steering correction; travel continues at the
   // aircraft's own speed until the data is truly gone.
-  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg) && ageMs <= maxAge * 3;
+  const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg) && !motionFrozen;
 
   if (moving) {
     // Advance the target with the aircraft's own smoothed motion and

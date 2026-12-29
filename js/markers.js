@@ -1232,6 +1232,9 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   const useCourse = (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course;
   const useClimb = (prev && !reAnchor && Number.isFinite(prev.climbMps)) ? prev.climbMps : climbMps;
   const altTarget = extrapCtx.smoothPacketAlt(prev?.pktAltSmooth, prev?.lastPacketAlt, alt);
+  const seenFreshMs = typeof extrapCtx.liveSeenDotFreshMs === 'function'
+    ? extrapCtx.liveSeenDotFreshMs(p)
+    : (prev?.seenFreshMs || 180000);
   let targetLat = lat, targetLon = lon;
   const targetAlt = altTarget.targetAlt;
   if (ageSec < 15 && useSpeed > 0.5 && Number.isFinite(useCourse)) {
@@ -1301,6 +1304,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     staleDescent: keepPose ? !!prev.staleDescent : false,
     groundM: keepPose && Number.isFinite(prev.groundM) ? prev.groundM : null,
     targetLat, targetLon,
+    seenFreshMs,
     confidence: keepPose ? (prev.confidence ?? 1) : 1,
     lastStepMs: performance.now(),
     packetCount: (prev?.packetCount || 0) + 1
@@ -1364,13 +1368,14 @@ function s3dStepLiveExtrapolation(item, nowMs) {
   // within ~2 missed fixes.
   const motionCutoffMs = Math.max(extrapCtx.S3D_LIVE_EXTRAP_MAX_AGE_MS() * 4,
     Math.min(180000, Math.max(2 * (Number.isFinite(s.pktIntervalMs) ? s.pktIntervalMs : 0), maxAgeMs)));
-  // Past the cutoff the pose is no longer a live estimate but a last-known
-  // fix: flag it stale so renderers can drop the model/dim the marker
-  // instead of showing a frozen aircraft as live airborne. A genuinely new
-  // packet (age back under the cutoff) clears it on the next step.
-  const stale = ageMs > motionCutoffMs;
+  const motionFrozen = ageMs > motionCutoffMs;
+  // Visual staleness (grey marker/model-drop) is deferred to the seen-fresh
+  // window (3 min aircraft, 10 min station/Bircom) so markers are not marked
+  // stale before 3 minutes of silence. Motion still freezes at motionCutoffMs.
+  const seenFreshMs = Number.isFinite(s.seenFreshMs) && s.seenFreshMs > 0 ? s.seenFreshMs : 180000;
+  const stale = ageMs > seenFreshMs;
   s.stale = stale;
-  const motionScale = stale ? 0 : 0.4 + 0.6 * confidence;
+  const motionScale = motionFrozen ? 0 : 0.4 + 0.6 * confidence;
   const moving = s.speedMps > 0.5 && Number.isFinite(s.courseDeg);
   if (moving && motionScale > 0 && dt > 0) {
     // Heading: bounded first-order follower toward the bearing to the target.
@@ -1421,16 +1426,16 @@ function s3dStepLiveExtrapolation(item, nowMs) {
     // The next packet re-anchors (gap check in s3dSeedLiveExtrapolation).
     s.turnRateDps *= Math.exp(-dt / 1.5);
   }
-  // Stale + low + sinking: keep descending at the last smoothed sink rate
+  // Motion-frozen + low + sinking: keep descending at the last smoothed sink rate
   // until terrain contact instead of hanging mid-air forever (the classic
   // "landed and tracker off" signature). Horizontal pose stays frozen —
   // only altitude integrates — and the ground clamp needs a DEM value at
   // the frozen pose; without one (or above 250 m AGL) the pose simply
-  // stays frozen and stale. Runs outside the moving branch because a
-  // stale-but-fast last packet still has moving=true with motionScale 0.
+  // stays frozen. Runs outside the moving branch because a
+  // frozen-but-fast last packet still has moving=true with motionScale 0.
   const wasStaleDescent = !!s.staleDescent;
   s.staleDescent = false;
-  if (stale && dt > 0 && Number.isFinite(s.alt) && Number.isFinite(s.climbMps) && s.climbMps < -0.3) {
+  if (motionFrozen && dt > 0 && Number.isFinite(s.alt) && Number.isFinite(s.climbMps) && s.climbMps < -0.3) {
     if (!Number.isFinite(s.groundM) && typeof extrapCtx.groundElevationM === 'function') {
       const g = extrapCtx.groundElevationM(s.lon, s.lat);
       if (Number.isFinite(g)) s.groundM = g;
