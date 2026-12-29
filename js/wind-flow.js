@@ -113,6 +113,7 @@ async function fetchWindFlowGrid() {
     const data = await res.json();
     if (!data || !Array.isArray(data.u) || !data.nx || !data.ny || seq !== windFlowFetchSeq) return;
     windFlowGrid = data;
+    windDeflTurns.clear(); // deflection angles are relative to the flow field
     seedWindFlowParticles(true);
     if (windFlowReducedMotion) {
       if (windFlowIsActive()) windFlowStepDraw(0.5);
@@ -169,7 +170,7 @@ function windFlowSpawn(p, randomAge) {
       for (let i = 0; i < 19; i++) {
         const bs = windFlowSample(la, lo);
         if (!bs) break;
-        const [bu, bv] = bs;
+        const [bu, bv] = windFlowDeflect(bs[0], bs[1], la, lo);
         if (Math.hypot(bu, bv) < 0.05) break;
         la -= (bv * warp2 * 0.1) / 111320;
         lo -= (bu * warp2 * 0.1) / (111320 * cosLat2);
@@ -185,6 +186,7 @@ function windFlowSpawn(p, randomAge) {
 }
 function seedWindFlowParticles(reset) {
   if (!windFlowGrid) return;
+  windDeflBudget = 128; // per-frame node budget for terrain deflection
   const target = windFlowParticleTarget();
   if (reset) windFlowParticles = [];
   while (windFlowParticles.length > target) windFlowParticles.pop();
@@ -207,6 +209,89 @@ export function windFlowSampleGrid(g, lat, lon) {
 }
 function windFlowSample(lat, lon) {
   return windFlowSampleGrid(windFlowGrid, lat, lon);
+}
+// Terrain deflection (modelled on forsyth.live's terrain-wind): rotate the
+// sampled flow by a cached per-node angle so streaks bend along contours and
+// steer around rising ground instead of climbing straight over ridges. Two
+// cues are combined: the local DEM gradient (flow turns downhill along the
+// contour) and a look-ahead fan (rays that rise steeply ahead are down-
+// weighted, steering flow toward passes/valleys). Angles are cached per
+// grid node (level from zoom) with a per-frame compute budget; nodes beyond
+// budget (or without DEM) deflect 0, so the field fills in progressively.
+const WIND_DEFL_FAN = [-45, -22.5, 0, 22.5, 45].map(deg => {
+  const a = deg * Math.PI / 180;
+  return { along: Math.cos(a), left: Math.sin(a), weight: Math.exp(-2 * a * a) };
+});
+const windDeflTurns = new Map(); // "i,j" -> angle (rad) at current level/grid
+let windDeflLevel = -1;
+let windDeflBudget = 0;
+function windDeflCompute(lat, lon, cellM) {
+  const elevAt = (la, lo) => {
+    const e = ctx.terrainElevation?.(lo, la);
+    return (e == null || e === 0) ? NaN : e; // 0 = MapLibre no-data sentinel
+  };
+  const h = elevAt(lat, lon);
+  if (!Number.isFinite(h)) return 0;
+  const s = windFlowSample(lat, lon);
+  if (!s) return 0;
+  const speed = Math.hypot(s[0], s[1]);
+  if (speed < 0.1) return 0;
+  const east = s[0] / speed, north = s[1] / speed;
+  const cosLat = Math.max(0.05, Math.cos(lat * Math.PI / 180));
+  const dLat = cellM / 111320, dLon = cellM / (111320 * cosLat);
+  const eE = elevAt(lat, lon + dLon), eW = elevAt(lat, lon - dLon);
+  const eN = elevAt(lat + dLat, lon), eS = elevAt(lat - dLat, lon);
+  if (!Number.isFinite(eE + eW + eN + eS)) return 0;
+  const gx = (eE - eW) / (2 * cellM), gy = (eN - eS) / (2 * cellM);
+  const uphill = east * gx + north * gy, left = east * gy - north * gx;
+  if (!Number.isFinite(uphill)) return 0;
+  const k = 0.85 * Math.max(0, uphill) / (0.015 + gx * gx + gy * gy);
+  const tangent = Math.atan2(-k * left, 1 - k * uphill);
+  let turn = 0, fanN = 0;
+  for (const dist of [500, 1200, 3000]) {
+    if (dist < cellM) continue;
+    let side = 0, ahead = 0, ok = true;
+    for (const ray of WIND_DEFL_FAN) {
+      const dx = east * ray.along - north * ray.left;
+      const dy = north * ray.along + east * ray.left;
+      const rise = elevAt(lat + dy * dist / 111320, lon + dx * dist / (111320 * cosLat)) - h;
+      if (!Number.isFinite(rise)) { ok = false; break; }
+      const w = ray.weight * Math.exp(-14 * Math.max(0, rise) / dist);
+      side += ray.left * w; ahead += ray.along * w;
+    }
+    if (ok && Number.isFinite(side)) { turn += Math.atan2(side, ahead); fanN++; }
+  }
+  const angle = 0.65 * tangent + (fanN ? 0.95 * turn / fanN : 0);
+  return Math.max(-0.85, Math.min(0.85, angle)) / (1 + (speed / 12) ** 2);
+}
+function windDeflNode(i, j, n) {
+  const key = i + ',' + j;
+  let a = windDeflTurns.get(key);
+  if (a !== undefined) return a;
+  if (windDeflBudget <= 0 || windDeflTurns.size > 100000) return 0;
+  windDeflBudget--;
+  const lon = -180 + (i + 0.5) / n * 360, lat = 90 - (j + 0.5) / n * 180;
+  const cellM = 40075017 * Math.cos(lat * Math.PI / 180) / n;
+  a = windDeflCompute(lat, lon, cellM);
+  windDeflTurns.set(key, a);
+  return a;
+}
+function windFlowDeflectAngle(lat, lon) {
+  if (!ctx?.terrainElevation) return 0;
+  const level = Math.min(17, Math.floor(windFlowZoom()) + 5);
+  if (level !== windDeflLevel) { windDeflLevel = level; windDeflTurns.clear(); }
+  const n = 2 ** level;
+  const xf = (lon + 180) / 360 * n, yf = (90 - lat) / 180 * n;
+  const i = Math.floor(xf), j = Math.floor(yf), a = xf - i, b = yf - j;
+  const v = (windDeflNode(i, j, n) * (1 - a) + windDeflNode(i + 1, j, n) * a) * (1 - b)
+    + (windDeflNode(i, j + 1, n) * (1 - a) + windDeflNode(i + 1, j + 1, n) * a) * b;
+  return Number.isFinite(v) ? v : 0;
+}
+function windFlowDeflect(u, v, lat, lon) {
+  const ang = windFlowDeflectAngle(lat, lon);
+  if (!ang) return [u, v];
+  const c = Math.cos(ang), s = Math.sin(ang);
+  return [u * c - v * s, v * c + u * s];
 }
 function windFlowProject(lat, lon) {
   try {
@@ -292,7 +377,7 @@ function windFlowStepDraw(dt) {
   for (const p of windFlowParticles) {
     const s = windFlowSample(p.lat, p.lon);
     if (!s) { windFlowSpawn(p, false); continue; }
-    const [u, v] = s;
+    const [u, v] = windFlowDeflect(s[0], s[1], p.lat, p.lon);
     const spd = Math.hypot(u, v);
     p.speed = spd;
     p.lon += (u * warp * dt) / (111320 * cosLat);
