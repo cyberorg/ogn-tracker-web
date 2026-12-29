@@ -10802,7 +10802,10 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     if (!opts.track) delete filtered.track;
     if (!opts.comp) delete filtered.comp;
     if (!opts.radio) delete filtered.radio;
-    if (!opts.settings) delete filtered.settings;
+    if (!opts.settings) {
+      if (opts.types && Array.isArray(filtered.settings?.tps)) filtered.settings = { tps: filtered.settings.tps };
+      else delete filtered.settings;
+    }
     filtered.v = 1;
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
