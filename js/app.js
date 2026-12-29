@@ -4626,7 +4626,9 @@ const LIVE_CORRECTION_TAU_MS = 380;
 // toward the raw value. Low-pass the target across packets so neither
 // ordinary markers nor the followed model bob at the poll cadence. A genuine
 // jump (new track, coverage gap, real climb step) snaps through.
-const LIVE_ALT_SMOOTH_ALPHA = 0.5;
+const LIVE_ALT_SMOOTH_ALPHA = 0.2;
+const LIVE_ALT_SMOOTH_ALPHA_MID = 0.45;
+const LIVE_ALT_JITTER_M = 12;
 const LIVE_ALT_SNAP_M = 60;
 // Altitude corrections are spread over this much longer constant than the
 // horizontal one: a 50 m packet step then reads as a climb (~3 m per 100 ms)
@@ -4638,9 +4640,10 @@ function smoothPacketAlt(prevSmooth, prevRaw, alt) {
   if (!Number.isFinite(alt)) return { targetAlt: alt, smoothed: prevSmooth };
   const jumpM = Number.isFinite(prevRaw) ? Math.abs(alt - prevRaw) : Infinity;
   const base = Number.isFinite(prevSmooth) ? prevSmooth : (Number.isFinite(prevRaw) ? prevRaw : alt);
-  const smoothed = jumpM > LIVE_ALT_SNAP_M
-    ? alt
-    : base + (alt - base) * LIVE_ALT_SMOOTH_ALPHA;
+  if (jumpM > LIVE_ALT_SNAP_M) return { targetAlt: alt, smoothed: alt };
+  const deltaM = Math.abs(alt - base);
+  const alpha = deltaM <= LIVE_ALT_JITTER_M ? LIVE_ALT_SMOOTH_ALPHA : LIVE_ALT_SMOOTH_ALPHA_MID;
+  const smoothed = base + (alt - base) * alpha;
   return { targetAlt: smoothed, smoothed };
 }
 function altCorrectionM(poseAlt, targetAlt) {

@@ -2248,7 +2248,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       const future = followCtx.interpolateReplayFocusPosition(followCtx.replayTsMs() + leadS * 1000);
       if (future && Number.isFinite(future.lat) && Number.isFinite(future.lon)) {
         frameLat = future.lat; frameLon = followCtx.s3dWrapLon(future.lon);
-        if (Number.isFinite(future.alt)) frameAlt = smoothCameraAltitude(camAltKey, Number(future.alt), 0);
+        if (Number.isFinite(future.alt)) frameAlt = future.alt; // replay alt is already interpolated
       }
     } else if (speedMpsF > 1 && Number.isFinite(courseDegF)) {
       frameLat = lat + (speedMpsF * leadS * Math.cos(courseDegF * Math.PI / 180)) / 111000;
@@ -2315,7 +2315,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     const z2d = followFramingZoom2D(lat, addr);
     const z3d = followFramingZoom3D(lat, addr);
     if (use3D) {
-      const c3 = (followCtx.s3dCameraCenterForPoint(lon, lat, alt) || ground);
+      const c3 = (followCtx.s3dCameraCenterForPoint(lon, lat, camAlt) || ground);
       followCtx.armLeafletCameraStop(c3.lat, c3.lng, z2d);
       followCtx.arm3DCameraStop(c3.lng, c3.lat, z3d);
       followCtx.map().setView(c3, z2d, { animate: false });
@@ -2551,7 +2551,8 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
       // tick's centre solver sees an above-subject eye and centres the shot.
       // Terrain-safe: raising the eye only adds clearance. Dec 24 2026.
       if (!cine) { cineEyeLiftM = 0; cineEyeLiftAtMs = 0; cineEyeLiftWantSmooth = 0; }
-      if (cine && !(Number(cine.belowM) > 60) && Number.isFinite(alt)) {
+      const frameAlt = Number.isFinite(camAlt) ? camAlt : alt;
+      if (cine && !(Number(cine.belowM) > 60) && Number.isFinite(frameAlt)) {
         const zoomEL = Number.isFinite(cineTargetZoom) ? cineTargetZoom : Number(followCtx.map3d().getZoom?.());
         const pitchEL = Number.isFinite(orientation.pitch) ? orientation.pitch : chasePitch;
         const bearingEL = Number.isFinite(orientation.bearing) ? orientation.bearing : chaseHeading;
@@ -2571,7 +2572,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
           const dxMinEL = cineMinSubjectDistanceM(spdMpsEL, followCtx.replayActive() ? Number(followCtx.replaySpeed()) : 1);
           const tanEL = Math.tan(Math.max(0.05, Math.min(85, pitchEL)) * Math.PI / 180);
           const marginEL = Math.max(400, Math.min(2600, dxMinEL / Math.max(tanEL, 0.05)));
-          let wantLiftEL = Math.max(0, (alt + marginEL) - (baseElevEL + eye0EL.alt));
+          let wantLiftEL = Math.max(0, (frameAlt + marginEL) - (baseElevEL + eye0EL.alt));
           // Anticipatory lift (Dec 24 2026): also satisfy the eye margin at
           // the director's TARGET pitch, so the eye is already raised when
           // the pitch ease crosses the infeasible band (68-74deg at high
@@ -2581,7 +2582,7 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
             if (eye0T && Number.isFinite(eye0T.alt)) {
               const tanT = Math.tan(Math.max(0.05, Math.min(85, cine.pitchTarget)) * Math.PI / 180);
               const marginT = Math.max(400, Math.min(2600, dxMinEL / Math.max(tanT, 0.05)));
-              wantLiftEL = Math.max(wantLiftEL, (alt + marginT) - (baseElevEL + eye0T.alt));
+              wantLiftEL = Math.max(wantLiftEL, (frameAlt + marginT) - (baseElevEL + eye0T.alt));
             }
           }
           // Smooth the want target to prevent lift<->solver/elevation feedback

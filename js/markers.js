@@ -765,26 +765,21 @@ function ensureMarkerSmoothRaf() {
       // 3D live markers are stepped at display rate (rAF) here so they glide
       // smoothly instead of stepping at the MapLibre render cadence, which can
       // drop to ~25 fps on GPU-bound devices. smooth3dOne advances the
-      // dead-reckoned pose; s3dUpdateDomMarkerPosition then projects it using
-      // the camera state set by the follow drive this same frame, keeping the
-      // marker in phase with the camera. The followed marker is neutralized in
-      // smooth3dOne and owned by the follow drive (camera.js), which projects
-      // it directly, so it is skipped here.
+      // dead-reckoned pose; projection is refreshed on each render frame with
+      // a fresh matrix, and lerped between render frames for smooth display
+      // (avoids stale-matrix drift-and-snap while keeping vertical/horizontal
+      // motion fluid). The followed marker is neutralized in smooth3dOne and
+      // owned by the follow drive (camera.js), which projects it directly.
+      const curFrame = (liveCtx.map3dActive() && !liveCtx.map3dPaused() && liveCtx.s3dProjectionFrame) ? liveCtx.s3dProjectionFrame() : -1;
+      const newRenderFrame = curFrame !== -1 && curFrame !== lastProjectedRenderFrame;
+      if (newRenderFrame) lastProjectedRenderFrame = curFrame;
       for (const item of liveCtx.map3dDomMarkers().values()) {
         if (!item || typeof item.key !== 'string' || !item.key.startsWith('live:')) continue;
         if (liveCtx.map3dActive() && liveCtx.isFollowedLiveMarker(item)) continue;
         smooth3dOne(item, now, (it) => { any = true; repaintIfVisible(it); });
-        // Project 3D markers once per render frame with a fresh projection
-        // matrix; between renders the logical pose (set by smooth3dOne above)
-        // stays current but the screen position is not recomputed with a stale
-        // matrix (which caused drift-and-snap on GPU-bound devices).
-        if (liveCtx.map3dActive() && !liveCtx.map3dPaused()) {
-          const curFrame = liveCtx.s3dProjectionFrame ? liveCtx.s3dProjectionFrame() : -1;
-          if (curFrame !== lastProjectedRenderFrame) {
-            lastProjectedRenderFrame = curFrame;
-            item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined;
-            try { liveCtx.s3dUpdateDomMarkerPosition(item); } catch (_) {}
-          }
+        if (curFrame !== -1) {
+          if (newRenderFrame) { item.s3dProjFrame = -1; item.s3dProjX = undefined; item.s3dProjY = undefined; }
+          try { liveCtx.s3dUpdateDomMarkerPosition(item, newRenderFrame); } catch (_) {}
         }
       }
     }

@@ -71,8 +71,35 @@ function s3dUpdateMarkerFx(item, px, py, pos = null) {
   line.style.transform = `rotate(${Math.atan2(dx, dy)}rad)`;
 }
 
-function s3dUpdateDomMarkerPosition(item) {
+function s3dLerpDomMarkerToTarget(item) {
+  if (!item || item._s3dTargetX == null || item._s3dTargetY == null) return;
+  const now = performance.now();
+  if (!Number.isFinite(item._s3dDispX) || !Number.isFinite(item._s3dDispY)) {
+    item._s3dDispX = item._s3dTargetX; item._s3dDispY = item._s3dTargetY; item._s3dDispAt = now;
+  }
+  const dt = Math.max(0, Math.min(0.2, (now - (item._s3dDispAt || now)) / 1000));
+  item._s3dDispAt = now;
+  // Smooth between render-frame projections (fixes steppy vertical/horizontal
+  // motion when render FPS < display FPS) while keeping projection authoritative.
+  const k = 1 - Math.exp(-dt / 0.085);
+  item._s3dDispX += (item._s3dTargetX - item._s3dDispX) * k;
+  item._s3dDispY += (item._s3dTargetY - item._s3dDispY) * k;
+  // Snap when very close to avoid endless tiny updates.
+  if (Math.abs(item._s3dTargetX - item._s3dDispX) < 0.05) item._s3dDispX = item._s3dTargetX;
+  if (Math.abs(item._s3dTargetY - item._s3dDispY) < 0.05) item._s3dDispY = item._s3dTargetY;
+  const css = `translate(-50%, -50%) translate(${item._s3dDispX.toFixed(1)}px, ${item._s3dDispY.toFixed(1)}px)`;
+  if (item.s3dLastTransform !== css) {
+    item.el.style.transform = css;
+    item.s3dLastTransform = css;
+  }
+}
+
+function s3dUpdateDomMarkerPosition(item, project = true) {
   if (!item || !item.el || !ctx.map3d()) return;
+  if (!project) {
+    if (item.onScreen && item.s3dLastDisplay !== 'none') s3dLerpDomMarkerToTarget(item);
+    return;
+  }
   // Globe view shows only the native bulk cluster layer: hide every full DOM
   // marker (SVG icon + name + halo), including priority/selected aircraft.
   // (The WebGL marker layer does not render in globe projection anyway.)
@@ -159,10 +186,13 @@ function s3dUpdateDomMarkerPosition(item) {
   // The arrowhead itself is rotated in WebGL. Keep the DOM hit target and its
   // name screen-aligned so the label always reads below the marker, whatever
   // the map bearing or pitch.
-  const css = `translate(-50%, -50%) translate(${px.toFixed(1)}px, ${py.toFixed(1)}px)`;
-  if (item.s3dLastTransform !== css) {
-    item.el.style.transform = css;
-    item.s3dLastTransform = css;
+  // Store render-frame projection as target; lerp displayed position for
+  // smooth motion between render frames (dead-reckoned pose stays smooth).
+  item._s3dTargetX = px; item._s3dTargetY = py;
+  if (display !== 'none') {
+    s3dLerpDomMarkerToTarget(item);
+  } else {
+    item._s3dDispX = px; item._s3dDispY = py;
   }
   // Ground pictograms (car/walker DOM markers) point along their travel
   // direction on screen: bearing-compensate every frame (this runs per

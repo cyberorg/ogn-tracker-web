@@ -207,20 +207,65 @@ function aglActivityFromSelectedTrack(a) {
   }));
   return aglActivityFromSamples(samples, rawAglFor(a), ctx.serverNow());
 }
+const _inferredState = new Map(); // addr -> { state, sinceMs, cand, candSinceMs }
+const INFER_DWELL_AIRBORNE_TO_GROUND_MS = 120000;
+const INFER_DWELL_GROUND_TO_AIRBORNE_MS = 45000;
+const INFER_DWELL_GROUND_MS = 45000;
+
+function stabilizeInferredActivity(addr, candidate, nowMs) {
+  if (!addr) return candidate || '';
+  const now = Number.isFinite(nowMs) ? nowMs : (typeof ctx?.serverNow === 'function' ? ctx.serverNow() : Date.now());
+  const cand = candidate || '';
+  const prev = _inferredState.get(addr);
+  if (!prev) {
+    _inferredState.set(addr, { state: cand, sinceMs: now, cand: '', candSinceMs: 0 });
+    return cand;
+  }
+  if (cand === prev.state) { prev.cand = ''; prev.candSinceMs = 0; prev.seenMs = now; return prev.state; }
+  // Don't let a transient empty reading flip a known state instantly.
+  if (cand === '' && prev.state) {
+    if (!prev.cand || prev.cand !== cand) { prev.cand = cand; prev.candSinceMs = now; }
+    if (now - prev.candSinceMs < INFER_DWELL_GROUND_MS) return prev.state;
+    prev.state = ''; prev.sinceMs = now; prev.cand = ''; prev.candSinceMs = 0; prev.seenMs = now; return prev.state;
+  }
+  if (prev.cand !== cand) { prev.cand = cand; prev.candSinceMs = now; }
+  const dwell = (prev.state === 'Airborne' && cand !== 'Airborne')
+    ? INFER_DWELL_AIRBORNE_TO_GROUND_MS
+    : (prev.state && prev.state !== 'Airborne' && cand === 'Airborne')
+      ? INFER_DWELL_GROUND_TO_AIRBORNE_MS
+      : INFER_DWELL_GROUND_MS;
+  if (now - (prev.candSinceMs || now) >= dwell) {
+    prev.state = cand; prev.sinceMs = now; prev.cand = ''; prev.candSinceMs = 0; prev.seenMs = now;
+  } else {
+    prev.seenMs = now;
+  }
+  return prev.state;
+}
+
 function inferActivityFor(a) {
   if (!a || ctx.getResolvedType(a) === 15) return '';
   // A latched Driving label (driver crawling or stopped at a light, with a
   // driving-speed fix still in the window) wins over the stationary
   // shortcut, whose speed<=1 + jitter test fires on the first stopped fix.
   const liveActivity = aglActivityFromLiveHistory(a);
-  if (liveActivity === 'Driving') return 'Driving';
-  if (aircraftIsStationary(a)) {
+  let raw = '';
+  if (liveActivity === 'Driving') raw = 'Driving';
+  else if (aircraftIsStationary(a)) {
     const trackActivity = aglActivityFromSelectedTrack(a);
-    return trackActivity === 'Driving' ? 'Driving' : 'Stationary';
+    raw = trackActivity === 'Driving' ? 'Driving' : 'Stationary';
+  } else if (liveActivity && liveActivity !== 'Stationary') raw = liveActivity;
+  else {
+    const trackActivity = aglActivityFromSelectedTrack(a);
+    raw = (trackActivity && trackActivity !== 'Stationary') ? trackActivity : '';
   }
-  if (liveActivity && liveActivity !== 'Stationary') return liveActivity;
-  const trackActivity = aglActivityFromSelectedTrack(a);
-  return trackActivity && trackActivity !== 'Stationary' ? trackActivity : '';
+  const nowMs = typeof ctx?.serverNow === 'function' ? ctx.serverNow() : Date.now();
+  // Opportunistic prune to keep map bounded.
+  if (_inferredState.size > 2000) {
+    for (const [k, v] of _inferredState) {
+      if (!v || (nowMs - (v.seenMs || v.sinceMs || 0)) > 6 * 3600000) _inferredState.delete(k);
+    }
+  }
+  return stabilizeInferredActivity(a.address, raw, nowMs);
 }
 function aircraftIsStationary(a) {
   if (!a?.address || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
