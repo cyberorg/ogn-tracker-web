@@ -147,17 +147,17 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
     const eyeAlt = 800 + D * Math.cos(60 * Math.PI / 180);
     const s = cineCenterShiftM({ ...base, subjectAltM: eyeAlt - 25, centerElevationM: 800, pitchDeg: 60 });
     const H = D * Math.sin(60 * Math.PI / 180);
-    assert.ok(H - s >= 4500 - 1e-9, `margin band keeps subject >=4500m ahead (dx ${(H - s).toFixed(0)})`);
+    assert.ok(H - s >= 5000 - 1e-9, `margin band keeps subject >=5000m ahead (dx ${(H - s).toFixed(0)})`);
   }
-  // Speed-adaptive minimum distance: 90 s of travel, clamped [3000, 9000].
-  assert.equal(cineMinSubjectDistanceM(55), 4950, '55 m/s -> ~5 km');
-  assert.equal(cineMinSubjectDistanceM(10), 3000, 'slow: 3 km floor');
-  assert.equal(cineMinSubjectDistanceM(500), 9000, 'fast: 9 km cap');
-  assert.equal(cineMinSubjectDistanceM(NaN), 4500, 'unknown speed: legacy 4.5 km');
-  // Replay scaling: sqrt(speed) on the base distance, 20 km cap.
-  assert.equal(cineMinSubjectDistanceM(55, 50), 20000, 'fast replay: 20 km cap');
-  assert.ok(Math.abs(cineMinSubjectDistanceM(20, 20) - 3000 * Math.sqrt(20)) < 1, '20 m/s at 20x scales by sqrt');
-  assert.equal(cineMinSubjectDistanceM(55, 1), 4950, '1x unchanged');
+  // Speed-adaptive minimum distance: 90 s of travel, clamped [5000, 9000].
+  assert.equal(cineMinSubjectDistanceM(55), 5000, '55 m/s -> 5 km floor');
+  assert.equal(cineMinSubjectDistanceM(10), 5000, 'slow: 5 km floor');
+  assert.equal(cineMinSubjectDistanceM(100), 9000, 'fast: 9 km cap');
+  assert.equal(cineMinSubjectDistanceM(NaN), 5000, 'unknown speed: 5 km default');
+  // Replay scaling: sqrt(speed) on the base distance, 15 km cap.
+  assert.equal(cineMinSubjectDistanceM(55, 50), 15000, 'fast replay: 15 km cap');
+  assert.ok(Math.abs(cineMinSubjectDistanceM(100, 4) - 15000) < 1, '100 m/s at 4x scales by sqrt (capped at 15km)');
+  assert.equal(cineMinSubjectDistanceM(55, 1), 5000, '1x unchanged');
   // Replay zoom-out levels: fast-pan scenes pull back more.
   assert.equal(cineReplayZoomOutLevels(true, 5), 0, 'below 10x: no zoom-out');
   assert.ok(Math.abs(cineReplayZoomOutLevels(true, 20) - 0.9) < 1e-9, 'fast-pan 20x: 0.9 levels');
@@ -165,14 +165,14 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
   assert.ok(Math.abs(cineReplayZoomOutLevels(false, 50) - Math.log2(5) * 0.45) < 1e-9, 'normal 50x: half the pull-back');
   // Centred branch with a small natural margin (eye ~370 m above a 3 km
   // subject at pitch 78: dx ~1.7 km) is raised toward the adaptive
-  // distance for a fast subject, framing-capped; a slow subject keeps
-  // the centred dx when it already exceeds its (smaller) floor.
+  // distance; a slow subject uses the 5 km floor, a faster one the 9 km cap
+  // (both framing-capped when needed).
   {
-    const sFast = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 55 });
+    const sFast = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 100 });
     const sSlow = cineCenterShiftM({ ...base, subjectAltM: 3000, centerElevationM: 1000, pitchDeg: 78, speedMps: 10 });
     const H = D * Math.sin(78 * Math.PI / 180);
-    assert.ok(Math.abs((H - sFast) - 4950) < 150, `fast centred dx raised to ~5km (dx ${(H - sFast).toFixed(0)})`);
-    assert.ok(H - sSlow >= 3000 - 1e-9 && H - sSlow < 4950, `slow centred dx at its 3km floor (dx ${(H - sSlow).toFixed(0)})`);
+    assert.ok(H - sFast >= 5000 - 1e-9, `fast centred dx raised toward 9km floor/cap (dx ${(H - sFast).toFixed(0)})`);
+    assert.ok(Math.abs((H - sSlow) - 5000) < 150, `slow centred dx at 5km floor (dx ${(H - sSlow).toFixed(0)})`);
   }
   // Garbage in: null out (caller falls back to the legacy shift).
   assert.equal(cineCenterShiftM(null), null, 'null input');

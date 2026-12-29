@@ -1751,16 +1751,16 @@ function chaseCourseForMode() {
   return null;
 }
 // Minimum eye-to-subject distance, speed-adaptive (Dec 24 2026, user
-// directive): ~90 s of travel at the subject's speed, clamped [3000, 9000] m
+// directive): ~90 s of travel at the subject's speed, clamped [5000, 9000] m
 // (floor raised 2000->3000 same day after axis traces: side_profile/flyby
 // settled at ~2.8-3.4 km where subject visibility goes unstable; prevent
-// getting that close). At 200 km/h (55 m/s) that is ~5 km; the previous
-// fixed 2 km floor passed the subject in ~2 s of angular travel and the
-// camera chased point-blank.
+// getting that close; raised to 5000 Dec 29 2026). At 200 km/h (55 m/s) that is
+// ~5 km; the previous fixed 2 km floor passed the subject in ~2 s of angular
+// travel and the camera chased point-blank.
 export function cineMinSubjectDistanceM(speedMps, replaySpeed = 1) {
-  const base = Number.isFinite(speedMps) ? Math.max(3000, Math.min(9000, speedMps * 90)) : 4500;
+  const base = Number.isFinite(speedMps) ? Math.max(5000, Math.min(9000, speedMps * 90)) : 5000;
   const rsp = Number.isFinite(replaySpeed) ? Math.max(1, replaySpeed) : 1;
-  return Math.max(3000, Math.min(20000, base * Math.sqrt(rsp)));
+  return Math.max(5000, Math.min(15000, base * Math.sqrt(rsp)));
 }
 // Replay zoom-out (Dec 24 2026, user directive): at high replay speed pull
 // the framing zoom back - more in fast-panning scenes - so the subject's
