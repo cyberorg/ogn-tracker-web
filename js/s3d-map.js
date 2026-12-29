@@ -15,6 +15,8 @@ const AGL_DEM_ZOOM = 12;
 const AGL_DEM_TILE_SIZE = 512;
 const AGL_DEM_ERROR_TTL_MS = 60000;
 const AGL_DEM_TILE_LIMIT = 200;
+const AGL_DEM_MAX_INFLIGHT = 6;
+let aglDemInFlight = 0;
 const aglDemTiles = new Map(); // z/x/y -> { status, data, at, promise }
 
 const S3D_TERRAIN_SAMPLE_MIN_M = 20;
@@ -105,11 +107,14 @@ function aglPruneTileCache() {
 }
 
 function aglLoadTile(x, y, zoom, key) {
+  const zNow = Number(ctx.map3d?.getZoom?.());
+  if (Number.isFinite(zNow) && zNow <= 8) return null;
   const now = Date.now();
   const cached = aglDemTiles.get(key);
   if (cached?.status === 'ok' && cached.data) return cached.data;
   if (cached?.status === 'loading') return null;
   if (cached?.status === 'error' && now - cached.at < AGL_DEM_ERROR_TTL_MS) return null;
+  if (aglDemInFlight >= AGL_DEM_MAX_INFLIGHT) return null;
 
   const entry = { status: 'loading', data: null, at: now, promise: null };
   aglDemTiles.set(key, entry);
@@ -118,6 +123,7 @@ function aglLoadTile(x, y, zoom, key) {
     .replace('{z}', String(zoom))
     .replace('{x}', String(x))
     .replace('{y}', String(y));
+  aglDemInFlight++;
   entry.promise = fetch(url, { mode: 'cors' })
     .then(res => {
       if (!res.ok) throw new Error(`Terrarium tile ${res.status}`);
@@ -154,11 +160,14 @@ function aglLoadTile(x, y, zoom, key) {
       entry.at = Date.now();
       entry.promise = null;
       return null;
-    });
+    })
+    .finally(() => { aglDemInFlight = Math.max(0, aglDemInFlight - 1); });
   return null;
 }
 
 function aglGroundElevation(lng, lat) {
+  const zNow = Number(ctx.map3d?.getZoom?.());
+  if (Number.isFinite(zNow) && zNow <= 8) return null;
   const c = aglTileCoord(lng, lat);
   if (!c) return null;
   const tile = aglLoadTile(c.x, c.y, c.zoom, c.key);
@@ -808,7 +817,11 @@ function setup3DLayers() {
     clusterRadius: 50,
     clusterMaxZoom: ctx.S3D_BULK_CLUSTER_MAX_ZOOM()
   });
-  ctx.map3d.setTerrain({ source: ctx.S3D_DEM() });
+  {
+    const _z = Number(ctx.map3d.getZoom?.());
+    const wantTerrain = !(Number.isFinite(_z) && _z <= 6);
+    ctx.map3d.setTerrain(wantTerrain ? { source: ctx.S3D_DEM() } : null);
+  }
   ctx.syncClouds3D();
   ctx.syncRadar3D();
 
@@ -1026,6 +1039,7 @@ function setup3DLayers() {
   ctx.map3d.addLayer({
     id: 'ogn-3d-marker-ground', type: 'circle', source: ctx.S3D_MARKERS(),
     filter: ['==', ['get', 'role'], 'ground'],
+    layout: { 'visibility': 'none' },
     paint: {
       'circle-radius': 4,
       'circle-color': ['coalesce', ['get', 'color'], ctx.THEME().accent],
@@ -1392,6 +1406,8 @@ async function ensure3DMap() {
         // to the nearest projected marker in screen space so clicks on the model
         // still select/open it. Use marker size for pick radius (paragliders are wider).
         let bestDist2 = Infinity;
+        const pickPitch = Math.max(0, Number(ctx.map3d?.getPitch?.() || 0));
+        const pickPitchK = Math.min(1, pickPitch / 60);
         for (const [markerKey, candidate] of ctx.map3dDomMarkers()) {
           if (!Number.isFinite(candidate.lat) || !Number.isFinite(candidate.lon)) continue;
           if (candidate.onScreen === false || candidate.s3dLastDisplay === 'none') continue;
@@ -1399,10 +1415,14 @@ async function ensure3DMap() {
           const pt = s3dProject3DPoint(cpos.lon, cpos.lat, cpos.alt, ctx.s3dMarkerClearanceForItem(candidate), ctx.s3dFpvLiftSkip?.(candidate));
           if (!pt || !Number.isFinite(pt.x) || !Number.isFinite(pt.y)) continue;
           const dx = pt.x - e.point.x, dy = pt.y - e.point.y;
-          const dist2 = dx * dx + dy * dy;
           // Pick radius: coarse (touch) pointers get a 44px floor / 0.6x span;
           // fine (mouse) pointers keep 20px / 0.5x. (Dec 28 2026 tap fix)
           const r = s3dPickRadius(candidate, isCoarse);
+          // PG/HG canopy sits above the anchor when pitched; extend hit area upward.
+          const t = candidate.s3dType || 0;
+          const upExtra = (t === 6 || t === 7) ? (Math.max(r * 1.8, 40) * pickPitchK) : 0;
+          const dyHit = (dy < 0 && upExtra > 0) ? dy * (r / (r + upExtra)) : dy;
+          const dist2 = dx * dx + dyHit * dyHit;
           if (dist2 <= r * r && dist2 < bestDist2) {
             bestDist2 = dist2;
             key = markerKey;
@@ -1637,6 +1657,16 @@ async function ensure3DMap() {
     ctx.map3d.on('zoomend', () => {
       ctx.syncAutoGlobeProjection();
       ctx.maybeResetNorthPitchForLowZoom();
+      ctx.maybeAutoOffCineAtLowZoom?.();
+      ctx.syncLabelsForZoom?.();
+      try {
+        const _z = Number(ctx.map3d.getZoom?.());
+        if (Number.isFinite(_z)) {
+          const wantTerrain = _z > 6;
+          const hasTerrain = !!ctx.map3d.getTerrain?.();
+          if (wantTerrain !== hasTerrain) ctx.map3d.setTerrain(wantTerrain ? { source: ctx.S3D_DEM() } : null);
+        }
+      } catch (_) {}
       ctx.syncWindFlow();
       if (!ctx.map3dPaused()) ctx.sync3DTracks();
       if (!ctx.replayActive()) setTimeout(() => { if (!ctx.replayActive()) ctx.s3dInspectFocusedGlider(); }, 260);
@@ -2883,6 +2913,7 @@ function syncAutoGlobeProjection(zoomVal = null) {
   // Number(null) === 0, which would incorrectly force globe mode at zoom 0.
   const z = zoomVal != null ? Number(zoomVal) : Number(viewCtx.map3d().getZoom?.());
   if (!Number.isFinite(z)) return;
+  try { viewCtx.syncLabelsForZoom?.(); } catch (_) {}
   // Pure function of zoom (no hysteresis): autoGlobeActive means "not
   // fully mercator". The projection expression itself morphs the basemap
   // between z3 and z5; this boolean only gates the discrete behaviours

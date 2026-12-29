@@ -162,11 +162,14 @@ function updateMarkerLabels() {
     a.labelRect.left - b.labelRect.left || a.labelRect.top - b.labelRect.top);
 
   // Aircraft labels pref = All: skip overlap declutter entirely (the
-  // viewport-edge guard in collect() above still applies).
-  if (ctx.labelsMode() === 'all') {
+  // viewport-edge guard in collect() above still applies). Force off at low zoom.
+  const z = Number(ctx.map?.getZoom?.());
+  const labelsMode = (Number.isFinite(z) && z <= 8) ? 'none' : ctx.labelsMode();
+  if (labelsMode === 'all') {
     for (const c of candidates) c.el.classList.add('show-name');
     return;
   }
+  if (labelsMode === 'none') return;
 
   const iconGrid = new Map();
   for (const c of candidates) labelGridAdd(iconGrid, c.iconRect);
@@ -1226,7 +1229,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   const useSpeed = (prev && !reAnchor && Number.isFinite(prev.speedMps)) ? prev.speedMps : speedMps;
   const useCourse = (prev && !reAnchor && Number.isFinite(prev.courseDeg)) ? prev.courseDeg : course;
   const useClimb = (prev && !reAnchor && Number.isFinite(prev.climbMps)) ? prev.climbMps : climbMps;
-  const altTarget = extrapCtx.smoothPacketAlt(prev?.pktAltSmooth, prev?.lastPacketAlt, alt);
+  const altTarget = extrapCtx.smoothPacketAlt(prev?.pktAltSmooth, prev?.lastPacketAlt, alt, prev?.pktAltDelta, prev?.lastPacketAlt2);
   const seenFreshMs = typeof extrapCtx.liveSeenDotFreshMs === 'function'
     ? extrapCtx.liveSeenDotFreshMs(p)
     : (prev?.seenFreshMs || 180000);
@@ -1278,6 +1281,8 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     recvWallMs: isNewPacket ? extrapCtx.serverNow() : (Number.isFinite(prev?.recvWallMs) ? prev.recvWallMs : extrapCtx.serverNow()),
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     pktAltSmooth: altTarget.smoothed,
+    lastPacketAlt2: prev?.lastPacketAlt ?? null,
+    pktAltDelta: altTarget.delta ?? null,
     lastPacketCourse: course,
     pktAgeMs: ageSec * 1000,
     pktIntervalMs, maxAgeMs: extrapMaxAgeMs,

@@ -12,7 +12,10 @@ const $ = id => document.getElementById(id);
 // aircraft glide slowly; 30fps is smooth enough and cuts the per-frame
 // projection + DOM update cost nearly in half.
 let s3dLastMarkerMotionMs = 0;
-const S3D_MARKER_MOTION_INTERVAL_MS = 33;
+const S3D_MARKER_MOTION_INTERVAL_MS = 66;
+
+let s3dMarkerPosDirty = true;
+function s3dMarkPositionsDirty() { s3dMarkerPosDirty = true; }
 
 function s3dUpdateMarkerStateClasses(item) {
   if (!item?.el) return;
@@ -74,19 +77,21 @@ function s3dUpdateMarkerFx(item, px, py, pos = null) {
 function s3dLerpDomMarkerToTarget(item) {
   if (!item || item._s3dTargetX == null || item._s3dTargetY == null) return;
   const now = performance.now();
-  if (!Number.isFinite(item._s3dDispX) || !Number.isFinite(item._s3dDispY)) {
+  const cameraMoving = !!$('map3d')?.classList.contains('ogn-3d-camera-moving');
+  if (!Number.isFinite(item._s3dDispX) || !Number.isFinite(item._s3dDispY) || cameraMoving) {
     item._s3dDispX = item._s3dTargetX; item._s3dDispY = item._s3dTargetY; item._s3dDispAt = now;
+  } else {
+    const dt = Math.max(0, Math.min(0.2, (now - (item._s3dDispAt || now)) / 1000));
+    item._s3dDispAt = now;
+    // Smooth between render-frame projections (fixes steppy vertical/horizontal
+    // motion when render FPS < display FPS) while keeping projection authoritative.
+    const k = 1 - Math.exp(-dt / 0.085);
+    item._s3dDispX += (item._s3dTargetX - item._s3dDispX) * k;
+    item._s3dDispY += (item._s3dTargetY - item._s3dDispY) * k;
+    // Snap when very close to avoid endless tiny updates.
+    if (Math.abs(item._s3dTargetX - item._s3dDispX) < 0.05) item._s3dDispX = item._s3dTargetX;
+    if (Math.abs(item._s3dTargetY - item._s3dDispY) < 0.05) item._s3dDispY = item._s3dTargetY;
   }
-  const dt = Math.max(0, Math.min(0.2, (now - (item._s3dDispAt || now)) / 1000));
-  item._s3dDispAt = now;
-  // Smooth between render-frame projections (fixes steppy vertical/horizontal
-  // motion when render FPS < display FPS) while keeping projection authoritative.
-  const k = 1 - Math.exp(-dt / 0.085);
-  item._s3dDispX += (item._s3dTargetX - item._s3dDispX) * k;
-  item._s3dDispY += (item._s3dTargetY - item._s3dDispY) * k;
-  // Snap when very close to avoid endless tiny updates.
-  if (Math.abs(item._s3dTargetX - item._s3dDispX) < 0.05) item._s3dDispX = item._s3dTargetX;
-  if (Math.abs(item._s3dTargetY - item._s3dDispY) < 0.05) item._s3dDispY = item._s3dTargetY;
   const css = `translate(-50%, -50%) translate(${item._s3dDispX.toFixed(1)}px, ${item._s3dDispY.toFixed(1)}px)`;
   if (item.s3dLastTransform !== css) {
     item.el.style.transform = css;
@@ -126,6 +131,25 @@ function s3dUpdateDomMarkerPosition(item, project = true) {
       if (ip && Number.isFinite(ip.lat) && Number.isFinite(ip.lon)) {
         pos = { lat: ip.lat, lon: ip.lon, alt: Number.isFinite(ip.alt) ? ip.alt : pos.alt };
       }
+    }
+  }
+  const cameraMoving = !!$('map3d')?.classList.contains('ogn-3d-camera-moving');
+  // Low-zoom perf: camera stationary + non-priority + moved less than ~0.8px => skip.
+  if (!cameraMoving && item.onScreen !== false) {
+    const isPriority = item.el.classList.contains('selected') || item.el.classList.contains('focused')
+      || ctx.isEmergency(item.popupData || {}) || (typeof ctx.s3dIsBulkPriority === 'function' && ctx.s3dIsBulkPriority(item.popupData || {}));
+    const key = String(item.key || '');
+    const isReplayMarker = key.startsWith('rpts:') || key.startsWith('rfocus:');
+    if (!isPriority && !isReplayMarker && !item._isCarMarker && !item._isWalkingMarker
+        && Number.isFinite(item._s3dProjLat) && Number.isFinite(item._s3dProjLon)
+        && Number.isFinite(pos?.lat) && Number.isFinite(pos?.lon)) {
+      const z = Number(ctx.map3d()?.getZoom?.());
+      const cosLat = Math.max(0.2, Math.cos(pos.lat * Math.PI / 180));
+      const mpp = Number.isFinite(z) ? (40075016.686 * cosLat / (512 * Math.pow(2, z))) : 100;
+      const threshM = mpp * 0.8;
+      const dLatM = (pos.lat - item._s3dProjLat) * 111320;
+      const dLonM = (pos.lon - item._s3dProjLon) * 111320 * cosLat;
+      if ((dLatM * dLatM + dLonM * dLonM) < (threshM * threshM)) return;
     }
   }
   // Ground pictograms (car/walker) stick to the terrain surface: never
@@ -169,6 +193,7 @@ function s3dUpdateDomMarkerPosition(item, project = true) {
     py = pt.y;
   }
   if (item._carSpiderOffset) { px += item._carSpiderOffset.dx; py += item._carSpiderOffset.dy; }
+  if (Number.isFinite(pos?.lat) && Number.isFinite(pos?.lon)) { item._s3dProjLat = pos.lat; item._s3dProjLon = pos.lon; }
   // Leaflet culls outside markers in 2D. The 3D custom layer positions DOM and
   // WebGL markers itself, so cull them by projected screen position here too.
   // The margin covers the marker plus its name/HUD before hiding it.
@@ -214,6 +239,11 @@ function s3dUpdateDomMarkerPosition(item, project = true) {
 
 function s3dUpdateDomMarkerPositions() {
   if (!ctx.map3dActive()) return;
+  const replayMoving = ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.());
+  const cameraMoving = !!$('map3d')?.classList.contains('ogn-3d-camera-moving');
+  const z = Number(ctx.map3d()?.getZoom?.());
+  if (!cameraMoving && !replayMoving && Number.isFinite(z) && z <= 8 && !s3dMarkerPosDirty) return;
+  s3dMarkerPosDirty = false;
   if (ctx.map3dDomMarkers().size) {
     for (const item of ctx.map3dDomMarkers().values()) s3dUpdateDomMarkerPosition(item);
   }
@@ -288,95 +318,17 @@ function ensureMarkerGroundSpots() {
 }
 
 function s3dUpdateMarkerGroundSpots() {
-  const items = ctx.map3dDomMarkers();
-  const pts = items.size ? ensureMarkerGroundSpots() : ctx.s3dArrowLayer()?.markerGround;
-  if (!pts) return;
-  const THREE = ctx.s3dThree();
-  let need = 0;
-  for (const item of items.values()) if (item.onScreen !== false) need++;
-  if (need > pts.userData.capacity) {
-    const cap = Math.max(need, pts.userData.capacity * 2);
-    pts.geometry.dispose();
-    pts.geometry = s3dGroundSpotGeometry(THREE, cap);
-    pts.userData.capacity = cap;
+  const pts = ctx.s3dArrowLayer?.()?.markerGround;
+  if (pts?.geometry) {
+    try { pts.geometry.setDrawRange(0, 0); pts.visible = false; } catch (_) {}
   }
-  const posAttr = pts.geometry.getAttribute('position');
-  const colAttr = pts.geometry.getAttribute('color');
-  const now = performance.now();
-  let i = 0;
-  for (const [key, item] of items.entries()) {
-    if (item.onScreen === false || !Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
-    const spot = s3dEffectiveMarkerPos(item);
-    // Elevation is re-sampled at most once a second (or after a 300 m move):
-    // the horizontal position glides every frame, the height does not need to.
-    let ge = item._groundElev;
-    const movedM = ge
-      ? Math.hypot((spot.lat - ge.lat) * 111320, (spot.lon - ge.lon) * 111320 * Math.cos(spot.lat * Math.PI / 180))
-      : Infinity;
-    if (!ge || now - ge.atMs > S3D_GROUND_SPOT_ELEV_MAX_AGE_MS || movedM > S3D_GROUND_SPOT_ELEV_MAX_MOVE_M) {
-      // Footprint max, same process as the track shadow and the airspace
-      // volume bases: the rendered terrain mesh is coarser than the point
-      // sample and overshoots on ridges, which made the dot dip under it and
-      // flicker while panning. Sampled from the zoom-independent z12 cache
-      // (fixed 90 m taps) like the shadow/tube centres — the live footprint
-      // query follows DEM LOD, so the dot's height (and projected position)
-      // shifted on every zoom change. Live query remains the fallback until
-      // a z12 tile has loaded.
-      let elev = null, resolved = 0, total = 0;
-      if (typeof ctx.aglGroundElevation === 'function') {
-        const dLat = 90 / 111320;
-        const dLon = 90 / (111320 * Math.max(0.2, Math.cos(spot.lat * Math.PI / 180)));
-        for (const [lng, lat] of [
-          [spot.lon, spot.lat],
-          [spot.lon + dLon, spot.lat], [spot.lon - dLon, spot.lat],
-          [spot.lon, spot.lat + dLat], [spot.lon, spot.lat - dLat],
-        ]) {
-          total++;
-          const e = ctx.aglGroundElevation(lng, lat);
-          // 0 from the z12 cache is real sea-level ground (null = missing tile).
-          if (Number.isFinite(e)) { resolved++; elev = elev == null ? e : Math.max(elev, e); }
-        }
-      }
-      // Fall back to the footprint query when z12 samples are partial/missing
-      // so the spot never under-reports the terrain height.
-      if (resolved < total || elev == null) {
-        const fb = ctx.s3dTerrainFootprintMaxM
-          ? ctx.s3dTerrainFootprintMaxM(spot.lon, spot.lat)
-          : ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
-        if (Number.isFinite(fb) && fb !== 0) elev = elev == null ? fb : Math.max(elev, fb);
-      }
-      // A finite z12 sample is trusted even at 0 (sea level); the live query
-      // uses 0 for "tile not loaded", so it never counts as known.
-      const known = resolved > 0 && Number.isFinite(elev);
-      const fallback = ge ? ge.value : (Number.isFinite(spot.alt) ? spot.alt : 0);
-      ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: known ? elev : fallback };
-      item._groundElev = ge;
+  try {
+    const m = ctx.map3d?.();
+    if (m?.getLayer?.('ogn-3d-marker-ground') && m.getLayoutProperty('ogn-3d-marker-ground', 'visibility') !== 'none') {
+      m.setLayoutProperty('ogn-3d-marker-ground', 'visibility', 'none');
     }
-    const elevation = ge.value + S3D_GROUND_SPOT_LIFT_M;
-    const mc = window.maplibregl?.MercatorCoordinate?.fromLngLat([spot.lon, spot.lat], elevation);
-    if (!mc) continue;
-    posAttr.array[i * 3] = mc.x;
-    posAttr.array[i * 3 + 1] = mc.y;
-    posAttr.array[i * 3 + 2] = mc.z;
-    let rgb = item._groundRgb;
-    if (!rgb || item._groundRgbSrc !== item.s3dColor) {
-      const c = new THREE.Color(ctx.s3dResolveColor(item.s3dColor, ctx.THEME.accent));
-      rgb = item._groundRgb = [c.r, c.g, c.b];
-      item._groundRgbSrc = item.s3dColor;
-    }
-    colAttr.array[i * 3] = rgb[0];
-    colAttr.array[i * 3 + 1] = rgb[1];
-    colAttr.array[i * 3 + 2] = rgb[2];
-    // Keep the track ground bridge joined to the moving ground spot (the
-    // ground track is draped by the map; only its lng/lat follows the dot).
-    if (key.startsWith('live:')) ctx.s3dConnectShadowToGround?.(key.slice(5), spot.lon, spot.lat);
-    i++;
-  }
-  pts.geometry.setDrawRange(0, i);
-  posAttr.needsUpdate = true;
-  colAttr.needsUpdate = true;
+  } catch (_) {}
 }
-
 function s3dMarkerColor(item) {
   // The inline marker colour (set by markerColorStyle on the glider-wrap) wins
   // when present: replay markers carry their assigned track-dot colour there.
@@ -898,6 +850,7 @@ function replayMarkerType(address, baseAc, replayType, igcTrack) {
 }
 
 function sync3DReplayPoints() {
+  s3dMarkerPosDirty = true;
   if (ctx.map3dPaused() || !ctx.map3d() || !ctx.map3dActive() || !ctx.replayActive()) return;
   const seen = new Set();
   let changed = false;
@@ -983,6 +936,7 @@ function sync3DReplayPoints() {
 // still owns creation/labels/colours on slice loads; this path only moves
 // existing markers, so it skips markerIcon(), innerHTML and popup rebuilds.
 function sync3DReplayFieldPositions(entries) {
+  s3dMarkerPosDirty = true;
   if (ctx.map3dPaused() || !ctx.map3dActive() || !ctx.replayActive() || !Array.isArray(entries)) return;
   let changed = false;
   for (const e of entries) {
@@ -1014,6 +968,7 @@ function sync3DReplayFieldPositions(entries) {
 }
 
 function sync3DReplayFocus(pos) {
+  s3dMarkerPosDirty = true;
   if (ctx.map3dPaused() || !ctx.map3d() || !ctx.map3dActive()) return;
   const key = 'rfocus:active';
   if (!pos || !ctx.replayActive() || !ctx.replayFollowAddress()) {
@@ -1089,6 +1044,7 @@ function sync3DReplayFocus(pos) {
 // the same tubes.
 
 function sync3DLive(aircraftList) {
+  s3dMarkerPosDirty = true;
   if (ctx.map3dPaused() || !ctx.map3d() || !ctx.map3dActive()) return;
   const list = aircraftList || [];
   const srcList = list;
@@ -1476,10 +1432,12 @@ function s3dUpdateDomLabelsCollision() {
 
   const showEls = new Set();
   // Aircraft labels pref = All: skip overlap declutter entirely (the
-  // viewport-edge guard above still applies).
-  if (ctx.labelsMode() === 'all') {
+  // viewport-edge guard above still applies). Force off at low zoom.
+  const z = Number(ctx.map3d()?.getZoom?.());
+  const labelsMode = (Number.isFinite(z) && z <= 8) ? 'none' : ctx.labelsMode();
+  if (labelsMode === 'all') {
     for (const c of candidates) showEls.add(c.el);
-  } else {
+  } else if (labelsMode !== 'none') {
   const iconGrid = new Map();
   const shownGrid = new Map();
   for (const c of candidates) ctx.s3dGridAdd(iconGrid, c.iconRect, c, 2);
@@ -1568,6 +1526,8 @@ function s3dSetCameraMoving(moving) {
   const on = !!moving;
   ctx.s3dCameraMoving = on;
   const el = $('map3d');
+  // When motion stops, force one final position pass so markers settle.
+  if (!on) s3dMarkerPosDirty = true;
   if (!el) return;
   if (el.classList.contains('ogn-3d-camera-moving') === on) return;
   el.classList.toggle('ogn-3d-camera-moving', on);

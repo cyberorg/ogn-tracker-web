@@ -662,10 +662,10 @@ recordLandedAddr = '';
 
 // --- zoom policy -----------------------------------------------------------
 assert.equal(cineTargetZoomFor(14, -2.2, null), 11.8, 'wide dolly is base-relative');
-assert.equal(cineTargetZoomFor(11, -2.2, null), 8.8, 'wide dolly may leave z10 (artistic liberty)');
-assert.equal(cineTargetZoomFor(8, -2.2, null), 7, 'absolute wide floor');
-assert.equal(cineTargetZoomFor(14, -8, null), 7, 'normal dolly floor');
-assert.equal(cineTargetZoomFor(14, -8, 9.5), 6, 'whole-task fit may go wider than the dolly floor');
+assert.equal(cineTargetZoomFor(11, -2.2, null), 9, 'wide dolly clamped to min floor');
+assert.equal(cineTargetZoomFor(8, -2.2, null), 9, 'absolute wide floor');
+assert.equal(cineTargetZoomFor(14, -8, null), 9, 'normal dolly floor');
+assert.equal(cineTargetZoomFor(14, -8, 9.5), 9, 'fit-range floor matches min zoom');
 assert.equal(cineTargetZoomFor(NaN, 0, null), null, 'no base zoom, no target');
 
 // --- R5 regression: a same-subject whole-task flip is not a fake glide -----

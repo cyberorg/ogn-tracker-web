@@ -1536,6 +1536,8 @@ initS3dMap({
   fpvLookStart: (...a) => fpvLookStart(...a),
   fpvPinchMove: (...a) => fpvPinchMove(...a),
   maybeResetNorthPitchForLowZoom: (...a) => maybeResetNorthPitchForLowZoom(...a),
+  maybeAutoOffCineAtLowZoom: (...a) => maybeAutoOffCineAtLowZoom(...a),
+  syncLabelsForZoom: (...a) => syncLabelsForZoom(...a),
   pauseFollowCentering: (...a) => pauseFollowCentering(...a),
   replayCameraCenterNow: (...a) => replayCameraCenterNow(...a),
   resize3D: (...a) => resize3D(...a),
@@ -1948,6 +1950,8 @@ initViewMode({
   arm3DCameraStop: (...a) => arm3DCameraStop(...a),
   restoreLeafletZoomFor3DActivation: (...a) => restoreLeafletZoomFor3DActivation(...a),
   maybeResetNorthPitchForLowZoom: (...a) => maybeResetNorthPitchForLowZoom(...a),
+  maybeAutoOffCineAtLowZoom: (...a) => maybeAutoOffCineAtLowZoom(...a),
+  syncLabelsForZoom: (...a) => syncLabelsForZoom(...a),
   get viewModeSwitchTimer() { return viewModeSwitchTimer; },
   set viewModeSwitchTimer(v) { viewModeSwitchTimer = v; },
   get viewModeSwitchPending() { return viewModeSwitchPending; },
@@ -3138,6 +3142,26 @@ function s3dSetData(sourceId, data) {
 // Wide 3D and globe views swap the bulk of the fleet from per-aircraft DOM/WebGL
 // markers to one native clustered source. Priority aircraft keep the full treatment.
 
+function maybeAutoOffCineAtLowZoom() {
+  if (!cinematicMode) return;
+  if (!map3d || !map3dActive || map3dPaused) return;
+  const z = Number(map3d.getZoom?.());
+  if (!Number.isFinite(z) || z > 8) return;
+  setCinematicEnabled(false);
+  syncCineButton();
+}
+
+function syncLabelsForZoom() {
+  const z = Number((map3d && map3dActive && !map3dPaused && typeof map3d.getZoom === 'function') ? map3d.getZoom() : map?.getZoom?.());
+  if (!Number.isFinite(z)) return;
+  const want = z <= 8 ? 'none' : (savedLabelsMode || 'declutter');
+  if (labelsMode === want) return;
+  labelsMode = want;
+  replayLabelsHidden = labelsMode === 'none';
+  if (typeof scheduleMarkerLabelUpdate === 'function') scheduleMarkerLabelUpdate(true);
+  if (map3dActive && typeof s3dScheduleLabelUpdate === 'function') s3dScheduleLabelUpdate();
+}
+
 function maybeResetNorthPitchForLowZoom() {
   if (!map3d || !map3dReady || !map3dActive || map3dPaused || replayActive) return;
   // A live chase/FPV camera owns pitch/bearing; a low-zoom north reset would
@@ -3998,6 +4022,7 @@ function syncBottomBarOffset() {
 
 
 map.on('zoomend moveend resize', () => scheduleMarkerLabelUpdate(true));
+map.on('zoomend', () => syncLabelsForZoom());
 map.on('zoomend resize', () => keepPopupAboveBottomBar());
 map.on('move zoom zoomanim resize zoomend viewreset', syncRaisedPopupPane);
 window.addEventListener('resize', syncBottomBarOffset);
@@ -4636,15 +4661,28 @@ const LIVE_ALT_SNAP_M = 60;
 // low-passed, a hard band only created stick-slip (no correction until the
 // band, then a step) during steady climbs.
 const LIVE_ALT_CORRECTION_TAU_MS = 2500;
-function smoothPacketAlt(prevSmooth, prevRaw, alt) {
-  if (!Number.isFinite(alt)) return { targetAlt: alt, smoothed: prevSmooth };
-  const jumpM = Number.isFinite(prevRaw) ? Math.abs(alt - prevRaw) : Infinity;
-  const base = Number.isFinite(prevSmooth) ? prevSmooth : (Number.isFinite(prevRaw) ? prevRaw : alt);
-  if (jumpM > LIVE_ALT_SNAP_M) return { targetAlt: alt, smoothed: alt };
-  const deltaM = Math.abs(alt - base);
-  const alpha = deltaM <= LIVE_ALT_JITTER_M ? LIVE_ALT_SMOOTH_ALPHA : LIVE_ALT_SMOOTH_ALPHA_MID;
-  const smoothed = base + (alt - base) * alpha;
-  return { targetAlt: smoothed, smoothed };
+function smoothPacketAlt(prevSmooth, prevRaw, alt, prevDelta = null, prevRaw2 = null) {
+  if (!Number.isFinite(alt)) return { targetAlt: alt, smoothed: prevSmooth, delta: prevDelta, raw: alt };
+  // Median-of-3 over recent raw alts removes single-point spikes before smoothing.
+  const raw = (Number.isFinite(prevRaw) && Number.isFinite(prevRaw2))
+    ? [prevRaw2, prevRaw, alt].slice().sort((a, b) => a - b)[1]
+    : alt;
+  const refRaw = Number.isFinite(prevRaw) ? prevRaw : raw;
+  const jumpM = Number.isFinite(refRaw) ? Math.abs(raw - refRaw) : Infinity;
+  const base = Number.isFinite(prevSmooth) ? prevSmooth : (Number.isFinite(refRaw) ? refRaw : raw);
+  const rawDelta = Number.isFinite(prevRaw) ? (raw - prevRaw) : 0;
+  if (jumpM > LIVE_ALT_SNAP_M) return { targetAlt: raw, smoothed: raw, delta: rawDelta, raw: alt };
+  const deltaM = Math.abs(raw - base);
+  const isJitter = Number.isFinite(prevDelta)
+    && Math.abs(rawDelta) <= LIVE_ALT_JITTER_M
+    && Math.abs(prevDelta) <= LIVE_ALT_JITTER_M
+    && Math.sign(rawDelta) !== 0
+    && Math.sign(rawDelta) === -Math.sign(prevDelta)
+    && Math.abs(rawDelta + prevDelta) <= 6;
+  const sameDir = Number.isFinite(prevDelta) && Math.sign(rawDelta) === Math.sign(prevDelta) && Math.sign(rawDelta) !== 0;
+  const alpha = isJitter ? 0.08 : (sameDir ? LIVE_ALT_SMOOTH_ALPHA_MID : (deltaM <= LIVE_ALT_JITTER_M ? LIVE_ALT_SMOOTH_ALPHA : LIVE_ALT_SMOOTH_ALPHA_MID));
+  const smoothed = base + (raw - base) * alpha;
+  return { targetAlt: smoothed, smoothed, delta: rawDelta, raw: alt };
 }
 function altCorrectionM(poseAlt, targetAlt) {
   if (!Number.isFinite(poseAlt) || !Number.isFinite(targetAlt)) return 0;
@@ -9094,6 +9132,12 @@ function currentViewArea() {
 }
 
 function livePollIntervalMs(area) {
+  let z = NaN;
+  try {
+    if (map3d && map3dActive && !map3dPaused && typeof map3d.getZoom === 'function') z = map3d.getZoom();
+    else if (map && typeof map.getZoom === 'function') z = map.getZoom();
+  } catch (_) {}
+  if (Number.isFinite(z) && z <= 8) return 30000;
   if (area >= 2000) return 20000;
   if (area >= 500) return 10000;
   if (area >= WIDE_VIEW_AREA) return 7000;
@@ -11144,7 +11188,13 @@ $('cineBtn')?.addEventListener('contextmenu', (e) => e.preventDefault());
 // cine button and replay export (which enables cine for the recording).
 function setCinematicEnabled(on) {
   cinematicMode = !!on;
-  if (cinematicMode) setTimeout(maybeBuildFocusStoryboard, 0);
+  if (cinematicMode) {
+    const z = Number(map3d?.getZoom?.());
+    if (map3dActive && !map3dPaused && Number.isFinite(z) && z <= 8) {
+      try { map3d.easeTo({ zoom: 9, duration: 600 }); } catch (_) { try { map3d.setZoom?.(9); } catch (_) {} }
+    }
+    setTimeout(maybeBuildFocusStoryboard, 0);
+  }
   if (!cinematicMode) {
     cineResetDirector();
     cinePoolReplayMode = null;

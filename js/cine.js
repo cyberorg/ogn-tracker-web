@@ -288,7 +288,7 @@ const CINE_BANK_TOPDOWN_ZERO = 86;   // ...and where it is fully gone
 // view. Wide is punctuation now: a modest widening, held briefly.
 const CINE_ZOOM_DELTA_MIN = -1.3;
 const CINE_ZOOM_DELTA_MAX = 3;
-const CINE_ZOOM_ABS_MIN = 7;
+const CINE_ZOOM_ABS_MIN = 9;
 const CINE_ZOOM_ABS_MAX = 12.8;  // distance floor (Dec 24 2026): never closer than ~7km eye-to-centre
 // Wide framing is punctuation, not a home: after this long of a wide pose the
 // director eases back in (whole-task frames are exempt).
@@ -2836,7 +2836,7 @@ export function cineFormationActive() { return !!CINE_SHOTS[cineShot]?.formation
 export function cineTargetZoomFor(baseZoom, delta, fitZoom) {
   if (!Number.isFinite(baseZoom)) return null;
   const fitRange = Number.isFinite(fitZoom);
-  return Math.max(fitRange ? 6 : CINE_ZOOM_ABS_MIN,
+  return Math.max(fitRange ? 9 : CINE_ZOOM_ABS_MIN,
     Math.min(fitRange ? 15.5 : CINE_ZOOM_ABS_MAX, baseZoom + delta));
 }
 export function cineButtonState() {
