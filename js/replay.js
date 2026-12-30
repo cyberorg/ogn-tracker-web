@@ -2313,24 +2313,43 @@ export function replayWindowTrackPoints() {
     p[3] * 1000 >= start && p[3] * 1000 <= end);
 }
 
-export function syncReplayRenderWindow() {
+let replayRenderCacheKey = '';
+let replayRenderCachePts = [];
+
+function replayTrackDataKey() {
+  const pts = G.replayTrackPoints;
+  const first = pts.length ? pts[0][3] : '';
+  const last = pts.length ? pts[pts.length - 1][3] : '';
+  return `${G.replaySource}|${G.replayFollowAddress||''}|${pts.length}|${first}|${last}|${G.replayTrackSegments.length}|${G.varioTrackMode ? 1 : 0}`;
+}
+
+function replayWindowKey() {
+  const { start, end } = replayWindow();
+  return `${Math.floor(start / 1000)}|${Math.floor(end / 1000)}`;
+}
+
+export function syncReplayRenderWindow(force = false) {
+  const dataKey = replayTrackDataKey();
+  const winKey = replayWindowKey();
+  const key = `${dataKey}|${winKey}`;
+  if (!force && key === replayRenderCacheKey && G.replayRenderSegments) return replayRenderCachePts;
   const pts = replayWindowTrackPoints();
   G.replayRenderSegments = computeReplayRenderSegments(pts);
+  replayRenderCachePts = pts;
+  replayRenderCacheKey = key;
   return pts;
 }
 
 export function replayTrackLineSignature() {
-  const pts = syncReplayRenderWindow();
+  // Geometry-only key: changes when rendered track data/window/visual mode changes.
+  // Excludes replayTsMs/camera/focus-point movement so scrub/playback does not rebuild.
+  syncReplayRenderWindow();
+  const pts = replayRenderCachePts;
   const color = G.selectedTracks.get(G.canonicalAddress?.(G.replayFollowAddress) || G.replayFollowAddress)?.color || G.replayColorFor(G.replayFollowAddress) || G.THEME.accent;
   const first = pts.length ? pts[0][3] : '';
   const last = pts.length ? pts[pts.length - 1][3] : '';
-  const { start, end } = replayWindow();
-  const winStart = Math.floor(start / 1000);
-  const winEnd = Math.floor(end / 1000);
-  const zoom = (typeof G.map !== 'undefined' && G.map && typeof G.map.getZoom === 'function') ?
-    Math.round(G.map.getZoom() * 2) / 2 : 12;
-  return `${G.varioTrackMode ? 1 : 0}|${color}|${pts.length}|${G.replayTrackSegments.length}|` +
-    `${G.replayRenderSegments.length}|${zoom}|${first}|${last}|${winStart}|${winEnd}`;
+  const winKey = replayWindowKey();
+  return `${G.varioTrackMode ? 1 : 0}|${color}|${pts.length}|${G.replayTrackSegments.length}|${G.replayRenderSegments.length}|${first}|${last}|${winKey}`;
 }
 
 let replayProgressLayerSegs = [];
@@ -2343,6 +2362,11 @@ function resetReplayProgressAppendState() {
   replayProgressAppendSig = '';
   replayProgressLastTsMs = -1;
   igcProgressLayers.clear();
+}
+
+function resetReplayRenderCache() {
+  replayRenderCacheKey = '';
+  replayRenderCachePts = [];
 }
 
 // Per-frame head glide: the progress line body updates at ~10 Hz (it is the
@@ -2378,6 +2402,7 @@ export function clearReplayTrackLayers() {
   G.replayProgressCutoff = -1;
   G.replayProgressKey = '';
   resetReplayProgressAppendState();
+  resetReplayRenderCache();
   resetReplayHeadGlide();
   G.sync3DReplayTrack();
   G.sync3DReplayProgress([]);
@@ -2408,9 +2433,19 @@ export function rebuildReplayTrackBase() {
   G.syncVarioLegend();
 }
 
-export function replayProgressPoints(valid, focus) {
-  const passed = valid.filter(p => Number.isFinite(p[3]) && p[3] * 1000 <= G.replayTsMs);
-  const pts = passed.map(p => [p[0], p[1], p[2], p[3]]);
+export function replayProgressPoints(valid, focus, cutoff = null) {
+  const endIdx = Number.isFinite(cutoff) ? Math.max(0, Math.min(valid.length, cutoff)) : null;
+  const pts = [];
+  if (endIdx != null) {
+    for (let i = 0; i < endIdx; i++) {
+      const p = valid[i];
+      pts.push([p[0], p[1], p[2], p[3]]);
+    }
+  } else {
+    for (const p of valid) {
+      if (Number.isFinite(p[3]) && p[3] * 1000 <= G.replayTsMs) pts.push([p[0], p[1], p[2], p[3]]);
+    }
+  }
   if (focus && !focus.noFix && pts.length) {
     const segStart = valid[0][3] * 1000, segEnd = valid[valid.length - 1][3] * 1000;
     if (G.replayTsMs >= segStart && G.replayTsMs <= segEnd) {
@@ -2530,14 +2565,11 @@ export function updateReplayProgressLine(wallNow, force = false) {
   G.replayTrackLineAtMs = wallNow;
   const segments = G.replayRenderSegments;
   const focus = interpolateReplayFocusPosition(G.replayTsMs);
-  const { start, end } = replayWindow();
   let cutoffTotal = 0;
   const perSegment = [];
   const perMeta = [];
   for (const seg of segments) {
-    const valid = (seg.points || []).filter(p =>
-      Number.isFinite(p[0]) && Number.isFinite(p[1]) && Number.isFinite(p[3]) &&
-      p[3] * 1000 >= start && p[3] * 1000 <= end);
+    const valid = seg.points || [];
     let lo = 0, hi = valid.length;
     while (lo < hi) {
       const mid = (lo + hi) >>> 1;
@@ -2545,7 +2577,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
       else hi = mid;
     }
     cutoffTotal += lo;
-    const pts = replayProgressPoints(valid, focus);
+    const pts = replayProgressPoints(valid, focus, lo);
     perSegment.push(pts);
     perMeta.push({ realCount: lo, hasFocus: !!(focus && !focus.noFix && pts.length && valid.length && G.replayTsMs >= valid[0][3] * 1000 && G.replayTsMs <= valid[valid.length - 1][3] * 1000 && lo > 0) });
   }
@@ -2593,6 +2625,34 @@ export function updateReplayProgressLine(wallNow, force = false) {
       state.hadFocus = !!meta.hasFocus;
     }
     if (appendOk) {
+      G.replayProgressKey = key;
+      G.replayProgressCutoff = cutoffTotal;
+      replayProgressLastTsMs = G.replayTsMs;
+      G.sync3DReplayProgress(perSegment);
+      G.syncVarioLegend();
+      return;
+    }
+  }
+
+  // Backward/jump scrub: keep flat-mode layer and just reset its prefix.
+  const canPrefix = !force
+    && !G.varioTrackMode
+    && replayProgressAppendSig === (G.replayTrackLineSig + '|flat')
+    && replayProgressLayerSegs.length === perSegment.length;
+  if (canPrefix) {
+    let prefixOk = true;
+    for (let i = 0; i < perSegment.length; i++) {
+      const state = replayProgressLayerSegs[i];
+      const pts = perSegment[i];
+      const meta = perMeta[i];
+      const layer = state && state.layers && state.layers.length === 1 ? state.layers[0] : null;
+      if (!layer || typeof layer.setLatLngs !== 'function') { prefixOk = false; break; }
+      const smooth = G.roundedTrackPoints(pts);
+      layer.setLatLngs(smooth.map(p => [p[0], p[1]]));
+      state.realCount = meta.realCount;
+      state.hadFocus = !!meta.hasFocus;
+    }
+    if (prefixOk) {
       G.replayProgressKey = key;
       G.replayProgressCutoff = cutoffTotal;
       replayProgressLastTsMs = G.replayTsMs;
@@ -2998,22 +3058,6 @@ export function syncIgcReplayUi() {
   if (importBtn) importBtn.classList.toggle('active', G.replaySource === 'igc' && tracks.length > 0);
   panel.innerHTML = '';
   if (tracks.length) {
-    const ogn = document.createElement('button');
-    ogn.type = 'button';
-    ogn.className = 'replay-igc-chip';
-    ogn.textContent = 'OGN 24h';
-    ogn.title = 'Switch to OGN 24h replay';
-    ogn.addEventListener('click', () => {
-      G.replaySource = 'server';
-      G.replayFollowAddress = null;
-      G.replayTrackPoints = [];
-      G.replayTrackSegments = [];
-      G.replayRenderSegments = [];
-      if (G.replayActive) setReplayMode(false);
-      setReplayMode(true);
-      syncIgcReplayUi();
-    });
-    panel.appendChild(ogn);
     const clear = document.createElement('button');
     clear.type = 'button';
     clear.className = 'replay-igc-chip';
@@ -3588,6 +3632,7 @@ export function setReplayMode(on, opts = {}) {
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
     G.replayCompWindow = null;
+    G.replaySource = 'server';
     syncReplayRangeButton();
     G.lastReplaySliceMinute = null;
     G.replayFollowAddress = null;
