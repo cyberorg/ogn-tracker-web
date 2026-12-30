@@ -3475,7 +3475,7 @@ function set3DMapPaused(paused) {
   map3dPaused = paused;
   if (paused) {
     stop3DFollowAlign();
-    s3dSetCameraMoving(false);
+    s3dSetCameraMoving(false, true);
     s3dBulkClearLabels();
     s3dTaskClearLabels();
     if (s3dDeferredSyncTimer !== null) {

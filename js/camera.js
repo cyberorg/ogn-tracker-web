@@ -2442,7 +2442,9 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
     // Live cine uses jumpTo like live chase: the director already rate-limits and
     // eases every pose channel, while a restarted per-frame easeTo never reaches
-    // a new shot's target pose (Dec 30 2026).
+    // a new shot's target pose (Dec 30 2026). s3dSetCameraMoving now holds the
+    // moving state across the synchronous jumpTo move/moveend pair, so DOM SVG
+    // markers stay glued to their 3D projections in live cine too.
     const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
     const ease3D = isReplayCine || (animate && !(chaseActive && !force));
     const duration3D = force

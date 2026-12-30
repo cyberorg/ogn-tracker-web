@@ -1522,8 +1522,14 @@ function s3dScheduleLabelUpdate() {
 
 // Only promote DOM markers to their own compositing layers while the camera is
 // actually moving; static markers otherwise pay for hundreds of layers.
-function s3dSetCameraMoving(moving) {
-  const on = !!moving;
+// jumpTo (live cine/chase) fires move + moveend synchronously in one call, so
+// clearing on moveend would toggle the class off before the next WebGL render:
+// the stationary-marker skip and DOM-position lerp would then treat a moving
+// camera as static and SVG markers would float/lag over the terrain. Hold the
+// moving state for a short idle window after the last camera event instead.
+const S3D_CAMERA_MOVING_IDLE_MS = 300;
+let s3dCameraMovingTimer = null;
+function s3dApplyCameraMoving(on) {
   ctx.s3dCameraMoving = on;
   const el = $('map3d');
   // When motion stops, force one final position pass so markers settle.
@@ -1531,6 +1537,18 @@ function s3dSetCameraMoving(moving) {
   if (!el) return;
   if (el.classList.contains('ogn-3d-camera-moving') === on) return;
   el.classList.toggle('ogn-3d-camera-moving', on);
+}
+function s3dSetCameraMoving(moving, immediate = false) {
+  const on = !!moving;
+  if (s3dCameraMovingTimer !== null) {
+    clearTimeout(s3dCameraMovingTimer);
+    s3dCameraMovingTimer = null;
+  }
+  if (on || immediate) { s3dApplyCameraMoving(on); return; }
+  s3dCameraMovingTimer = setTimeout(() => {
+    s3dCameraMovingTimer = null;
+    s3dApplyCameraMoving(false);
+  }, S3D_CAMERA_MOVING_IDLE_MS);
 }
 
 export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving };
