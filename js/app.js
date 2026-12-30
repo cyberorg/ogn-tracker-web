@@ -11191,7 +11191,16 @@ function setCinematicEnabled(on) {
   cinematicMode = !!on;
   if (cinematicMode) {
     const z = Number(map3d?.getZoom?.());
-    if (map3dActive && !map3dPaused && Number.isFinite(z) && z <= 8) {
+    if (map3dReady && map3dActive && !map3dPaused && map3d) {
+      const bearing = Number(map3d.getBearing?.()) || 0;
+      try { map3d.jumpTo({ zoom: REPLAY_CHASE_START_ZOOM, pitch: REPLAY_CHASE_PITCH, bearing }); } catch (_) {}
+      try { if (Number.isFinite(REPLAY_CHASE_START_ZOOM)) map.setZoom(REPLAY_CHASE_START_ZOOM - 1, { animate: false }); } catch (_) {}
+      // Center existing user-followed subject (no auto-pick/follow).
+      const followed = replayActive ? replayFollowAddress : followedAddress;
+      if (followed) {
+        try { centerOnFollowed(true, true, 0.35, true); } catch (_) {}
+      }
+    } else if (map3dActive && !map3dPaused && Number.isFinite(z) && z <= 8) {
       try { map3d.easeTo({ zoom: 9, duration: 600 }); } catch (_) { try { map3d.setZoom?.(9); } catch (_) {} }
     }
     setTimeout(maybeBuildFocusStoryboard, 0);
