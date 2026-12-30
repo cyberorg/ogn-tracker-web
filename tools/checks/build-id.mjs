@@ -3,6 +3,7 @@
 // Format: YYMMDD + bijective base-26 letters (a=1..z=26, aa=27..az=52, ba=53..).
 import fs from 'node:fs';
 import path from 'node:path';
+import { execFileSync } from 'node:child_process';
 
 const mode = process.argv[2] || 'check';
 const repo = process.argv[3] || process.cwd();
@@ -53,6 +54,13 @@ function bumpSwCache(id) {
   fs.writeFileSync(swFile, src.replace(SW_CACHE_RE, `const CACHE = 'ogn-shell-${id}-live';`));
 }
 
+function regenAssetManifest() {
+  const script = path.join(repo, 'tools', 'checks', 'asset-hashes.mjs');
+  execFileSync(process.execPath, [script, repo], { stdio: 'inherit' });
+}
+
+
+
 const current = readId();
 if (!current) {
   console.error(`build-id: invalid or missing BUILD_ID in ${file}`);
@@ -68,6 +76,7 @@ if (mode === 'bump') {
     : today + 'a';
   writeId(next);
   bumpSwCache(next);
+  regenAssetManifest();
   console.log(next);
 } else if (mode === 'check') {
   const datePart = current.slice(0, 6);
@@ -78,6 +87,35 @@ if (mode === 'bump') {
   if (mm < 1 || mm > 12 || dd < 1 || dd > 31 || yy < 20 || yy > 99) {
     console.error(`build-id: invalid date portion ${datePart}`);
     process.exit(1);
+  }
+  // Manifest must exist and match current file contents (stale manifest means
+  // index.php/SW would serve mismatched hashes).
+  const manifestPath = path.join(repo, 'js', 'asset-manifest.json');
+  if (!fs.existsSync(manifestPath)) {
+    console.error(`build-id: missing ${manifestPath} (run: node tools/checks/build-id.mjs bump)`);
+    process.exit(1);
+  }
+  let m;
+  try {
+    m = JSON.parse(fs.readFileSync(manifestPath, 'utf8'));
+    if (!m || m.v !== 1 || !m.files || typeof m.files !== 'object') throw new Error('bad shape');
+  } catch (e) {
+    console.error(`build-id: invalid asset-manifest.json: ${e.message}`);
+    process.exit(1);
+  }
+  // Freshness: every manifest entry must match the file's current content hash.
+  const crypto = await import('node:crypto');
+  for (const [rel, expected] of Object.entries(m.files)) {
+    const abs = path.join(repo, rel);
+    if (!fs.existsSync(abs)) {
+      console.error(`build-id: asset-manifest.json references missing ${rel}`);
+      process.exit(1);
+    }
+    const got = crypto.createHash('sha256').update(fs.readFileSync(abs)).digest('hex').slice(0, 10);
+    if (got !== expected) {
+      console.error(`build-id: stale hash for ${rel} (manifest ${expected}, actual ${got}) — run: node tools/checks/asset-hashes.mjs`);
+      process.exit(1);
+    }
   }
   console.log(`build-id: ${current}`);
 } else {

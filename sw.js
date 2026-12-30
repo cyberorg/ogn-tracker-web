@@ -1,82 +1,47 @@
-// Precache (N4): code assets are network-first. The build-id hook rewrites
-// CACHE with the new BUILD_ID on every commit, so sw.js bytes change per
-// deploy and installed PWAs always find a worker update to install.
-const CACHE = 'ogn-shell-261230b-live';
-const SHELL = [
-  './',
-  './index.html',
-  './style.css',
-  './js/app.js',
-  './js/cine.js',
-  './js/track-enrich.js',
-  './js/comp.js',
-  './js/comp-scoring.js',
-  './js/globals.js',
-  './js/geo.js',
-  './js/utils.js',
-  './js/wind-flow.js',
-  './js/basemaps.js',
-  './js/overlays.js',
-  './js/map-controls.js',
-  './js/bookmarks.js',
-  './js/camera.js',
-  './js/measure.js',
-  './js/export.js',
-  './js/mediabunny-1.66.8.js',
-  './js/hud.js',
-  './js/igc-store.js',
-  './js/mobile-ui.js',
-  './js/s3d-map.js',
-  './js/s3d-markers.js',
-  './js/markers.js',
-  './js/airspace.js',
-  './js/prefs.js',
-  './js/popups.js',
-  './js/alerts.js',
-  './js/weather.js',
-  './js/skewt.js',
-  './js/radio.js',
-  './js/live-data.js',
-  './js/replay-ui.js',
-  './js/aircraft-list.js',
-  './js/profile-chart.js',
-  './js/activity.js',
-  './js/tracks.js',
-  './js/navigation.js',
-  './js/s3d-tracks.js',
-  './js/s3d-volumes.js',
-  './js/replay.js',
-  './js/track-transport.js',
-  './js/live-transport.js',
-  './js/profile.js',
-  './js/build-id.js',
-  './js/s3d-models.js',
-  './js/tz-lookup.js',
-  './js/leaflet-heat.js',
-  // F7: guide.html precached (27 KB) so the guide opens offline. Its
-  // screenshots (23 MB) are deliberately NOT precached — they ride the
-  // stale-while-revalidate path once viewed, which makes the guide fully
-  // offline-capable after one online visit.
-  './guide.html',
-  './manifest.json',
-  './icons/icon-192.png',
-  './icons/icon-512.png',
-  './icons/icon-512-maskable.png',
-  './icons/apple-touch-icon-180.png'
-];
+// PWA shell/service worker.
+// CACHE name is rewritten by tools/checks/build-id.mjs on every bump so sw.js
+// bytes change per deploy and installed PWAs detect an update (N5 flow).
+const CACHE = 'ogn-shell-261230c-live';
+const MANIFEST_URL = './js/asset-manifest.json';
+
+function isCodeAsset(pathname) {
+  return /\.m?js$/i.test(pathname) || /\.css$/i.test(pathname);
+}
+function isVersioned(url) {
+  return url.searchParams.has('v');
+}
+
+async function precache() {
+  const cache = await caches.open(CACHE);
+  // Always cache the app entry points.
+  const base = ['./', './index.html', MANIFEST_URL];
+  let versioned = [];
+  try {
+    const res = await fetch(MANIFEST_URL, { cache: 'no-store' });
+    if (res.ok) {
+      const copy = res.clone();
+      const manifest = await res.json();
+      const files = manifest && manifest.files && typeof manifest.files === 'object' ? manifest.files : {};
+      versioned = Object.entries(files).map(([rel, hash]) => `./${rel}?v=${encodeURIComponent(hash)}`);
+      // Cache the manifest too (offline/install reference).
+      cache.put(MANIFEST_URL, copy).catch(() => {});
+    }
+  } catch (_) {
+    // Manifest unavailable: fall back to bare URLs (network will fill cache).
+    versioned = [
+      './style.css', './js/app.js', './js/leaflet-heat.js', './js/tz-lookup.js',
+      './manifest.json', './favicon.ico'
+    ];
+  }
+  await Promise.allSettled([...base, ...versioned].map((u) => cache.add(u)));
+}
 
 self.addEventListener('install', (event) => {
   // N5: no unconditional skipWaiting — a deploy must never hijack an open tab
   // (mid-replay/follow reloads lose the session). The waiting worker activates
   // only when the user taps the update banner's Refresh (SKIP_WAITING message)
   // or on the next natural reload once the old worker has no clients left.
-  // Precache per file (not atomic addAll): one unavailable asset (404 icon,
-  // CDN hiccup) must not block the whole update; a missing entry just falls
-  // back to network later.
-  event.waitUntil((async () => {
-    const cache = await caches.open(CACHE);
-    await Promise.allSettled(SHELL.map((u) => cache.add(u)));
-  })());
+  event.waitUntil(precache());
 });
 
 self.addEventListener('activate', (event) => {
@@ -106,11 +71,7 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Navigation: network-first, fall back to the cached shell. Only a
-  // successful navigation of the app entry may refresh the shell cache:
-  // caching every navigation under './index.html' once let opening the
-  // guide overwrite the app shell, so the next offline app load booted the
-  // guide (or a 5xx error page).
+  // Navigation: network-first, fall back to cached shell.
   if (req.mode === 'navigate') {
     const scopePath = new URL(self.registration.scope).pathname;
     const isAppNav = url.pathname === scopePath || url.pathname.endsWith('/index.html');
@@ -123,8 +84,6 @@ self.addEventListener('fetch', (event) => {
         }
         return fresh;
       } catch (_) {
-        // Offline: serve the matching cached page when there is one (the
-        // guide is precached), else the app shell.
         if (!isAppNav) {
           const hit = await caches.match(req, { ignoreSearch: true });
           if (hit) return hit;
@@ -135,57 +94,44 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // Mediabunny: cache-first (large, versioned, no need to re-download).
-  if (sameOrigin && /mediabunny[^/]*\.m?js$/i.test(url.pathname)) {
+  // Versioned same-origin static assets (content-hashed ?v=): cache-first.
+  // The URL changes when content changes, so a cached hit is always correct and
+  // revalidation is unnecessary — this is the fast repeat-boot path.
+  if (sameOrigin && isVersioned(url) && (isCodeAsset(url.pathname) || req.destination === 'style' || req.destination === 'script' || req.destination === 'font' || req.destination === 'image' || req.destination === 'manifest')) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
-      const cached = await cache.match(req, { ignoreSearch: true });
+      const cached = await cache.match(req);
       if (cached) return cached;
       try {
         const fresh = await fetch(req);
         if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
         return fresh;
-      } catch (_) { return Response.error(); }
-    })());
-    return;
-  }
-
-  // App code and styles: network-first so a fix lands on the next load even if
-  // this worker is still running an older cache. Fall back to cache offline.
-  // Classify by pathname as well as destination: Safari reports an EMPTY
-  // destination for dynamic import(), so comp.js previously missed this
-  // branch, fell through to stale-while-revalidate, and a fresh app.js ran
-  // against a stale cached comp.js (blank, dead PWA until reinstall).
-  const isCode = req.destination === 'script' || req.destination === 'style' || req.destination === 'worker' ||
-    /\.m?js$/i.test(url.pathname) || /\.css$/i.test(url.pathname);
-  if (sameOrigin && isCode) {
-    event.respondWith((async () => {
-      const cache = await caches.open(CACHE);
-      try {
-        // no-store: bypass the HTTP heuristic cache too. Unstamped imports
-        // (build-id.js, comp-scoring.js) otherwise stay stale for hours under
-        // a plain network-first fetch (bare Last-Modified freshness on this
-        // host), splitting a fresh stamped app.js from stale modules.
-        const fresh = await fetch(req, { cache: 'no-store' });
-        if (fresh && fresh.ok) {
-          // One entry per file: the offline fallback matches with
-          // ignoreSearch, so the bare pathname key is enough. Storing the
-          // ?v=<mtime> URL as well grew the cache by a copy of every code
-          // file on every deploy, forever.
-          cache.put(new URL(url.pathname, self.location.origin).href, fresh.clone()).catch(() => {});
-        }
-        return fresh;
       } catch (_) {
+        // Fallback: try bare pathname for assets cached by an older SW.
         return (await cache.match(req, { ignoreSearch: true })) || Response.error();
       }
     })());
     return;
   }
 
-  // Other same-origin static assets (icons, guide screenshots, manifest):
-  // stale-while-revalidate ignoring query (?v=). The cached copy answers
-  // instantly while a fresh copy updates the cache in the background, so
-  // changed images land on the next load without a cache-version bump.
+  // Asset manifest: network-first so a new deploy is discovered promptly.
+  if (sameOrigin && url.pathname.endsWith('/js/asset-manifest.json')) {
+    event.respondWith((async () => {
+      const cache = await caches.open(CACHE);
+      try {
+        const fresh = await fetch(req, { cache: 'no-store' });
+        if (fresh && fresh.ok) cache.put(MANIFEST_URL, fresh.clone()).catch(() => {});
+        return fresh;
+      } catch (_) {
+        return (await cache.match(MANIFEST_URL)) || (await cache.match(req, { ignoreSearch: true })) || Response.error();
+      }
+    })());
+    return;
+  }
+
+  // Other same-origin static assets (guide screenshots, unversioned icons):
+  // stale-while-revalidate. Cached copy answers instantly; refresh runs in the
+  // background. ignoreSearch keeps old ?v=-less entries reachable.
   if (sameOrigin) {
     event.respondWith((async () => {
       const cache = await caches.open(CACHE);
@@ -194,8 +140,6 @@ self.addEventListener('fetch', (event) => {
         if (fresh && fresh.ok) cache.put(req, fresh.clone()).catch(() => {});
         return fresh;
       }).catch(() => null);
-      // Keep the worker alive until the revalidation write lands; without
-      // waitUntil it is best-effort and can be dropped on termination.
       event.waitUntil(refresh);
       if (cached) return cached;
       try {

@@ -17,8 +17,41 @@
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.css">
 <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/MarkerCluster.css">
 <link rel="stylesheet" href="https://unpkg.com/maplibre-gl@6.21.0/dist/maplibre-gl.css">
-<?php $__ognBuildId = 'dev'; $__ognBuildSrc = @file_get_contents(__DIR__ . '/js/build-id.js'); if (is_string($__ognBuildSrc) && preg_match("/BUILD_ID\\s*=\\s*'([0-9]{6}[a-z]+)'/", $__ognBuildSrc, $__ognBuildMatch)) { $__ognBuildId = $__ognBuildMatch[1]; } ?>
-<link rel="stylesheet" href="style.css?v=<?php echo $__ognBuildId; ?>">
+<?php
+$__ognBuildId = 'dev';
+$__ognBuildSrc = @file_get_contents(__DIR__ . '/js/build-id.js');
+if (is_string($__ognBuildSrc) && preg_match("/BUILD_ID\s*=\s*'([0-9]{6}[a-z]+)'/", $__ognBuildSrc, $__ognBuildMatch)) {
+  $__ognBuildId = $__ognBuildMatch[1];
+}
+$__ognAssetVer = [];
+$__ognAssetManifest = @file_get_contents(__DIR__ . '/js/asset-manifest.json');
+if (is_string($__ognAssetManifest)) {
+  $__ognAssetManifestData = json_decode($__ognAssetManifest, true);
+  if (is_array($__ognAssetManifestData) && is_array($__ognAssetManifestData['files'] ?? null)) {
+    $__ognAssetVer = $__ognAssetManifestData['files'];
+  }
+}
+$__ognBase = rtrim(str_replace('\\', '/', dirname($_SERVER['SCRIPT_NAME'] ?? '/')), '/');
+if ($__ognBase === '') $__ognBase = '';
+$__ognAsset = function ($rel) use ($__ognAssetVer, $__ognBuildId) {
+  $v = $__ognAssetVer[$rel] ?? $__ognBuildId;
+  return $rel . '?v=' . rawurlencode($v);
+};
+$__ognImportMap = ['imports' => new stdClass()];
+$__ognImports = [];
+foreach ($__ognAssetVer as $rel => $hash) {
+  if (substr($rel, -3) !== '.js' && substr($rel, -4) !== '.mjs') continue;
+  if (strpos($rel, 'js/') !== 0) continue;
+  $key = $__ognBase . '/' . $rel;
+  $__ognImports[$key] = $__ognBase . '/' . $rel . '?v=' . rawurlencode($hash);
+}
+$__ognImportMap['imports'] = (object)$__ognImports;
+$__ognImportMapJson = json_encode($__ognImportMap, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
+if (is_string($__ognImportMapJson) && !empty($__ognImports)) {
+  echo '<script type="importmap">' . $__ognImportMapJson . '</script>';
+}
+?>
+<link rel="stylesheet" href="<?php echo htmlspecialchars($__ognAsset('style.css'), ENT_QUOTES); ?>">
 </head>
 <body>
 <div class="app header-collapsed">
@@ -708,8 +741,8 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
 <!-- Classic scripts first (order preserved; these are not ES modules) -->
 <script src="https://cdn.jsdelivr.net/npm/leaflet@1.9.4/dist/leaflet.js"></script>
 <script src="https://cdn.jsdelivr.net/npm/leaflet.markercluster@1.5.3/dist/leaflet.markercluster.js"></script>
-<script src="js/leaflet-heat.js"></script>
-<script src="js/tz-lookup.js?v=<?php echo $__ognBuildId; ?>"></script>
+<script src="<?php echo htmlspecialchars($__ognAsset('js/leaflet-heat.js'), ENT_QUOTES); ?>"></script>
+<script src="<?php echo htmlspecialchars($__ognAsset('js/tz-lookup.js'), ENT_QUOTES); ?>"></script>
 <script>
 window.__pwaInstallPrompt = null;
 window.addEventListener('beforeinstallprompt', (e) => {
@@ -798,7 +831,7 @@ window.addEventListener('appinstalled', () => {
     }
   } catch {}
 </script>
-<script type="module" src="js/app.js?v=<?php echo $__ognBuildId; ?>"></script>
+<script type="module" src="<?php echo htmlspecialchars($__ognAsset('js/app.js'), ENT_QUOTES); ?>"></script>
 <script>
 // Dead-boot diagnostics (phones have no console): remember the first
 // errors and show them in the fallback box, so a blank map can be reported
