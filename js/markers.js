@@ -1178,6 +1178,9 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
   if (!item || extrapCtx.replayActive() || typeof item.key !== 'string' || !item.key.startsWith('live:')) return;
   const p = item.popupData || {};
   const pktMs = Number.isFinite(p.receivedAtMs) ? p.receivedAtMs : extrapCtx.serverNow();
+  // Use the actual receipt time (not "now") so stale-on-load markers are not
+  // treated as freshly received and animated away from their last known fix.
+  const receiptMs = Number.isFinite(p.receiptAtMs) && p.receiptAtMs > 0 ? p.receiptAtMs : pktMs;
   const course = Number.isFinite(p.course) ? ((p.course % 360) + 360) % 360 : null;
   const speedMps = Number.isFinite(p.speed) ? Math.max(0, p.speed / 3.6) : 0;
   const climbMps = Number.isFinite(p.climb) ? p.climb : 0;
@@ -1278,7 +1281,7 @@ function s3dSeedLiveExtrapolation(item, lat, lon, alt, reset = false) {
     lon: poseLon,
     alt: poseAlt,
     lastPacketMs: pktMs,
-    recvWallMs: isNewPacket ? extrapCtx.serverNow() : (Number.isFinite(prev?.recvWallMs) ? prev.recvWallMs : extrapCtx.serverNow()),
+    recvWallMs: isNewPacket ? receiptMs : (Number.isFinite(prev?.recvWallMs) ? prev.recvWallMs : receiptMs),
     lastPacketLat: lat, lastPacketLon: lon, lastPacketAlt: alt,
     pktAltSmooth: altTarget.smoothed,
     lastPacketAlt2: prev?.lastPacketAlt ?? null,
