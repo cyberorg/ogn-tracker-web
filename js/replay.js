@@ -3465,9 +3465,14 @@ export function focusReplayAircraft(address, opts = {}) {
   return true;
 }
 
+let cineStateBeforeReplay = null;
+
 export function setReplayMode(on, opts = {}) {
   const prevReplayFollowAddress = G.replayFollowAddress;
   const hadReplayCameraMode = G.replayChaseActive || G.replayFpvActive;
+  const enteringReplay = !!on && !G.replayActive;
+  const leavingReplay = !on && !!G.replayActive;
+  if (enteringReplay) cineStateBeforeReplay = !!G.cinematicMode;
   G.replayActive = on;
   // Replay owns its own focused marker; live selection/HUD is gated by G.replayActive.
   G.renderFeedStatusBanner();
@@ -3567,6 +3572,8 @@ export function setReplayMode(on, opts = {}) {
         loadReplaySlice();
       }
     }
+    // Replay defaults to cinematic on; restore prior cine state on exit.
+    G.setCinematicEnabled?.(true);
   } else {
     stopReplayPlayback();
     if (G.replaySliceAbort) { G.replaySliceAbort.abort(); G.replaySliceAbort = null; }
@@ -3587,6 +3594,11 @@ export function setReplayMode(on, opts = {}) {
     G.clear3DReplayFollowMarkers();
     G.disableReplayCameraMode({ noCamera: true });
     G.syncWatchHud();
+    if (leavingReplay) {
+      const prevCine = cineStateBeforeReplay;
+      cineStateBeforeReplay = null;
+      G.setCinematicEnabled?.(!!prevCine);
+    }
     G.replayLeadCenter = null;
     G.clearReplayFollowOffset();
     G.syncReplayChaseButton(); G.syncFollowChaseButton();
