@@ -7042,6 +7042,22 @@ function parseAprsLine(line, timestampMs) {
     else if (symChar === 'X') type = 3;
     else if (symChar === 'O') type = 11;
   }
+  // Cross-feeder type reconciliation (Dec 2026): relays disagree on the OGN
+  // type byte for the same device - Flymaster stamps id05 (glider) while
+  // SafeSky stamps id20 (powered) for 3D04B3, flipping the marker every poll
+  // as the feeds alternate which fix is newest. Within the glider/powered
+  // family the APRS symbol is the consistent signal (24 h sample: every
+  // non-SafeSky powered packet carries '^', every glider "'"), so a symbol
+  // contradicting the id byte wins. Narrow to {1, 8}: tow, hang glider and
+  // drone packets also use "'", and the FNT7 / OGADSB / FNT72 cases resolve
+  // to 7/16/21 - all keep their id-byte type.
+  if (symChar === "'" && type === 8) type = 1;
+  else if (symChar === '^' && type === 1) type = 8;
+  // SafeSky classifies aircraft its own way (OGN gliders arrive as id20
+  // "powered"); getResolvedType demotes its type below a curated DDB entry.
+  // The OGNSKY relay and the SafeSky token always co-occur in observed feed.
+  const headerEnd = line.indexOf(':');
+  const typeFromSafeSky = /\bSafeSky\b|>OGNSKY\b/i.test(headerEnd > 0 ? line.slice(0, headerEnd) : line.slice(0, 96));
 
   let lat = parseInt(baseMatch[2], 10) + (parseFloat(baseMatch[3]) / 60);
   if (baseMatch[4] === 'S') lat = -lat;
@@ -7078,7 +7094,7 @@ function parseAprsLine(line, timestampMs) {
   return {
     lat, lon, id: liveLabel, liveLabel, registration: '', callsign: '', model: '', ddbAircraftType: '',
     altitude, agl, speed, course, climb: climb != null ? Number(climb.toFixed(1)) : null,
-    snr, weather, type, receiver, address: liveLabel.toLowerCase(), ognId, ddbId, receivedAtMs: timestampMs
+    snr, weather, type, typeFromSafeSky, receiver, address: liveLabel.toLowerCase(), ognId, ddbId, receivedAtMs: timestampMs
   };
 }
 
@@ -7135,7 +7151,11 @@ function getResolvedType(a) {
   const aprsType = (a.type != null && a.type > 0) ? Number(a.type) : 0;
   const ddbType = (a.ddbAircraftType != null && String(a.ddbAircraftType).trim() !== '' && Number(a.ddbAircraftType) > 0)
     ? Number(a.ddbAircraftType) : 0;
-  if (aprsType > 0 && OGN_TYPES[aprsType]) return aprsType;
+  if (aprsType > 0 && OGN_TYPES[aprsType]) {
+    // SafeSky's type information is demoted: a curated DDB type outranks it.
+    if (a.typeFromSafeSky && ddbType > 0) return ddbType;
+    return aprsType;
+  }
   if (ddbType > 0) return ddbType;
   if (aprsType > 0) return aprsType;
   return 0;
