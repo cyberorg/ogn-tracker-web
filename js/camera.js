@@ -2440,14 +2440,14 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
     // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
-    // Live cine also eases (short duration) to avoid steppy revolve/pan at
-    // mobile apply rates; live non-cine chase keeps jumpTo to avoid lag.
+    // Live cine uses jumpTo like live chase: the director already rate-limits and
+    // eases every pose channel, while a restarted per-frame easeTo never reaches
+    // a new shot's target pose (Dec 30 2026).
     const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
-    const cineEase = !!cine && chaseActive;
-    const ease3D = isReplayCine || cineEase || (animate && !(chaseActive && !force));
+    const ease3D = isReplayCine || (animate && !(chaseActive && !force));
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : ((isReplayCine || cineEase) ? Math.max(140, Math.round(panDuration * 500)) : Math.round(panDuration * 600));
+      : (isReplayCine ? Math.max(140, Math.round(panDuration * 500)) : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
       if (!(followCtx.replayPanGestureActive && ccOnlyActive)) {

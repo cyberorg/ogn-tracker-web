@@ -1,7 +1,7 @@
 // Precache (N4): code assets are network-first. The build-id hook rewrites
 // CACHE with the new BUILD_ID on every commit, so sw.js bytes change per
 // deploy and installed PWAs always find a worker update to install.
-const CACHE = 'ogn-shell-261229ad-live';
+const CACHE = 'ogn-shell-261230a-live';
 const SHELL = [
   './',
   './index.html',
