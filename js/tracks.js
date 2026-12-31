@@ -150,6 +150,9 @@ function buildTrackLayer(points, flatColor) {
     if (Number.isFinite(tsMs) && tsMs > 0) {
       srcPoints = points.filter(p => Number.isFinite(p?.[3]) && p[3] * 1000 <= tsMs);
       if (srcPoints.length < 2) return null;
+    } else {
+      // Replay time unknown: don't flash the full track.
+      return null;
     }
   }
   // Fold parked/ground GPS jitter runs to their centroid for drawing only.
