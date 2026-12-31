@@ -141,8 +141,19 @@ function varioPolylineRuns(points, style) {
 }
 function buildTrackLayer(points, flatColor) {
   if (!points || points.length < 2) return null;
+  // During server replay, reveal only flown parts (like normal/IGC replay).
+  // Comp/no-follow replay is rendered by the replay progress renderer.
+  let srcPoints = points;
+  if (ctx.replayActive() && ctx.replaySource?.() !== 'igc') {
+    if (ctx.replayCompWindow?.() || !ctx.replayFollowAddress()) return null;
+    const tsMs = Number(ctx.replayTsMs?.());
+    if (Number.isFinite(tsMs) && tsMs > 0) {
+      srcPoints = points.filter(p => Number.isFinite(p?.[3]) && p[3] * 1000 <= tsMs);
+      if (srcPoints.length < 2) return null;
+    }
+  }
   // Fold parked/ground GPS jitter runs to their centroid for drawing only.
-  const smooth = roundedTrackPoints(ctx.collapseStationaryRunsForDisplay(points));
+  const smooth = roundedTrackPoints(ctx.collapseStationaryRunsForDisplay(srcPoints));
   const pane = ctx.trackPaneName();
   // Never draw across a physically impossible leg (interleaved foreign
   // positions under one address): split there, keeping both fragments.
@@ -176,6 +187,27 @@ function redrawAllTracks() {
   ctx.updateReplayTrackLine();
   ctx.sync3DTracks();
   ctx.syncVarioLegend();
+}
+
+let lastReplayTrackRebuildTsMs = -Infinity;
+let lastReplayTrackRebuildWallMs = 0;
+function refreshReplaySelectedTrackLayers(force = false) {
+  if (!ctx.replayActive() || ctx.replaySource?.() === 'igc') return;
+  // Comp/no-follow server replay uses the dedicated progress renderer.
+  if (ctx.replayCompWindow?.() || !ctx.replayFollowAddress()) return;
+  const ts = Number(ctx.replayTsMs?.());
+  if (!Number.isFinite(ts)) return;
+  const now = (typeof performance !== 'undefined' && performance.now) ? performance.now() : Date.now();
+  if (!force && ts === lastReplayTrackRebuildTsMs) return;
+  if (!force && now - lastReplayTrackRebuildWallMs < 250) return;
+  lastReplayTrackRebuildTsMs = ts;
+  lastReplayTrackRebuildWallMs = now;
+  for (const [addr, entry] of ctx.selectedTracks().entries()) {
+    if (entry.layer) ctx.map().removeLayer(entry.layer);
+    entry.layer = buildTrackLayer(entry.points, entry.color);
+    addTrackLayerIfVisible(addr, entry);
+  }
+  ctx.sync3DTracks?.();
 }
 function isTrackVisible() {
   if (!ctx.tracksVisible) return false;
@@ -615,4 +647,4 @@ export function initTracks(c) {
   ctx = c;
 }
 
-export { syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, revealTrackLeg, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange };
+export { syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, refreshReplaySelectedTrackLayers, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, revealTrackLeg, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange };

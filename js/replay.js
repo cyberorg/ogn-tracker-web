@@ -2357,11 +2357,13 @@ let replayProgressAppendSig = '';
 let replayProgressLastTsMs = -1;
 // Flat-mode IGC progress polylines, reused per track instead of recreated.
 const igcProgressLayers = new Map();
+const serverProgressLayers = new Map();
 function resetReplayProgressAppendState() {
   replayProgressLayerSegs = [];
   replayProgressAppendSig = '';
   replayProgressLastTsMs = -1;
   igcProgressLayers.clear();
+  serverProgressLayers.clear();
 }
 
 function resetReplayRenderCache() {
@@ -2550,12 +2552,88 @@ export function updateReplayProgressLine(wallNow, force = false) {
     return;
   }
 
+  // Server replay multi-track progress (comp replay / multiple selected tracks).
+  // Hides reliance on static selected-track layers; renders revealed portions only.
+  if (G.replaySource !== 'igc' && G.replayActive && (G.replayCompWindow || (!G.replayFollowAddress && G.selectedTracks?.size > 0))) {
+    if (!G.replayTsMs) {
+      G.replayProgressGroup.clearLayers();
+      serverProgressLayers.clear();
+      G.sync3DReplayProgress([]);
+      G.replayProgressKey = '';
+      resetReplayHeadGlide();
+      return;
+    }
+    if (!force && wallNow - G.replayTrackLineAtMs < 100) return;
+    G.replayTrackLineAtMs = wallNow;
+    const focus = interpolateReplayFocusPosition(G.replayTsMs);
+    const selected = (typeof G.selectedTracks?.entries === 'function') ? [...G.selectedTracks.entries()] : [];
+    const baseSig = selected.map(([addr, e]) => `${addr}:${e?.points?.length||0}:${e?.color||''}:${G.replayFollowAddress===addr?1:0}`).join('|');
+    const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
+    const progressKey = `srvsel|${baseSig}|${focusKey}|${G.varioTrackMode?1:0}|${G.replayTsMs}`;
+    if (!force && progressKey === G.replayProgressKey) return;
+    G.replayProgressKey = progressKey;
+    const perSegment = [];
+    const seen = new Set();
+    for (const [addr, entry] of selected) {
+      if (!addr || !entry || !Array.isArray(entry.points) || entry.points.length < 2) continue;
+      seen.add(addr);
+      const isFocus = G.replayFollowAddress === addr;
+      const prog = [];
+      const pts = entry.points;
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[3])) continue;
+        if (p[3] * 1000 <= G.replayTsMs) prog.push([p[0], p[1], p[2], p[3]]);
+      }
+      if (isFocus && focus && !focus.noFix && prog.length) {
+        const last = prog[prog.length - 1];
+        if (focus.lat !== last[0] || focus.lon !== last[1]) prog.push([focus.lat, focus.lon, focus.alt, Number.isFinite(focus.ts) ? focus.ts : G.replayTsMs/1000]);
+      }
+      if (prog.length < 2) {
+        const stale = serverProgressLayers.get(addr);
+        if (stale) { G.replayProgressGroup.removeLayer(stale); serverProgressLayers.delete(addr); }
+        continue;
+      }
+      perSegment.push({ id: addr, points: prog, color: entry.color, opacity: isFocus ? 1 : 0.55, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
+      if (G.varioTrackMode) {
+        const stale = serverProgressLayers.get(addr);
+        if (stale) { G.replayProgressGroup.removeLayer(stale); serverProgressLayers.delete(addr); }
+        replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, entry.color)
+          .forEach(l => l.addTo(G.replayProgressGroup));
+      } else {
+        const latlngs = G.roundedTrackPoints(prog).map(p => [p[0], p[1]]);
+        const existing = serverProgressLayers.get(addr);
+        if (existing && typeof existing.setLatLngs === 'function') {
+          existing.setStyle({ color: entry.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55, pane: G.trackPaneName() });
+          existing.setLatLngs(latlngs);
+        } else {
+          if (existing) G.replayProgressGroup.removeLayer(existing);
+          const layer = L.polyline(latlngs, { pane: G.trackPaneName(), color: entry.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55, interactive: false });
+          layer.addTo(G.replayProgressGroup);
+          serverProgressLayers.set(addr, layer);
+        }
+      }
+    }
+    for (const [id, layer] of [...serverProgressLayers]) {
+      if (seen.has(id)) continue;
+      G.replayProgressGroup.removeLayer(layer);
+      serverProgressLayers.delete(id);
+    }
+    const focusSeg = perSegment.find(s => s.id === G.replayFollowAddress) || perSegment[perSegment.length - 1];
+    const tip = focusSeg && focusSeg.points.length ? focusSeg.points[focusSeg.points.length - 1] : null;
+    replayHeadAnchor = tip ? { lat: tip[0], lon: tip[1], alt: tip[2], color: focusSeg.color } : null;
+    G.sync3DReplayProgress(perSegment);
+    G.syncVarioLegend();
+    return;
+  }
+
   if (!G.replayFollowAddress || !G.replayTsMs) {
     if (G.replayProgressCutoff !== -1) {
       G.replayProgressGroup.clearLayers();
       G.replayProgressCutoff = -1;
       G.replayProgressKey = '';
     }
+    serverProgressLayers.clear();
     resetReplayHeadGlide();
     G.sync3DReplayProgress([]);
     return;
@@ -2700,10 +2778,12 @@ export function maybeUpdateReplayTrackLine(wallNow) {
     if (sig !== G.replayTrackLineSig) {
       rebuildReplayTrackBase();
       updateReplayProgressLine(wallNow, true);
+      G.refreshReplaySelectedTrackLayers?.();
       return;
     }
   }
   updateReplayProgressLine(wallNow);
+  G.refreshReplaySelectedTrackLayers?.();
 }
 
 // N3: replay fetch failures used to be swallowed with an empty catch, making
@@ -3539,6 +3619,7 @@ export function setReplayMode(on, opts = {}) {
     G.syncWatchHud();
     // Hide only the replay G.aircraft's live track; other selections stay as-is.
     G.syncTrackLayersOnMap();
+    if (G.replaySource !== 'igc') G.redrawAllTracks?.(); // server replay: reveal flown track only
     closeReplayPopups();
 
     const startAddr = G.replayFollowAddress;
@@ -3666,6 +3747,7 @@ export function setReplayMode(on, opts = {}) {
     G.map.removeLayer(G.replayTrackGroup);
     // Restore the replay G.aircraft's live track now that replay has exited.
     G.syncTrackLayersOnMap();
+    G.redrawAllTracks?.(); // rebuild selected tracks to full (server replay showed flown-only)
     G.replayTrackPoints = [];
     G.replayTrackSegments = [];
     G.replayRenderSegments = [];
