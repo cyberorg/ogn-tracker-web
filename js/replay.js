@@ -3485,6 +3485,22 @@ export function focusReplayAircraft(address, opts = {}) {
   if (!G.replayActive || !address) return false;
   const addr = String(address).toLowerCase();
   if (!addr) return false;
+  // Comp replay is multi-track: soft-focus only (no marker removal, no seek/reload,
+  // no camera reframe) so markers stay visible and zoom doesn't jump.
+  if (G.replayCompWindow) {
+    G.replayFollowAddress = addr;
+    G.syncClearTracksButton?.();
+    G.syncWatchHud?.();
+    G.syncTrackLayersOnMap?.();
+    G.sync3DTracks?.();
+    closeReplayPopups();
+    G.clearReplayFollowOffset?.();
+    syncReplayDirectionButton();
+    syncReplayFollowLabel();
+    G.syncRecenterButton?.();
+    syncReplayTrackUi();
+    return true;
+  }
   const wasPlaying = G.replayRafId !== null;
   // B2 fix: a mid-replay dot tap must keep the user's chosen moment. Capture
   // it before the reset; the track-load callback below keeps it when the

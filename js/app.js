@@ -1661,6 +1661,7 @@ initS3dMarkers({
   map3dActive: () => map3dActive,
   map3dPaused: () => map3dPaused,
   replayActive: () => replayActive,
+  replayCompWindow: () => replayCompWindow,
   followChaseActive: () => followChaseActive,
   followFpvActive: () => followFpvActive,
   replayChaseActive: () => replayChaseActive,

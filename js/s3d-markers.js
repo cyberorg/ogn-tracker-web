@@ -572,7 +572,17 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
         // Tapping another aircraft in replay changes the replay focus; it must
         // never open a live popup on top of the replay HUD.
-        if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
+        if (key.startsWith('rpts:')) {
+          const addr = item?.popupData?.address || key.slice(5);
+          // Comp replay: toggle selection so track progress shows (like replay top3),
+          // and set soft focus (comp-replay-safe focusReplayAircraft) without zoom/disappear.
+          if (ctx.replayCompWindow?.()) {
+            ctx.toggleSelection?.(addr, false);
+            ctx.focusReplayAircraft?.(addr);
+          } else {
+            ctx.focusReplayAircraft(addr);
+          }
+        }
         return;
       }
       if (measureMode) {
