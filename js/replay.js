@@ -3704,6 +3704,7 @@ export function setReplayMode(on, opts = {}) {
     G.lastReplaySliceFetchAtMs = 0;
     resetReplaySliceRetry();
     noteReplaySeek(-Infinity);
+    const wasCompReplay = !!G.replayCompWindow;
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
     G.replayCompWindow = null;
@@ -3725,6 +3726,12 @@ export function setReplayMode(on, opts = {}) {
     G.replayPoints = [];
     G.replayAllPoints = [];
     try { G.compReplayClear?.(); } catch (_) {}
+    // Comp replay: leave no selected tracks behind on exit.
+    if (wasCompReplay) {
+      for (const addr of [...(G.selectedTracks?.keys?.() || [])]) {
+        try { G.removeTrack?.(addr); } catch (_) {}
+      }
+    }
     G.replayOnlyFocus = false;
     G.replayDirection = 1;
     G.followCenteringPaused = false;
