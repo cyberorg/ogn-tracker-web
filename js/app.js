@@ -1484,6 +1484,7 @@ initS3dMap({
   sync3DTracks,
   s3dScheduleVolumeTerrainRebuild,
   s3dInvalidateTerrainCaches,
+  replayCompWindow: () => replayCompWindow,
   apply3DProjectionAndSky: (...a) => apply3DProjectionAndSky(...a),
   render: (...a) => render(...a),
   syncCineButton: (...a) => syncCineButton(...a),

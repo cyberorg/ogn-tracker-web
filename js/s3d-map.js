@@ -1304,20 +1304,21 @@ async function ensure3DMap() {
       (typeof TouchEvent !== 'undefined' && orig instanceof TouchEvent)
     ));
     // Pick radius for the nearest-marker fallback: coarse (touch) pointers get
-    // a touch-sized floor (44px) and a wider factor (0.6x) so a real finger's
+    // a touch-sized floor (56px) and a wider factor (0.75x) so a real finger's
     // aim drift still lands inside the pick area; fine (mouse) pointers keep
-    // the 20px / 0.5x design. (Dec 28 2026 tap fix)
+    // the 22px / 0.5x design.
     const s3dPickRadius = (candidate, isCoarse) => {
-      const rFloor = isCoarse ? 44 : 20;
-      const rFactor = isCoarse ? 0.6 : 0.5;
+      const rFloor = isCoarse ? 56 : 22;
+      const rFactor = isCoarse ? 0.75 : 0.5;
       if (Number.isFinite(candidate._s3dApparentPx) && candidate._s3dApparentPx > 0) {
         return Math.max(rFloor, candidate._s3dApparentPx * rFactor);
       }
       let rectW = 0;
       try { rectW = candidate.el?.getBoundingClientRect?.().width || 0; } catch (_) {}
+      const markerPx = (candidate.s3dMarkerPx || ctx.s3dMarkerPxForType?.(candidate.s3dType || 0) || 30);
       return rectW > 0
         ? Math.max(rFloor, rectW * rFactor)
-        : Math.max(isCoarse ? 24 : 18, ((candidate.s3dMarkerPx || ctx.s3dMarkerPxForType(candidate.s3dType || 0)) || 30) * 0.45);
+        : Math.max(isCoarse ? 32 : 18, markerPx * (isCoarse ? 0.7 : 0.45));
     };
     // One pick path for real clicks and synthesized taps: both honor
     // measureMode, onClick-only markers, _suppressNextPopup and cluster/bulk
@@ -1344,7 +1345,15 @@ async function ensure3DMap() {
           const currentLon = Number.isFinite(domItem.lon) ? domItem.lon : e.lngLat.lng;
           const isReplayMarker = typeof domKey === 'string' && (domKey.startsWith('rpts:') || domKey.startsWith('rfocus:'));
           if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
-            if (domKey.startsWith('rpts:')) ctx.focusReplayAircraft(domItem?.popupData?.address || domKey.slice(5));
+            if (domKey.startsWith('rpts:')) {
+              const addr = domItem?.popupData?.address || domKey.slice(5);
+              if (ctx.replayCompWindow?.()) {
+                ctx.toggleSelection?.(addr, false);
+                ctx.focusReplayAircraft?.(addr);
+              } else {
+                ctx.focusReplayAircraft?.(addr);
+              }
+            }
             return;
           }
           if (measureMode) { addMeasurePoint(currentLat, currentLon); return; }
@@ -1438,8 +1447,17 @@ async function ensure3DMap() {
       }
       if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && typeof key === 'string' &&
           (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
-        if (key.startsWith('rpts:')) ctx.focusReplayAircraft(item?.popupData?.address || key.slice(5));
-        else if (item?.onClick) item.onClick();
+        if (key.startsWith('rpts:')) {
+          const addr = item?.popupData?.address || key.slice(5);
+          // Comp replay: toggle selection so track progress shows (like replay top3),
+          // and use comp-replay-safe focus (no zoom/disappear).
+          if (ctx.replayCompWindow?.()) {
+            ctx.toggleSelection?.(addr, false);
+            ctx.focusReplayAircraft?.(addr);
+          } else {
+            ctx.focusReplayAircraft?.(addr || key.slice(5));
+          }
+        } else if (item?.onClick) item.onClick();
         return;
       }
       // Model-visible DOM wraps are pointer-events:none (style.css), so canvas

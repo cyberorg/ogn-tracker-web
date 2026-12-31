@@ -2,6 +2,7 @@
 // per-aircraft track lifecycle (add/recolor/remove/clear). Extracted from app.js
 // Dec 21 2026. Live state stays in app.js and is reached through ctx accessors.
 import { filterTrackSpikes, splitTrackOnImpossibleLegs, repairTrackReversals } from './track-enrich.js';
+import { G } from './globals.js';
 
 let ctx = null;
 
@@ -303,6 +304,10 @@ function clearAllTracks() {
   ctx.updateListHint();
   ctx.updateUrlHash();
   syncClearTracksButton();
+  // Comp replay: restore static replay top3 after clear-all selection.
+  if (ctx.replayActive() && G.replayCompWindow) {
+    try { G.applyReplayTop3?.(); } catch (_) {}
+  }
   ctx.syncStationRangeLayer();
   ctx.sync3DTracks();
   if (ctx.replayActive()) ctx.sync3DReplayPoints();

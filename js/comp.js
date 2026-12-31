@@ -3325,19 +3325,23 @@ export function compReplayShareServerId() {
 function applyReplayTop3(entry) {
   // Static "replay top3": preselect top 3 from comp standing at comp replay start.
   // Comp replay only, not dynamic, and not based on live aircraft.
-  if (!entry || typeof G?.toggleSelection !== 'function') return;
+  if (typeof G?.toggleSelection !== 'function') return;
+  const e = entry || (compReplayTaskId && (savedTasks.find(t => t.id === compReplayTaskId) || getActiveTaskEntry())) || null;
+  if (!e) return;
+  // Only meaningful during comp replay (start path passes entry explicitly).
+  if (!entry && !G.replayCompWindow) return;
   const ids = [];
   const push = (raw) => {
     const k = compAddr(raw);
     if (!k || ids.includes(k)) return;
     ids.push(k);
   };
-  for (const row of (entry.cachedResults?.rows || [])) {
+  for (const row of (e.cachedResults?.rows || [])) {
     push(row?.address || row?.id);
     if (ids.length >= 3) break;
   }
   if (ids.length < 3) {
-    for (const m of competitionListMembers(entry, participantsFor(entry.id, 'live'))) {
+    for (const m of competitionListMembers(e, participantsFor(e.id, 'live'))) {
       push(m?.address);
       if (ids.length >= 3) break;
     }
@@ -3347,6 +3351,7 @@ function applyReplayTop3(entry) {
     try { G.toggleSelection(addr, false); } catch (_) {}
   }
 }
+G.applyReplayTop3 = applyReplayTop3;
 
 // Open a shared comp-replay link: load the published task by server id when
 // needed, then start its roster replay. Without opts.tsMs it starts at SSS.
