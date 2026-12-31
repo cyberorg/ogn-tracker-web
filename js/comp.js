@@ -1039,7 +1039,9 @@ function expireFlymasterConfig(task) {
   const fm = task?.flymaster;
   if (!fm?.enabled || !Number.isFinite(Number(fm.savedAtMs))) return false;
   if (Date.now() - Number(fm.savedAtMs) < 86400000) return false;
-  task.flymaster = { enabled: false, group: null, savedAtMs: null };
+  // Stop the feed window only; keep rosterOnly (scoring setting) for the
+  // task's lifetime — Airtribune preserves it the same way.
+  task.flymaster = { enabled: false, group: null, savedAtMs: null, rosterOnly: !!fm.rosterOnly };
   return true;
 }
 function checkFlymasterExpiry() {
@@ -1054,7 +1056,7 @@ function checkFlymasterExpiry() {
     const expired = expireFlymasterConfig(task);
     const ended = !!task.flymaster?.enabled && Date.now() > taskEndMs(task);
     if (!expired && !ended) continue;
-    if (ended) task.flymaster = { enabled: false, group: null, savedAtMs: null };
+    if (ended) task.flymaster = { enabled: false, group: null, savedAtMs: null, rosterOnly: !!task.flymaster?.rosterOnly };
     changed = true;
     if (e.id === activeTaskId) { primaryEnded = ended; primaryExpired = expired; }
   }
