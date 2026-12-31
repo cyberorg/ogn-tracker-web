@@ -318,17 +318,100 @@ function ensureMarkerGroundSpots() {
 }
 
 function s3dUpdateMarkerGroundSpots() {
-  const pts = ctx.s3dArrowLayer?.()?.markerGround;
-  if (pts?.geometry) {
-    try { pts.geometry.setDrawRange(0, 0); pts.visible = false; } catch (_) {}
+  const items = ctx.map3dDomMarkers();
+  const pts = items.size ? ensureMarkerGroundSpots() : ctx.s3dArrowLayer()?.markerGround;
+  if (!pts) return;
+  const THREE = ctx.s3dThree();
+  let need = 0;
+  for (const item of items.values()) if (item.onScreen !== false) need++;
+  if (need > pts.userData.capacity) {
+    const cap = Math.max(need, pts.userData.capacity * 2);
+    pts.geometry.dispose();
+    pts.geometry = s3dGroundSpotGeometry(THREE, cap);
+    pts.userData.capacity = cap;
   }
-  try {
-    const m = ctx.map3d?.();
-    if (m?.getLayer?.('ogn-3d-marker-ground') && m.getLayoutProperty('ogn-3d-marker-ground', 'visibility') !== 'none') {
-      m.setLayoutProperty('ogn-3d-marker-ground', 'visibility', 'none');
+  const posAttr = pts.geometry.getAttribute('position');
+  const colAttr = pts.geometry.getAttribute('color');
+  const now = performance.now();
+  let i = 0;
+  for (const [key, item] of items.entries()) {
+    if (item.onScreen === false || !Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
+    // Ground spots belong under 3D model markers only (user directive Dec 30
+    // 2026): stale-extrapolated, landed/stationary, car/walking, retrieve and
+    // below-model-gate markers are SVG icons - the arrow layer gates them out
+    // of the model loop and clears 's3d-model-visible' (js/s3d-map.js), the
+    // same check wind-flow.js uses. No dot under them, at any zoom.
+    if (!item.el?.classList?.contains('s3d-model-visible')) continue;
+    const spot = s3dEffectiveMarkerPos(item);
+    // Elevation is re-sampled at most once a second (or after a 300 m move):
+    // the horizontal position glides every frame, the height does not need to.
+    let ge = item._groundElev;
+    const movedM = ge
+      ? Math.hypot((spot.lat - ge.lat) * 111320, (spot.lon - ge.lon) * 111320 * Math.cos(spot.lat * Math.PI / 180))
+      : Infinity;
+    if (!ge || now - ge.atMs > S3D_GROUND_SPOT_ELEV_MAX_AGE_MS || movedM > S3D_GROUND_SPOT_ELEV_MAX_MOVE_M) {
+      // Footprint max, same process as the track shadow and the airspace
+      // volume bases: the rendered terrain mesh is coarser than the point
+      // sample and overshoots on ridges, which made the dot dip under it and
+      // flicker while panning. Sampled from the zoom-independent z12 cache
+      // (fixed 90 m taps) like the shadow/tube centres — the live footprint
+      // query follows DEM LOD, so the dot's height (and projected position)
+      // shifted on every zoom change. Live query remains the fallback until
+      // a z12 tile has loaded.
+      let elev = null, resolved = 0, total = 0;
+      if (typeof ctx.aglGroundElevation === 'function') {
+        const dLat = 90 / 111320;
+        const dLon = 90 / (111320 * Math.max(0.2, Math.cos(spot.lat * Math.PI / 180)));
+        for (const [lng, lat] of [
+          [spot.lon, spot.lat],
+          [spot.lon + dLon, spot.lat], [spot.lon - dLon, spot.lat],
+          [spot.lon, spot.lat + dLat], [spot.lon, spot.lat - dLat],
+        ]) {
+          total++;
+          const e = ctx.aglGroundElevation(lng, lat);
+          // 0 from the z12 cache is real sea-level ground (null = missing tile).
+          if (Number.isFinite(e)) { resolved++; elev = elev == null ? e : Math.max(elev, e); }
+        }
+      }
+      // Fall back to the footprint query when z12 samples are partial/missing
+      // so the spot never under-reports the terrain height.
+      if (resolved < total || elev == null) {
+        const fb = ctx.s3dTerrainFootprintMaxM
+          ? ctx.s3dTerrainFootprintMaxM(spot.lon, spot.lat)
+          : ctx.s3dQueryTerrainElevation(spot.lon, spot.lat);
+        if (Number.isFinite(fb) && fb !== 0) elev = elev == null ? fb : Math.max(elev, fb);
+      }
+      // A finite z12 sample is trusted even at 0 (sea level); the live query
+      // uses 0 for "tile not loaded", so it never counts as known.
+      const known = resolved > 0 && Number.isFinite(elev);
+      const fallback = ge ? ge.value : (Number.isFinite(spot.alt) ? spot.alt : 0);
+      ge = { lat: spot.lat, lon: spot.lon, atMs: now, value: known ? elev : fallback };
+      item._groundElev = ge;
     }
-  } catch (_) {}
+    const elevation = ge.value + S3D_GROUND_SPOT_LIFT_M;
+    const mc = window.maplibregl?.MercatorCoordinate?.fromLngLat([spot.lon, spot.lat], elevation);
+    if (!mc) continue;
+    posAttr.array[i * 3] = mc.x;
+    posAttr.array[i * 3 + 1] = mc.y;
+    posAttr.array[i * 3 + 2] = mc.z;
+    let rgb = item._groundRgb;
+    if (!rgb || item._groundRgbSrc !== item.s3dColor) {
+      const c = new THREE.Color(ctx.s3dResolveColor(item.s3dColor, ctx.THEME.accent));
+      rgb = item._groundRgb = [c.r, c.g, c.b];
+      item._groundRgbSrc = item.s3dColor;
+    }
+    colAttr.array[i * 3] = rgb[0];
+    colAttr.array[i * 3 + 1] = rgb[1];
+    colAttr.array[i * 3 + 2] = rgb[2];
+    // No track->ground-spot bridge: the track ends at the last real fix and
+    // must not stretch to the gliding marker's ground spot (Dec 31 2026).
+    i++;
+  }
+  pts.geometry.setDrawRange(0, i);
+  posAttr.needsUpdate = true;
+  colAttr.needsUpdate = true;
 }
+
 function s3dMarkerColor(item) {
   // The inline marker colour (set by markerColorStyle on the glider-wrap) wins
   // when present: replay markers carry their assigned track-dot colour there.
@@ -397,6 +480,9 @@ function s3dMarkerGeometry() {
   for (const [key, item] of ctx.map3dDomMarkers().entries()) {
     if (!Number.isFinite(item.lon) || !Number.isFinite(item.lat)) continue;
     if (item.onScreen === false) continue;
+    // Same rule as the WebGL spot loop: only markers drawing a 3D model get
+    // a ground dot - never the SVG-icon states (stale/landed/below gate).
+    if (!item.el?.classList?.contains('s3d-model-visible')) continue;
     // Ground spot must sit under the drawn model, including dead reckoning.
     const spot = s3dEffectiveMarkerPos(item);
     const ground = s3dQueryTerrainElevation(spot.lon, spot.lat) ?? 0;
@@ -602,15 +688,32 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   if (ctx.map3dActive() && !ctx.map3dPaused()) {
     s3dRequestRepaint();
   }
+  // Data churn must survive the low-zoom stationary-camera throttle in
+  // s3dUpdateDomMarkerPositions: mark positions dirty so one scheduled pass
+  // per poll batch refreshes DOM positions, the ground-spot cloud and the
+  // model gating. Without it, markers arriving at zoom <= 8 with a still
+  // camera never got spots or positions (probe: drawRange 12 vs 90
+  // model-visible at z7). The rAF guard coalesces a poll's hundreds of
+  // upserts into a single pass; idle (no poll, no camera move) stays free.
+  s3dMarkPositionsDirty();
+  s3dScheduleMarkerMotion();
 }
 
 function s3dClearDomMarkers(prefix = '') {
   ctx.s3dMarkerGeometryDirty = true;
+  let removed = false;
   for (const [key, item] of [...ctx.map3dDomMarkers().entries()]) {
     if (!prefix || key.startsWith(prefix)) {
       item.el.remove();
       ctx.map3dDomMarkers().delete(key);
+      removed = true;
     }
+  }
+  if (removed) {
+    // Empty the spot cloud for the cleared family even at low zoom with a
+    // still camera (same throttle as the upsert path).
+    s3dMarkPositionsDirty();
+    s3dScheduleMarkerMotion();
   }
 }
 
@@ -621,6 +724,10 @@ function s3dRemoveDomMarker(key) {
   item.el.remove();
   ctx.map3dDomMarkers().delete(key);
   ctx.s3dMarkerGeometryDirty = true;
+  // Removed marker's spot must leave the cloud even at low zoom with a still
+  // camera (same throttle as the upsert path above).
+  s3dMarkPositionsDirty();
+  s3dScheduleMarkerMotion();
 }
 
 let s3dInspectAddr = '';
@@ -1475,21 +1582,25 @@ function s3dUpdateDomLabelsCollision() {
 
 function s3dScheduleMarkerMotion() {
   if (ctx.map3dPaused()) return;
-  // One rAF chain only. While replaying, a second call used to overwrite the
-  // pending id and start an extra self-perpetuating chain (each render event
-  // added one more) - unbounded rAF callbacks per frame.
+  // One rAF chain only. While replaying/cine is moving the camera, a second call
+  // used to overwrite the pending id and start an extra self-perpetuating chain
+  // (each render event added one more) - unbounded rAF callbacks per frame.
   if (ctx.s3dDomMarkerSyncRaf !== null) return;
-  const replayMoving = () => ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.());
-  const isReplayMoving = replayMoving();
+  // Keep DOM marker positions in sync while the camera is moving continuously
+  // (replay chase/FPV/cine, and live cine). Without this, live cine leaves
+  // DOM labels/halos at stale screen rects so "in viewport" label checks fail.
+  const cameraMoving = () => (ctx.replayActive() && (ctx.replayChaseActive() || ctx.replayFpvActive() || ctx.cinematicMode?.()))
+    || (!ctx.replayActive() && !!ctx.cinematicMode?.());
+  const isCameraMoving = cameraMoving();
   ctx.s3dDomMarkerSyncRaf = requestAnimationFrame(() => {
     ctx.s3dDomMarkerSyncRaf = null;
-    const moving = replayMoving();
+    const moving = cameraMoving();
     const now = performance.now();
     if (now - s3dLastMarkerMotionMs >= S3D_MARKER_MOTION_INTERVAL_MS || !moving) {
       s3dLastMarkerMotionMs = now;
       s3dUpdateDomMarkerPositions();
     }
-    // Re-schedule if still replaying
+    // Re-schedule while the camera keeps moving.
     if (moving) s3dScheduleMarkerMotion();
   });
 }
@@ -1551,7 +1662,7 @@ function s3dSetCameraMoving(moving, immediate = false) {
   }, S3D_CAMERA_MOVING_IDLE_MS);
 }
 
-export { isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving };
+export { isFollowedLiveMarker, s3dMarkPositionsDirty, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectAddr, s3dInspectAt, s3dInspectFocusedGlider, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving };
 
 // Marker model factory: s3d-models.js loads lazily, templates are cached per
 // type|colour|lod by the model module. State lives here; app.js reads it back

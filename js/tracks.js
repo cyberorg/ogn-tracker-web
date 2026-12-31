@@ -372,6 +372,62 @@ function appendLiveTrackTail(entry, point) {
   }
   return false;
 }
+
+// Animate the 2D tail growing from the layer's current last vertex to the new
+// REAL fix. The line never chases the gliding marker - this only draws the
+// true A->B leg progressively when a packet arrives (user directive Dec 31
+// 2026). Duration is distance-adaptive (~400 m/s draw speed, 0.7-2.5 s).
+// Returns false for unsupported layer shapes so callers can fall back.
+const tailRevealCancels = new WeakMap();
+function revealTrackLeg(entry, toPoint, durationMs) {
+  const layer = entry?.layer;
+  // Vario tracks are multi-segment colored LayerGroups rebuilt per fix; the
+  // single-tail animation would color the new leg wrong. They keep the full
+  // rebuild; the 3D ribbon reveal still animates the same leg.
+  if (!layer || ctx.varioTrackMode?.()) return false;
+  if (!Array.isArray(toPoint) || !Number.isFinite(+toPoint[0]) || !Number.isFinite(+toPoint[1])) return false;
+  let poly = null;
+  if (typeof layer.spliceLatLngs === 'function' && typeof layer.getLatLngs === 'function') poly = layer;
+  else if (typeof layer.eachLayer === 'function') {
+    // Multi-segment / vario LayerGroup: animate the LAST polyline (the live
+    // tail), matching appendLiveTrackTail - not the first segment.
+    layer.eachLayer(l => {
+      if (typeof l.spliceLatLngs === 'function' && l.getLatLngs?.().length) poly = l;
+    });
+  }
+  if (!poly) return false;
+  const latlngs = poly.getLatLngs();
+  const last = Array.isArray(latlngs) ? latlngs[latlngs.length - 1] : null;
+  if (!last) return false;
+  const from = [last.lat, last.lng];
+  const to = [+toPoint[0], +toPoint[1]];
+  const legM = Math.hypot(
+    (to[0] - from[0]) * 111320,
+    (to[1] - from[1]) * 111320 * Math.cos(from[0] * Math.PI / 180));
+  if (!(legM > 1)) { try { poly.addLatLng(L.latLng(to[0], to[1])); } catch (_) {} return true; }
+  const dur = Number.isFinite(durationMs) ? durationMs : Math.max(700, Math.min(2500, (legM / 400) * 1000));
+  tailRevealCancels.get(entry)?.();
+  // Append an animated head vertex starting at the current end (zero-length).
+  poly.addLatLng(L.latLng(from[0], from[1]));
+  const idx = poly.getLatLngs().length - 1;
+  const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
+  let raf = 0;
+  const step = (nowMs) => {
+    const t = Math.max(0, Math.min(1, ((nowMs || Date.now()) - t0) / dur));
+    const lat = from[0] + (to[0] - from[0]) * t;
+    const lng = from[1] + (to[1] - from[1]) * t;
+    try { poly.spliceLatLngs(idx, 1, L.latLng(lat, lng)); } catch (_) {}
+    if (t < 1) {
+      raf = requestAnimationFrame(step);
+    } else {
+      tailRevealCancels.delete(entry);
+      try { poly.spliceLatLngs(idx, 1, L.latLng(to[0], to[1])); } catch (_) {}
+    }
+  };
+  raf = requestAnimationFrame(step);
+  tailRevealCancels.set(entry, () => { try { cancelAnimationFrame(raf); } catch (_) {} });
+  return true;
+}
 async function readTrackPayload(url, opts = {}) {
   const u = new URL(url, location.href);
   const binaryParams = new URLSearchParams(u.searchParams);
@@ -559,4 +615,4 @@ export function initTracks(c) {
   ctx = c;
 }
 
-export { syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange };
+export { syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, revealTrackLeg, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange };

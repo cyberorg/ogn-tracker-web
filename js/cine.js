@@ -573,14 +573,18 @@ function cineTourOrderedAddresses(nowMs) {
       cineTourOrder.rankSig = rankSig;
     }
     const rank = cineTourOrder.rank;
+    const hasComp = topAddr.length > 0;
     const scored = [];
     for (const p of replayPts() || []) {
       if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon) || p.noFix) continue;
       if (Number(p.aircraftType) === 15) continue; // never film ground stations
       const k = String(ctx.canonicalAddress?.(p.id) || p.id).toLowerCase();
       if (seen.has(k)) continue;
+      const isComp = rank.has(k);
+      // Comp cine: never pick non-comp aircraft.
+      if (hasComp && !isComp) continue;
       seen.add(k);
-      scored.push({ id: p.id, r: rank.has(k) ? rank.get(k) : 1e6 });
+      scored.push({ id: p.id, r: isComp ? rank.get(k) : 1e6 });
     }
     scored.sort((a, b) => a.r - b.r);
     for (const s of scored) list.push(s.id);
@@ -597,6 +601,13 @@ function cineTourOrderedAddresses(nowMs) {
       const live = ctx.findAircraftByAddress?.(a);
       if (!live) continue;
       if (filteredGetter && !shown.has(String(live.address || '').toLowerCase())) continue;
+      // Exclude stale live aircraft from cine subjects.
+      const seenMs = typeof ctx.displaySeenMs === 'function' ? ctx.displaySeenMs(live) : 0;
+      if (seenMs > 0) {
+        const freshMs = typeof ctx.liveSeenDotFreshMs === 'function' ? ctx.liveSeenDotFreshMs(live) : 300000;
+        const ageMs = (typeof ctx.serverNow === 'function' ? ctx.serverNow() : Date.now()) - seenMs;
+        if (Number.isFinite(ageMs) && ageMs > freshMs) continue;
+      }
       const k = String(ctx.canonicalAddress?.(a) || a).toLowerCase();
       if (seen.has(k)) continue;
       seen.add(k);

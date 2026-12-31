@@ -1232,32 +1232,17 @@ async function applyFlymasterRoster(rows, group) {
   const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId; // primary-scoped import (sync part below)
   const rosterSet = new Set();
-  const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
   for (const p of rows) {
     const addr = compAddr(p?.address);
     if (addr) rosterSet.add(addr);
   }
-  // Drop stale auto-detections that are not on this roster (e.g. crossings
-  // scored before import); manual flags and roster pilots are kept. Also
-  // expel anonymous same-group devices imported before the entered-only
-  // filter existed (empty name, ci=0): they sit in overrides.add, which
-  // would otherwise keep passing the roster guard forever. A same-group
-  // pilot whose roster row is temporarily in numeric device form (ci=0)
-  // is NOT expelled when their participant name is already real (healed
-  // from an earlier competition-form frame or live) — only address-like
-  // participant names (empty/numeric/synthetic) count as anonymous here.
-  const groupPrefix = `fly${group}_`;
-  const anonName = name => { const s = String(name || '').trim(); return s === '' || compAddressLike(s); };
-  for (const [addr, p] of [...participantsFor().entries()]) {
-    const a = compAddr(addr);
-    const anonGroupDevice = a.startsWith(groupPrefix) && !rosterSet.has(a) && anonName(p?.name);
-    if (anonGroupDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) participantsFor().delete(addr);
+  // Flymaster-sourced comp: roster is authoritative — keep only pilots fetched
+  // from Flymaster for this group (drop auto-detected and manual non-roster entries).
+  for (const [addr] of [...participantsFor().entries()]) {
+    if (!rosterSet.has(compAddr(addr))) participantsFor().delete(addr);
   }
-  overridesFor().add = (overridesFor().add || []).filter(a => {
-    const ca = compAddr(a);
-    return !(ca.startsWith(groupPrefix) && !rosterSet.has(ca)
-      && anonName(participantsFor().get(ca)?.name));
-  });
+  overridesFor().add = (overridesFor().add || []).filter(a => rosterSet.has(compAddr(a)));
+  overridesFor().remove = (overridesFor().remove || []).filter(a => rosterSet.has(compAddr(a)));
   let imported = 0;
   for (const p of rows) {
     const addr = compAddr(p?.address);
@@ -1363,7 +1348,15 @@ async function maybeAutoImportFlymasterRoster() {
       return needsName || !overridesFor().add.includes(addr) || !participantsFor().has(addr)
         || !cur?.type;
     });
-    if (!missing.length) return;
+    if (!missing.length) {
+      // Roster already contains all fetched pilots; still purge if any
+      // non-roster participants/overrides linger (strict Flymaster roster).
+      const rosterSet = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
+      const hasStale = [...participantsFor().keys()].some(a => !rosterSet.has(compAddr(a)))
+        || (overridesFor().add || []).some(a => !rosterSet.has(compAddr(a)))
+        || (overridesFor().remove || []).some(a => !rosterSet.has(compAddr(a)));
+      if (!hasStale) return;
+    }
     // Toast only for genuinely new pilots — a pure name/type refresh of
     // already-imported pilots applies silently.
     const hasNew = missing.some(p => {
@@ -1679,21 +1672,17 @@ async function applyAirtribuneRoster(rows, race) {
   const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId;
   const rosterSet = new Set();
-  const manualBefore = new Set((overridesFor().add || []).map(a => compAddr(a)));
   for (const p of rows) {
     const addr = compAddr(p?.address);
     if (addr) rosterSet.add(addr);
   }
-  const racePrefix = `air${race}_`;
-  for (const [addr, p] of [...participantsFor().entries()]) {
-    const a = compAddr(addr);
-    const staleRaceDevice = a.startsWith(racePrefix) && !rosterSet.has(a);
-    if (staleRaceDevice || (!rosterSet.has(a) && !manualBefore.has(a) && p?.source === 'auto')) participantsFor().delete(addr);
+  // Airtribune-sourced comp: roster is authoritative — keep only pilots fetched
+  // from Airtribune for this race (drop auto-detected and manual non-roster entries).
+  for (const [addr] of [...participantsFor().entries()]) {
+    if (!rosterSet.has(compAddr(addr))) participantsFor().delete(addr);
   }
-  overridesFor().add = (overridesFor().add || []).filter(a => {
-    const ca = compAddr(a);
-    return !(ca.startsWith(racePrefix) && !rosterSet.has(ca));
-  });
+  overridesFor().add = (overridesFor().add || []).filter(a => rosterSet.has(compAddr(a)));
+  overridesFor().remove = (overridesFor().remove || []).filter(a => rosterSet.has(compAddr(a)));
   let imported = 0;
   for (const p of rows) {
     const addr = compAddr(p?.address);
@@ -1773,7 +1762,15 @@ async function maybeAutoImportAirtribuneRoster() {
         && (!overridesFor().add.includes(addr) || !participantsFor().has(addr)
           || !participantsFor().get(addr)?.type);
     });
-    if (!missing.length) return;
+    if (!missing.length) {
+      // Roster already contains all fetched pilots; still purge if any
+      // non-roster participants/overrides linger (strict Airtribune roster).
+      const rosterSet = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
+      const hasStale = [...participantsFor().keys()].some(a => !rosterSet.has(compAddr(a)))
+        || (overridesFor().add || []).some(a => !rosterSet.has(compAddr(a)))
+        || (overridesFor().remove || []).some(a => !rosterSet.has(compAddr(a)));
+      if (!hasStale) return;
+    }
     const imported = await applyAirtribuneRoster(rows, race);
     if (imported > 0) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Airtribune race ${race}.`, 3000);
   } catch (_) {}

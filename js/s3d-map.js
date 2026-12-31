@@ -1039,7 +1039,6 @@ function setup3DLayers() {
   ctx.map3d.addLayer({
     id: 'ogn-3d-marker-ground', type: 'circle', source: ctx.S3D_MARKERS(),
     filter: ['==', ['get', 'role'], 'ground'],
-    layout: { 'visibility': 'none' },
     paint: {
       'circle-radius': 4,
       'circle-color': ['coalesce', ['get', 'color'], ctx.THEME().accent],
@@ -2324,22 +2323,27 @@ function s3dCreateArrowLayer() {
         // emphasized or not. Retrieve markers stay DOM-only too.
         const isCarMarker = !!item._isCarMarker;
         const isWalkingMarker = !!item._isWalkingMarker;
-        // Extrapolation-stale live markers (no packet past the motion
-        // cutoff) lose their model too: the DOM icon replaces it, so a
-        // silent aircraft stops hanging mid-air as a live-looking model.
-        // The followed aircraft is exempt — its pose comes from
-        // liveFollowSmooth, not _liveExtrap, and must keep its model.
+        // Extrapolation-stale live markers: ground/landed ones lose the 3D model
+        // (DOM icon replaces it) so a silent parked aircraft doesn't hang as a
+        // live-looking model. Airborne (flying) stale markers keep their 3D model;
+        // staleness is shown via the label/seen dot (s3dUpdateMarkerStateClasses).
+        // The followed aircraft is exempt — its pose comes from liveFollowSmooth.
         const gStaleExtrap = !!item._liveExtrap?.stale &&
           !(liveAddr && arrowCtx.followedAddress() === liveAddr);
         const gated = isRetrieveMarker || isCarMarker || isWalkingMarker ||
-          (gStaleExtrap && type !== arrowCtx.S3D_STATION_TYPE()) ||
+          (gStaleExtrap && type !== arrowCtx.S3D_STATION_TYPE() && gLanded) ||
           (!emphasized && type !== arrowCtx.S3D_STATION_TYPE() &&
             (zoomNow < arrowCtx.S3D_MODEL_ZOOM_GATE() || gLanded));
         if (gated) {
           const hiddenModel = this.models.get(key);
           if (hiddenModel) hiddenModel.visible = false;
           if (item.el) {
-            item.el.classList.remove('s3d-model-visible');
+            // Only signal on an actual change: the ground-spot cloud must
+            // drop this marker's dot even at low zoom with a still camera.
+            if (item.el.classList.contains('s3d-model-visible')) {
+              item.el.classList.remove('s3d-model-visible');
+              arrowCtx.s3dModelClassChanged?.();
+            }
             // Size the icon like the model would be: the same zoom shrink as
             // the WebGL marker plus the landed and stale states.
             const gatedScale =
@@ -2379,7 +2383,12 @@ function s3dCreateArrowLayer() {
           item._s3dLinesHidden = null;
         }
         model.visible = true;
-        if (item.el) item.el.classList.add('s3d-model-visible');
+        // Only signal on an actual change: the ground-spot cloud must pick
+        // this marker up even at low zoom with a still camera.
+        if (item.el && !item.el.classList.contains('s3d-model-visible')) {
+          item.el.classList.add('s3d-model-visible');
+          arrowCtx.s3dModelClassChanged?.();
+        }
         const fpvHide = (arrowCtx.replayActive() && arrowCtx.replayFpvActive() && key === 'rfocus:active') ||
           (!arrowCtx.replayActive() && arrowCtx.followFpvActive() && arrowCtx.followedAddress() && key === `live:${arrowCtx.followedAddress()}`);
         if (fpvHide) {

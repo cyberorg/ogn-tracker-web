@@ -234,76 +234,26 @@ function s3dClearTrackHeads() {
 }
 
 function s3dUpdateTrackHeads() {
-  const THREE = ctx.s3dThree();
+  // Live tracks end at the last RECEIVED fix (user directive Dec 31 2026):
+  // no head tube, ribbon-tail stretch or ground bridge is drawn ahead to the
+  // dead-reckoned marker pose - that lead produced sharp V "shoot-forward"
+  // legs the aircraft never flew. The marker keeps its independent glide and
+  // each new real leg is revealed by s3dRevealLiveStripLeg. This pass only
+  // sweeps head meshes / marker-pose shadow bridges left over from older code
+  // or removed tracks.
   const group = ctx.s3dArrowLayer()?.lines?.tracks;
-  if (!THREE || !group || ctx.map3dPaused() || !ctx.map3dReady() || ctx.replayActive() || !ctx.tracksVisible() || ctx.followFpvActive()) {
-    if (ctx.s3dTrackHeads().size) s3dClearTrackHeads();
-    return;
-  }
-  const now = performance.now();
-  if (now - ctx.s3dTrackHeadsAtMs < ctx.S3D_HEAD_UPDATE_MS()) return;
-  ctx.s3dTrackHeadsAtMs = now;
-  const seen = new Set();
-  let changed = false;
-  for (const [address, entry] of ctx.selectedTracks().entries()) {
-    const anchor = ctx.s3dTrackEndAnchor().get(address);
-    const pose = s3dLiveHeadPose(address);
-    const seg = s3dTrackHeadSegment(anchor, pose, s3dTrackGapPxFor(address));
-    // Unified ribbon: the strip tail follows the trimmed head pose in place
-    // (no separate head tube), and the strip's static shadow keeps a ground
-    // bridge so it stays joined to the gliding dot.
-    const liveStrip = s3dLiveStripLast(address);
-    if (liveStrip) {
-      const head0 = ctx.s3dTrackHeads().get(address);
-      if (head0) { group.remove(head0.mesh); ctx.s3dDisposeObject(head0.mesh); ctx.s3dTrackHeads().delete(address); }
-      s3dUpdateLiveStripTail(liveStrip, seg ? seg[1] : null);
-      // The strip's ground track connects through its own head: the last
-      // segment stretches onto the dot, so it glides with the marker in both
-      // directions and never draws past it.
-      s3dRemoveShadowBridge(address);
-      if (pose) s3dSyncStripShadowHead(liveStrip, pose.lon, pose.lat);
-      seen.add(address);
-      changed = true;
-      continue;
-    }
-    // The ground track follows the gliding head all the way to the ground
-    // spot under the marker (not just to the gap-trimmed tube end).
-    if (seg) s3dSyncShadowBridge(address, anchor, pose);
-    else s3dRemoveShadowBridge(address);
-    // Tube fallback: keep the last head mesh instead of deleting it when the
-    // marker is inside the gap (same flash as the strip tail had).
-    if (!seg) { if (ctx.s3dTrackHeads().has(address)) seen.add(address); continue; }
-    seen.add(address);
-    const color = entry.color || ctx.THEME.accent;
-    const sig = `${seg[1][0].toFixed(5)}|${seg[1][1].toFixed(5)}|${(seg[1][2] ?? 0).toFixed(0)}|${color}`;
-    const head = ctx.s3dTrackHeads().get(address);
-    if (head && head.sig === sig) continue;
-    if (head) { group.remove(head.mesh); ctx.s3dDisposeObject(head.mesh); ctx.s3dTrackHeads().delete(address); }
-    const curve = s3dCurveFromPoints(seg);
-    if (!curve) continue;
-    const radius = s3dLineRadius(seg, ctx.S3D_TRACK_PX());
-    if (!(radius > 0)) continue;
-    const geom = new THREE.TubeGeometry(curve, Math.min(64, Math.max(8, curve.points.length * 4)), radius, 5, false);
-    const mesh = new THREE.Mesh(geom, new THREE.MeshBasicMaterial({ color: new THREE.Color(ctx.s3dResolveColor(color, ctx.THEME.accent)), depthWrite: false }));
-    group.add(mesh);
-    ctx.s3dTrackHeads().set(address, { mesh, sig });
-    changed = true;
-  }
+  let removed = false;
   for (const [address, head] of ctx.s3dTrackHeads()) {
-    if (seen.has(address)) continue;
-    group.remove(head.mesh); ctx.s3dDisposeObject(head.mesh); ctx.s3dTrackHeads().delete(address);
-    changed = true;
+    group?.remove?.(head.mesh);
+    ctx.s3dDisposeObject?.(head.mesh);
+    ctx.s3dTrackHeads().delete(address);
+    removed = true;
   }
-  // Same sweep for ground bridges: a deselected track is no longer visited by
-  // the loop above, so its bridge used to linger in the scene until a full
-  // clear (replay exit, tracks hidden, FPV...).
   for (const key of [...s3dGroundTracks.keys()]) {
     if (!key.startsWith('bridge:')) continue;
-    if (seen.has(key.slice(7))) continue;
-    s3dGroundTrackDelete(key);
-    changed = true;
+    if (!ctx.selectedTracks().has(key.slice(7))) { s3dGroundTrackDelete(key); removed = true; }
   }
-  if (changed) {
+  if (removed) {
     try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
   }
 }
@@ -1444,6 +1394,8 @@ function s3dLiveStripLast(address) {
 }
 function s3dClearLiveLineStrips() {
   const group = ctx.s3dArrowLayer()?.lines?.tracks;
+  for (const [address, raf] of liveLegRevealRaf) { try { cancelAnimationFrame(raf); } catch (_) {} }
+  liveLegRevealRaf.clear();
   for (const [, strip] of liveLineStrips) {
     if (group && strip.mesh) group.remove(strip.mesh);
     ctx.s3dDisposeObject(strip.mesh);
@@ -1536,15 +1488,61 @@ function s3dEnsureLiveLineStripPart(address, segIndex, segCount, points, color) 
     homeLL: [lastPt.lat, lastPt.lon, Number.isFinite(lastPt.alt) ? lastPt.alt : 0],
   };
   liveLineStrips.set(key, rec);
-  // Start the tail at the trimmed lead endpoint, not the anchor, so a
-  // rebuild (every new fix) never shows a retracted lead until the next
-  // 90 ms head pass - that gap was the visible flash.
+  // Reveal only a newly appended real leg (newer last-fix timestamp). First
+  // build, window change, style swap and WebGL recovery keep the full draw.
   try {
-    const poseNow = s3dLiveHeadPose(address);
-    const segNow = poseNow ? s3dTrackHeadSegment(rec.homeLL, poseNow, s3dTrackGapPxFor(address)) : null;
-    if (segNow) s3dUpdateLiveStripTail(rec, segNow[1]);
+    const lastTs = points.length ? Number(points[points.length - 1][3]) : 0;
+    const prevTs = liveLegLastTs.get(address);
+    if (Number.isFinite(lastTs) && lastTs > 0) {
+      if (prevTs != null && lastTs > prevTs && points.length >= 2) {
+        const a = points[points.length - 2], b = points[points.length - 1];
+        const legM = Math.hypot(
+          (b[0] - a[0]) * 111320,
+          (b[1] - a[1]) * 111320 * Math.cos(a[0] * Math.PI / 180));
+        s3dRevealLiveStripLeg(address, rec, legM, [a[0], a[1], a[2]], [b[0], b[1], b[2]]);
+      }
+      liveLegLastTs.set(address, lastTs);
+    }
   } catch (_) {}
   return rec;
+}
+
+// Distance-clip reveal for a freshly appended live leg. The ribbon shader
+// discards fragments past uCurrentDist and the draped shadow clips via
+// revealDist, so the new true segment grows A->B smoothly instead of
+// popping in (user directive Dec 31 2026). The marker glide is independent.
+const liveLegRevealRaf = new Map(); // address -> raf id
+const liveLegLastTs = new Map();    // address -> last revealed fix timestamp (s)
+function s3dRevealLiveStripLeg(address, rec, legM, fromLL, toLL) {
+  const uniforms = rec?.mesh?.material?.uniforms;
+  const cum = rec?.plan?.cumDistM;
+  if (!uniforms?.uCurrentDist || !cum || !(cum.length > 1) || !(legM > 1)) return;
+  const total = cum[cum.length - 1];
+  if (!(total > 0)) return;
+  const start = Math.max(0, total - legM);
+  const dur = Math.max(700, Math.min(2500, (legM / 400) * 1000));
+  if (liveLegRevealRaf.has(address)) cancelAnimationFrame(liveLegRevealRaf.get(address));
+  const shadowKey = rec.shadow?.key || null;
+  const shEntry = shadowKey ? s3dGroundTracks.get(shadowKey) : null;
+  const shTotal = shEntry?.cumDistM?.length ? shEntry.cumDistM[shEntry.cumDistM.length - 1] : total;
+  const shStart = Math.max(0, shTotal - legM);
+  const t0 = performance.now();
+  // Apply the clipped start immediately so no fully-drawn frame flashes.
+  try { uniforms.uCurrentDist.value = start; } catch (_) {}
+  if (shadowKey) s3dGroundTrackSetReveal(shadowKey, shStart);
+  const step = () => {
+    const t = Math.max(0, Math.min(1, (performance.now() - t0) / dur));
+    try { uniforms.uCurrentDist.value = start + (total - start) * t; } catch (_) {}
+    if (shadowKey) s3dGroundTrackSetReveal(shadowKey, shStart + (shTotal - shStart) * t);
+    if (t < 1) {
+      liveLegRevealRaf.set(address, requestAnimationFrame(step));
+    } else {
+      liveLegRevealRaf.delete(address);
+      try { uniforms.uCurrentDist.value = total; } catch (_) {}
+      if (shadowKey) s3dGroundTrackSetReveal(shadowKey, shTotal);
+    }
+  };
+  liveLegRevealRaf.set(address, requestAnimationFrame(step));
 }
 // One strip per track segment, with the same preprocessing as the tube/2D
 // path: fold stationary GPS jitter (a parked tracker jittered into a zigzag
@@ -1566,8 +1564,9 @@ function s3dEnsureLiveLineStrip(address, entry) {
   for (let i = 0; i < segs.length; i++) {
     const isLast = i === segs.length - 1;
     // Only the newest segment ends at the marker: it carries the end trim
-    // that keeps the historical 40 px gap (older segments are pure history).
-    const points = isLast ? trimTrackEndByPx(segs[i], s3dTrackGapPxFor(address)) : segs[i];
+    // Keep the full last fix: the line ends at the last received point and
+    // the marker glides ahead on its own (no head lead to trim for).
+    const points = segs[i];
     const rec = s3dEnsureLiveLineStripPart(address, i, segs.length, points, entry.color);
     if (!rec) continue;
     want.add(`${address}#${i}`);
@@ -1639,16 +1638,12 @@ function s3dSyncLiveLineStrips() {
       continue;
     }
     seen.add(address);
-    // The anchor is the gap-trimmed end (what the strip and its shadow end
-    // at), not the raw last fix - the head segment keeps the 40 px gap.
+    // The anchor is the strip's last real fix; kept for compatibility with
+    // any external head/anchor readers (the live head lead itself is gone).
     const home = strip.homeLL;
     if (Array.isArray(home)) ctx.s3dTrackEndAnchor().set(address, [home[0], home[1], home[2]]);
-    // Shadow head is normally driven by the 90 ms head pass, but the marker
-    // glide loop stops when nothing moves - a stationary aircraft would keep
-    // a shadow ending at the last rebuild forever. Sync it here on every sync
-    // too (cheap: one coordinate).
-    const pose = s3dLiveHeadPose(address);
-    if (pose) s3dSyncStripShadowHead(strip, pose.lon, pose.lat);
+    // No marker-pose shadow head: the draped track ends at the last real fix
+    // and new legs reveal via s3dRevealLiveStripLeg (Dec 31 2026).
     s3dRefreshStripUniforms(strip.mesh);
   }
   for (const [key, strip] of [...liveLineStrips]) {

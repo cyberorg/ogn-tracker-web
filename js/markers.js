@@ -688,8 +688,8 @@ function ensureMarkerSmoothRaf() {
             }
             any = true;
           }
-          // Keep this aircraft's drawn track attached to its gliding marker.
-          if (addr) liveCtx.syncTrackHeadLine(addr, pose);
+          // The 2D track line is NOT stretched to the gliding marker: it ends
+          // at the last real fix and new legs reveal on fix arrival.
         }
         return;
       }
@@ -1055,45 +1055,52 @@ function syncLiveMarkers(visible, keep, now) {
       if (moved) {
         const trackEntry = liveCtx.selectedTracks().get(key);
         if (trackEntry && trackEntry.points) {
-          // The drawn line must end where the marker actually is, not at the
-          // raw packet fix. Seeding the dead-reckoner holds the marker at its
-          // previous pose and eases forward over several frames; appending the
-          // raw fix here made the line jump ahead of the marker. Keep the raw
-          // timestamp for dt/window math; only the position is the held pose.
-          const ex = m._liveExtrap;
-          // While followed, m._liveExtrap is never stepped (the marker is
-          // drawn from liveFollowSmooth), so its pose stays frozen at the
-          // first seed and every appended fix would repeat that stale point.
-          // Take the fix from the follow pose instead.
-          const fp = (liveCtx.followedAddress() && liveCtx.canonicalAddress(liveCtx.followedAddress()) === key)
-            ? liveCtx.liveFollowDisplayPos(key) : null;
-          const fix = [
-            Number.isFinite(fp?.lat) ? fp.lat : (Number.isFinite(ex?.lat) ? ex.lat : dispLat),
-            Number.isFinite(fp?.lon) ? fp.lon : (Number.isFinite(ex?.lon) ? ex.lon : dispLon),
-            Number.isFinite(fp?.alt) ? fp.alt : (Number.isFinite(ex?.alt) ? ex.alt : a.altitude),
-            Math.floor(a.receivedAtMs / 1000),
-          ];
-          trackEntry.points.push(fix);
-          // Online spike check: the appended point closes one trio - drop the
-          // middle point when it alternated away and back (see isTrackSpike).
-          trimTrackSpikeTail(trackEntry.points);
-          const cutoffSec = liveCtx.trackWindowCutoffSec(now, key);
-          let trimmed = 0;
-          while (trackEntry.points.length > liveCtx.LIVE_TRACK_MAX_POINTS() ||
-                 (trackEntry.points.length > 1 && Number(trackEntry.points[0][3] || 0) < cutoffSec)) {
-            trackEntry.points.shift();
-            trimmed++;
+          // Track geometry records REAL received fixes only. The marker's
+          // dead-reckoned/display glide is deliberately NOT written into the
+          // track: baking extrapolated poses (straight course/speed that
+          // overshoots turns) into the line produced sharp V "shoot-forward"
+          // legs the aircraft never flew (user directive Dec 31 2026). The
+          // line rests at the last real fix while the marker glides ahead;
+          // each new fix is revealed as a smooth growing leg.
+          const fixTs = Math.floor((Number(a.receivedAtMs) || Date.now()) / 1000);
+          const lastPt = trackEntry.points[trackEntry.points.length - 1];
+          const duplicate = !!lastPt && (
+            Math.abs(Number(lastPt[3]) - fixTs) <= 1 ||
+            (Math.abs(Number(lastPt[0]) - Number(a.lat)) < 1e-6 &&
+             Math.abs(Number(lastPt[1]) - Number(a.lon)) < 1e-6));
+          if (!duplicate && Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lon))) {
+            const fix = [
+              Number(a.lat),
+              Number(a.lon),
+              Number.isFinite(Number(a.altitude)) ? Number(a.altitude) : Number(lastPt?.[2]) || 0,
+              fixTs,
+            ];
+            trackEntry.points.push(fix);
+            // Online spike check: the appended point closes one trio - drop the
+            // middle point when it alternated away and back (see isTrackSpike).
+            trimTrackSpikeTail(trackEntry.points);
+            const cutoffSec = liveCtx.trackWindowCutoffSec(now, key);
+            let trimmed = 0;
+            while (trackEntry.points.length > liveCtx.LIVE_TRACK_MAX_POINTS() ||
+                   (trackEntry.points.length > 1 && Number(trackEntry.points[0][3] || 0) < cutoffSec)) {
+              trackEntry.points.shift();
+              trimmed++;
+            }
+            // Smoothly grow the new leg from the current line end to the real
+            // fix. Fall back to an instant append, then a full rebuild on any
+            // discontinuity (window trim / gap / unsupported layer).
+            let drawn = false;
+            if (!trimmed && typeof liveCtx.revealTrackLeg === 'function') {
+              drawn = liveCtx.revealTrackLeg(trackEntry, fix);
+            }
+            if (!drawn && !trimmed) drawn = liveCtx.appendLiveTrackTail(trackEntry, fix);
+            if (!drawn) {
+              if (trackEntry.layer) liveCtx.map().removeLayer(trackEntry.layer);
+              trackEntry.layer = liveCtx.buildTrackLayer(trackEntry.points, trackEntry.color);
+              liveCtx.addTrackLayerIfVisible(key, trackEntry);
+            }
+            tracksChanged = true;
           }
-          // Append-only fast path: a tail fix with no window trim or time gap
-          // can extend the existing polyline instead of rebuilding every live
-          // update. Any discontinuity keeps the full rebuild.
-          const appended = !trimmed && liveCtx.appendLiveTrackTail(trackEntry, fix);
-          if (!appended) {
-            if (trackEntry.layer) liveCtx.map().removeLayer(trackEntry.layer);
-            trackEntry.layer = liveCtx.buildTrackLayer(trackEntry.points, trackEntry.color);
-            liveCtx.addTrackLayerIfVisible(key, trackEntry);
-          }
-          tracksChanged = true;
         }
       }
       if (!liveCtx.isSpiderfied() && m._isEmergency !== emerg) {

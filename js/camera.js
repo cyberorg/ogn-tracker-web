@@ -717,8 +717,8 @@ const CC_TERRAIN_ATTACK_TAU_S = 2.0;    // exponential attack: clears any crest 
 const CC_TERRAIN_DECAY_MPS = 10;        // sink back after the crest, plus a
 const CC_TERRAIN_DECAY_LIFT_RATE = 0.05;// proportional term so big lifts settle
 const CC_TERRAIN_MAX_LIFT_M = 1800;     // covers big-relief crossings (lift is bounded by the terrain the drone's own path crosses)
-const CC_TERRAIN_CORRIDOR_MS = 48;      // corridor re-sample cadence (replay-speed scaled)
-const CC_TERRAIN_CORRIDOR_STEPS = 6;    // samples along the drone-eye → lead line
+const CC_TERRAIN_CORRIDOR_MS = 280;     // corridor re-sample cadence (replay-speed scaled); slew-smoothing bridges gaps
+const CC_TERRAIN_CORRIDOR_STEPS = 4;    // samples along the drone-eye → lead line (coarse is enough with margin + smoothing)
 const CC_TERRAIN_LOOKAHEAD_S = 8;       // forward probe beyond the lead point
 const CC_DEM_SMOOTH_TAU_S = 2.0;        // eased base-DEM term: short tau made the view ride every terrain bump (vertical wobble)
 // Replay-speed scaling lets the camera keep up at high playback rates, but it
@@ -746,6 +746,7 @@ let ccDemCenterAtMs = 0;
 let ccTerrainLift = 0;                  // current eased lift (m)
 let ccTerrainLiftAtMs = 0;
 let ccTerrainCorridorAtMs = 0;
+let ccTerrainSamplePos = null;           // last (lat,lng) a corridor sample was taken for
 let ccTerrainCorridorTarget = 0;
 let ccTerrainTargetSmooth = null;       // low-passed corridor target (m)
 let ccTerrainTargetAtMs = 0;
@@ -776,75 +777,91 @@ function ccFocusSpeedMs() {
 export function ccChaseElevation(dest, orientation) {
   try {
     if (!ctx.map3d()) return null;
-    const zoom = ctx.map3d().getZoom();
-    const pitchDeg = Number.isFinite(orientation?.pitch) ? orientation.pitch : Number(ctx.map3d().getPitch());
-    const bearing = Number.isFinite(orientation?.bearing) ? orientation.bearing : Number(ctx.map3d().getBearing());
-    const demCenter = ctx.rawTerrainMaxM(dest.lng, dest.lat);
-    if (!Number.isFinite(demCenter)) {
-      // No DEM under the lead point yet: hold the current elevation. Passing
-      // nothing would freeze stale state once tiles load, because clamping is
-      // off during chase.
-      const cur = lastAppliedCenterElevationM ?? ctx.map3d().getCenterElevation?.();
-      return Number.isFinite(cur) ? cur : null;
-    }
     const now = performance.now();
     const speedScale = ctx.replayActive() ? Math.max(1, ctx.replaySpeed()) : 1;
-    // Smooth the base DEM term as well: returning raw demCenter made the eye
-    // altitude jump tick-to-tick as the lead point swept terrain samples
-    // (fastest in turns, where the lead point sweeps laterally) — visible as
-    // whole-view shaking despite the slew-smoothed lift on top.
-    const dtDem = Math.min(0.4, Math.max(0.016, (now - (ccDemCenterAtMs || now)) / 1000));
-    ccDemCenterAtMs = now;
-    const smoothScale = Math.min(speedScale, CC_DEM_SMOOTH_SCALE_MAX);
-    if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
-    else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * smoothScale / CC_DEM_SMOOTH_TAU_S));
-    const demCenterSmooth = ccDemCenterSmooth;
-    if (now - ccTerrainCorridorAtMs >= CC_TERRAIN_CORRIDOR_MS / speedScale) {
+    // Camera-safety terrain read: single DEM sample (not the 5-sample marker
+    // footprint) to keep the cine/follow RAF loop cheap on mobile. Cached per
+    // quantized coord inside s3dQueryTerrainElevation; fall back to rawTerrainMaxM.
+    const terrainAt = (lng, lat) => {
+      const e = typeof ctx.rawTerrainElevation === 'function' ? ctx.rawTerrainElevation(lng, lat) : null;
+      return Number.isFinite(e) ? e : (typeof ctx.rawTerrainMaxM === 'function' ? ctx.rawTerrainMaxM(lng, lat) : null);
+    };
+    // Throttle terrain measurement (demCenter + corridor) — the per-frame slew
+    // smoothing below bridges gaps, so this doesn't jolt the camera. Resample on a
+    // fixed cadence (much cheaper than the old per-frame/48ms cadence); force an
+    // immediate resample when we have no sample yet.
+    const interval = CC_TERRAIN_CORRIDOR_MS / Math.max(1, speedScale);
+    const due = !ccTerrainCorridorAtMs || (now - ccTerrainCorridorAtMs >= interval);
+    const force = !ccTerrainSamplePos;
+    if (due || force) {
       ccTerrainCorridorAtMs = now;
-      const eye = camEyeFromCenter(dest.lat, dest.lng, demCenterSmooth, zoom, pitchDeg, bearing);
-      let corridorMax = demCenterSmooth;
-      if (eye) {
-        // Dense samples along the drone-eye → lead line: the 3-point corridor
-        // could step over a narrow crest and the guard popped on first
-        // contact (post-P1.0 probe: 69 corrected frames at the ridge).
-        const dLng = ((dest.lng - eye.lng + 540) % 360) - 180;
-        for (let i = 0; i <= CC_TERRAIN_CORRIDOR_STEPS; i++) {
-          const f = i / CC_TERRAIN_CORRIDOR_STEPS;
-          const y = eye.lat + (dest.lat - eye.lat) * f;
-          const x = s3dWrapLon(eye.lng + dLng * f);
-          const e = ctx.rawTerrainMaxM(x, y);
-          if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
+      ccTerrainSamplePos = { lat: dest.lat, lng: dest.lng };
+      const demCenter = terrainAt(dest.lng, dest.lat);
+      if (Number.isFinite(demCenter)) {
+        const zoom = ctx.map3d().getZoom();
+        const pitchDeg = Number.isFinite(orientation?.pitch) ? orientation.pitch : Number(ctx.map3d().getPitch());
+        const bearing = Number.isFinite(orientation?.bearing) ? orientation.bearing : Number(ctx.map3d().getBearing());
+        // Smooth the base DEM term: raw demCenter jumps as the lead point sweeps
+        // terrain samples (fastest in turns) — visible as whole-view shaking.
+        const dtDem = Math.min(0.6, Math.max(0.016, (now - (ccDemCenterAtMs || now)) / 1000));
+        ccDemCenterAtMs = now;
+        const smoothScale = Math.min(speedScale, CC_DEM_SMOOTH_SCALE_MAX);
+        if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
+        else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * smoothScale / CC_DEM_SMOOTH_TAU_S));
+        const demCenterSmooth = ccDemCenterSmooth;
+        const eye = camEyeFromCenter(dest.lat, dest.lng, demCenterSmooth, zoom, pitchDeg, bearing);
+        let corridorMax = demCenterSmooth;
+        if (eye) {
+          // Coarse samples along the drone-eye → lead line (corridor max) with a
+          // conservative margin; keeps mountain clearance without per-frame query storms.
+          const dLng = ((dest.lng - eye.lng + 540) % 360) - 180;
+          for (let i = 0; i <= CC_TERRAIN_CORRIDOR_STEPS; i++) {
+            const f = i / CC_TERRAIN_CORRIDOR_STEPS;
+            const y = eye.lat + (dest.lat - eye.lat) * f;
+            const x = s3dWrapLon(eye.lng + dLng * f);
+            const e = terrainAt(x, y);
+            if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
+          }
+          // Forward probe beyond the lead point: terrain the drone is about to
+          // cross, so the lift starts rising before the corridor reaches it.
+          const spd = ccFocusSpeedMs();
+          if (spd > 1 && Number.isFinite(bearing)) {
+            try {
+              const ahead = ctx.stationRangePointKm(dest.lat, dest.lng, bearing, (spd * CC_TERRAIN_LOOKAHEAD_S) / 1000);
+              if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
+                const e = terrainAt(ahead[1], ahead[0]);
+                if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
+              }
+            } catch {}
+          }
+          // Speed-aware margin also covers the guard's near-clipping-plane trigger,
+          // which fires before the eye itself is below the surface.
+          const margin = CC_TERRAIN_MARGIN_M + spd * CC_TERRAIN_MARGIN_SPEED_S;
+          const naturalEyeAlt = eye.alt;
+          ccTerrainCorridorMax = corridorMax;
+          const rawTarget = Math.min(CC_TERRAIN_MAX_LIFT_M, Math.max(0, corridorMax + margin - naturalEyeAlt));
+          // The corridor max steps as the swept line crosses ridges; chasing the
+          // raw target made the lift (and the whole view) hunt around it.
+          const tdt = Math.min(0.8, Math.max(0.016, (now - (ccTerrainTargetAtMs || now)) / 1000));
+          ccTerrainTargetAtMs = now;
+          ccTerrainTargetSmooth = ccTerrainTargetSmooth == null || !Number.isFinite(ccTerrainTargetSmooth)
+            ? rawTarget
+            : ccTerrainTargetSmooth + (rawTarget - ccTerrainTargetSmooth) * (1 - Math.exp(-tdt / CC_TERRAIN_TARGET_TAU_S));
+          ccTerrainCorridorTarget = ccTerrainTargetSmooth;
+        } else {
+          ccTerrainCorridorTarget = 0;
         }
-        // Forward probe beyond the lead point: terrain the drone is about to
-        // cross, so the lift starts rising before the corridor reaches it.
-        const spd = ccFocusSpeedMs();
-        if (spd > 1 && Number.isFinite(bearing)) {
-          try {
-            const ahead = ctx.stationRangePointKm(dest.lat, dest.lng, bearing, (spd * CC_TERRAIN_LOOKAHEAD_S) / 1000);
-            if (ahead && Number.isFinite(ahead[0]) && Number.isFinite(ahead[1])) {
-              const e = ctx.rawTerrainMaxM(ahead[1], ahead[0]);
-              if (Number.isFinite(e) && e > corridorMax) corridorMax = e;
-            }
-          } catch {}
-        }
-        // Speed-aware margin also covers the guard's near-clipping-plane trigger,
-        // which fires before the eye itself is below the surface.
-        const margin = CC_TERRAIN_MARGIN_M + spd * CC_TERRAIN_MARGIN_SPEED_S;
-        const naturalEyeAlt = eye.alt;
-        ccTerrainCorridorMax = corridorMax;
-        const rawTarget = Math.min(CC_TERRAIN_MAX_LIFT_M, Math.max(0, corridorMax + margin - naturalEyeAlt));
-        // The corridor max steps as the swept line crosses ridges; chasing the
-        // raw target made the lift (and the whole view) hunt around it.
-        const tdt = Math.min(0.5, Math.max(0.016, (now - (ccTerrainTargetAtMs || now)) / 1000));
-        ccTerrainTargetAtMs = now;
-        ccTerrainTargetSmooth = ccTerrainTargetSmooth == null || !Number.isFinite(ccTerrainTargetSmooth)
-          ? rawTarget
-          : ccTerrainTargetSmooth + (rawTarget - ccTerrainTargetSmooth) * (1 - Math.exp(-tdt / CC_TERRAIN_TARGET_TAU_S));
-        ccTerrainCorridorTarget = ccTerrainTargetSmooth;
+        ccTerrainDemCenter = demCenterSmooth;
       } else {
-        ccTerrainCorridorTarget = 0;
+        // No DEM under lead point yet: hold current elevation.
+        const cur = lastAppliedCenterElevationM ?? ctx.map3d().getCenterElevation?.();
+        if (!Number.isFinite(ccDemCenterSmooth) && Number.isFinite(cur)) ccDemCenterSmooth = cur;
       }
-      ccTerrainDemCenter = demCenterSmooth;
+    }
+    // No terrain sample yet at all: hold current elevation.
+    if (!Number.isFinite(ccDemCenterSmooth)) {
+      const cur = lastAppliedCenterElevationM ?? ctx.map3d().getCenterElevation?.();
+      return Number.isFinite(cur) ? cur : null;
     }
     // Slew toward the corridor target. Attack is exponential (time-constant):
     // a big crest demand clears in ~CC_TERRAIN_ATTACK_TAU_S regardless of its
@@ -1053,6 +1070,7 @@ export function resetChaseTerrainState() {
   ccTerrainLift = 0;
   ccTerrainLiftAtMs = 0;
   ccTerrainCorridorAtMs = 0;
+  ccTerrainSamplePos = null;
   ccTerrainCorridorTarget = 0;
   ccTerrainTargetSmooth = null;
   ccTerrainTargetAtMs = 0;

@@ -41,7 +41,7 @@ import { initFollowCamera, followFramingRadiusM, followFramingZoom2D, followFram
 import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './markers.js';
 import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile, renderTrackProfile, setTrackProfile, expandTrackProfile } from './profile-chart.js';
 import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, rawAglFor, aglActivityFromLiveHistory, aglActivityFromSelectedTrack, inferActivityFor, aircraftIsStationary, stationaryFreezeCandidate, stationaryDisplayPosFor, collapseStationaryRunsForDisplay } from './activity.js';
-import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
+import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, revealTrackLeg, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
 import { initIgcExport, igcCrc32, buildIgcText, buildIgcZip, downloadIgc } from './export.js';
 import { initViewMode, buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode } from './s3d-map.js';
 import { initExtrapolation, advanceExtrapTarget, s3dSeedLiveExtrapolation, s3dStepLiveExtrapolation } from './markers.js';
@@ -53,7 +53,7 @@ import { initS3dExtra, s3dPaintSkyEnv, s3dCreatePopupController } from './s3d-ma
 import { initMenuHover, bindDesktopMenuHover } from './prefs.js';
 import { initFeedBanner, renderFeedStatusBanner } from './live-data.js';
 import { initSearch, bumpSearchTextEpoch, search24hResults, search24hSeq, matchesAircraftSearch, updateSearchUi, fitToResults, hasViewportSearchMatches, effectiveSearch24hResults, clearSearch24h, searchPanel, searchToggle, openSearchPanel, closeSearchPanel } from './aircraft-list.js';
-import { initS3dMarkers, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
+import { initS3dMarkers, s3dMarkPositionsDirty, _s3dModels, _s3dModelsPromise, ensureS3DModels, s3dTemplateKey, s3dBuildMarkerTemplate, s3dCreateMarkerInstance, isFollowedLiveMarker, s3dEffectiveMarkerPos, s3dMarkerClearanceForItem, s3dSetCachedScreenProjection, s3dUpdateHaloScale, s3dInspectFocusedGlider, s3dInspectAddr, s3dInspectAt, s3dUpdateMarkerStateClasses, s3dUpdateMarkerFx, s3dUpdateDomMarkerPosition, s3dUpdateDomMarkerPositions, s3dMarkerColor, s3dMarkerPxForType, s3dBankCapRad, s3dRefreshMarkerStyle, s3dMarkerGeometry, s3dSyncMarkerGeometry, s3dRepaintQueued, s3dRequestRepaint, s3dUpsertDomMarker, s3dClearDomMarkers, s3dRemoveDomMarker, replayMarkerType, sync3DReplayPoints, sync3DReplayFieldPositions, sync3DReplayFocus, sync3DLive, s3dBulkZoomActive, s3dIsBulkPriority, s3dBulkReset, sync3DBulk, s3dRefreshBulkLayerColors, s3dBulkScheduleVerify, s3dBulkLabelPane, s3dBulkClearLabels, s3dBulkScheduleLabels, s3dBulkUpdateLabels, s3dUpdateDomLabelsCollision, s3dScheduleMarkerMotion, s3dRunDeferredLabelSync, s3dScheduleDeferredLabelSync, s3dScheduleLabelUpdate, s3dSetCameraMoving } from './s3d-markers.js';
 Object.assign(G, { replayFieldTracks, trimReplayStationaryStart, computeReplayTrackSegments, computeReplayRenderSegments, igcTimelineBounds, replayWindow, replayWindowStartForAnchor, currentReplayTrackIndex, syncReplayTrackMarks, syncReplayTrackUi, jumpToReplayTrack, syncReplayRangeButton, syncReplayDirectionButton, replayCameraModeName, followCameraModeName, noteCamTransition, setReplayCameraModeVars, setFollowCameraModeVars, syncReplayModeButton, syncReplayChaseButton, smoothChaseBearing, followModeTargetAddress, syncFollowModeButton, syncFollowChaseButton, replayChaseStartBearing, disableReplayCameraMode, disableReplayChase, setReplayCameraMode, setReplayChase, cycleReplayCameraMode, disableFollowCameraMode, disableFollowChase, setFollowCameraMode, setFollowChase, cycleFollowMode, cycleFollowCameraMode, syncReplayCollapseButton, setReplayBarCollapsed, syncReplayTimeToggle, syncReplayFollowLabel, replayTsFromSlider, updateReplaySliderFromTs, wrapReplayLon, replayCourseAt, igcParseLatLon, igcParseDate, igcHeaderValue, igcGuessAircraftType, igcTrackStats, parseIgcText, igcTrackColor, buildIgcReplayTrack, igcAllPoints, igcTimeBounds, igcEffectivePoint, interpolateTrackPointsAt, interpolateReplayFocusPosition, replayFocusLabel, formatReplayClock, locationTimeZone, formatClockAtZone, canonicalTimeZone, lastSeenClockText, replayTimeZonePosition, replayTimeZone, tzShortLabel, focusMetricText, liveFocusHudText, replayFocusHudText, focusHudHtml, replayFocusMetricsText, applyReplayHud, updateReplayTimeReadout, replayFocusFallbackPosition, updateReplayFocusMarker, noteReplaySeek, stopReplayPlayback, maybeLoadReplaySlice, startReplayPlayback, replayBufferState, replayTrackLayers, thinReplayPoints, replayWindowTrackPoints, syncReplayRenderWindow, replayTrackLineSignature, clearReplayTrackLayers, rebuildReplayTrackBase, replayProgressPoints, igcTrackProgressPoints, updateReplayProgressLine, updateReplayTrackLine, maybeUpdateReplayTrackLine, loadReplayTrack, loadReplaySlice, syncIgcReplayUi, syncIgcReplayWindow, importIgcFiles, closeReplayPopups, focusReplayAircraft, enrichedFocusPoints, enrichedCourseAt, s3dCorridorReadyThrough, s3dCorridorDebugState, cineSeekToStoryboard, setReplayMode });
 
 // Competitions live in comp.js. The import map (index.html) resolves ./comp.js
@@ -2111,6 +2111,7 @@ initLiveMarkers({
   trackWindowCutoffSec: (...a) => trackWindowCutoffSec(...a),
   LIVE_TRACK_MAX_POINTS: () => LIVE_TRACK_MAX_POINTS,
   appendLiveTrackTail: (...a) => appendLiveTrackTail(...a),
+  revealTrackLeg: (...a) => revealTrackLeg(...a),
   buildTrackLayer: (...a) => buildTrackLayer(...a),
   addTrackLayerIfVisible: (...a) => addTrackLayerIfVisible(...a),
   refreshMarkerPopup: (...a) => refreshMarkerPopup(...a),
@@ -3005,6 +3006,10 @@ function s3dCountFrame() {
 
 initS3dArrowLayer({
   s3dThree: (...a) => s3dThree(...a),
+  // The arrow layer toggles 's3d-model-visible' when a marker gains/loses its
+  // WebGL model. Signal that so the ground-spot cloud refreshes even when the
+  // low-zoom stationary-camera throttle would otherwise swallow the pass.
+  s3dModelClassChanged: () => { s3dMarkPositionsDirty(); s3dScheduleMarkerMotion(); },
   S3D_ARROWHEADS: () => S3D_ARROWHEADS,
   s3dPaintSkyEnv: (...a) => s3dPaintSkyEnv(...a),
   S3D_RAD: () => S3D_RAD,
@@ -4903,6 +4908,9 @@ initCinematic({
   camEyeFromCenter,
   inferActivityFor,
   getDisplayStatus,
+  serverNow: (...a) => serverNow(...a),
+  displaySeenMs: (...a) => displaySeenMs(...a),
+  liveSeenDotFreshMs: (...a) => liveSeenDotFreshMs(...a),
   cineSlowmoEnabled: () => cineSlowmoOn,
   cineSlowmoChanged: on => handleCineSlowmoChanged(on),
 });
@@ -5864,6 +5872,7 @@ initFollowCamera({
   ccChaseElevation: (...a) => ccChaseElevation(...a),
   camEyeFromCenter: (...a) => camEyeFromCenter(...a),
   rawTerrainMaxM: (...a) => rawTerrainMaxM(...a),
+  rawTerrainElevation: (...a) => rawTerrainElevation(...a),
   cineTracePush: (...a) => cineTracePush(...a),
   camProbeNote: (...a) => camProbeNote(...a),
   cineSubjectScreenPos: (...a) => cineSubjectScreenPos(...a),
@@ -6342,6 +6351,7 @@ initCamera({
   serverNow,
   canonicalAddress,
   rawTerrainMaxM,
+  rawTerrainElevation,
   s3dTerrainFootprintMaxM,
   stationRangePointKm,
   s3dViewportSize,
