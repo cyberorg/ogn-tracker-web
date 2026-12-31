@@ -2457,17 +2457,16 @@ function centerOnFollowed(force = false, animate = true, panDuration = 0.2, alig
     // replay keeps a shorter duration so the animation lands before its next
     // 200 ms update, while chase overlaps 240 ms eases for smooth sliding.
     // Chase/CC updates every tick; jumpTo avoids overlapping ease lag during circling.
-    // For replay chase/cine, always ease to keep move events firing (s3dCameraMoving).
-    // Live cine uses jumpTo like live chase: the director already rate-limits and
-    // eases every pose channel, while a restarted per-frame easeTo never reaches
-    // a new shot's target pose (Dec 30 2026). s3dSetCameraMoving now holds the
-    // moving state across the synchronous jumpTo move/moveend pair, so DOM SVG
-    // markers stay glued to their 3D projections in live cine too.
-    const isReplayCine = followCtx.replayActive() && (chaseActive || cine);
-    const ease3D = isReplayCine || (animate && !(chaseActive && !force));
+    // Cine (live and replay) uses jumpTo like chase: the director already
+    // rate-limits/eases every pose channel, while a restarted per-frame easeTo never
+    // reaches a new shot's target pose (Dec 30 2026). s3dSetCameraMoving holds across
+    // the synchronous jumpTo move/moveend pair so DOM SVG markers stay glued to 3D
+    // projections. Non-cine replay chase still eases to keep move events firing.
+    const isReplayChaseEase = followCtx.replayActive() && chaseActive && !cine;
+    const ease3D = isReplayChaseEase || (animate && !(chaseActive && !force) && !cine);
     const duration3D = force
       ? Math.round(panDuration * 1000)
-      : (isReplayCine ? Math.max(140, Math.round(panDuration * 500)) : Math.round(panDuration * 600));
+      : (isReplayChaseEase ? Math.max(140, Math.round(panDuration * 500)) : Math.round(panDuration * 600));
     const orientation = {};
     if (chaseActive) {
       if (!(followCtx.replayPanGestureActive && ccOnlyActive)) {
