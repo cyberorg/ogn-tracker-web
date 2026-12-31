@@ -1325,6 +1325,30 @@ function ensureFollowTrackSelected(address) {
   }
   followCtx.toggleSelection(address, false);
 }
+// Single chase-start framing (Dec 31 2026 dedup): zoom
+// REPLAY_CHASE_START_ZOOM, pitch REPLAY_CHASE_PITCH, Leaflet mirror at
+// zoom-1, camera stops armed so the jump's moveends read as programmatic.
+// Used by plain chase engagement (replay.js setFollowCameraMode /
+// setReplayCameraMode 'cc', via the G bridge) and by cine entry framing in
+// app.js. A finite bearingOverride wins (chase passes course / replay start
+// bearing); otherwise the current bearing is kept. Returns false when the
+// 3D map is not usable yet so deferred callers can retry.
+export function jumpToChaseStartFraming(bearingOverride = null) {
+  if (!followCtx.map3dReady() || !followCtx.map3dActive() || followCtx.map3dPaused() || !followCtx.map3d()) return false;
+  const zoom = followCtx.REPLAY_CHASE_START_ZOOM();
+  const bearing = bearingOverride != null && Number.isFinite(Number(bearingOverride))
+    ? Number(bearingOverride)
+    : (Number(followCtx.map3d().getBearing?.()) || 0);
+  try {
+    const before3D = followCtx.map3d().getCenter?.() || followCtx.map().getCenter();
+    followCtx.arm3DCameraStop(before3D.lng, before3D.lat, zoom);
+    followCtx.map3d().jumpTo({ zoom, pitch: followCtx.REPLAY_CHASE_PITCH(), bearing });
+    const before2D = followCtx.map().getCenter();
+    followCtx.armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
+    followCtx.map().setZoom(zoom - 1, { animate: false });
+  } catch (_) { return false; }
+  return true;
+}
 function focusFollowedOnMap(address) {
   const a = followCtx.findAircraftByAddress(address);
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;

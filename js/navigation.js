@@ -540,10 +540,11 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       ctx.map3d().jumpTo({ zoom: zoom3D });
       let camOpts = { center: [ground.lng, ground.lat] };
       if (centerExact) {
-        // List selection: centre exactly on the aircraft, no altitude/pitch
-        // correction or course offset. Matches the 2D path which centres on
-        // ground directly.
-        dest = ground;
+        // List selection: centre the rendered aircraft on screen. In a pitched
+        // 3D view the ground point at the camera centre projects the elevated
+        // aircraft above screen centre, so shift the centre by the altitude/
+        // pitch correction (but no course offset or bearing change).
+        dest = ctx.s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;
         camOpts.center = [dest.lng, dest.lat];
       } else {
         dest = ctx.s3dCameraCenterForPoint(a.lon, a.lat, a.altitude) || ground;

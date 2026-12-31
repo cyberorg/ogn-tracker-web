@@ -553,19 +553,7 @@ export function setReplayCameraMode(mode, opts = {}) {
   if (G.map3dReady && G.map3dActive) {
     const bearing = replayChaseStartBearing();
     G.chaseSmoothedBearing = Number.isFinite(bearing) ? ((bearing % 360) + 360) % 360 : null;
-    if (m === 'cc') {
-      const zoom = G.REPLAY_CHASE_START_ZOOM;
-      const before3D = G.map3d.getCenter?.() || G.map.getCenter();
-      G.arm3DCameraStop(before3D.lng, before3D.lat, zoom);
-      G.map3d.jumpTo({
-        zoom,
-        pitch: G.REPLAY_CHASE_PITCH,
-        bearing: Number.isFinite(bearing) ? bearing : (Number(G.map3d.getBearing?.()) || 0)
-      });
-      const before2D = G.map.getCenter();
-      G.armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
-      G.map.setZoom(zoom - 1, { animate: false });
-    }
+    if (m === 'cc') G.jumpToChaseStartFraming?.(bearing);
   }
   G.centerOnFollowed(true, true, 0.35, true);
   return true;
@@ -648,19 +636,7 @@ export function setFollowCameraMode(mode, opts = {}) {
     const course = Number(a?.course);
     const bearing = Number.isFinite(course) ? ((course % 360) + 360) % 360 : null;
     G.chaseSmoothedBearing = Number.isFinite(bearing) ? bearing : null;
-    if (m === 'cc') {
-      const zoom = G.REPLAY_CHASE_START_ZOOM;
-      const before3D = G.map3d.getCenter?.() || G.map.getCenter();
-      G.arm3DCameraStop(before3D.lng, before3D.lat, zoom);
-      G.map3d.jumpTo({
-        zoom,
-        pitch: G.REPLAY_CHASE_PITCH,
-        bearing: Number.isFinite(bearing) ? bearing : (Number(G.map3d.getBearing?.()) || 0)
-      });
-      const before2D = G.map.getCenter();
-      G.armLeafletCameraStop(before2D.lat, before2D.lng, zoom - 1);
-      G.map.setZoom(zoom - 1, { animate: false });
-    }
+    if (m === 'cc') G.jumpToChaseStartFraming?.(bearing);
   }
   G.centerOnFollowed(true, true, 0.35, true);
   return true;
