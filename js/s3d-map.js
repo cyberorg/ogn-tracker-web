@@ -1561,7 +1561,7 @@ async function ensure3DMap() {
           // hits, #diamondnum prefix otherwise. Point hits rebuild the
           // group-aware popup from the task (rendered features can't carry
           // the __group member list). app.js only dedupes/stacks.
-          const html = show.ctx.map()(p => (p.isPoint && p.tpIndex != null ? (ctx.taskTpPopupHtmlForIndex?.(p.tpIndex) || ctx.taskTpPopupHtml(p)) : ctx.taskTpPopupHtml(p))).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
+          const html = show.map(p => (p.isPoint && p.tpIndex != null ? (ctx.taskTpPopupHtmlForIndex?.(p.tpIndex) || ctx.taskTpPopupHtml(p)) : ctx.taskTpPopupHtml(p))).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">');
           st.popup.setHTML(html, html);
           st.popup.addTo(ctx.map3d);
           ctx.map3dDomPopupState().set(tKey, st);
