@@ -626,12 +626,13 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 #map3d .ogn-3d-bulk-label-pane,
 #map3d .ogn-3d-task-label-pane,
 #map3d .ogn-3d-task-bulk-label-pane{transition:opacity .12s linear, visibility 0s linear .12s}
-.ogn-3d-camera-moving .glider-label,
+.ogn-3d-camera-moving .ogn-3d-dom-marker:not(.show-name):not(.focused):not(.followed) .glider-label,
 .ogn-3d-camera-moving .ogn-3d-bulk-label-pane,
 .ogn-3d-camera-moving .ogn-3d-task-label-pane,
 .ogn-3d-camera-moving .ogn-3d-task-bulk-label-pane{opacity:0!important;visibility:hidden!important;transition:opacity .12s linear, visibility 0s linear .12s}
 .ogn-3d-camera-moving .ogn-3d-dom-marker.focused .glider-label,
-.ogn-3d-camera-moving .ogn-3d-dom-marker.followed .glider-label{opacity:1!important;visibility:visible!important;transition-delay:0s}
+.ogn-3d-camera-moving .ogn-3d-dom-marker.followed .glider-label,
+.ogn-3d-camera-moving .ogn-3d-dom-marker.show-name .glider-label{opacity:1!important;visibility:visible!important;transition-delay:0s}
 .ogn-3d-dom-marker.focused{z-index:20!important}
 .ogn-3d-dom-marker .glider-wrap{position:relative;width:calc(var(--marker-px,72px) * var(--marker-scale,1));height:calc(var(--marker-px,72px) * var(--marker-scale,1));background:transparent!important;border:0!important;box-shadow:none!important}
 /* Halo ring lives on the persistent outer marker element (::after), not the
