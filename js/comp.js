@@ -5293,7 +5293,8 @@ function bindCompTop10Panel(el) {
   });
   $('compTop10Share')?.addEventListener('click', e => {
     e.stopPropagation();
-    shareCompReplayLink();
+    try { G.updateUrlHash?.(true); } catch (_) {}
+    G.openShareViewModal?.();
   });
   $('compTop10List')?.addEventListener('wheel', e => e.stopPropagation(), { passive: true });
   head?.addEventListener('pointerdown', e => {
@@ -5320,6 +5321,18 @@ function bindCompTop10Panel(el) {
     e.preventDefault();
   });
 }
+function clampCompTop10ToView(el) {
+  const wrap = el?.offsetParent;
+  if (!wrap || !el || el.hidden) return;
+  const r = el.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+  if (!r.width || !r.height || !wr.width || !wr.height) return;
+  const l = parseFloat(el.style.left);
+  const t = parseFloat(el.style.top);
+  if (!Number.isFinite(l) || !Number.isFinite(t)) return;
+  const nl = Math.min(Math.max(4, l), Math.max(4, wr.width - r.width - 4));
+  const nt = Math.min(Math.max(4, t), Math.max(4, wr.height - r.height - 4));
+  if (Math.abs(nl - l) > 0.5 || Math.abs(nt - t) > 0.5) { el.style.left = `${nl}px`; el.style.top = `${nt}px`; el.style.right = 'auto'; el.style.bottom = 'auto'; }
+}
 function updateCompReplayTop10() {
   const el = $('compReplayTop10');
   if (!el) return;
@@ -5333,6 +5346,7 @@ function updateCompReplayTop10() {
   }
   el.hidden = compTop10Collapsed;
   syncCompTop10Launcher(compTop10Collapsed);
+  if (!compTop10Collapsed) clampCompTop10ToView(el);
   // Cheap gates first: a collapsed panel and the 250ms render throttle used to
   // sit AFTER the full member computation (sort + name lookups), so a hidden
   // or throttled panel still rebuilt the standings on every scoring tick.

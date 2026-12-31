@@ -485,7 +485,11 @@ export { markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH
 let liveCtx = null;
 
 function s3dMarkerSizeFactor() {
-  return liveCtx.S3D_MARKER_SIZE_FACTOR()[liveCtx.s3dMarkerSize] ?? 1;
+  const v = liveCtx.s3dMarkerSize;
+  if (v === 'true') return 1;
+  const n = Number(v);
+  if (Number.isFinite(n) && n > 0) return n;
+  return liveCtx.S3D_MARKER_SIZE_FACTOR()[v] ?? 1;
 }
 function ensureS3dMarkerFx(item) {
   if (!item?.el) return;
@@ -828,20 +832,60 @@ function syncS3dMarkerPrefs() {
   }
   document.body.classList.toggle('s3d-halo-off', !liveCtx.s3dHaloEnabled());
   document.querySelectorAll('.s3d-size-btn').forEach(btn => {
-    const active = btn.dataset.s3dSize === liveCtx.s3dMarkerSize;
+    const active = btn.dataset.s3dSize === String(liveCtx.s3dMarkerSize);
     btn.classList.toggle('active', active);
     btn.setAttribute('aria-pressed', String(active));
   });
+  const slider = liveCtx.$('s3dMarkerSize');
+  if (slider) slider.value = String(s3dMarkerSizeSliderPos(liveCtx.s3dMarkerSize));
+  const val = liveCtx.$('s3dMarkerSizeValue');
+  if (val) val.textContent = s3dMarkerSizeLabel(liveCtx.s3dMarkerSize);
   if (liveCtx.map3dActive() && liveCtx.map3dReady()) {
     liveCtx.s3dUpdateDomMarkerPositions();
     try { liveCtx.map3d()?.triggerRepaint?.(); } catch (_) {}
   }
 }
+function s3dMarkerSizeSliderPos(size) {
+  if (size === 'true') return 0;
+  const n = Number(size);
+  if (!Number.isFinite(n)) return 10;
+  if (n <= 1) return Math.round(Math.max(0.1, n) * 10); // 0.1..1.0 => 1..10
+  return Math.round(10 + (Math.min(3, n) - 1) * 5); // 1.0..3.0 => 10..20
+}
+function s3dMarkerSizeFromSlider(pos) {
+  const p = Math.max(0, Math.min(20, Math.round(Number(pos) || 0)));
+  if (p <= 0) return 'true';
+  if (p <= 10) {
+    const n = p / 10;
+    return n === 1 ? '1' : n.toFixed(1);
+  }
+  const n = 1 + (p - 10) * 0.2;
+  return n === Math.round(n) ? String(Math.round(n)) : n.toFixed(1);
+}
+function s3dMarkerSizeLabel(size) {
+  if (size === 'true') return 'True';
+  const n = Number(size);
+  if (!Number.isFinite(n)) return 'L';
+  if (Math.abs(n - 1) < 0.001) return 'L (1.0×)';
+  return `${n.toFixed(1)}×`;
+}
 function setS3dMarkerSize(size) {
-  if (!['S', 'M', 'L', 'true'].includes(size) || liveCtx.s3dMarkerSize === size) return;
-  liveCtx.s3dMarkerSize = size;
-  liveCtx.savedS3dMarkerSize = size;
-  liveCtx.s3dTrueScaleEnabled = size === 'true';
+  let v = size;
+  if (v === 'S') v = '0.5';
+  if (v === 'M') v = '0.7';
+  if (v === 'L') v = '1';
+  if (v !== 'true') {
+    const n = Number(v);
+    if (!Number.isFinite(n) || n <= 0) return;
+    v = String(Math.max(0.1, Math.min(3, Math.round(n * 10) / 10)));
+    if (v.endsWith('.0')) v = String(Number(v)); // keep 1.0 as 1? no, normalize below
+    // normalize 1 -> '1'
+    if (Math.abs(Number(v) - 1) < 0.001) v = '1';
+  }
+  if (String(liveCtx.s3dMarkerSize) === String(v)) return;
+  liveCtx.s3dMarkerSize = v;
+  liveCtx.savedS3dMarkerSize = v;
+  liveCtx.s3dTrueScaleEnabled = v === 'true';
   liveCtx.saveMenuPrefs();
   syncS3dMarkerPrefs();
   if (liveCtx.map3dActive()) liveCtx.sync3DTracks();
@@ -1155,7 +1199,7 @@ export function initLiveMarkers(c) {
   liveCtx = c;
 }
 
-export { s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping };
+export { s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, s3dMarkerSizeFromSlider, s3dMarkerSizeLabel, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping };
 
 // Live position extrapolation: dead-reckoning live markers between polls and
   // advancing the eased extrapolation target. Extracted from app.js Dec 21 2026.

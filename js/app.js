@@ -38,7 +38,7 @@ import { initAircraftList, aircraftRowFacts, rowSignature, buildRowHtml, renderA
 import { initWebglRecovery, bindWebglContextRecovery, s3dContextIsLost, s3dScheduleHealthRecheck, s3dCheck3DHealth, s3dRecreate3DMap, recoverAfterResume } from './s3d-map.js';
 import { initS3dArrowLayer, s3dCreateArrowLayer } from './s3d-map.js';
 import { initFollowCamera, followFramingRadiusM, followFramingZoom2D, followFramingZoom3D, activeFollowAddress, followChasePitchTarget, syncChaseTerrainPitch, smoothCameraAltitude, pointOutsideFollowBand, pauseFollowCentering, stop3DFollowAlign, align3DFollowedMarker, start3DFollowAlign, unclusterFollowedMarker, ensureFollowTrackSelected, focusFollowedOnMap, liveFollowExtrapMaxAgeMs, liveFollowTurnRateCap, resetLiveFollowSmooth, stepLiveFollowSmooth, liveFollowDisplayPos, ensureLiveFollowSmoothRaf, stopLiveFollowSmoothRaf, chaseCourseForMode, chaseLeadCameraCenter, centerOnFollowed, isFollowedMapMarker } from './camera.js';
-import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './markers.js';
+import { initLiveMarkers, s3dMarkerSizeFactor, ensureS3dMarkerFx, clear3DReplayFollowMarkers, s3dLabelGridCells, sync3DSatLabels, ensureMarkerSmoothRaf, syncS3dMarkerPrefs, setS3dMarkerSize, s3dMarkerSizeFromSlider, showLastKnownAlertMarker, isActiveSelectionMarker, selectedTypeLabels, ensureSearchResultMarker, syncLiveMarkers, finishMarkerBookkeeping } from './markers.js';
 import { initProfileChart, syncProfileLauncher, barogramChart, barogramScrubIndex, updatePopupBarogram, applyProfilePosition, renderProfile, fmtDatumDistKm, profileReadoutTextWidth, noteProfileDatumInteraction, setProfile, renderTrackProfile, setTrackProfile, expandTrackProfile } from './profile-chart.js';
 import { initActivity, aglEnsureStationary, aglMedian, aglActivityFromSamples, rawAglFor, aglActivityFromLiveHistory, aglActivityFromSelectedTrack, inferActivityFor, aircraftIsStationary, stationaryFreezeCandidate, stationaryDisplayPosFor, collapseStationaryRunsForDisplay } from './activity.js';
 import { initTracks, syncClearTracksButton, addTrackLayerIfVisible, setTracksVisible, pickTrackColor, varioColor, varioSegmentColor, roundedTrackPoints, varioPolylineRuns, buildTrackLayer, redrawAllTracks, refreshReplaySelectedTrackLayers, isTrackVisible, removeTrackHeadLine, syncTrackHeadLine, syncVarioSoundState, removeTrack, clearAllTracks, normalizeBircomTrackPoints, fetchBircomTrackPoints, buildTrackQuery, appendLiveTrackTail, revealTrackLeg, readTrackPayload, loadTrack, splitTrackSegments, fetchFullTrackPoints, recolorTrack, onTrackColorChange } from './tracks.js';
@@ -438,9 +438,11 @@ let savedS3dHaloEnabled = true;
 // of each track tube mesh.
 let s3dTrackShadow = true;
 let savedS3dTrackShadow = true;
-let s3dMarkerSize = 'L'; // 'S' | 'M' | 'L' | 'true'
-let savedS3dMarkerSize = 'L';
+let s3dMarkerSize = '1'; // 'true' or numeric multiplier string (1=L .. 3)
+let savedS3dMarkerSize = '1';
 let s3dTrueScaleEnabled = false; // derived: s3dMarkerSize === 'true'
+let s3dLabelSize = 1.0; // 1.0..4.0 for 3D vertical name labels + HUD line
+let savedS3dLabelSize = 1.0;
 // Cinematic camera (opt-in layer over chase, live + replay; shared toggle).
 let cinematicMode = false;
 // Replay-bar toggle: cap replay speed at 1x in strong climbs (director-driven).
@@ -507,15 +509,23 @@ try {
     savedS3dTrackShadow = prefs.s3dTrackShadow;
     s3dTrackShadow = prefs.s3dTrackShadow;
   }
-  if (['S', 'M', 'L', 'true'].includes(prefs.s3dMarkerSize)) {
-    savedS3dMarkerSize = prefs.s3dMarkerSize;
-    s3dMarkerSize = prefs.s3dMarkerSize;
+  const msRaw = prefs.s3dMarkerSize;
+  if (msRaw === 'true' || ['S','M','L'].includes(msRaw)) {
+    savedS3dMarkerSize = msRaw === 'S' ? '0.5' : msRaw === 'M' ? '0.7' : msRaw === 'L' ? '1' : 'true';
+    s3dMarkerSize = savedS3dMarkerSize;
+  } else if (Number.isFinite(Number(msRaw)) && String(msRaw).trim() !== '') {
+    const n = Math.max(0.1, Math.min(3, Math.round(Number(msRaw) * 10) / 10));
+    savedS3dMarkerSize = Math.abs(n - 1) < 0.001 ? '1' : String(n);
+    s3dMarkerSize = savedS3dMarkerSize;
   } else if (typeof prefs.s3dTrueScaleEnabled === 'boolean') {
-    // Migrate the old True Scale toggle into the 4-way size preference.
-    savedS3dMarkerSize = prefs.s3dTrueScaleEnabled ? 'true' : 'L';
+    savedS3dMarkerSize = prefs.s3dTrueScaleEnabled ? 'true' : '1';
     s3dMarkerSize = savedS3dMarkerSize;
   }
   s3dTrueScaleEnabled = s3dMarkerSize === 'true';
+  if (Number.isFinite(Number(prefs.s3dLabelSize)) && String(prefs.s3dLabelSize).trim() !== '') {
+    s3dLabelSize = Math.max(1, Math.min(4, Math.round(Number(prefs.s3dLabelSize) * 10) / 10));
+    savedS3dLabelSize = s3dLabelSize;
+  }
   if (typeof prefs.replayLabelsHidden === 'boolean') {
     savedReplayLabelsHidden = prefs.replayLabelsHidden;
     replayLabelsHidden = prefs.replayLabelsHidden;
@@ -631,9 +641,14 @@ initPrefs({
   set savedS3dHaloEnabled(v) { savedS3dHaloEnabled = v; },
   get savedS3dMarkerSize() { return savedS3dMarkerSize; },
   set savedS3dMarkerSize(v) { savedS3dMarkerSize = v; },
+  get savedS3dLabelSize() { return savedS3dLabelSize; },
+  set savedS3dLabelSize(v) { savedS3dLabelSize = v; },
+  get s3dLabelSize() { return s3dLabelSize; },
+  set s3dLabelSize(v) { s3dLabelSize = v; },
   get s3dTrueScaleEnabled() { return s3dTrueScaleEnabled; },
   set s3dTrueScaleEnabled(v) { s3dTrueScaleEnabled = v; },
   syncS3dMarkerPrefs: (...a) => syncS3dMarkerPrefs(...a),
+  syncS3dLabelSizeUi: (...a) => syncS3dLabelSizeUi(...a),
   get savedTracksVisible() { return savedTracksVisible; },
   set savedTracksVisible(v) { savedTracksVisible = v; },
   get savedLabelsMode() { return savedLabelsMode; },
@@ -9528,9 +9543,8 @@ $('btnTrackVario').addEventListener('click', () => setTrackColorMode(true));
 $('btnBaro').addEventListener('click', () => setBaroEnabled(!baroEnabled));
 $('btnHalo')?.addEventListener('click', () => setS3dHaloEnabled(!s3dHaloEnabled));
 $('btnTrackShadow')?.addEventListener('click', () => setS3dTrackShadow(!s3dTrackShadow));
-document.querySelectorAll('.s3d-size-btn').forEach(btn => {
-  btn.addEventListener('click', () => setS3dMarkerSize(btn.dataset.s3dSize));
-});
+$('s3dMarkerSize')?.addEventListener('input', (e) => setS3dMarkerSize(s3dMarkerSizeFromSlider(e.target.value)));
+$('s3dLabelSize')?.addEventListener('input', (e) => setS3dLabelSize(Number(e.target.value) / 10));
 document.querySelectorAll('.labels-mode-btn').forEach(btn => {
   btn.addEventListener('click', () => setReplayLabelsMode(btn.dataset.labelsMode));
 });
@@ -10513,7 +10527,8 @@ function captureAppSettings() {
     hc: !!s3dHighContrast,
     hl: !!s3dHaloEnabled,
     sh: !!s3dTrackShadow,
-    ms: String(s3dMarkerSize || 'L'),
+    ms: String(s3dMarkerSize || '1'),
+    lz: Number(s3dLabelSize || 1),
     np: !!notifyPinnedEnabled,
     ns: !!notifyStarredEnabled,
   };
@@ -10568,7 +10583,8 @@ function applyAppSettings(s) {
   if (typeof s.hc === 'boolean') setS3dHighContrast(s.hc);
   if (typeof s.hl === 'boolean') setS3dHaloEnabled(s.hl);
   if (typeof s.sh === 'boolean') setS3dTrackShadow(s.sh);
-  if (['S', 'M', 'L', 'true'].includes(s.ms)) setS3dMarkerSize(s.ms);
+  if (s.ms === 'true' || ['S','M','L'].includes(s.ms) || (Number.isFinite(Number(s.ms)) && Number(s.ms) > 0)) setS3dMarkerSize(String(s.ms));
+  if (Number.isFinite(Number(s.lz))) setS3dLabelSize(Number(s.lz));
   if (typeof s.np === 'boolean') notifyPinnedEnabled = s.np;
   if (typeof s.ns === 'boolean') notifyStarredEnabled = s.ns;
   try { syncUnitButtons(); } catch (_) {}
@@ -10670,6 +10686,7 @@ function normalizeAppSettings(s) {
     hl: !!src.hl,
     sh: !!src.sh,
     ms: String(src.ms ?? ''),
+    lz: Number(src.lz ?? 1),
     np: !!src.np,
     ns: !!src.ns,
   };
@@ -10747,6 +10764,21 @@ function showShareSettingsPrompt(pending) {
   wrap.appendChild(el);
   shareSettingsPromptEl = el;
 }
+function syncS3dLabelSizeUi() {
+  document.documentElement.style.setProperty('--s3d-label-scale', String(s3dLabelSize));
+  const slider = $('s3dLabelSize');
+  if (slider) slider.value = String(Math.round(s3dLabelSize * 10));
+  const val = $('s3dLabelSizeValue');
+  if (val) val.textContent = `${s3dLabelSize.toFixed(1)}×`;
+}
+function setS3dLabelSize(size) {
+  const n = Math.max(1, Math.min(4, Math.round(Number(size) * 10) / 10));
+  if (Math.abs(n - s3dLabelSize) < 0.001) { syncS3dLabelSizeUi(); return; }
+  s3dLabelSize = n;
+  savedS3dLabelSize = n;
+  saveMenuPrefs();
+  syncS3dLabelSizeUi();
+}
 function syncShareUrlPreview(url) {
   const el = $('shareUrlPreview');
   if (el) el.value = url || buildShareUrl(readShareOptionsFromUi ? normalizeShareOptions(shareOptions) : shareOptions);
@@ -10778,6 +10810,7 @@ function openShareViewModal() {
   if (status) status.textContent = '';
   syncShareUrlPreview();
 }
+G.openShareViewModal = openShareViewModal;
 function closeShareViewModal() {
   if (!shareViewModal || shareViewModal.hidden) return;
   shareViewModal.hidden = true;

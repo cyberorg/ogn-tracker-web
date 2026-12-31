@@ -14,7 +14,8 @@ function isDefaultPrefsState() {
     !ctx.baroEnabled &&
     ctx.s3dHaloEnabled &&
     ctx.s3dTrackShadow &&
-    ctx.s3dMarkerSize === 'L' &&
+    (ctx.s3dMarkerSize === '1' || ctx.s3dMarkerSize === 'L') &&
+    Number(ctx.s3dLabelSize || 1) === 1 &&
     ctx.tracksVisible &&
     ctx.labelsMode === 'declutter' &&
     isMetricPreset();
@@ -76,6 +77,7 @@ function saveMenuPrefs() {
       ['s3dHaloEnabled']: ctx.s3dHaloEnabled,
       ['s3dTrackShadow']: ctx.s3dTrackShadow,
       ['s3dMarkerSize']: ctx.s3dMarkerSize,
+      ['s3dLabelSize']: ctx.s3dLabelSize,
       s3dTrueScaleEnabled: ctx.s3dMarkerSize === 'true'
     }));
   } catch (e) {}
@@ -113,6 +115,8 @@ function applySavedMenuPrefs() {
   ctx.s3dMarkerSize = ctx.savedS3dMarkerSize;
   ctx.s3dTrueScaleEnabled = ctx.s3dMarkerSize === 'true';
   ctx.syncS3dMarkerPrefs();
+  if (typeof ctx.savedS3dLabelSize === 'number') ctx.s3dLabelSize = ctx.savedS3dLabelSize;
+  ctx.syncS3dLabelSizeUi?.();
   ctx.tracksVisible = ctx.savedTracksVisible;
   syncTrackLayersOnMap();
   syncTrackModeButtons();
@@ -152,9 +156,11 @@ function resetFilters(restoreDefaults = false) {
   ctx.s3dHaloEnabled = true;
   ctx.savedS3dTrackShadow = true;
   ctx.s3dTrackShadow = true;
-  ctx.savedS3dMarkerSize = 'L';
-  ctx.s3dMarkerSize = 'L';
+  ctx.savedS3dMarkerSize = '1';
+  ctx.s3dMarkerSize = '1';
   ctx.s3dTrueScaleEnabled = false;
+  ctx.savedS3dLabelSize = 1;
+  ctx.s3dLabelSize = 1;
   ctx.savedTracksVisible = true;
   ctx.tracksVisible = true;
   ctx.savedReplayLabelsHidden = false;

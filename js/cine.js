@@ -3178,7 +3178,11 @@ function cineButtonUiState() {
   // selection POOL (2+ selected) or a competition field. A single selection is
   // the subject the next tap follows (see the click handler), so the button
   // must stay unlit until that tap actually starts the chase.
-  const tourRunning = cineExtraCtx.cinematicMode() && !following && (cineExtraCtx.cineSelectionPoolActive() || tourReady);
+  // Comp/selection tour context keeps the button stable: tourReady can blip
+  // during replay point/ranking rebuilds, which would otherwise hide an active
+  // cine tour mid-replay.
+  const tourContext = cineExtraCtx.cineSelectionPoolActive() || compActive;
+  const tourRunning = cineExtraCtx.cinematicMode() && !following && tourContext;
   const running = !!cineExtraCtx.cinematicMode() && (chaseRunning || tourRunning);
   // Always show while running: a subject that momentarily has no fix (replay
   // gap), gets pruned, or a paused map must never strand the user with no

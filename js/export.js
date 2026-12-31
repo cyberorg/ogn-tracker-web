@@ -402,6 +402,68 @@ export function initExport(ctx) {
         c2d.restore();
       } catch (_) {}
     };
+    // Comp replay top-10 panel, when visible on screen.
+    const drawTop10 = () => {
+      try {
+        const el = $('compReplayTop10');
+        if (!el || el.hidden) return;
+        const rect = el.getBoundingClientRect?.();
+        const { s, ox, oy, cRect } = cssScale();
+        if (!rect || !cRect || rect.width < 10 || rect.height < 10) return;
+        const w = rect.width * s, h = rect.height * s;
+        const x = Math.max(0, Math.min(outW - w, (rect.left - cRect.left) * s + ox));
+        const y = Math.max(0, Math.min(outH - h, (rect.top - cRect.top) * s + oy));
+        const padX = 8 * s;
+        c2d.save();
+        c2d.fillStyle = 'rgba(15,23,42,.62)';
+        c2d.strokeStyle = 'rgba(148,163,184,.35)';
+        c2d.lineWidth = Math.max(1, s);
+        c2d.beginPath();
+        if (c2d.roundRect) c2d.roundRect(x, y, w, h, 9 * s); else c2d.rect(x, y, w, h);
+        c2d.fill(); c2d.stroke();
+        c2d.font = `800 ${Math.max(8, Math.round(10 * s))}px system-ui, sans-serif`;
+        c2d.fillStyle = '#ffb300';
+        c2d.textBaseline = 'top';
+        c2d.textAlign = 'left';
+        c2d.fillText('TOP 10', x + padX, y + 6 * s);
+        const unit = ($('compTop10Unit')?.textContent || 'km').trim();
+        c2d.font = `700 ${Math.max(8, Math.round(10 * s))}px system-ui, sans-serif`;
+        c2d.fillStyle = '#cbd5e1';
+        c2d.textAlign = 'right';
+        c2d.fillText(unit, x + w - padX, y + 6 * s);
+        c2d.textAlign = 'left';
+        const rows = [...el.querySelectorAll('.comp-top10-row')];
+        const rowH = 14.85 * s;
+        let ry = y + 24 * s;
+        const maxRy = y + h - 4 * s;
+        for (let i = 0; i < rows.length && ry + rowH <= maxRy + 1; i++) {
+          const row = rows[i];
+          const rank = row.querySelector('.comp-top10-rank')?.textContent?.trim() || String(i + 1);
+          const name = row.querySelector('.comp-top10-name')?.textContent?.trim() || '';
+          const km = row.querySelector('.comp-top10-km')?.textContent?.trim() || '';
+          c2d.font = `800 ${Math.max(8, Math.round(11 * s))}px system-ui, sans-serif`;
+          c2d.fillStyle = '#57d3b0';
+          c2d.fillText(rank, x + padX, ry);
+          c2d.font = `400 ${Math.max(8, Math.round(11 * s))}px system-ui, sans-serif`;
+          c2d.fillStyle = '#e2e8f0';
+          const nameX = x + padX + 20 * s;
+          const kmW = km ? (c2d.font = `400 ${Math.max(8, Math.round(11 * s))}px system-ui, sans-serif`, c2d.measureText(km).width) : 0;
+          const nameMax = Math.max(10, w - padX - 20 * s - kmW - 10 * s);
+          let nameDraw = name;
+          while (nameDraw.length > 1 && c2d.measureText(nameDraw).width > nameMax) nameDraw = nameDraw.slice(0, -1);
+          if (nameDraw !== name && nameDraw.length > 1) nameDraw = nameDraw.slice(0, -1) + '…';
+          c2d.fillText(nameDraw, nameX, ry);
+          if (km) {
+            c2d.fillStyle = '#cbd5e1';
+            c2d.textAlign = 'right';
+            c2d.fillText(km, x + w - padX, ry);
+            c2d.textAlign = 'left';
+          }
+          ry += rowH;
+        }
+        c2d.restore();
+      } catch (_) {}
+    };
     // Terrain profile panel, only while it is on screen.
     const drawProfile = () => {
       try {
@@ -449,7 +511,7 @@ export function initExport(ctx) {
         c2d.restore();
       } catch (_) {}
     };
-    return { drawTag, drawFocusHud, drawHud, drawProfile };
+    return { drawTag, drawFocusHud, drawHud, drawTop10, drawProfile };
   };
   // Manual interactive capture: realtime recording of the map while the user
   // drives playback and camera freely (any 3D camera). Clicking the button
@@ -1040,6 +1102,7 @@ export function initExport(ctx) {
       overlays.drawTag();
       overlays.drawFocusHud();
       overlays.drawHud();
+      overlays.drawTop10();
       overlays.drawProfile();
       return true;
     };

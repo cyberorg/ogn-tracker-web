@@ -793,7 +793,8 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
   #mapFilterToggle,
   #btnCycleSavedLocation,
   #btnToolbarMenu,
-  #compReplayTop10,
+  #followControls,
+  #cineBtn,
   #varioLegend,
   #profileLauncher,
   #trackProfileLauncher,
@@ -836,7 +837,7 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .comp-top10-toggle{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;font-size:11px;line-height:1;cursor:pointer}
 .comp-top10-share{flex:none;width:18px;height:18px;padding:0;border:0;background:none;color:inherit;cursor:pointer;display:grid;place-items:center;line-height:1}
 .comp-top10-share svg{display:block}
-.comp-top10-list{max-height:calc(10 * 1.35em + 6px);overflow-y:auto;overscroll-behavior:contain;padding:0 8px 6px;touch-action:pan-y}
+.comp-top10-list{max-height:calc(10 * 1.35em + 10px);overflow-y:auto;overscroll-behavior:contain;padding:0 8px 6px;touch-action:pan-y}
 
 .comp-top10-row{display:flex;gap:6px;align-items:baseline}
 .comp-top10-rank{width:16px;text-align:right;font-weight:800;color:var(--accent)}
@@ -1580,3 +1581,11 @@ details.comp-meta[open] > summary{margin-bottom:10px;}
 .share-code-input::placeholder { color: var(--muted-light); }
 .share-url-preview { width: 100%; box-sizing: border-box; padding: 6px 8px; border-radius: 8px; border: 1px solid var(--line); background: var(--bg); color: var(--muted-light); font: inherit; font-size: 11px; cursor: pointer; }
 .share-url-preview:focus { color: var(--text); outline: 1px solid var(--focus); }
+
+/* 3D marker/label size sliders */
+.s3d-size-slider{width:100%;margin-top:4px;accent-color:var(--accent)}
+.menu-inline-head-stack{display:flex;flex-direction:column;align-items:stretch}
+.menu-inline-value{margin-left:auto;font-weight:700;color:#cbd5e1;font-variant-numeric:tabular-nums}
+:root{--s3d-label-scale:1}
+.ogn-3d-dom-marker .glider-label{font-size:calc(9px * var(--s3d-label-scale,1));max-height:calc(190px * var(--s3d-label-scale,1))}
+.ogn-3d-dom-marker .focus-hud .hud-line{font-size:calc(10px * var(--s3d-label-scale,1));max-width:calc(280px * var(--s3d-label-scale,1))}
