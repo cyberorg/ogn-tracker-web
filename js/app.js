@@ -9999,13 +9999,29 @@ $('btnHardRefresh')?.addEventListener('click', async (event) => {
   // registers a fresh worker. No cache wiping here.
   let changed = false;
   const onChange = () => { changed = true; };
+  const askSkip = (w) => { try { w?.postMessage({ type: 'SKIP_WAITING' }); } catch (_) {} };
   try {
+    // Suppress the "Update available" banner during this intentional refresh
+    // (index.html showUpdateBanner() honours this key).
+    try { sessionStorage.setItem('ogn_sw_update_tapped_at', String(Date.now())); } catch (_) {}
     if ('serviceWorker' in navigator) {
       navigator.serviceWorker.addEventListener('controllerchange', onChange);
       const reg = await navigator.serviceWorker.getRegistration();
       if (reg) {
+        // A worker found by update() may still be installing; skip it once ready.
+        reg.addEventListener('updatefound', () => {
+          const nw = reg.installing;
+          if (!nw) return;
+          nw.addEventListener('statechange', () => {
+            if (nw.state === 'installed') askSkip(nw);
+          });
+        }, { once: true });
         await reg.update().catch(() => {});
-        if (reg.waiting) reg.waiting.postMessage({ type: 'SKIP_WAITING' });
+        const w = reg.waiting || reg.installing;
+        if (w) {
+          if (w.state === 'installed') askSkip(w);
+          else w.addEventListener('statechange', () => { if (w.state === 'installed') askSkip(w); }, { once: true });
+        }
       }
       await new Promise(r => setTimeout(r, 3000));
       navigator.serviceWorker.removeEventListener('controllerchange', onChange);

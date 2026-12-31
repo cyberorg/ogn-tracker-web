@@ -1599,6 +1599,9 @@ function s3dScheduleMarkerMotion() {
     if (now - s3dLastMarkerMotionMs >= S3D_MARKER_MOTION_INTERVAL_MS || !moving) {
       s3dLastMarkerMotionMs = now;
       s3dUpdateDomMarkerPositions();
+      // Refresh label visibility/collision while the camera moves (cine/chase):
+      // positions update continuously, but deferred label sync is one-shot.
+      if (moving) s3dUpdateDomLabelsCollision();
     }
     // Re-schedule while the camera keeps moving.
     if (moving) s3dScheduleMarkerMotion();

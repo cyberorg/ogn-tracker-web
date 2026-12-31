@@ -462,7 +462,7 @@ let cineCandCache = { atMs: 0, replay: false, sig: '', list: [] };
 // Tour state: current subject segment, glide between subjects, gaggle cache.
 let cineTour = { addr: null, kind: 'leader', segKey: '', sinceMs: 0, pan: null, pos: null, tgt: null, nextCheckinMs: 0,
   lastFullTaskMs: 0, lastVisitAddr: null, groupsAtMs: 0, groups: [], fitZoom: null,
-  leaderAddr: '', leaderAtMs: 0, still: null };
+  leaderAddr: '', leaderAtMs: 0, still: null, visitStreak: 0 };
 let cineTourOrder = { atMs: -Infinity, replay: false, list: [] };
 // A user selection can act as the tour's subject set: several aircraft
 // selected in view are ALL filmed by rotating through them (leader/visit
@@ -995,21 +995,32 @@ export function cineTourSubject(nowMs = cinePacedMs) {
       if (!st.nextCheckinMs) st.nextCheckinMs = nowMs + CINE_TOUR_MANUAL_PERIOD_MS;
     }
   } else if (kind === 'manual' || kind === 'checkin') {
-    wantAddr = leader.addr; kind = 'leader';
+    wantAddr = leader.addr; kind = 'leader'; st.visitStreak = 0;
   } else if (kind === 'fulltask') {
-    if (elapsed >= CINE_TOUR_FULLTASK_MS) { st.lastFullTaskMs = nowMs; wantAddr = leader.addr; kind = 'leader'; }
+    if (elapsed >= CINE_TOUR_FULLTASK_MS) { st.lastFullTaskMs = nowMs; wantAddr = leader.addr; kind = 'leader'; st.visitStreak = 0; }
   } else if (nowMs - (st.lastFullTaskMs || 0) >= CINE_TOUR_FULLTASK_EVERY_MS && cands.length > 2) {
     wantAddr = leader.addr; kind = 'fulltask';
   } else if (kind === 'visit') {
     // Cut the visit short when the visited pilot is down (not `target`: it is
     // declared after this chain).
     const cur = st.addr ? cineSubjectForAddress(st.addr) : null;
-    if (elapsed >= CINE_TOUR_VISIT_MS || cineTourIsDown(cur, nowMs)) { wantAddr = leader.addr; kind = 'leader'; }
+    if (elapsed >= CINE_TOUR_VISIT_MS || cineTourIsDown(cur, nowMs)) {
+      // Once the standing leader(s) have landed, or when several comp members
+      // are still flying, rotate among other flying members a bit more instead
+      // of always returning to the top-ranked still-flying pilot.
+      const standingLeaderDown = cands.length > 0 && leader.addr !== cands[0].addr
+        && cineTourIsDown(cands[0], nowMs);
+      const flyingN = cands.reduce((n, c) => n + (!cineTourIsDown(c, nowMs) && cineTourFilmable(c, nowMs) ? 1 : 0), 0);
+      const canRotate = standingLeaderDown || (flyingN > 2 && (st.visitStreak || 0) < 1);
+      const visit = canRotate ? cineTourPickVisit(cands, leader.addr, nowMs) : null;
+      if (visit && visit.addr !== st.addr) { wantAddr = visit.addr; kind = 'visit'; st.lastVisitAddr = visit.addr; st.visitStreak = (st.visitStreak || 0) + 1; }
+      else { wantAddr = leader.addr; kind = 'leader'; st.visitStreak = 0; }
+    }
   } else {
     // Leader/other segment: hand over promptly when the current subject is
     // down, otherwise rotate to a gaggle visit after the primary segment.
     const curDown = st.addr ? cineTourIsDown(cineSubjectForAddress(st.addr), nowMs) : true;
-    if (curDown) { wantAddr = leader.addr; kind = 'leader'; }
+    if (curDown) { wantAddr = leader.addr; kind = 'leader'; st.visitStreak = 0; }
     else if (elapsed >= CINE_TOUR_PRIMARY_MS) {
       const visit = cineTourPickVisit(cands, leader.addr, nowMs);
       if (visit) { wantAddr = visit.addr; kind = 'visit'; st.lastVisitAddr = visit.addr; }
