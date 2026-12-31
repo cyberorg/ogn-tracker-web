@@ -11371,7 +11371,14 @@ function setCinematicEnabled(on) {
       if (nothingFollowed && sel.length >= 2 && sel.every(o => o.inView)) {
         cinePoolReplayMode = replayActive;
         setCineSelectionSubjects(sel.map(o => o.addr));
-        if (replayActive) centerOnFollowed(false, true, 0.3, false);
+        if (replayActive) {
+          if (!replayFollowAddress) {
+            const activeKey = activeTrackAddress ? String(canonicalAddress(activeTrackAddress) || activeTrackAddress).toLowerCase() : '';
+            const chosen = sel.find(o => String(canonicalAddress(o.addr) || o.addr).toLowerCase() === activeKey) || sel[0];
+            if (chosen?.addr) focusReplayAircraft(chosen.addr);
+          }
+          centerOnFollowed(false, true, 0.3, false);
+        }
       } else if (sel.length >= 1) {
         setCineSelectionSubjects(null);
         cinePoolReplayMode = null;
@@ -11391,6 +11398,14 @@ function setCinematicEnabled(on) {
         if (!sameFollow) {
           if (replayActive) focusReplayAircraft(chosen.addr);
           else toggleFollow(chosen.addr);
+        }
+      }
+      if (replayActive && !replayFollowAddress) {
+        const ids = [...selectedTracks.keys()];
+        if (ids.length) {
+          const activeKey = activeTrackAddress ? String(canonicalAddress(activeTrackAddress) || activeTrackAddress).toLowerCase() : '';
+          const pick = ids.find(id => String(canonicalAddress(id) || id).toLowerCase() === activeKey) || ids[ids.length - 1];
+          if (pick) focusReplayAircraft(pick);
         }
       }
       if (replayActive) { if (replayFollowAddress && !replayChaseActive) setReplayChase(true); }
