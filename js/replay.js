@@ -3516,7 +3516,10 @@ export function setReplayMode(on, opts = {}) {
   const hadReplayCameraMode = G.replayChaseActive || G.replayFpvActive;
   const enteringReplay = !!on && !G.replayActive;
   const leavingReplay = !on && !!G.replayActive;
-  if (enteringReplay) cineStateBeforeReplay = !!G.cinematicMode;
+  if (enteringReplay) {
+    cineStateBeforeReplay = !!G.cinematicMode;
+    G.setCinematicEnabled?.(true); // replay starts with cine on by default
+  }
   G.replayActive = on;
   // Replay owns its own focused marker; live selection/HUD is gated by G.replayActive.
   G.renderFeedStatusBanner();
