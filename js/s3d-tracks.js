@@ -1120,7 +1120,14 @@ function s3dSyncThreeLines() {
     for (const [address, entry] of ctx.selectedTracks().entries()) {
       // Only the replay aircraft's live track is replaced by the replay line.
       if (address === ctx.replayFollowAddress()) continue;
-      const segs = ctx.splitTrackSegments(ctx.collapseStationaryRunsForDisplay(entry.points));
+      let ptsSrc = entry.points || [];
+      if (ctx.replaySource?.() !== 'igc') {
+        const tsMs = Number(ctx.replayTsMs?.());
+        if (!Number.isFinite(tsMs) || tsMs <= 0) { continue; }
+        ptsSrc = ptsSrc.filter(p => Number.isFinite(p?.[3]) && p[3] * 1000 <= tsMs);
+        if (ptsSrc.length < 2) continue;
+      }
+      const segs = ctx.splitTrackSegments(ctx.collapseStationaryRunsForDisplay(ptsSrc));
       const gapPx = s3dTrackGapPxFor(address);
       for (let i = 0; i < segs.length; i++) {
         const isLast = i === segs.length - 1;
