@@ -551,11 +551,10 @@ export function setReplayCameraMode(mode, opts = {}) {
   G.syncRecenterButton();
   G.syncWatchHud();
   if (G.map3dReady && G.map3dActive) {
-    const bearing = replayChaseStartBearing();
-    G.chaseSmoothedBearing = Number.isFinite(bearing) ? ((bearing % 360) + 360) % 360 : null;
-    if (m === 'cc') G.jumpToChaseStartFraming?.(bearing);
+    G.applyChaseEntryFraming?.(replayChaseStartBearing(), m === 'cc');
+  } else {
+    G.centerOnFollowed(true, true, 0.35, true);
   }
-  G.centerOnFollowed(true, true, 0.35, true);
   return true;
 }
 export function setReplayChase(on) { return on ? setReplayCameraMode('cc') : setReplayCameraMode('off'); }
@@ -635,10 +634,10 @@ export function setFollowCameraMode(mode, opts = {}) {
     const a = G.aircraft.find(x => x.address === G.followedAddress);
     const course = Number(a?.course);
     const bearing = Number.isFinite(course) ? ((course % 360) + 360) % 360 : null;
-    G.chaseSmoothedBearing = Number.isFinite(bearing) ? bearing : null;
-    if (m === 'cc') G.jumpToChaseStartFraming?.(bearing);
+    G.applyChaseEntryFraming?.(bearing, m === 'cc');
+  } else {
+    G.centerOnFollowed(true, true, 0.35, true);
   }
-  G.centerOnFollowed(true, true, 0.35, true);
   return true;
 }
 export function setFollowChase(on) { return on ? setFollowCameraMode('cc') : setFollowCameraMode('off'); }

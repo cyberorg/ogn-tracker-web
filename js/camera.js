@@ -1349,6 +1349,23 @@ export function jumpToChaseStartFraming(bearingOverride = null) {
   } catch (_) { return false; }
   return true;
 }
+
+// Full cc entry framing (canonical): identical sequence used by plain chase
+// activation and cine activation. Sets chaseSmoothedBearing, performs the
+// chase-start jump (when doJump is true and 3D map is ready), then centers
+// on the followed subject. Bearing is normalized; a non-finite bearing leaves
+// chaseSmoothedBearing null and lets the jump keep the current bearing.
+export function applyChaseEntryFraming(bearingOverride = null, doJump = true) {
+  const hasMap3d = followCtx.map3dReady() && followCtx.map3dActive();
+  const bearing = bearingOverride != null && Number.isFinite(Number(bearingOverride))
+    ? ((Number(bearingOverride) % 360) + 360) % 360
+    : null;
+  if (hasMap3d) followCtx.chaseSmoothedBearing = bearing;
+  if (doJump && !hasMap3d) return false;
+  if (doJump) jumpToChaseStartFraming(bearing);
+  centerOnFollowed(true, true, 0.35, true);
+  return true;
+}
 function focusFollowedOnMap(address) {
   const a = followCtx.findAircraftByAddress(address);
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
