@@ -3398,8 +3398,12 @@ export function startCompReplay(taskId, opts = {}) {
   compSnapshotMaybeStart();
   applyReplayTop3(entry);
   // Re-trigger cine activation now that replay top3 selections exist (cine was
-  // enabled on replay enter before top3/follow context was ready).
-  if (G.cinematicMode) G.setCinematicEnabled?.(true);
+  // enabled on replay enter before top3/follow context was ready). Clear a
+  // stale aircraft follow so the tour, not a single-plane follow, drives.
+  if (G.cinematicMode) {
+    try { G.replayFollowAddress = null; G.syncReplayFollowLabel?.(); } catch (_) {}
+    G.setCinematicEnabled?.(true);
+  }
   const n = compReplayRosterIds()?.size || 0;
   ctx.showToast(`Replaying ${entry.name} — participants only (${n})`, 2800);
   return true;
