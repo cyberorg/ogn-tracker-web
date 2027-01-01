@@ -2333,12 +2333,16 @@ let replayProgressLastTsMs = -1;
 // Flat-mode IGC progress polylines, reused per track instead of recreated.
 const igcProgressLayers = new Map();
 const serverProgressLayers = new Map();
+// Last render's vario/flat mode for the server multi-track branch, so a
+// vario->flat switch clears the orphaned vario segment layers once.
+let serverProgressLastVario = false;
 function resetReplayProgressAppendState() {
   replayProgressLayerSegs = [];
   replayProgressAppendSig = '';
   replayProgressLastTsMs = -1;
   igcProgressLayers.clear();
   serverProgressLayers.clear();
+  serverProgressLastVario = false;
 }
 
 function resetReplayRenderCache() {
@@ -2533,6 +2537,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
     if (!G.replayTsMs) {
       G.replayProgressGroup.clearLayers();
       serverProgressLayers.clear();
+      serverProgressLastVario = false;
       G.sync3DReplayProgress([]);
       G.replayProgressKey = '';
       resetReplayHeadGlide();
@@ -2541,12 +2546,29 @@ export function updateReplayProgressLine(wallNow, force = false) {
     if (!force && wallNow - G.replayTrackLineAtMs < 100) return;
     G.replayTrackLineAtMs = wallNow;
     const focus = interpolateReplayFocusPosition(G.replayTsMs);
-    const selected = (typeof G.selectedTracks?.entries === 'function') ? [...G.selectedTracks.entries()] : [];
+    let selected = (typeof G.selectedTracks?.entries === 'function') ? [...G.selectedTracks.entries()] : [];
+    // Comp replay is roster-only: pre-existing live selections of pilots outside
+    // the task must not draw progress tracks during the roster replay.
+    if (G.replayCompWindow) {
+      const roster = G.compReplayRosterIds?.();
+      if (roster && roster.size) selected = selected.filter(([addr]) => roster.has(addr));
+    }
     const baseSig = selected.map(([addr, e]) => `${addr}:${e?.points?.length||0}:${e?.color||''}:${G.replayFollowAddress===addr?1:0}`).join('|');
     const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
     const progressKey = `srvsel|${baseSig}|${focusKey}|${G.varioTrackMode?1:0}|${G.replayTsMs}`;
     if (!force && progressKey === G.replayProgressKey) return;
     G.replayProgressKey = progressKey;
+    // Vario runs are multi-segment polylines recreated every update (same
+    // trade-off as the IGC path): drop the previous batch first, otherwise the
+    // untracked vario layers accumulate at ~10 Hz. The same clear covers the
+    // vario -> flat transition so the last vario batch is not left underneath
+    // the reused flat polylines.
+    const serverVario = !!G.varioTrackMode;
+    if (serverVario || serverProgressLastVario) {
+      G.replayProgressGroup.clearLayers();
+      serverProgressLayers.clear();
+    }
+    serverProgressLastVario = serverVario;
     const perSegment = [];
     const seen = new Set();
     for (const [addr, entry] of selected) {
@@ -2570,9 +2592,9 @@ export function updateReplayProgressLine(wallNow, force = false) {
         continue;
       }
       perSegment.push({ id: addr, points: prog, color: entry.color, opacity: isFocus ? 1 : 0.55, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
-      if (G.varioTrackMode) {
-        const stale = serverProgressLayers.get(addr);
-        if (stale) { G.replayProgressGroup.removeLayer(stale); serverProgressLayers.delete(addr); }
+      if (serverVario) {
+        // Layers are untracked and the whole group was cleared above; the
+        // end-of-loop seen-cleanup only manages flat-mode tracked layers.
         replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, entry.color)
           .forEach(l => l.addTo(G.replayProgressGroup));
       } else {
@@ -3459,9 +3481,10 @@ export async function importIgcFiles(fileList) {
     G.showToast(`${added} IGC track${added > 1 ? 's' : ''} loaded`, 2200);
     return;
   }
-  G.replaySource = 'igc';
   const startId = firstNewId || G.replayFollowAddress;
   if (G.replayActive) setReplayMode(false);
+  // After the exit: setReplayMode(false) forces replaySource to 'server'.
+  G.replaySource = 'igc';
   G.replayFollowAddress = startId;
   setReplayMode(true, { startAtTrackStart: true, play: true });
   syncIgcReplayUi();
@@ -3478,6 +3501,31 @@ export function closeReplayPopups() {
   for (const st of (G.map3dDomPopupState?.values?.() || [])) {
     if (st.popup?.isOpen()) st.popup.remove();
   }
+}
+
+/**
+ * Single policy for taps on replay field markers (2D DOM, 3D DOM, canvas hit).
+ * Plain replay: focus only. Comp roster replay: also ensure the track is
+ * selected so its progress line renders — but selection is a pure toggle, so
+ * an already-selected marker (e.g. one of the static top-3) must NOT be
+ * toggled off by the same tap that is meant to focus it.
+ */
+export function handleReplayMarkerTap(addressRaw) {
+  const raw = String(addressRaw || '').trim();
+  if (!raw) return;
+  if (!G.replayCompWindow) { focusReplayAircraft(raw); return; }
+  let selected = false;
+  try {
+    if (G.selectedTracks?.has?.(raw)) selected = true;
+    const canon = G.canonicalAddress ? String(G.canonicalAddress(raw) || '').toLowerCase() : '';
+    if (canon && G.selectedTracks?.has?.(canon)) selected = true;
+    // toggleSelection resolves fly/air aliases through the live aircraft map;
+    // mirror that so an alias-keyed selection is recognised too.
+    const live = G.findAircraftByAddress?.(raw);
+    if (live?.address && G.selectedTracks?.has?.(live.address)) selected = true;
+  } catch (_) {}
+  if (!selected) { try { G.toggleSelection?.(raw, false); } catch (_) {} }
+  focusReplayAircraft(raw);
 }
 
 /** Switch the replay focus to another G.aircraft without opening a G.popup. */
@@ -3704,7 +3752,6 @@ export function setReplayMode(on, opts = {}) {
     G.lastReplaySliceFetchAtMs = 0;
     resetReplaySliceRetry();
     noteReplaySeek(-Infinity);
-    const wasCompReplay = !!G.replayCompWindow;
     G.replayTsMs = 0;
     G.replayWindowStartMs = null;
     G.replayCompWindow = null;
@@ -3725,13 +3772,9 @@ export function setReplayMode(on, opts = {}) {
     G.syncReplayChaseButton(); G.syncFollowChaseButton();
     G.replayPoints = [];
     G.replayAllPoints = [];
+    // compReplayClear removes only tracks the comp replay itself added
+    // (static top-3 / taps), preserving selections that pre-date the replay.
     try { G.compReplayClear?.(); } catch (_) {}
-    // Comp replay: leave no selected tracks behind on exit.
-    if (wasCompReplay) {
-      for (const addr of [...(G.selectedTracks?.keys?.() || [])]) {
-        try { G.removeTrack?.(addr); } catch (_) {}
-      }
-    }
     G.replayOnlyFocus = false;
     G.replayDirection = 1;
     G.followCenteringPaused = false;

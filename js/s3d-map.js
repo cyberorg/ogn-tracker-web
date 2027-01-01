@@ -1347,12 +1347,9 @@ async function ensure3DMap() {
           if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive() && isReplayMarker) {
             if (domKey.startsWith('rpts:')) {
               const addr = domItem?.popupData?.address || domKey.slice(5);
-              if (ctx.replayCompWindow?.()) {
-                ctx.toggleSelection?.(addr, false);
-                ctx.focusReplayAircraft?.(addr);
-              } else {
-                ctx.focusReplayAircraft?.(addr);
-              }
+              // One policy for all replay marker taps (comp: add-track-if-missing
+              // + soft focus; plain replay: focus only).
+              ctx.replayMarkerTap?.(addr);
             }
             return;
           }
@@ -1449,14 +1446,7 @@ async function ensure3DMap() {
           (key.startsWith('rpts:') || key.startsWith('rfocus:'))) {
         if (key.startsWith('rpts:')) {
           const addr = item?.popupData?.address || key.slice(5);
-          // Comp replay: toggle selection so track progress shows (like replay top3),
-          // and use comp-replay-safe focus (no zoom/disappear).
-          if (ctx.replayCompWindow?.()) {
-            ctx.toggleSelection?.(addr, false);
-            ctx.focusReplayAircraft?.(addr);
-          } else {
-            ctx.focusReplayAircraft?.(addr || key.slice(5));
-          }
+          ctx.replayMarkerTap?.(addr || key.slice(5));
         } else if (item?.onClick) item.onClick();
         return;
       }
@@ -1522,7 +1512,9 @@ async function ensure3DMap() {
           if (!st.popup) st.popup = ctx.s3dCreatePopupController(aKey);
           st.data = { lat: e.lngLat.lat, lon: e.lngLat.lng };
           const show = airHits.slice(0, 5);
-          const html = show.ctx.map()(ctx.airspacePopupHtml).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
+          // show is a plain array of airspace properties — do NOT route through
+          // show.ctx.map() (the pre-module-split expression crashed the click).
+          const html = show.map(p => ctx.airspacePopupHtml(p)).join('<hr style="border:0;border-top:1px solid var(--line,#2a3a4a);margin:6px 0">') +
             (airHits.length > show.length ? `<div style="color:var(--muted);font-size:11px">+${airHits.length - show.length} more</div>` : '');
           st.popup.setHTML(html, html);
           st.popup.addTo(ctx.map3d);

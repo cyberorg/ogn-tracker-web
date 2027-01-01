@@ -574,14 +574,8 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
         // never open a live popup on top of the replay HUD.
         if (key.startsWith('rpts:')) {
           const addr = item?.popupData?.address || key.slice(5);
-          // Comp replay: toggle selection so track progress shows (like replay top3),
-          // and set soft focus (comp-replay-safe focusReplayAircraft) without zoom/disappear.
-          if (ctx.replayCompWindow?.()) {
-            ctx.toggleSelection?.(addr, false);
-            ctx.focusReplayAircraft?.(addr);
-          } else {
-            ctx.focusReplayAircraft(addr);
-          }
+          // Shared replay tap policy (comp: add-track-if-missing + soft focus).
+          ctx.replayMarkerTap?.(addr);
         }
         return;
       }

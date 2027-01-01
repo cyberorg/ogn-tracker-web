@@ -3184,8 +3184,20 @@ export function compReplayRosterIds() {
   for (const a of (overridesFor(entry.id).add || [])) { const k = compAddr(a); if (k) set.add(k); }
   return set;
 }
+// Addresses selected before the current comp-replay session started. Exit
+// cleanup removes only tracks the replay itself added (static top-3 / marker
+// taps), preserving the user's pre-existing selection. null = no session.
+let compReplayPreSelection = null;
 export function compReplayClear() {
   const replayEntryId = compReplayTaskId;
+  if (compReplayPreSelection && typeof G !== 'undefined' && G.selectedTracks) {
+    for (const addr of [...G.selectedTracks.keys()]) {
+      if (!compReplayPreSelection.has(addr)) {
+        try { G.removeTrack?.(addr); } catch (_) {}
+      }
+    }
+  }
+  compReplayPreSelection = null;
   compReplayTaskId = null;
   compReplayRosterSnapshot = null;
   trackStoreReset();
@@ -3219,6 +3231,14 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
+  // Snapshot the user's track selection once per comp-replay session (not on
+  // a task-to-task switch within one): compReplayClear uses it to avoid
+  // deleting tracks that pre-date the replay.
+  if (!compReplayTaskId) {
+    compReplayPreSelection = new Set(
+      (typeof G !== 'undefined' && G.selectedTracks) ? G.selectedTracks.keys() : []
+    );
+  }
   // Capture the display roster before the replay reset below. Server-seeded or
   // auto-detected pilots have no 🏁 flag, so the live participants map alone
   // would leave the replay with an empty filter after the first jump.

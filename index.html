@@ -187,7 +187,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
           <div id="savedAirspaceList" class="bookmark-list saved-airspace-list" aria-label="Airspaces"></div>
           <button type="button" class="menu-compact-btn" id="btnAirspace" title="Load GeoJSON or OpenAir (.txt) airspace/hazard file">+ Add</button>
           <div class="airspace-browse-link">Download from <a href="https://flybrief.app/Airspace/EU/" target="_blank" rel="noopener noreferrer" title="Browse and download OpenAir airspace files on Flybrief">Flybrief ↗</a> or <a href="https://openaip.net/data/exports" target="_blank" rel="noopener noreferrer" title="Browse and download per-country airspace files on openAIP">openAIP ↗</a></div>
-          <input id="airspaceFile" type="file" accept=".geojson,.json,.txt" hidden>
+          <input id="airspaceFile" type="file" accept=".geojson,.json,.txt,application/octet-stream" hidden>
           <div class="airspace-settings" id="airspaceSettings" aria-label="Airspace settings">
             <div class="airspace-setting-row">
               <span class="airspace-setting-label">3D</span>
@@ -359,7 +359,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
               <summary class="comp-section-title">Task</summary>
               <div class="comp-row comp-row-actions">
                 <button type="button" class="comp-btn comp-btn-primary" id="btnTaskImport" title="Import XCTrack task (.xctsk / .json)">+ Import task</button>
-                <input id="taskFile" type="file" accept=".xctsk,.json,application/json" hidden>
+                <input id="taskFile" type="file" accept=".xctsk,.json,application/json,application/octet-stream" hidden>
               </div>
               <div id="taskSummary" class="comp-muted">No task loaded. Import an XCTrack .xctsk file to get started.</div>
               <div class="comp-row comp-row-actions comp-task-actions">
@@ -573,7 +573,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
       <button id="replayRange" type="button" aria-label="Replay window: 15m" title="Replay window: 15 minutes from slider (click to cycle)">15m</button>
       <button id="replayTrackCycle" type="button" title="Next track" aria-label="Next track" hidden>1/1</button>
       <button id="replayIgcImport" type="button" title="Import IGC files" aria-label="Import IGC files">IGC</button>
-      <input id="replayIgcInput" type="file" accept=".igc,.IGC" multiple hidden>
+      <input id="replayIgcInput" type="file" accept=".igc,.IGC,application/octet-stream" multiple hidden>
       <button id="replayIgcAlign" type="button" title="Align IGC tracks by start" aria-label="Align IGC tracks by start" hidden>Align</button>
       <label class="sr-only" for="replaySlider">Replay position within the selected window</label>
       <div id="replayTimeline" class="replay-timeline">
