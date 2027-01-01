@@ -15,7 +15,7 @@
     "js/app.js": "35a127a8f3",
     "js/basemaps.js": "8249f4c271",
     "js/bookmarks.js": "a1f66aed66",
-    "js/build-id.js": "4b5803e637",
+    "js/build-id.js": "07002c533a",
     "js/camera.js": "840d68eb6b",
     "js/cine.js": "a84bbf094c",
     "js/comp-scoring.js": "c400a1a5fe",
@@ -56,6 +56,6 @@
     "js/weather.js": "254883fd28",
     "js/wind-flow.js": "2c8aa35c5d",
     "manifest.json": "ede0adf732",
-    "style.css": "8b79f019b9"
+    "style.css": "211653634e"
   }
 }

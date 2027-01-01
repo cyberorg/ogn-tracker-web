@@ -673,13 +673,15 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 #map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.starred::after{opacity:1}
 /* All 3D name tags are vertical above the marker (uniform with 2D/replay):
    name reads bottom-to-top, accent bar on top, bottom pointer triangle down
-   at the aircraft (generic .glider-label rules). The metric HUD stays below
-   the marker. Offset clears the halo ring. */
+   at the aircraft (generic .glider-label rules). The metric HUD mirrors it
+   below the marker with the same 12px clearance from the halo ring. */
 .ogn-3d-dom-marker .glider-label{top:auto;bottom:calc(50% + var(--halo-px, calc(var(--marker-px, 72px) * 1.45 * var(--marker-scale, 1))) / 2 + 12px);transform:translateX(-50%);opacity:0;visibility:hidden}
+.ogn-3d-dom-marker .focus-hud{top:calc(50% + var(--halo-px, calc(var(--marker-px, 72px) * 1.45 * var(--marker-scale, 1))) / 2 + 12px)}
 /* Car markers have no model/halo to clear (--halo-px is only set for modeled
    markers): hang the name tag over the svg itself, mirroring the 2D offset
    (label bottom 25px above the marker centre). */
 .ogn-3d-dom-marker.s3d-car-marker .glider-label,.ogn-3d-dom-marker.s3d-walking-marker .glider-label{bottom:calc(50% + 25px)}
+.ogn-3d-dom-marker.s3d-car-marker .focus-hud,.ogn-3d-dom-marker.s3d-walking-marker .focus-hud{top:calc(50% + 25px)}
 .ogn-3d-dom-marker.show-name .glider-label{opacity:1;visibility:visible}
 .ogn-3d-popup-pane{position:absolute;inset:0;z-index:var(--overlay-z);overflow:visible;background:transparent!important;pointer-events:none}
 .ogn-3d-bulk-label-pane{position:absolute;inset:0;z-index:4;overflow:hidden;background:transparent!important;pointer-events:none}
