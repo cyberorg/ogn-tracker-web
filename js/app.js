@@ -1309,6 +1309,7 @@ initPopups({
   s3dCreatePopupController: (...a) => s3dCreatePopupController(...a),
   map: () => map,
   openPopups: () => openPopups,
+  POPUP_OPTIONS: () => POPUP_OPTIONS,
   popupMoveSnapshot: () => popupMoveSnapshot,
   markers: () => markers,
   clusterGroup: () => clusterGroup,

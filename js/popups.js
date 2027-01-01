@@ -225,7 +225,7 @@ function showMessagePopup(msg) {
     ? ctx.initialCenter()
     : ctx.map().getCenter();
 
-  ctx.hashMessagePopup = L.popup({ ...POPUP_OPTIONS, maxWidth: 320, autoPan: false, keepInView: false })
+  ctx.hashMessagePopup = L.popup({ ...ctx.POPUP_OPTIONS(), maxWidth: 320, autoPan: false, keepInView: false })
     .setLatLng(latlng)
     .setContent(`<div class="message-popup"><div class="popup-title"><span class="popup-name">${ctx.esc(msg)}</span></div></div>`)
     .openOn(ctx.map());

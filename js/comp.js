@@ -3262,6 +3262,9 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
+  // Competition replay always opens in satellite 3D.
+  try { G.set3DBaseStyle?.('satellite'); } catch (_) {}
+  try { if (!G.viewMode3D?.()) G.setViewMode?.('3d'); } catch (_) {}
   // Snapshot the user's track selection once per comp-replay session (not on
   // a task-to-task switch within one): compReplayClear uses it to avoid
   // deleting tracks that pre-date the replay.
@@ -3321,9 +3324,16 @@ export function startCompReplay(taskId, opts = {}) {
   G.replayWindowStartMs = winStartMs;
   G.replayRangeIndex = rangeIdx;
   G.syncReplayRangeButton?.();
+  // Start at the first credited start (not the bare window anchor, where
+  // the field is still empty) unless the caller pinned a timestamp.
+  const firstStartMs = (entry.cachedResults?.rows || []).reduce((m, r) => {
+    const v = Number(r?.startedAtMs) || 0;
+    return v > 0 && (m === null || v < m) ? v : m;
+  }, null);
+  const startPlayheadMs = explicitTs || (firstStartMs && firstStartMs > anchorMs ? firstStartMs : anchorMs);
   G.replayTsMs = G.replayCompWindow
-    ? Math.max(anchorMs, Math.min(compEndMs, explicitTs || anchorMs))
-    : (explicitTs || anchorMs);
+    ? Math.max(anchorMs, Math.min(compEndMs, startPlayheadMs))
+    : startPlayheadMs;
   G.updateReplaySliderFromTs?.();
   G.syncReplayTrackUi?.();
   G.lastReplaySliceMinute = null;
@@ -3337,7 +3347,9 @@ export function startCompReplay(taskId, opts = {}) {
   if (!explicitTs) {
     const sssTp = taskSssTurnpoint(task)?.tp;
     let bounds = null, maxZoom = 13;
-    if (sssTp && Number.isFinite(sssTp.lat) && Number.isFinite(sssTp.lon)) {
+    // Cylinder framing only when the playhead actually moved to a start;
+    // at the bare anchor it frames nobody — use the task bounds instead.
+    if (startPlayheadMs > anchorMs && sssTp && Number.isFinite(sssTp.lat) && Number.isFinite(sssTp.lon)) {
       const rKm = Math.max(0.2, (Number(sssTp.radiusM) || 400) / 1000);
       const dLat = rKm / 111.32;
       const dLon = rKm / (111.32 * Math.max(0.05, Math.cos(sssTp.lat * Math.PI / 180)));

@@ -951,8 +951,18 @@ function cineTaskFitZoom() {
 
 // Resolve the tour subject for this tick; null outside competitions.
 export function cineTourSubject(nowMs = cinePacedMs) {
-  const cands = cineTourCandidates(nowMs);
-  if (!cands.length) { cineTour.addr = null; cineTour.pan = null; return null; }
+  let cands = cineTourCandidates(nowMs);
+  if (!cands.length) {
+    // Comp replay before the first start (or with an empty slice): hold a
+    // whole-task establishing frame instead of subject-less opening shots
+    // at whatever the camera happens to face. The pseudo-candidate is
+    // forced to kind 'fulltask' below; a real subject takes over through
+    // the normal leader logic once candidates appear.
+    const b = replayOn() ? ctx.activeTaskBounds?.() : null;
+    if (b && [b.south, b.west, b.north, b.east].every(Number.isFinite)) {
+      cands = [{ addr: '__fulltask__', lat: (b.south + b.north) / 2, lon: (b.west + b.east) / 2, alt: null, course: null, speedKmh: null, climbMps: null, subject: null }];
+    } else { cineTour.addr = null; cineTour.pan = null; return null; }
+  }
   const st = cineTour;
   // Leader = first ranked pilot still flying (re-checked every 2 s: a landed
   // leader hands over to the next in the ranking).
@@ -1046,6 +1056,7 @@ export function cineTourSubject(nowMs = cinePacedMs) {
     else if (st.panTestAddr && !st.pan) st.panTestAddr = null;
   }
 
+  if (wantAddr === '__fulltask__') kind = 'fulltask';
   let target = cineSubjectForAddress(wantAddr) || leader;
   if (kind === 'visit' && target.addr === leader.addr) kind = 'leader';
   // Stagnant subject: if the framed pilot barely moves for 5 s (parked, with
