@@ -438,7 +438,8 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
 /* The shared search control moves into this head while a competition shows
    (app.js): keep the old comp-toggle spacing and anchor the panel here. */
 #compSectionHead{position:relative;flex-wrap:wrap}
-.comp-outcome-strip{flex:1 0 100%;padding:0 14px 7px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#compSectionHead.has-outcome-strip #compListToggle{flex:1 0 100%;width:100%}
+.comp-outcome-strip{flex:1 1 auto;min-width:0;padding:0 14px 7px;font-size:11px;color:var(--muted);white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .comp-outcome-strip[hidden]{display:none}
 #compSectionHead > .search-toggle{align-self:center;margin-right:8px;flex:none}
 #compSectionHead > .search-panel{right:8px}

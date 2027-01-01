@@ -432,8 +432,33 @@ let searchTimer = null;
 
 function syncSharedSearchPlacement() {
   if (!searchToggle || !searchPanel || !listSearchHost) return;
-  const host = compSearchHost && !compSearchHost.hidden ? compSearchHost : listSearchHost;
-  if (searchToggle.parentElement === host) return;
+  const compActive = compSearchHost && !compSearchHost.hidden;
+  const host = compActive ? compSearchHost : listSearchHost;
+  const outcomeStrip = compActive ? document.getElementById('compOutcomeStrip') : null;
+  const stripVisible = !!(outcomeStrip && !outcomeStrip.hidden);
+  if (compSearchHost) compSearchHost.classList.toggle('has-outcome-strip', stripVisible);
+
+  if (host === compSearchHost) {
+    if (stripVisible) {
+      if (searchToggle.parentElement !== host || searchToggle.previousElementSibling !== outcomeStrip) {
+        host.insertBefore(searchToggle, outcomeStrip.nextSibling);
+      }
+      if (searchPanel.parentElement !== host || searchPanel.previousElementSibling !== searchToggle) {
+        host.insertBefore(searchPanel, searchToggle.nextSibling);
+      }
+    } else {
+      const anchor = outcomeStrip || null;
+      if (searchToggle.parentElement !== host || searchToggle.nextElementSibling !== anchor) {
+        host.insertBefore(searchToggle, anchor);
+      }
+      if (searchPanel.parentElement !== host || searchPanel.previousElementSibling !== searchToggle) {
+        host.insertBefore(searchPanel, searchToggle.nextSibling);
+      }
+    }
+    return;
+  }
+
+  if (searchToggle.parentElement === host && searchPanel.parentElement === host) return;
   host.appendChild(searchToggle);
   host.appendChild(searchPanel);
 }
@@ -467,6 +492,13 @@ function bindSearchUi() {
     try {
       new MutationObserver(syncSharedSearchPlacement)
         .observe(compSearchHost, { attributes: true, attributeFilter: ['hidden'] });
+    } catch (_) {}
+  }
+  const outcomeStrip = searchCtx.$('compOutcomeStrip');
+  if (outcomeStrip) {
+    try {
+      new MutationObserver(syncSharedSearchPlacement)
+        .observe(outcomeStrip, { attributes: true, attributeFilter: ['hidden'] });
     } catch (_) {}
   }
   searchToggle?.addEventListener('click', event => {

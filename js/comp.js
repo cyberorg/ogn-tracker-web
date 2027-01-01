@@ -3978,7 +3978,7 @@ function renderTaskSummary() {
     : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
-  const insights = (getActiveTaskEntry()?.cachedResults?.final === true)
+  const insights = compReplayReady(getActiveTaskEntry())
     ? ` <a href="insights.php#race" target="_blank" rel="noopener" style="font-weight:normal;font-size:12px;margin-left:6px;white-space:nowrap;">📊 Insights</a>`
     : '';
   if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b>${insights}<br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
@@ -5970,6 +5970,7 @@ function makeCompReplayBar(group) {
   const ready = compReplayReady(group.entry);
   bar.hidden = !ready;
   bar.style.display = ready ? '' : 'none';
+  if (ready && group.entry.id === activeTaskId) renderTaskSummary();
   bar.title = 'Replay this task (participants only)';
   bar.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
   bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
