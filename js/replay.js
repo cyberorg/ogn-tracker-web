@@ -2039,9 +2039,15 @@ export function noteReplaySeek(tsMs) {
 // Shared query shape for the replay slice (real request and warm-ahead).
 function replaySliceParams(ts) {
   const filtering = !!G.replayFollowAddress && G.replayOnlyFocus;
+  // Comp replay slices span the whole task area, not just the viewport:
+  // the race opens at the SSS/start area, which a shared link's framing
+  // often excludes — an empty slice there leaves map and cine idle.
+  const tb = (!filtering && G.replayCompWindow && typeof G.activeTaskBounds === 'function') ? G.activeTaskBounds() : null;
   const b = filtering
     ? { getSouth: () => -90, getNorth: () => 90, getWest: () => -180, getEast: () => 180 }
-    : G.map.getBounds();
+    : (tb && [tb.south, tb.west, tb.north, tb.east].every(Number.isFinite)
+      ? { getSouth: () => tb.south, getNorth: () => tb.north, getWest: () => tb.west, getEast: () => tb.east }
+      : G.map.getBounds());
   const params = new URLSearchParams({
     ts: String(ts),
     // 3 decimals: at high zoom a 1-decimal bbox collapses (west === east) and

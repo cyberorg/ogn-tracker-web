@@ -3262,9 +3262,22 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
-  // Competition replay always opens in satellite 3D.
-  try { G.set3DBaseStyle?.('satellite'); } catch (_) {}
+  // Competition replay always opens in satellite 3D. setViewMode is
+  // async: its post-init sync re-derives the 3D base from the Leaflet
+  // selection (terrain -> topo), clobbering an immediate assert — so
+  // assert now and again once 3D is ready (bounded retries, this replay only).
   try { if (G.viewMode3D !== '3d') G.setViewMode?.('3d'); } catch (_) {}
+  try { G.set3DBaseStyle?.('satellite'); } catch (_) {}
+  let satTries = 0;
+  const assertSatellite = () => {
+    try {
+      if (compReplayTaskId !== entry.id || !G.replayActive) return;
+      if (G.map3dBaseKey !== 'satellite') G.set3DBaseStyle?.('satellite');
+      if ((G.viewMode3D === '3d' && G.map3dReady && G.map3dBaseKey === 'satellite') || satTries++ >= 24) return;
+      setTimeout(assertSatellite, 500);
+    } catch (_) {}
+  };
+  setTimeout(assertSatellite, 600);
   // Snapshot the user's track selection once per comp-replay session (not on
   // a task-to-task switch within one): compReplayClear uses it to avoid
   // deleting tracks that pre-date the replay.
@@ -3326,11 +3339,22 @@ export function startCompReplay(taskId, opts = {}) {
   G.syncReplayRangeButton?.();
   // Start at the first credited start (not the bare window anchor, where
   // the field is still empty) unless the caller pinned a timestamp.
-  const firstStartMs = (entry.cachedResults?.rows || []).reduce((m, r) => {
+  let firstStartMs = (entry.cachedResults?.rows || []).reduce((m, r) => {
     const v = Number(r?.startedAtMs) || 0;
     return v > 0 && (m === null || v < m) ? v : m;
   }, null);
-  const startPlayheadMs = explicitTs || (firstStartMs && firstStartMs > anchorMs ? firstStartMs : anchorMs);
+  if (firstStartMs == null) {
+    // Hash-restore starts can run before cached results land; the seeded
+    // live participants carry the same start times.
+    for (const p of participantsFor(entry.id, 'live').values()) {
+      const v = Number(p?.startedAtMs) || 0;
+      if (v > 0 && (firstStartMs === null || v < firstStartMs)) firstStartMs = v;
+    }
+  }
+  // A shared link stamped exactly at the window anchor carries no real
+  // moment intent — treat it like no explicit ts (advance to first start).
+  const effectiveTs = explicitTs && explicitTs > anchorMs ? explicitTs : null;
+  const startPlayheadMs = effectiveTs || (firstStartMs && firstStartMs > anchorMs ? firstStartMs : anchorMs);
   G.replayTsMs = G.replayCompWindow
     ? Math.max(anchorMs, Math.min(compEndMs, startPlayheadMs))
     : startPlayheadMs;
@@ -3344,12 +3368,12 @@ export function startCompReplay(taskId, opts = {}) {
   // SSS start zooms in on the start cylinder.
   closeCompetitions(false);
   ctx.revealMapForListAction?.();
-  if (!explicitTs) {
+  if (!effectiveTs) {
     const sssTp = taskSssTurnpoint(task)?.tp;
     let bounds = null, maxZoom = 13;
-    // Cylinder framing only when the playhead actually moved to a start;
-    // at the bare anchor it frames nobody — use the task bounds instead.
-    if (startPlayheadMs > anchorMs && sssTp && Number.isFinite(sssTp.lat) && Number.isFinite(sssTp.lon)) {
+    // Frame the SSS cylinder: the playhead sits at the first credited
+    // start (or the anchor when none is known yet), where the field is.
+    if (sssTp && Number.isFinite(sssTp.lat) && Number.isFinite(sssTp.lon)) {
       const rKm = Math.max(0.2, (Number(sssTp.radiusM) || 400) / 1000);
       const dLat = rKm / 111.32;
       const dLon = rKm / (111.32 * Math.max(0.05, Math.cos(sssTp.lat * Math.PI / 180)));
@@ -3363,13 +3387,11 @@ export function startCompReplay(taskId, opts = {}) {
     if (bounds?.isValid()) {
       const frame = () => ctx.map.fitBounds(bounds, { maxZoom });
       frame();
-      // Started from list mode in 3D view: the 3D map stays paused until the
-      // list-exit animation ends and Leaflet->3D camera sync is skipped while
-      // paused, so the visible 3D camera would never move. Re-frame after
-      // unpause (list-exit is ~240 ms), mirroring follow-from-list.
-      if (ctx.map3dActive && ctx.map3dPaused) {
-        setTimeout(() => { if (typeof G !== 'undefined' && G.replayActive && compReplayTaskId === entry.id) frame(); }, 320);
-      }
+      // 3D init / list-exit can override the initial fitBounds (setViewMode
+      // is async and jumps the camera on activation). Re-assert once 3D is
+      // ready; also covers the paused-3D list-exit case.
+      setTimeout(() => { if (typeof G !== 'undefined' && G.replayActive && compReplayTaskId === entry.id) frame(); }, 320);
+      setTimeout(() => { if (typeof G !== 'undefined' && G.replayActive && compReplayTaskId === entry.id && G.map3dReady) frame(); }, 1400);
     }
   }
   if (entry.serverId) refreshSharedTaskState(entry);
