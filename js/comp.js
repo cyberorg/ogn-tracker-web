@@ -6593,23 +6593,27 @@ function hideCompBanner() {
 function updateCompNewBanner(rows) {
   const banner = $('compBanner');
   if (!banner || !Array.isArray(rows)) return;
-  const seen = compBannerSeenIds();
   const activeServerId = getActiveTaskEntry()?.serverId || null;
   const nowSec = Math.floor(Date.now() / 1000);
-  const eligible = rows.filter(r => {
-    if (!r?.id || seen.has(String(r.id)) || r.id === activeServerId) return false;
+  const candidates = rows.filter(r => {
+    if (!r?.id || r.id === activeServerId) return false;
     const ends = Number(r.ends_at) || 0;
     return !(ends && nowSec > ends);
   });
-  if (!eligible.length) { hideCompBanner(); return; }
-  eligible.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
-  const r = eligible[0];
-  const msg = `🏁 New competition: ${r.name || 'Task'}`;
+  if (!candidates.length) { hideCompBanner(); return; }
+  candidates.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
+  const newest = candidates[0];
+  // Only the latest competition may produce the banner. Older unseen ones
+  // are silenced so they never surface later.
+  const seen = compBannerSeenIds();
+  if (seen.has(String(newest.id))) { hideCompBanner(); return; }
+  for (let i = 1; i < candidates.length; i++) markCompBannerSeen(candidates[i].id);
+  const msg = `🏁 New competition: ${newest.name || 'Task'}`;
   const textEl = $('compBannerText');
   if (textEl && textEl.textContent !== msg) textEl.textContent = msg;
-  banner.dataset.taskId = r.id;
+  banner.dataset.taskId = newest.id;
   banner.classList.add('show');
-  compBannerTask = { id: r.id, starts: Number(r.starts_at) || 0 };
+  compBannerTask = { id: newest.id, starts: Number(newest.starts_at) || 0 };
   const timerEl = $('compBannerTimer');
   if (timerEl) timerEl.textContent = compBannerTask.starts ? fmtSharedTimer(compBannerTask.starts, nowSec) : '';
 }
