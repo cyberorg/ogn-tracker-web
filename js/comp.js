@@ -5540,7 +5540,7 @@ function updateCompReplayTop10() {
   if (unitEl) unitEl.textContent = fmtKm(1).split(' ').pop() || 'km';
   const listEl = $('compTop10List');
   if (!listEl) return;
-  listEl.innerHTML = members.map((x, i) => {
+  listEl.innerHTML = members.slice(0, 10).map((x, i) => {
     const p = x.p;
     const bestKm = Number(p.bestMadeKm);
     const km = x.goal && Number.isFinite(bestKm) ? bestKm.toFixed(1) : (x.m.participant ? x.km.toFixed(1) : '—');
