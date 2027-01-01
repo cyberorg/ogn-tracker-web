@@ -3438,10 +3438,16 @@ function applyReplayTop3(entry) {
       if (ids.length >= 3) break;
     }
   }
-  for (const addr of ids.slice(0, 3)) {
+  const topIds = ids.slice(0, 3);
+  for (const addr of topIds) {
     if (G.selectedTracks?.has?.(addr)) continue;
     try { G.toggleSelection(addr, false); } catch (_) {}
   }
+  // Set focus to the first top-3 address so its track points are used for HUD metrics
+  if (ids.length > 0) {
+    G.replayFollowAddress = ids[0];
+  }
+  return topIds;
 }
 G.applyReplayTop3 = applyReplayTop3;
 
