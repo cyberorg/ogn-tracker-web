@@ -10,7 +10,7 @@ import { G } from './globals.js';
 // safe; globals.js/track-store.js stay static imports (shared identity).
 const __compSelfUrl = new URL(import.meta.url);
 const __compScoringUrl = new URL('./comp-scoring.js', __compSelfUrl);
-const { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs } = await import(__compScoringUrl.href);
+const { compEpochMs, compElapsedHours, compPlausibleKmh, taskEarthRadiusKm, taskHaversineKm, taskPointDistanceM, taskBearingDeg, taskPointOnCircle, taskTouchPoint, taskNearestRimPoint, taskRoutePoints, renormalizeTaskDistances, taskTpIsLine, TP_TAG_TOLERANCE_M, tpUnitVector, taskTpAllowanceM, taskTpReached, taskTpRemainingM, taskSegmentDistanceM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk, taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, taskSssTurnpoint, taskStartDirection, taskLocalToEpochMs, taskSssEpochMs, taskStartWindowMs, compResultsSummary } = await import(__compScoringUrl.href);
 import { trackStoreGet, trackStoreReset } from './track-store.js';
 import { reanchorPanelPos } from './utils.js';
 
@@ -5867,6 +5867,48 @@ function makeCompEmptyPlaceholder() {
   empty.textContent = 'No competition aircraft in live view. Use the 🏁 button on an aircraft inside the task area.';
   return empty;
 }
+// Live outcome counts for the section-head strip: goal/landed/airborne/
+// pending partition the live participants; driving overlaps (landed or
+// goal pilots whose live aircraft currently infers as Driving).
+function compOutcomeCounts(entry) {
+  const counts = { goal: 0, airborne: 0, landed: 0, driving: 0, pending: 0, total: 0 };
+  if (!entry) return counts;
+  for (const p of participantsFor(entry.id, 'live').values()) {
+    counts.total++;
+    const goal = p.status === 'goal' || !!p.finishedAtMs;
+    const landed = !goal && (p.status === 'landed' || !!p.landedAtMs);
+    if (goal) counts.goal++;
+    else if (landed) counts.landed++;
+    else if (p.status === 'started') counts.airborne++;
+    else counts.pending++;
+    if (goal || landed) {
+      const a = ctx.findAircraftByAddress?.(p.address);
+      if (a && ctx.getInferredStatus?.(a) === 'Driving') counts.driving++;
+    }
+  }
+  return counts;
+}
+let compOutcomeStripSig = '';
+function syncCompOutcomeStrip(entry) {
+  const el = $('compOutcomeStrip');
+  if (!el) return;
+  if (!entry?.task) { el.hidden = true; compOutcomeStripSig = ''; return; }
+  const c = compOutcomeCounts(entry);
+  if (!c.total) { el.hidden = true; compOutcomeStripSig = ''; return; }
+  const parts = [];
+  if (c.goal) parts.push(`🏁 ${c.goal} goal`);
+  if (c.airborne) parts.push(`🪂 ${c.airborne} in air`);
+  if (c.landed) parts.push(`🛬 ${c.landed} landed`);
+  if (c.driving) parts.push(`🚗 ${c.driving} driving`);
+  if (c.pending) parts.push(`⏳ ${c.pending} pending`);
+  const text = parts.join(' · ');
+  const sig = `${entry.id}|${text}`;
+  if (sig === compOutcomeStripSig) return;
+  compOutcomeStripSig = sig;
+  el.textContent = text;
+  el.title = 'Live outcome counts for the active task (driving = landed/goal pilots currently driving, by activity inference)';
+  el.hidden = !text;
+}
 function renderCompLiveSummary() {
   const head = $('compSectionHead');
   const body = $('compLiveSummary');
@@ -5914,6 +5956,7 @@ function renderCompLiveSummary() {
     ? (groups.length > 1 ? `Competition · ${task.name} +${groups.length - 1}` : `Competition · ${task.name}`)
     : 'Competition';
   if (count) count.textContent = String(totalRows);
+  syncCompOutcomeStrip(primaryEntry);
   if (head) head.hidden = !task;
   if (body) body.hidden = !task || compListCollapsed;
   const caret = head?.querySelector('.section-caret');
@@ -6487,7 +6530,10 @@ function syncCompReplayBanner() {
     return;
   }
   const taskName = entry.task?.name || entry.name || 'Task';
-  const msg = `🏁 Replay final results — ${taskName}`;
+  const resultSummary = entry.cachedResults?.summary || compResultsSummary(entry.cachedResults?.rows);
+  const rosterTotal = (overridesFor(entry.id).add || []).length || resultSummary.total;
+  const tally = resultSummary.goal > 0 && rosterTotal > 0 ? ` · ${resultSummary.goal}/${rosterTotal} made goal` : '';
+  const msg = `🏁 Replay final results — ${taskName}${tally}`;
   const txt = $('compReplayBannerText');
   if (txt && txt.textContent !== msg) txt.textContent = msg;
   banner.classList.add('show');

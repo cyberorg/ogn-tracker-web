@@ -779,3 +779,20 @@ export function taskStartWindowMs(task) {
   const start = (mode === 'fixed') ? t : (t - beforeMin*60*1000);
   return { start, end: t + afterHr*60*60*1000, sss: t, mode };
 }
+// Outcome counts over published results rows. Mirrors the `summary` the
+// server builder (ogn-proxy.php $buildCompetitionResults) stamps onto its
+// payload — keep the two in lockstep (scoring-parity.test.mjs asserts it).
+// Buckets are the row `status` values; `total` counts every row handed in.
+export function compResultsSummary(rows) {
+  const summary = { goal: 0, landed: 0, started: 0, armed: 0, total: 0 };
+  for (const r of rows || []) {
+    summary.total++;
+    switch (String(r?.status || '')) {
+      case 'goal': summary.goal++; break;
+      case 'landed': summary.landed++; break;
+      case 'started': summary.started++; break;
+      case 'armed': summary.armed++; break;
+    }
+  }
+  return summary;
+}

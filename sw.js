@@ -1,7 +1,7 @@
 // PWA shell/service worker.
 // CACHE name is rewritten by tools/checks/build-id.mjs on every bump so sw.js
 // bytes change per deploy and installed PWAs detect an update (N5 flow).
-const CACHE = 'ogn-shell-270101c-live';
+const CACHE = 'ogn-shell-270101d-live';
 const MANIFEST_URL = './js/asset-manifest.json';
 
 function isCodeAsset(pathname) {

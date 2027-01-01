@@ -1161,7 +1161,11 @@ function flymasterAprsLine(array $r): string {
     $course = str_pad((string)((int)round((float)($r['bearing'] ?? 0)) % 360), 3, '0', STR_PAD_LEFT);
     $knots = max(0, min(999, (int)round((float)($r['speed'] ?? 0) / 1.852)));
     $feet = max(0, min(999999, (int)round((float)($r['alt'] ?? 0) * 3.28084)));
-    $fpm = (int)round((float)($r['vario'] ?? 0) * 196.85);
+    // No fpm token: the stored `vario` (daemon marker [8]) is not a usable
+    // climb rate — in the accumulated history it is never negative, is
+    // integer-valued 0..255 and constant per device for long stretches, so
+    // emitting it (or coercing unknown to +0fpm) puts a false "0.0 m/s" on
+    // the HUD. The client derives climb from the altitude slope instead.
     $agl = max(0, (int)round((float)($r['agl'] ?? 0)));
     $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
     $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
@@ -1188,9 +1192,9 @@ function flymasterAprsLine(array $r): string {
     // of leaving the synthetic address as the displayed name.
     $pilotName = str_replace('"', "'", clean_ogn_name($r['name'] ?? ''));
     $nameToken = $pilotName !== '' ? ' Name="' . $pilotName . '"' : '';
-    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d%s !W05!%s %+dfpm %dmAGL%s',
+    return sprintf('%s>APRS,qAS,FlyMaster:/%sh%s/%sg%03d/%03d/A=%06d%s !W05!%s %dmAGL%s',
         $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
-        $course, $knots, $feet, $idToken, $statusToken, $fpm, $agl, $nameToken);
+        $course, $knots, $feet, $idToken, $statusToken, $agl, $nameToken);
 }
 function flymasterLatest(PDO $pdo, string $id): ?array {
     try {
@@ -1339,16 +1343,21 @@ function airtribuneAprsLine(array $r): string {
     $course = str_pad((string)((int)round((float)($r['bearing'] ?? 0)) % 360), 3, '0', STR_PAD_LEFT);
     $knots = max(0, min(999, (int)round((float)($r['speed'] ?? 0) / 1.852)));
     $feet = max(0, min(999999, (int)round((float)($r['alt'] ?? 0) * 3.28084)));
-    $fpm = (int)round((float)($r['vario'] ?? 0) * 196.85);
+    // Omit the fpm token when vario is unknown (NULL): coercing it to
+    // +0fpm would display a false 0.0 m/s climb instead of "unknown".
+    // (The Airtribune daemon derives genuine vario from the altitude
+    // slope when the feed carries none, so a present value is trusted.)
+    $fpmToken = (isset($r['vario']) && $r['vario'] !== null)
+        ? sprintf(' %+dfpm', (int)round((float)$r['vario'] * 196.85)) : '';
     $status = isset($r['status']) && $r['status'] !== null ? (int)$r['status'] : null;
     $statusToken = ($status === 5 || $status === 6) ? ' FNT11' : (($status === 4 || $status === 7) ? ' FNT79' : '');
     $devHex = substr(hash('crc32b', (string)($r['address'] ?? '')), -6);
     $idToken = sprintf(' id%02x%s', (7 << 2), $devHex);
     $pilotName = str_replace('"', "'", clean_ogn_name($r['name'] ?? ''));
     $nameToken = $pilotName !== '' ? ' Name="' . $pilotName . '"' : '';
-    return sprintf('%s>APRS,qAS,AirTribune:/%sh%s/%sg%03d/%03d/A=%06d%s%s !W05!%+dfpm%s',
+    return sprintf('%s>APRS,qAS,AirTribune:/%sh%s/%sg%03d/%03d/A=%06d%s%s !W05!%s%s',
         $r['address'], gmdate('His', intdiv($ts, 1000)), $latStr, $lonStr,
-        $course, $knots, $feet, $idToken, $statusToken, $fpm, $nameToken);
+        $course, $knots, $feet, $idToken, $statusToken, $fpmToken, $nameToken);
 }
 function airtribuneLatest(PDO $pdo, string $id): ?array {
     try {
@@ -4708,7 +4717,14 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if ($st !== 'goal' && $st !== 'landed') { $final = false; break; }
                 }
             }
-            $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'closed_silent'=>$closedSilent,'rows'=>$rowsOut];
+            // Outcome counts over the published rows, mirrored client-side
+            // by compResultsSummary() in js/comp-scoring.js (parity gate).
+            $summary = ['goal' => 0, 'landed' => 0, 'started' => 0, 'armed' => 0, 'total' => count($rowsOut)];
+            foreach ($rowsOut as $r) {
+                $st = (string)($r['status'] ?? '');
+                if ($st !== 'total' && isset($summary[$st])) $summary[$st]++;
+            }
+            $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'closed_silent'=>$closedSilent,'rows'=>$rowsOut,'summary'=>$summary];
             $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, snapshot_bin=:snap WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);

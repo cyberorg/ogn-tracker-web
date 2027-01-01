@@ -4924,6 +4924,7 @@ initCompetitions({
   get serverNow() { return serverNow; },
   get getResolvedType() { return getResolvedType; },
   get findAircraftByAddress() { return findAircraftByAddress; },
+  get getInferredStatus() { return getInferredStatus; },
   get canonicalAddress() { return canonicalAddress; },
   get displayName() { return displayName; },
   get displayRegistration() { return displayRegistration; },

@@ -24,7 +24,7 @@ import * as zlib from 'node:zlib';
 import {
   compEpochMs, compElapsedHours, compPlausibleKmh, taskSssTurnpoint, taskStartDirection, taskStartWindowMs, taskTpIsLine,
   taskPointDistanceM, taskTpReached, taskTpRemainingM, taskTpSegmentOutsideM, taskTpLateReached, taskGrazePromotionOk,
-  taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs,
+  taskTotalDistanceKm, taskEssGoalSliceKm, computeTaskProgress, renormalizeTaskDistances, taskSssEpochMs, compResultsSummary,
 } from '../../js/comp-scoring.js';
 
 const require = createRequire(import.meta.url);
@@ -420,6 +420,11 @@ for (const taskKey of Object.keys(fx.tasks)) {
   check(`${taskKey}: scoringKm (client renormalised) vs server totalKm`,
     Object.values(php.rows).every(r => Math.abs(Number(r.totalKm) - js.task.scoringKm) <= 0.05),
     `scoringKm=${js.task.scoringKm?.toFixed(3)} server=${php.rows[Object.keys(php.rows)[0]]?.totalKm}`);
+
+  const jsSummary = compResultsSummary(Object.values(js.out).map(st => ({ status: st.status })));
+  check(`${taskKey}: results summary parity (JS vs PHP)`,
+    JSON.stringify(php.payload.summary) === JSON.stringify(jsSummary),
+    `server=${JSON.stringify(php.payload.summary)} client=${JSON.stringify(jsSummary)}`);
 
   // --- server snapshot series vs client scan series -------------------------
   const snap = php.snapshot;

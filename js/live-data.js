@@ -77,6 +77,11 @@ function rebuildAircraftArray() {
     }
     activeCacheIds.add(a.address);
 
+    // Packet-reported values before the cache fills below: derived climb
+    // (further down) must only fill in when the packet itself carried no
+    // climb, and only slope from altitudes the packet actually reported.
+    const packetAlt = Number.isFinite(a.altitude) ? a.altitude : null;
+    const packetClimb = Number.isFinite(a.climb) ? a.climb : null;
     if (a.altitude != null) ctx.lastAltCache().set(a.address, { lat: a.lat, lon: a.lon, alt: a.altitude });
     else {
       const lastAlt = ctx.lastAltCache().get(a.address);
@@ -104,6 +109,28 @@ function rebuildAircraftArray() {
       // Incremental: rebuilds run every poll over unchanged packets too —
       // only record a sample when this fix is new for this aircraft.
       if (!prevAglPos || prevAglPos.sourceTs !== a.receivedAtMs) {
+        // Derived climb when the packet carries none (e.g. Flymaster
+        // packets omit the fpm token — their stored vario field is not a
+        // usable climb rate): slope from the previous fix closest to
+        // ~45 s ago (span >= 20 s) against this packet's altitude. The
+        // wide span smooths altitude quantization; a packet-reported
+        // climb always wins. Overrides any stale cached climb.
+        if (packetClimb == null && packetAlt != null && Number.isFinite(a.receivedAtMs)) {
+          let best = null, bestSpanS = 0;
+          for (const s of aglSamples) {
+            if (!Number.isFinite(s.alt) || !Number.isFinite(s.sourceTs)) continue;
+            const spanS = (a.receivedAtMs - s.sourceTs) / 1000;
+            if (spanS < 20) continue;
+            if (!best || Math.abs(spanS - 45) < Math.abs(bestSpanS - 45)) { best = s; bestSpanS = spanS; }
+          }
+          if (best) {
+            const slope = (packetAlt - best.alt) / bestSpanS;
+            if (Number.isFinite(slope) && Math.abs(slope) <= 50) {
+              a.climb = Number(slope.toFixed(1));
+              ctx.lastClimbCache().set(a.address, a.climb);
+            }
+          }
+        }
         aglSamples.push({
           lat: a.lat, lon: a.lon,
           alt: Number.isFinite(a.altitude) ? a.altitude : null,
