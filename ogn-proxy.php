@@ -4778,6 +4778,22 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $st->bindValue(':snap', $snapBlob, $snapBlob === null ? SQLITE3_NULL : SQLITE3_BLOB);
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->execute();
+            if ($final) {
+                try {
+                    // Generate insights once per final result (hash/id keyed marker).
+                    $cacheDir = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache';
+                    $markKey = preg_replace('/[^a-zA-Z0-9._-]/', '_', (string)($id . '_' . ($resultsHash ?? 'final')));
+                    $mark = $cacheDir . '/insights_regen_final_' . $markKey . '.once';
+                    if (!is_file($mark)) {
+                        @file_put_contents($mark, (string)time(), LOCK_EX);
+                        $php = PHP_BINARY ?: '/usr/bin/php';
+                        $script = __DIR__ . '/insights.php';
+                        if (is_file($script)) {
+                            @exec(escapeshellarg($php) . ' ' . escapeshellarg($script) . ' --generate >/dev/null 2>&1 &');
+                        }
+                    }
+                } catch (Throwable $e) { /* best-effort: cron remains the fallback */ }
+            }
             return $payload;
         };
 
