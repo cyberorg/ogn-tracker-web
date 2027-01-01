@@ -7300,9 +7300,11 @@ async function refreshSharedTaskState(entry, opts = {}) {
       const newBuilt = Number(comp.results.built_at) || 0;
       const oldBuilt = Number(entry.cachedResults?.built_at) || 0;
       const notOlder = !entry.cachedResults || newBuilt === 0 || newBuilt >= oldBuilt;
-      if (notOlder && (!newHash || !oldHash || newHash !== oldHash)) {
+      const finalChanged = !!entry.cachedResults?.final !== !!comp.results?.final;
+      if (notOlder && ((!newHash || !oldHash || newHash !== oldHash) || finalChanged || newBuilt > oldBuilt)) {
         entry.cachedResults = comp.results;
         persisted = true;
+        if (entry.id === activeTaskId) renderTaskSummary();
       }
     }
     withCompStoreScope('live', () => withCompTask(entry.id, () => {
