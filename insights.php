@@ -271,6 +271,433 @@ function sectionCard(string $title, string $subtitle, string $body, string $span
         . '<div class="ins-card-body">' . $body . '</div></section>';
 }
 
+/** Server-time H:i for an epoch-ms value ('' when absent). */
+function insCompTime($ms): string {
+    $ms = (int)($ms ?? 0);
+    return $ms > 0 ? date('H:i', intdiv($ms, 1000)) : '';
+}
+
+/** Compact duration: 12m34s / 1h02m. */
+function insCompDur(float $sec): string {
+    $sec = max(0, (int)round($sec));
+    $h = intdiv($sec, 3600); $m = intdiv($sec % 3600, 60); $s = $sec % 60;
+    return $h > 0 ? $h . 'h' . str_pad((string)$m, 2, '0', STR_PAD_LEFT) . 'm'
+        : $m . 'm' . str_pad((string)$s, 2, '0', STR_PAD_LEFT) . 's';
+}
+
+function insCompTpLabel(array $tps, int $idx): string {
+    $name = trim((string)($tps[$idx]['name'] ?? ''));
+    return $name !== '' ? $name : 'TP' . $idx;
+}
+
+/** Poster donut for the goal fraction. */
+function insCompDonut(int $goal, int $total): string {
+    $total = max(1, $total);
+    $c = 2 * M_PI * 30;
+    $dash = $c * max(0.0, min(1.0, $goal / $total));
+    return '<svg width="74" height="74" viewBox="0 0 74 74" role="img" aria-label="Goal rate ' . $goal . '/' . $total . '">'
+        . '<circle cx="37" cy="37" r="30" fill="none" stroke="#24313d" stroke-width="9"/>'
+        . '<circle cx="37" cy="37" r="30" fill="none" stroke="#22c55e" stroke-width="9" stroke-dasharray="'
+        . number_format($dash, 1) . ' ' . number_format($c, 1) . '" transform="rotate(-90 37 37)"/>'
+        . '<text x="37" y="41" text-anchor="middle" fill="currentColor" font-size="14" font-weight="bold">' . $goal . '/' . $total . '</text></svg>';
+}
+
+/** Shared x-scale + hour gridlines for the comp timelines (epoch ms). */
+function insCompTimelineScale(array $rows, array $seedPilots): array {
+    $t0 = 0; $t1 = 0;
+    foreach ($rows as $r) {
+        foreach (['startedAtMs', 'finishedAtMs', 'landedAtMs'] as $k) {
+            $v = (int)($r[$k] ?? 0);
+            if ($v > 0) { $t0 = $t0 === 0 ? $v : min($t0, $v); $t1 = max($t1, $v); }
+        }
+    }
+    foreach ($seedPilots as $sp) {
+        $v = (int)($sp['lastSeenMs'] ?? 0);
+        if ($v > 0) { $t0 = $t0 === 0 ? $v : min($t0, $v); $t1 = max($t1, $v); }
+    }
+    if ($t0 === 0 || $t1 <= $t0) return [];
+    return [$t0, $t1];
+}
+
+function insCompHourGrid(int $t0, int $t1, callable $x, int $yTop, int $yBase): string {
+    $out = '';
+    for ($t = (int)(ceil($t0 / 3600000) * 3600000); $t <= $t1; $t += 3600000) {
+        $gx = number_format($x($t), 1);
+        $out .= '<line x1="' . $gx . '" y1="' . $yTop . '" x2="' . $gx . '" y2="' . $yBase . '" stroke="#24313d" stroke-width="1"/>'
+            . '<text x="' . $gx . '" y="' . ($yBase + 16) . '" fill="#8fa3b0" font-size="10" text-anchor="middle">' . date('H:i', intdiv($t, 1000)) . '</text>';
+    }
+    return $out;
+}
+
+/** T1: cumulative-goal wave with goal dots on the curve, landings on the baseline. */
+function insCompTimelineWave(array $rows, array $goals): string {
+    $scale = insCompTimelineScale($rows, []);
+    if (!$scale || !$goals) return '';
+    [$t0, $t1] = $scale;
+    $W = 640; $H = 168; $L = 10; $R = 630; $base = 130; $top = 18;
+    $x = static fn($ms) => $L + ($ms - $t0) / ($t1 - $t0) * ($R - $L);
+    $pts = number_format($x($t0), 1) . ',' . $base;
+    $cy = (float)$base; $n = count($goals); $dots = '';
+    foreach ($goals as $i => $g) {
+        $gx = $x((int)$g['finishedAtMs']);
+        $pts .= ' ' . number_format($gx, 1) . ',' . number_format($cy, 1);
+        $cy = $base - (($i + 1) / $n) * ($base - $top);
+        $pts .= ' ' . number_format($gx, 1) . ',' . number_format($cy, 1);
+        $dots .= '<circle cx="' . number_format($gx, 1) . '" cy="' . number_format($cy, 1) . '" r="3.5" fill="#22c55e"/>';
+    }
+    $pts .= ' ' . $R . ',' . number_format($cy, 1);
+    $land = '';
+    foreach ($rows as $r) {
+        if (($r['status'] ?? '') === 'landed' && !empty($r['landedAtMs'])) {
+            $land .= '<circle cx="' . number_format($x((int)$r['landedAtMs']), 1) . '" cy="' . $base . '" r="3" fill="#94a3b8"/>';
+        }
+    }
+    return '<svg class="comp-ins-svg" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Cumulative goals timeline">'
+        . insCompHourGrid($t0, $t1, $x, $top, $base)
+        . '<polyline points="' . $pts . '" fill="none" stroke="#22c55e" stroke-width="3"/>' . $land . $dots
+        . '<line x1="' . $L . '" y1="' . $base . '" x2="' . $R . '" y2="' . $base . '" stroke="#334155" stroke-width="2"/>'
+        . '<text x="' . $L . '" y="' . ($base + 16) . '" fill="#8fa3b0" font-size="10">first start</text>'
+        . '<text x="' . $R . '" y="' . ($base + 16) . '" fill="#8fa3b0" font-size="10" text-anchor="end">last goal</text></svg>'
+        . '<div class="comp-ins-legend"><span style="color:#22c55e">▬</span> cumulative goals · ● goal · ● landed out</div>';
+}
+
+/** T2: swimlanes — one dot per pilot event, lane per outcome, shared clock. */
+function insCompTimelineLanes(array $rows, array $seedPilots, array $goals): string {
+    $scale = insCompTimelineScale($rows, $seedPilots);
+    if (!$scale) return '';
+    [$t0, $t1] = $scale;
+    $W = 640; $H = 178; $L = 118; $R = 630; $base = 140;
+    $x = static fn($ms) => $L + ($ms - $t0) / ($t1 - $t0) * ($R - $L);
+    $lanes = [36, 82, 128];
+    $dot = static fn($ms, $y, $fill) => '<circle cx="' . number_format($x((int)$ms), 1) . '" cy="' . $y . '" r="3.5" fill="' . $fill . '"/>';
+    $out = '<svg class="comp-ins-svg" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Outcome lanes timeline">';
+    $out .= insCompHourGrid($t0, $t1, $x, 12, $base);
+    foreach ([['GOAL', $lanes[0], '#4ade80'], ['LANDED', $lanes[1], '#94a3b8'], ['STILL OUT', $lanes[2], '#38bdf8']] as [$label, $y, $col]) {
+        $out .= '<text x="8" y="' . ($y + 4) . '" fill="' . $col . '" font-size="11" font-weight="bold">' . $label . '</text>'
+            . '<line x1="' . $L . '" y1="' . $y . '" x2="' . $R . '" y2="' . $y . '" stroke="#24313d" stroke-width="1"/>';
+    }
+    foreach ($goals as $g) if (!empty($g['finishedAtMs'])) $out .= $dot($g['finishedAtMs'], $lanes[0], '#22c55e');
+    foreach ($rows as $r) {
+        $st = (string)($r['status'] ?? '');
+        if ($st === 'landed' && !empty($r['landedAtMs'])) $out .= $dot($r['landedAtMs'], $lanes[1], '#94a3b8');
+        elseif ($st === 'started') {
+            $addr = strtolower((string)($r['address'] ?? ''));
+            $when = (int)($seedPilots[$addr]['lastSeenMs'] ?? 0) ?: (int)($r['startedAtMs'] ?? 0);
+            if ($when > 0) $out .= $dot($when, $lanes[2], '#38bdf8');
+        }
+    }
+    $out .= '<line x1="' . $L . '" y1="' . $base . '" x2="' . $R . '" y2="' . $base . '" stroke="#334155" stroke-width="2"/></svg>';
+    $out .= '<div class="comp-ins-legend">One dot per pilot event on a shared clock — still-out dots sit at their last recorded fix.</div>';
+    return $out;
+}
+
+/** Schematic task map: route, landing spots by outcome, furthest landing from goal. */
+function insCompMap(array $task, array $rows, array $seedPilots): string {
+    $tps = [];
+    foreach (($task['turnpoints'] ?? []) as $i => $tp) {
+        if (is_array($tp) && is_numeric($tp['lat'] ?? null) && is_numeric($tp['lon'] ?? null)) {
+            $tps[(int)$i] = [(float)$tp['lat'], (float)$tp['lon']];
+        }
+    }
+    if (count($tps) < 2) return '';
+    ksort($tps);
+    $goalIdx = (int)($task['goalIndex'] ?? (count($task['turnpoints'] ?? []) - 1));
+    if (!isset($tps[$goalIdx])) $goalIdx = max(array_keys($tps));
+    [$goalLat, $goalLon] = $tps[$goalIdx];
+    $minLat = $maxLat = $goalLat; $minLon = $maxLon = $goalLon;
+    $dots = [];
+    foreach ($rows as $r) {
+        $addr = strtolower((string)($r['address'] ?? ''));
+        $sp = $seedPilots[$addr] ?? null;
+        if (!$sp || !is_numeric($sp['lastLat'] ?? null) || !is_numeric($sp['lastLon'] ?? null)) continue;
+        $lat = (float)$sp['lastLat']; $lon = (float)$sp['lastLon'];
+        $dots[] = [$lat, $lon, (string)($r['status'] ?? ''), (string)($r['name'] ?? $addr)];
+        $minLat = min($minLat, $lat); $maxLat = max($maxLat, $lat);
+        $minLon = min($minLon, $lon); $maxLon = max($maxLon, $lon);
+    }
+    foreach ($tps as [$lat, $lon]) {
+        $minLat = min($minLat, $lat); $maxLat = max($maxLat, $lat);
+        $minLon = min($minLon, $lon); $maxLon = max($maxLon, $lon);
+    }
+    if (!$dots) return '';
+    $padLat = max(0.01, ($maxLat - $minLat) * 0.06); $padLon = max(0.01, ($maxLon - $minLon) * 0.06);
+    $minLat -= $padLat; $maxLat += $padLat; $minLon -= $padLon; $maxLon += $padLon;
+    $W = 640; $H = 230; $pad = 14;
+    $X = static fn($lon) => $pad + ($lon - $minLon) / max(1e-9, $maxLon - $minLon) * ($W - 2 * $pad);
+    $Y = static fn($lat) => $H - $pad - ($lat - $minLat) / max(1e-9, $maxLat - $minLat) * ($H - 2 * $pad);
+    $route = '';
+    foreach ($tps as [$lat, $lon]) $route .= number_format($X($lon), 1) . ',' . number_format($Y($lat), 1) . ' ';
+    $out = '<svg class="comp-ins-svg" viewBox="0 0 ' . $W . ' ' . $H . '" role="img" aria-label="Task map with landing spots">';
+    $out .= '<polyline points="' . trim($route) . '" fill="none" stroke="#e2e8f0" stroke-width="2" stroke-dasharray="5 4" opacity="0.85"/>';
+    $furthest = null; $furthestKm = -1.0;
+    foreach ($dots as [$lat, $lon, $st, $nm]) {
+        $col = $st === 'goal' ? '#22c55e' : ($st === 'landed' ? '#ef4444' : '#38bdf8');
+        $out .= '<circle cx="' . number_format($X($lon), 1) . '" cy="' . number_format($Y($lat), 1) . '" r="3.5" fill="' . $col . '" opacity="0.9"/>';
+        if ($st === 'landed') {
+            $d = haversine_km($goalLat, $goalLon, $lat, $lon);
+            if ($d > $furthestKm) { $furthestKm = $d; $furthest = $nm; }
+        }
+    }
+    $firstIdx = min(array_keys($tps));
+    $out .= '<circle cx="' . number_format($X($tps[$firstIdx][1]), 1) . '" cy="' . number_format($Y($tps[$firstIdx][0]), 1) . '" r="5" fill="#38bdf8"/>'
+        . '<circle cx="' . number_format($X($goalLon), 1) . '" cy="' . number_format($Y($goalLat), 1) . '" r="7" fill="none" stroke="#22c55e" stroke-width="3"/></svg>';
+    $out .= '<div class="comp-ins-legend">● goal · ● landed out · ● still out — dashed line is the task route'
+        . ($furthest !== null ? ' · furthest landing from goal: <b>' . h($furthest) . '</b> (' . number_format($furthestKm, 0) . ' km)' : '') . '</div>';
+    return $out;
+}
+
+/** Tier-2 track aggregates for the comp pilots: max altitude + best sustained climb. */
+function insCompTrackStats(PDO $pdo, array $rows, int $fromSec, int $toSec): array {
+    $stats = [];
+    if ($fromSec <= 0 || $toSec <= $fromSec || !$rows) return $stats;
+    $byAddr = [];
+    foreach ($rows as $r) $byAddr[strtolower((string)($r['address'] ?? ''))] = true;
+    $series = [];
+    $fetch = static function (string $sql, array $params, string $addrCol, bool $ms) use (&$series, $byAddr, $pdo): void {
+        try {
+            $st = $pdo->prepare($sql);
+            $st->execute($params);
+            foreach ($st->fetchAll(PDO::FETCH_ASSOC) as $p) {
+                $addr = strtolower((string)$p[$addrCol]);
+                if (!isset($byAddr[$addr]) || !is_numeric($p['alt'] ?? null)) continue;
+                $series[$addr][] = [$ms ? (int)$p['ts_ms'] : (int)$p['ts'] * 1000, (float)$p['alt']];
+            }
+        } catch (Throwable $e) { /* table shape drift: tier-2 stats are best-effort */ }
+    };
+    $addrs = array_keys($byAddr);
+    $in = implode(',', array_fill(0, count($addrs), '?'));
+    $fetch("SELECT address AS a, ts_ms, alt FROM flymaster_tracks WHERE ts_ms >= ? AND ts_ms <= ? AND UPPER(address) IN ($in) ORDER BY address, ts_ms",
+        array_merge([$fromSec * 1000, $toSec * 1000], array_map('strtoupper', $addrs)), 'a', true);
+    $fetch("SELECT id AS a, ts, alt FROM tracks WHERE ts >= ? AND ts <= ? AND LOWER(id) IN ($in) ORDER BY id, ts",
+        array_merge([$fromSec, $toSec], $addrs), 'a', false);
+    foreach ($series as $addr => $pts) {
+        if (count($pts) < 2) continue;
+        $maxAlt = 0.0; $best = null;
+        foreach ($pts as $p) $maxAlt = max($maxAlt, $p[1]);
+        $n = count($pts);
+        for ($i = 0; $i < $n; $i++) {
+            $bestJ = -1; $bestErr = PHP_INT_MAX;
+            for ($j = $i + 1; $j < $n; $j++) {
+                $dt = $pts[$j][0] - $pts[$i][0];
+                if ($dt > 60000) break;
+                if ($dt < 15000) continue;
+                $err = abs($dt - 30000);
+                if ($err < $bestErr) { $bestErr = $err; $bestJ = $j; }
+            }
+            if ($bestJ > 0) {
+                $slope = ($pts[$bestJ][1] - $pts[$i][1]) / (($pts[$bestJ][0] - $pts[$i][0]) / 1000);
+                if ($best === null || $slope > $best) $best = $slope;
+            }
+        }
+        $stats[$addr] = ['maxAlt' => $maxAlt, 'bestClimb' => $best];
+    }
+    return $stats;
+}
+
+/** One final-results comp rendered as graphical insight cards ('' when nothing final). */
+function insCompCard(array $comp, array $res, ?PDO $pdo): string {
+    $rows = [];
+    foreach (($res['rows'] ?? []) as $r) if (is_array($r)) $rows[] = $r;
+    if (!$rows) return '';
+    $task = json_decode((string)($comp['task_json'] ?? ''), true);
+    $task = is_array($task) ? $task : [];
+    $tps = is_array($task['turnpoints'] ?? null) ? $task['turnpoints'] : [];
+    $summary = is_array($res['summary'] ?? null) ? $res['summary'] : ['goal' => 0, 'landed' => 0, 'started' => 0, 'armed' => 0, 'total' => count($rows)];
+    $ovr = json_decode((string)($comp['pilot_overrides_json'] ?? ''), true);
+    $rosterTotal = is_array($ovr) ? count(is_array($ovr['add'] ?? null) ? $ovr['add'] : []) : 0;
+    if ($rosterTotal < (int)$summary['total']) $rosterTotal = (int)$summary['total'];
+    $seedPilots = [];
+    foreach (($res['seed']['pilots'] ?? []) as $addr => $sp) {
+        if (is_array($sp)) $seedPilots[strtolower((string)$addr)] = $sp;
+    }
+    $nameOf = static fn(array $r): string => trim((string)($r['name'] ?? '')) !== '' ? (string)$r['name'] : (string)($r['address'] ?? '');
+    $goals = array_values(array_filter($rows, static fn($r) => ($r['status'] ?? '') === 'goal' && !empty($r['finishedAtMs'])));
+    usort($goals, static fn($a, $b) => ((int)$a['finishedAtMs']) <=> ((int)$b['finishedAtMs']));
+    $winner = $goals[0] ?? null;
+
+    // Poster headline: donut + winner + margin.
+    $body = '<div class="comp-ins-poster">' . insCompDonut((int)$summary['goal'], $rosterTotal);
+    if ($winner) {
+        $body .= '<div><div class="comp-ins-big">' . h($nameOf($winner)) . '</div>'
+            . '<div class="comp-ins-sub">winner · ' . number_format((float)($winner['avgKmh'] ?? 0), 1) . ' km/h average'
+            . (isset($goals[1]) ? ' · ' . insCompDur(((int)$goals[1]['finishedAtMs'] - (int)$winner['finishedAtMs']) / 1000) . ' ahead of 2nd' : '')
+            . ' · goal ' . insCompTime($winner['finishedAtMs']) . '</div></div>';
+    }
+    $starts = array_filter(array_map(static fn($r) => (int)($r['startedAtMs'] ?? 0), $rows));
+    $ends = [];
+    foreach ($rows as $r) foreach (['finishedAtMs', 'landedAtMs'] as $k) if (!empty($r[$k])) $ends[] = (int)$r[$k];
+    if ($starts && $ends) {
+        $body .= '<div class="comp-ins-sub">task window ' . insCompDur((max($ends) - min($starts)) / 1000)
+            . ' (' . insCompTime(min($starts)) . ' first start → ' . insCompTime(max($ends)) . ' last event)</div>';
+    }
+    $body .= '</div>';
+
+    // Attrition by leg: landings grouped by last turnpoint reached, then the goal bar.
+    $buckets = [];
+    foreach ($rows as $r) {
+        if (($r['status'] ?? '') === 'landed') {
+            $idx = (int)($r['tpIndexReached'] ?? 0);
+            $buckets[$idx] = ($buckets[$idx] ?? 0) + 1;
+        }
+    }
+    ksort($buckets);
+    $maxBucket = max([1, (int)$summary['goal'], ...array_values($buckets ?: [0])]);
+    $attr = '';
+    foreach ($buckets as $idx => $c) {
+        $attr .= barRow('Landed after ' . insCompTpLabel($tps, (int)$idx), (int)$c, $maxBucket, (int)$idx >= 2 ? '#f59e0b' : '#38bdf8');
+    }
+    if ((int)$summary['goal'] > 0) $attr .= barRow('Made goal', (int)$summary['goal'], $maxBucket, '#22c55e');
+    if ($attr !== '') $body .= '<div class="comp-ins-h">Where the task broke people</div>' . $attr;
+
+    // TP leaders + lead changes (from per-TP arrival times).
+    $tpTimes = [];
+    foreach ($rows as $r) {
+        foreach (($r['tpReachedAtMs'] ?? []) as $idx => $v) {
+            $idx = (int)$idx; $v = (float)$v;
+            if ($v <= 0) continue;
+            $sec = $v > 1e11 ? $v / 1000 : $v;
+            if (!isset($tpTimes[$idx]) || $sec < $tpTimes[$idx][0]) $tpTimes[$idx] = [$sec, $nameOf($r)];
+        }
+    }
+    ksort($tpTimes);
+    if ($tpTimes) {
+        $seq = []; $changes = 0; $prev = null;
+        foreach ($tpTimes as $idx => [$sec, $nm]) {
+            $seq[] = '<b>' . h(insCompTpLabel($tps, (int)$idx)) . '</b> ' . h($nm) . ' (' . date('H:i', (int)$sec) . ')';
+            if ($prev !== null && $prev !== $nm) $changes++;
+            $prev = $nm;
+        }
+        $body .= '<div class="comp-ins-h">Who led</div><div class="comp-ins-leaders">'
+            . implode(' → ', $seq) . ($changes > 0 ? ' · <b>' . $changes . ' lead change' . ($changes === 1 ? '' : 's') . '</b>' : ' · wire-to-wire') . '</div>';
+    }
+
+    // Timelines T1 + T2.
+    $wave = insCompTimelineWave($rows, $goals);
+    if ($wave !== '') $body .= '<div class="comp-ins-h">Cumulative goals</div>' . $wave;
+    $lanes = insCompTimelineLanes($rows, $seedPilots, $goals);
+    if ($lanes !== '') $body .= '<div class="comp-ins-h">Outcome lanes</div>' . $lanes;
+
+    // Map (needs seed positions).
+    $map = insCompMap($task, $rows, $seedPilots);
+    if ($map !== '') $body .= '<div class="comp-ins-h">Where the day ended</div>' . $map;
+
+    // Fastest time on each leg.
+    $legBest = [];
+    foreach ($rows as $r) {
+        $times = [];
+        foreach (($r['tpReachedAtMs'] ?? []) as $idx => $v) {
+            $v = (float)$v;
+            if ($v > 0) $times[(int)$idx] = $v > 1e11 ? $v / 1000 : $v;
+        }
+        ksort($times);
+        $keys = array_keys($times);
+        for ($i = 1; $i < count($keys); $i++) {
+            $d = $times[$keys[$i]] - $times[$keys[$i - 1]];
+            if ($d <= 0) continue;
+            $leg = $keys[$i - 1] . '>' . $keys[$i];
+            if (!isset($legBest[$leg]) || $d < $legBest[$leg][0]) $legBest[$leg] = [$d, $nameOf($r)];
+        }
+    }
+    if ($legBest) {
+        $maxLeg = max(array_map(static fn($v) => $v[0], $legBest));
+        ksort($legBest);
+        $legHtml = '';
+        foreach ($legBest as $leg => [$d, $nm]) {
+            [$a, $b] = array_map('intval', explode('>', $leg));
+            $legHtml .= barRow(insCompTpLabel($tps, $a) . ' → ' . insCompTpLabel($tps, $b), (int)round($d), max(1, (int)round($maxLeg)), '#a78bfa', $nm . ' · ' . insCompDur($d));
+        }
+        $body .= '<div class="comp-ins-h">Fastest on each leg</div>' . $legHtml;
+    }
+
+    // Landings by hour.
+    $hourBuckets = [];
+    foreach ($rows as $r) {
+        if (!(($r['status'] ?? '') === 'landed') || empty($r['landedAtMs'])) continue;
+        $hourBuckets[date('H', intdiv((int)$r['landedAtMs'], 1000))] = ($hourBuckets[date('H', intdiv((int)$r['landedAtMs'], 1000))] ?? 0) + 1;
+    }
+    if (count($hourBuckets) > 1) {
+        ksort($hourBuckets);
+        $mh = max($hourBuckets);
+        $hh = '';
+        foreach ($hourBuckets as $hour => $c) $hh .= barRow($hour . ':00', (int)$c, $mh, '#f59e0b');
+        $body .= '<div class="comp-ins-h">Landings by hour</div>' . $hh;
+    }
+
+    // Day extremes (results rows).
+    $ext = [];
+    $pick = static function (callable $keep, callable $val, callable $fmt) use ($rows, $nameOf): ?array {
+        $bestR = null; $bestV = null;
+        foreach ($rows as $r) {
+            if (!$keep($r)) continue;
+            $v = $val($r);
+            if ($v === null || !is_numeric($v)) continue;
+            if ($bestV === null || $v > $bestV) { $bestV = $v; $bestR = $r; }
+        }
+        return $bestR ? [$nameOf($bestR), $fmt($bestV)] : null;
+    };
+    $rowsExt = [];
+    $add = static function (string $label, ?array $hit) use (&$rowsExt): void {
+        if ($hit) $rowsExt[] = [h($label), h($hit[0]), h($hit[1])];
+    };
+    $add('Fastest average (goal)', $pick(static fn($r) => ($r['status'] ?? '') === 'goal', static fn($r) => $r['avgKmh'] ?? null, static fn($v) => number_format((float)$v, 1) . ' km/h'));
+    $add('Longest flight', $pick(static fn($r) => !empty($r['startedAtMs']) && (!empty($r['finishedAtMs']) || !empty($r['landedAtMs'])),
+        static fn($r) => (((int)($r['finishedAtMs'] ?? 0) ?: (int)($r['landedAtMs'] ?? 0)) - (int)$r['startedAtMs']) / 1000, static fn($v) => insCompDur((float)$v)));
+    $add('Furthest out (no goal)', $pick(static fn($r) => ($r['status'] ?? '') !== 'goal', static fn($r) => $r['bestMadeKm'] ?? null, static fn($v) => number_format((float)$v, 1) . ' km'));
+    $add('Latest starter to goal', $pick(static fn($r) => ($r['status'] ?? '') === 'goal', static fn($r) => $r['startedAtMs'] ?? null, static fn($v) => insCompTime($v)));
+    $add('Fastest final glide (ESS→goal)', $pick(static fn($r) => ($r['status'] ?? '') === 'goal' && !empty($r['essAtMs']) && !empty($r['finishedAtMs']),
+        static fn($r) => -(((int)$r['finishedAtMs'] - (int)$r['essAtMs']) / 1000), static fn($v) => insCompDur(-(float)$v)));
+    $firstOut = null; $lastDown = null;
+    foreach ($rows as $r) {
+        if (($r['status'] ?? '') !== 'landed' || empty($r['landedAtMs'])) continue;
+        if (!$firstOut || (int)$r['landedAtMs'] < (int)$firstOut['landedAtMs']) $firstOut = $r;
+        if (!$lastDown || (int)$r['landedAtMs'] > (int)$lastDown['landedAtMs']) $lastDown = $r;
+    }
+    if ($firstOut) $rowsExt[] = ['First pilot out', h($nameOf($firstOut)), h(insCompTime($firstOut['landedAtMs']) . ' landed')];
+    if ($lastDown) $rowsExt[] = ['Last pilot down', h($nameOf($lastDown)), h(insCompTime($lastDown['landedAtMs']) . ' landed')];
+
+    // Tier-2 track aggregates: highest altitude + best sustained climb.
+    $sw = $res['source_window'] ?? [];
+    $trackStats = $pdo ? insCompTrackStats($pdo, $rows, (int)($sw['from'] ?? 0), (int)($sw['to'] ?? 0)) : [];
+    if ($trackStats) {
+        $bestAlt = null; $bestClimb = null;
+        foreach ($trackStats as $addr => $st) {
+            $r = null;
+            foreach ($rows as $cand) if (strtolower((string)$cand['address']) === $addr) { $r = $cand; break; }
+            if (!$r) continue;
+            if ($st['maxAlt'] > 0 && (!$bestAlt || $st['maxAlt'] > $bestAlt[1])) $bestAlt = [$nameOf($r), $st['maxAlt']];
+            if ($st['bestClimb'] !== null && (!$bestClimb || $st['bestClimb'] > $bestClimb[1])) $bestClimb = [$nameOf($r), $st['bestClimb']];
+        }
+        if ($bestAlt) $rowsExt[] = ['Highest altitude', h($bestAlt[0]), h(n((int)round($bestAlt[1])) . ' m')];
+        if ($bestClimb) $rowsExt[] = ['Best sustained climb (≥20 s)', h($bestClimb[0]), h(number_format($bestClimb[1], 1) . ' m/s')];
+    }
+    if ($rowsExt) $body .= '<div class="comp-ins-h">Day extremes</div>' . simpleTable(['Feat', 'Pilot', 'Value'], $rowsExt);
+
+    $taskName = trim((string)($comp['name'] ?? '')) !== '' ? (string)$comp['name'] : (string)($task['name'] ?? 'Competition');
+    $builtAt = (int)($comp['results_built_at'] ?? 0);
+    return sectionCard('🏁 ' . $taskName, 'final results' . ($builtAt > 0 ? ' · built ' . date('Y-m-d H:i', $builtAt) : ''), $body);
+}
+
+/** Race-insights section: graphical cards for finalised competitions (last 24 h). */
+function insCompInsightsHtml(PDO $pdo): string {
+    try {
+        $st = $pdo->query('SELECT name, task_json, results_json, results_built_at, pilot_overrides_json FROM competitions'
+            . ' WHERE results_built_at > ' . (time() - 86400) . ' ORDER BY results_built_at DESC LIMIT 4');
+        $comps = $st->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) { return ''; }
+    $out = ''; $rendered = 0;
+    foreach ($comps as $r) {
+        if ($rendered >= 2) break;
+        try {
+            $res = json_decode((string)$r['results_json'], true);
+            if (!is_array($res) || empty($res['final']) || empty($res['rows']) || !is_array($res['rows'])) continue;
+            $html = insCompCard($r, $res, $pdo);
+        } catch (Throwable $e) { continue; }
+        if ($html === '') continue;
+        $out .= $html; $rendered++;
+    }
+    return $out === '' ? '' : '<h3 class="ins-section" id="race">Race insights — final results</h3>' . $out;
+}
+
 /** Rows for a top-flights table, shared by the overall and per-type leaderboards. */
 function top_flight_rows(array $records, array $posById, array $names, array $ddbInfo, array $typeById, array $ognTypes, bool $withType, string $metric): array {
     $rows = [];
@@ -818,6 +1245,13 @@ $genDuration = microtime(true) - $generationStarted;
   .ins-delta-flat{color:var(--muted);background:var(--table-line)}
   .ins-grid{display:grid;grid-template-columns:1fr;gap:12px;align-items:start}
   .ins-section{grid-column:1/-1;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:6px 0 -2px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  .comp-ins-poster{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
+  .comp-ins-big{font-size:22px;font-weight:800;line-height:1.15}
+  .comp-ins-sub{color:var(--muted);font-size:12px}
+  .comp-ins-h{font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:16px 0 6px}
+  .comp-ins-svg{width:100%;height:auto;display:block}
+  .comp-ins-legend{font-size:11px;color:var(--muted);margin-top:4px}
+  .comp-ins-leaders{font-size:12px;color:#d8e4eb;line-height:1.5}
   .ins-card{background:var(--panel);border:1px solid var(--line);border-radius:11px;overflow:hidden;min-width:0}
   .ins-card-head{display:flex;align-items:baseline;justify-content:space-between;gap:8px;padding:11px 14px;border-bottom:1px solid var(--line);background:#14202b}
   .ins-card-head h2{font-size:13px;margin:0;font-weight:800}
@@ -917,8 +1351,9 @@ $genDuration = microtime(true) - $generationStarted;
     <div class="sub">Snapshot generated <time class="ins-time ins-time-dt" data-ts="<?php echo $generatedAt; ?>"><?php echo h(date('Y-m-d H:i', $generatedAt)); ?></time> · next refresh <time class="ins-time" data-ts="<?php echo $nextRefreshAt; ?>"><?php echo h(date('H:i', $nextRefreshAt)); ?></time><span class="ins-gen">built in <?php echo number_format($genDuration, 1); ?>s</span></div>
   </div>
 
+  <?php $compInsightsHtml = insCompInsightsHtml($pdo); ?>
   <nav class="ins-nav">
-    <a href="#traffic">Traffic</a><a href="#network">Network</a><a href="#environment">Environment</a><a href="#quality">Data quality</a>
+    <?php if ($compInsightsHtml !== ''): ?><a href="#race">Race insights</a><?php endif; ?><a href="#traffic">Traffic</a><a href="#network">Network</a><a href="#environment">Environment</a><a href="#quality">Data quality</a>
   </nav>
 
   <div class="ins-kpis">
@@ -939,6 +1374,8 @@ $genDuration = microtime(true) - $generationStarted;
     <?php
     // One restrained palette: cool tones for traffic, green/blue for network, warm for environment.
     $colors = ['var(--accent)', '#38bdf8', '#a78bfa', '#34d399', '#f5c451', '#fb923c', '#60a5fa', '#f07878', '#e879f9', '#94a3b8'];
+
+    echo $compInsightsHtml;
 
     echo '<h3 class="ins-section" id="traffic">Traffic</h3>';
 

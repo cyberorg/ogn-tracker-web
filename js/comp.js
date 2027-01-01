@@ -5893,7 +5893,13 @@ function syncCompOutcomeStrip(entry) {
   const el = $('compOutcomeStrip');
   if (!el) return;
   if (!entry?.task) { el.hidden = true; compOutcomeStripSig = ''; return; }
-  const c = compOutcomeCounts(entry);
+  // Frozen final results: once the server build is final, the strip locks
+  // to its summary instead of following live counts (the driving chip is
+  // live inference, so it drops out when frozen).
+  const frozen = entry.cachedResults?.final ? compResultsSummary(entry.cachedResults.rows) : null;
+  const c = frozen
+    ? { goal: frozen.goal, airborne: frozen.started, landed: frozen.landed, driving: 0, pending: frozen.armed, total: frozen.total }
+    : compOutcomeCounts(entry);
   if (!c.total) { el.hidden = true; compOutcomeStripSig = ''; return; }
   const parts = [];
   if (c.goal) parts.push(`🏁 ${c.goal} goal`);
@@ -5902,11 +5908,13 @@ function syncCompOutcomeStrip(entry) {
   if (c.driving) parts.push(`🚗 ${c.driving} driving`);
   if (c.pending) parts.push(`⏳ ${c.pending} pending`);
   const text = parts.join(' · ');
-  const sig = `${entry.id}|${text}`;
+  const sig = `${entry.id}|${frozen ? 'final' : 'live'}|${text}`;
   if (sig === compOutcomeStripSig) return;
   compOutcomeStripSig = sig;
   el.textContent = text;
-  el.title = 'Live outcome counts for the active task (driving = landed/goal pilots currently driving, by activity inference)';
+  el.title = frozen
+    ? 'Final results — counts from the server results build'
+    : 'Live outcome counts for the active task (driving = landed/goal pilots currently driving, by activity inference)';
   el.hidden = !text;
 }
 function renderCompLiveSummary() {
