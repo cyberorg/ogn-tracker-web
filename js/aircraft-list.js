@@ -41,6 +41,9 @@ function rowSignature(a) {
     a.weather ? JSON.stringify(a.weather) : '',
     a.receivedAtMs,
     a.receiptAtMs || '',
+    // Effective stripe colour (per-pilot random / explicit pick / fleet
+    // override) so colour changes rebuild the row stripe and dot.
+    ctx.typeStripeColor(a),
   ].join('\u0001');
 }
 function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts = {}) {
@@ -80,11 +83,18 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const metricsHtml = metrics.length ? `<br>${metrics.join(' · ')}` : '';
   const statusHtml = statusText ? ` · <span style="color:${statusColorValue};font-weight:600">${ctx.esc(statusText)}</span>` : '';
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${ctx.esc(inferredText)}</span>` : '';
-  const trackDotHtml = dotEntry
-    ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotEntry.color)}" title="Change ${trackEntry ? 'aircraft and track' : 'starred marker'} colour" aria-label="Change colour for ${nameText}">`
-    : '';
   const inCompArea = !!ctx.activeTask() && ctx.aircraftInActiveTaskArea(a);
   const inCompList = ctx.compPilotIsInList(a.address);
+  // Competition pilots without a selected track/star still get a colour dot so
+  // the per-pilot random default can be overridden (stations and retrieve
+  // vehicles keep fixed type/amber colours and are excluded).
+  const compDotColor = !dotEntry && inCompList && rType !== 15 && !ctx.compIsRetrieve(a.address)
+    ? (ctx.compMemberColor?.(a.address) || null) : null;
+  const dotColor = dotEntry ? dotEntry.color : compDotColor;
+  const dotTarget = trackEntry ? 'aircraft and track' : (buddyEntry ? 'starred marker' : 'competition pilot');
+  const trackDotHtml = (dotEntry || compDotColor)
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotColor)}" title="Change ${dotTarget} colour" aria-label="Change colour for ${nameText}">`
+    : '';
   // Members keep an active flag wherever they are; non-members only get the
   // "add" affordance while inside the task area.
   const showCompBtn = (inCompList || inCompArea) && rType !== 15;

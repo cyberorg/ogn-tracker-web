@@ -386,7 +386,9 @@ function liveMarkerIconSig(a, focused = false) {
   const trackColor = ctx.selectedTracks().get(a.address)?.color || ctx.buddies().get(a.address)?.color || '';
   const selected = ctx.selectedTracks().has(a.address) ? 1 : 0;
   const starred = ctx.buddies().has(a.address) ? 1 : 0;
-  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${starred}_${ctx.displayName(a)}_${liveSeenDotClass(a)}`;
+  // typeStripeColor covers competition per-pilot/fleet colours (not in
+  // trackColor) so a comp colour change rebuilds the 2D marker icon.
+  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${starred}_${ctx.displayName(a)}_${liveSeenDotClass(a)}_${ctx.typeStripeColor(a)}`;
   if (!focused) return base;
   const hudText = ctx.shouldShowLiveHud(a) ? ctx.liveFocusHudText(a) : 'none';
   return `${base}_focus_${hudText}`;

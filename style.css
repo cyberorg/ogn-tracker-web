@@ -464,6 +464,12 @@ input.track-dot,input.comp-stripe-picker{-webkit-appearance:none;appearance:none
 input.track-dot::-webkit-color-swatch-wrapper,input.comp-stripe-picker::-webkit-color-swatch-wrapper{padding:0}
 input.track-dot::-webkit-color-swatch,input.comp-stripe-picker::-webkit-color-swatch{border:0;border-radius:50%}
 input.comp-stripe-picker{width:11px;height:11px;flex:none;margin-left:8px;vertical-align:middle;box-shadow:0 0 0 2px var(--bg)}
+/* Random-default state: rainbow swatch instead of the input's single value. */
+input.comp-stripe-picker.is-random::-webkit-color-swatch{background:conic-gradient(from 0deg,#f43f5e,#f97316,#eab308,#22c55e,#14b8a6,#38bdf8,#a855f7,#ec4899,#f43f5e)!important}
+input.comp-stripe-picker.is-random::-moz-color-swatch{background:conic-gradient(from 0deg,#f43f5e,#f97316,#eab308,#22c55e,#14b8a6,#38bdf8,#a855f7,#ec4899,#f43f5e)!important}
+.comp-stripe-reset{flex:none;margin-left:3px;width:15px;height:15px;line-height:14px;text-align:center;font-size:11px;border-radius:50%;color:var(--muted);cursor:pointer;user-select:none}
+.comp-stripe-reset:hover,.comp-stripe-reset:focus-visible{color:var(--text);background:var(--control-bg);outline:none}
+.comp-stripe-reset[hidden]{display:none!important}
 .comp-replay-btn{flex:none;color:var(--muted)}
 .comp-replay-btn:hover{color:var(--accent)}
 .comp-replay-bar{width:calc(100% - 16px);margin:8px 8px 2px;justify-content:center}

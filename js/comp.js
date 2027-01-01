@@ -1280,16 +1280,25 @@ async function applyFlymasterRoster(rows, group) {
   // task_json) and push overrides+participants with it, when we hold the
   // uploader/admin token for this published task.
   if (entry?.serverId) {
+    // Hold the overrides poll off this task until the push below is
+    // acknowledged: without this, a browser holding no publish token lets
+    // the 15 s poll restore the server overrides (no Flymaster adds) over
+    // the local import every cycle, and the 30 s auto-import re-adds +
+    // re-toasts forever. The roster-signature guard in
+    // maybeAutoImportFlymasterRoster is the backstop if this clears early.
+    compOverridesDirtyTasks.add(entry.id);
     const token = compCurrentAuthToken(entry.serverId);
     if (token) {
-      const participants = [...participantsFor().values()]
+      const participants = [...participantsFor(entry.id).values()]
         .map(p => ({ ...p, name: compBestName(p.address, p.name, compResultNameFor(p.address)) }));
       try {
-        await fetch('ogn-proxy.php?competition_update=1', {
+        const res = await fetch('ogn-proxy.php?competition_update=1', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
           body: JSON.stringify({ id: entry.serverId, token, task, participants, pilot_overrides: competitionPilotOverrides })
         });
-      } catch (_) {}
+        const data = await res.json().catch(() => null);
+        if (res.ok && data?.ok) compOverridesDirtyTasks.delete(entry.id);
+      } catch (_) { compOverridesDirtyTasks.delete(entry.id); } // let the poll restore server truth
     }
   }
   renderCompetitionParticipants();
@@ -1316,6 +1325,7 @@ async function importFlymasterRoster() {
     return;
   }
   const imported = await applyFlymasterRoster(rows, group);
+  fmRosterLastSig = fmRosterSig(rows, group);
   ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
 }
 // Automatic import (called from the Flymaster status poll): while the feed
@@ -1324,6 +1334,15 @@ async function importFlymasterRoster() {
 // that the roster has since resolved to a real name). Silent when there is
 // nothing new; the manual button above remains the force-retry.
 let fmRosterAutoInFlight = false;
+// Signature of the roster as last applied this session. A browser without
+// the publish token cannot make its import stick server-side, so the 15 s
+// overrides poll keeps restoring overrides without the Flymaster adds;
+// without this guard every 30 s poll looks "missing" again and re-toasts.
+let fmRosterLastSig = '';
+function fmRosterSig(rows, group) {
+  const parts = rows.map(p => `${compAddr(p?.address) || ''}|${String(p?.name || '').trim()}|${Number(p?.type) || 0}`).sort();
+  return `${activeTaskId}|${group}|${parts.join(',')}`;
+}
 async function maybeAutoImportFlymasterRoster() {
   if (fmRosterAutoInFlight) return;
   const task = activeTask();
@@ -1333,6 +1352,17 @@ async function maybeAutoImportFlymasterRoster() {
   fmRosterAutoInFlight = true;
   try {
     const rows = await fetchFlymasterRosterRows(group);
+    // Unchanged roster already applied this session: stay silent even if
+    // the overrides poll wiped the local adds meanwhile (participants
+    // persist through a wipe; only the add entries flap). A stale
+    // non-roster participant still falls through to the purge below.
+    const sig = fmRosterSig(rows, group);
+    if (sig === fmRosterLastSig) {
+      const rosterSetNow = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
+      const allPresent = [...rosterSetNow].every(a => participantsFor().has(a) || compIsRemoved(a));
+      const hasStaleNow = [...participantsFor().keys()].some(a => !rosterSetNow.has(compAddr(a)));
+      if (allPresent && !hasStaleNow) return;
+    }
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
       if (!addr || compIsRemoved(addr)) return false;
@@ -1366,6 +1396,7 @@ async function maybeAutoImportFlymasterRoster() {
       return !!addr && (!participantsFor().has(addr) || !overridesFor().add.includes(addr));
     });
     const imported = await applyFlymasterRoster(rows, group);
+    fmRosterLastSig = sig;
     if (imported > 0 && hasNew) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
   } catch (_) {}
   finally { fmRosterAutoInFlight = false; }
@@ -5750,6 +5781,9 @@ function compRowSig(a, member, offline, task, leader = null) {
     // Selected-track state (dot + colour): without it the incremental path
     // keeps stale dots when only the selection changes (3D rebuilds live).
     ctx.selectedTracks?.get(a.address)?.color || ctx.selectedTracks?.get(compAddr(a.address))?.color || (a.liveLabel ? ctx.selectedTracks?.get(compAddr(a.liveLabel))?.color : '') || '',
+    // Effective competition colour (per-pilot random / explicit / fleet
+    // override) so the incremental comp row rebuilds its stripe and dot.
+    ctx.compMemberColor?.(a.address) || '',
   ].join('|');
 }
 

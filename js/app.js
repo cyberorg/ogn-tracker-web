@@ -129,19 +129,64 @@ const OFFLINE_THRESHOLD_SEC = 180;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
 const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
-// One colour shared by every competition aircraft. Picked from the palette
-// once and persisted; the Competition title dot can replace it with any hex.
-const COMP_STRIPE_COLOR_KEY = 'ogn_comp_stripe_color';
-let compStripeColor = (() => {
-  const pick = () => TRACK_COLORS[Math.floor(Math.random() * TRACK_COLORS.length)];
+// Competition colours (Jan 2027 user decision): every member gets their OWN
+// stable random palette colour by default (like replay aircraft). Assignment is
+// first-free from TRACK_COLORS and persisted per pilot so colours survive
+// reloads and tasks. The header picker can optionally set one fleet-wide
+// override; an explicit per-pilot pick (ogn_aircraft_colors_v1) always wins.
+const COMP_FLEET_COLOR_KEY = 'ogn_comp_fleet_color';
+let compFleetColor = (() => {
   try {
-    const saved = localStorage.getItem(COMP_STRIPE_COLOR_KEY) || '';
-    if (/^#[0-9a-f]{6}$/i.test(saved)) return saved;
-    const chosen = pick();
-    localStorage.setItem(COMP_STRIPE_COLOR_KEY, chosen);
-    return chosen;
-  } catch (_) { return pick(); }
+    const saved = localStorage.getItem(COMP_FLEET_COLOR_KEY) || '';
+    return /^#[0-9a-f]{6}$/i.test(saved) ? saved.toLowerCase() : null;
+  } catch (_) { return null; }
 })();
+const COMP_AUTO_COLORS_KEY = 'ogn_comp_auto_colors_v1';
+const COMP_AUTO_COLORS_MAX = 400;
+const compAutoColors = new Map();
+try {
+  const savedAuto = JSON.parse(localStorage.getItem(COMP_AUTO_COLORS_KEY) || '{}');
+  if (savedAuto && typeof savedAuto === 'object') {
+    for (const [k, v] of Object.entries(savedAuto)) {
+      if (/^#[0-9a-f]{6}$/i.test(v)) compAutoColors.set(canonicalAddress(k), String(v).toLowerCase());
+    }
+  }
+} catch (_) {}
+function saveCompAutoColors() {
+  try {
+    // Bound storage: drop the oldest assignments (Map keeps insertion order).
+    while (compAutoColors.size > COMP_AUTO_COLORS_MAX) {
+      const oldest = compAutoColors.keys().next().value;
+      if (oldest == null) break;
+      compAutoColors.delete(oldest);
+    }
+    localStorage.setItem(COMP_AUTO_COLORS_KEY, JSON.stringify(Object.fromEntries(compAutoColors)));
+  } catch (_) {}
+}
+// Stable per-pilot random colour: first unused palette colour, else rotating.
+function compColorFor(addr) {
+  const key = canonicalAddress(addr);
+  if (!key) return TRACK_COLORS[0];
+  let c = compAutoColors.get(key);
+  if (!c) {
+    const used = new Set(compAutoColors.values());
+    c = TRACK_COLORS.find(col => !used.has(col)) || TRACK_COLORS[compAutoColors.size % TRACK_COLORS.length];
+    compAutoColors.set(key, c);
+    saveCompAutoColors();
+  }
+  return c;
+}
+// Effective hex colour for a competition pilot's marker/card/dot. Explicit
+// per-pilot choice > fleet override > selected-track colour > stable random.
+function compMemberColor(addr) {
+  const key = canonicalAddress(addr);
+  if (!key) return TRACK_COLORS[0];
+  if (!autoSelectedTracks.has(key) && customAircraftColors.has(key)) return customAircraftColors.get(key);
+  if (compFleetColor) return compFleetColor;
+  const trackColor = selectedTracks.get(key)?.color;
+  if (trackColor) return trackColor;
+  return compColorFor(key);
+}
 // Per-aircraft colour overrides, persisted so a chosen colour survives reloads.
 const CUSTOM_AIRCRAFT_COLORS_KEY = 'ogn_aircraft_colors_v1';
 const customAircraftColors = new Map();
@@ -1217,6 +1262,7 @@ initTracks({
   render: (...a) => render(...a),
   customAircraftColors: () => customAircraftColors,
   saveCustomAircraftColors: (...a) => saveCustomAircraftColors(...a),
+  compPilotIsInList: (...a) => compPilotIsInList(...a),
 });
 
 
@@ -4884,6 +4930,7 @@ initCompetitions({
   get displayModel() { return displayModel; },
   get typeName() { return typeName; },
   get typeStripeColor() { return typeStripeColor; },
+  get compMemberColor() { return compMemberColor; },
   get fmtAlt() { return fmtAlt; },
   get fmtDistanceKm() { return fmtDistanceKm; },
   get renderAircraftList() { return renderAircraftList; },
@@ -6707,7 +6754,12 @@ function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
     // A stored custom colour applies to manual selections; auto top-3 picks
     // stay on the random palette so the group stays distinguishable.
     const saved = autoSelectionInProgress ? null : customAircraftColors.get(address);
-    selectedTracks.set(address, { color: saved || pickTrackColor(), layer: null, points: [], reqId: 0 });
+    // Competition pilots use the same stable per-pilot colour as their
+    // markers/cards so the track line matches the aircraft; other selections
+    // use the rotating palette.
+    const initialColor = saved
+      || ((typeof compPilotIsInList === 'function' && compPilotIsInList(address)) ? compColorFor(address) : pickTrackColor());
+    selectedTracks.set(address, { color: initialColor, layer: null, points: [], reqId: 0 });
     activeTrackAddress = address;
     updateUrlHash();
     syncClearTracksButton();
@@ -7278,9 +7330,10 @@ function typeStripeColor(a) {
   // on their random palette colour until the user takes ownership.
   if (addr && typeof compIsRetrieve === 'function' && compIsRetrieve(addr)) return '#f59e0b';
   if (addr && !autoSelectedTracks.has(addr) && customAircraftColors.has(addr)) return customAircraftColors.get(addr);
-  // Competition members share one colour — on list rows, 2D/3D markers,
-  // 3D models and popups — so the fleet reads as one group.
-  if (a?.address && typeof compPilotIsInList === 'function' && compPilotIsInList(a.address)) return compStripeColor;
+  // Competition members get their own stable random colour (or the optional
+  // fleet override / explicit per-pilot pick) — on list rows, 2D/3D markers,
+  // 3D models and popups.
+  if (a?.address && typeof compPilotIsInList === 'function' && compPilotIsInList(a.address)) return compMemberColor(a.address);
   if (a?.bircomStation || (a?.bircom && BIRCOM_STATION_IDS.has(String(a.bircomNodeId || a.address || '').replace(/^bircom:/i, '')))) return BIRCOM_COLOR;
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
 }
@@ -8162,6 +8215,7 @@ initAircraftList({
   displaySeenMs: (...a) => displaySeenMs(...a),
   canonicalAddress: (...a) => canonicalAddress(...a),
   typeStripeColor: (...a) => typeStripeColor(...a),
+  compMemberColor: (...a) => compMemberColor(...a),
   esc: (...a) => esc(...a),
   fmtAge: (...a) => fmtAge(...a),
   formatWeatherHtml: (...a) => formatWeatherHtml(...a),
@@ -8499,15 +8553,45 @@ $('aircraftList').addEventListener('click', onAircraftRowClick);
 // so the same delegated handler drives its buttons and row selection.
 $('compLiveSummary')?.addEventListener('click', onAircraftRowClick);
 
-// Colour pickers: the row's track dot sets the aircraft + solid-track colour,
-// the Competition title dot sets the shared fleet colour.
+// Colour pickers: the row's track dot sets the aircraft + solid-track colour;
+// the Competition title dot sets an optional fleet-wide override (the default
+// is per-pilot random), and its reset restores the per-pilot scheme.
+function syncCompStripePicker() {
+  const picker = $('compStripePicker');
+  const reset = $('compStripeReset');
+  if (!picker) return;
+  if (compFleetColor) {
+    picker.value = compFleetColor;
+    picker.classList.remove('is-random');
+    picker.title = 'Competition fleet colour override — click to change';
+    picker.setAttribute('aria-label', 'Competition fleet colour');
+    if (reset) reset.hidden = false;
+  } else {
+    picker.classList.add('is-random');
+    if (!/^#[0-9a-f]{6}$/i.test(picker.value)) picker.value = TRACK_COLORS[0];
+    picker.title = 'Per-pilot random colours — click to paint the whole fleet one colour';
+    picker.setAttribute('aria-label', 'Competition fleet colour (random per pilot)');
+    if (reset) reset.hidden = true;
+  }
+}
 function onCompStripeChange(e) {
   const input = e.target.closest?.('#compStripePicker');
   if (!input) return;
   const color = String(input.value || '').toLowerCase();
   if (!/^#[0-9a-f]{6}$/.test(color)) return;
-  compStripeColor = color;
-  try { localStorage.setItem(COMP_STRIPE_COLOR_KEY, color); } catch (_) {}
+  compFleetColor = color;
+  try { localStorage.setItem(COMP_FLEET_COLOR_KEY, color); } catch (_) {}
+  syncCompStripePicker();
+  render();
+}
+function onCompStripeReset(e) {
+  if (e?.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
+  e?.preventDefault?.();
+  e?.stopPropagation?.();
+  if (!compFleetColor) return;
+  compFleetColor = null;
+  try { localStorage.removeItem(COMP_FLEET_COLOR_KEY); } catch (_) {}
+  syncCompStripePicker();
   render();
 }
 for (const listEl of [$('aircraftList'), $('compLiveSummary')]) {
@@ -8517,9 +8601,14 @@ for (const listEl of [$('aircraftList'), $('compLiveSummary')]) {
 }
 const compStripePicker = $('compStripePicker');
 if (compStripePicker) {
-  compStripePicker.value = compStripeColor;
+  syncCompStripePicker();
   compStripePicker.addEventListener('click', e => e.stopPropagation());
   compStripePicker.addEventListener('change', onCompStripeChange);
+}
+const compStripeReset = $('compStripeReset');
+if (compStripeReset) {
+  compStripeReset.addEventListener('click', onCompStripeReset);
+  compStripeReset.addEventListener('keydown', onCompStripeReset);
 }
 
 $('aircraftList').addEventListener('keydown', onAircraftRowKeydown);
