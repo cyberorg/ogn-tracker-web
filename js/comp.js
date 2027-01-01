@@ -3978,7 +3978,10 @@ function renderTaskSummary() {
     : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
-  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
+  const insights = (getActiveTaskEntry()?.cachedResults?.final === true)
+    ? ` <a href="insights.php#race" target="_blank" rel="noopener" style="font-weight:normal;font-size:12px;margin-left:6px;white-space:nowrap;">📊 Insights</a>`
+    : '';
+  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b>${insights}<br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
   if (pubEl) {
     const entry = getActiveTaskEntry();
     const expMs = Number(entry?.serverExpiresAt) * 1000;
