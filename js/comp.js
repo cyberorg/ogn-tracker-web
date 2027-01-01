@@ -3978,10 +3978,7 @@ function renderTaskSummary() {
     : (String(task.startMode) === 'elapsed' ? 'Elapsed time' : 'Regatta/window');
   const dir = String(task?.sss?.direction||'EXIT').toUpperCase();
   const rules = `${dir} · ${mode}`;
-  const insights = compReplayReady(getActiveTaskEntry())
-    ? ` <a href="insights.php#race" target="_blank" rel="noopener" style="font-weight:normal;font-size:12px;margin-left:6px;white-space:nowrap;">📊 Insights</a>`
-    : '';
-  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b>${insights}<br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
+  if (el) el.innerHTML = `<b>${ctx.esc(task.name || 'Task')}</b><br><span style="color:var(--muted)">${tpCount} TPs${Number.isFinite(Number(task.scoringKm)) && task.scoringKm > 0 ? ` · ${task.scoringKm.toFixed(1)} km (SSS→goal)` : (Number.isFinite(dist) ? ` · ${dist.toFixed(1)} km (radius-reduced)` : '')}${when ? ` · ${ctx.esc(when)}${tz ? ` (${ctx.esc(tz)})` : ''}${ctx.esc(tzAlt)}` : ''}<br>${ctx.esc(rules)}</span>`;
   if (pubEl) {
     const entry = getActiveTaskEntry();
     const expMs = Number(entry?.serverExpiresAt) * 1000;
@@ -5963,18 +5960,37 @@ function compReplayReady(entry) {
   return entry?.cachedResults?.final === true;
 }
 function makeCompReplayBar(group) {
+  const wrap = document.createElement('div');
+  wrap.className = 'comp-replay-bar-row';
+  wrap.style.display = 'flex';
+  wrap.style.alignItems = 'center';
+  wrap.style.gap = '10px';
+  wrap.style.padding = '0 2px';
+
   const bar = document.createElement('button');
   bar.type = 'button';
   bar.className = 'comp-btn comp-replay-bar';
   bar.dataset.compReplay = group.entry.id;
   const ready = compReplayReady(group.entry);
-  bar.hidden = !ready;
-  bar.style.display = ready ? '' : 'none';
-  if (ready && group.entry.id === activeTaskId) renderTaskSummary();
-  bar.title = 'Replay this task (participants only)';
-  bar.setAttribute('aria-label', `Replay ${group.entry.name} participants only`);
-  bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay competition participants only';
-  return bar;
+  wrap.hidden = !ready;
+  wrap.style.display = ready ? 'flex' : 'none';
+  bar.title = 'Replay task';
+  bar.setAttribute('aria-label', `Replay ${group.entry.name}`);
+  bar.innerHTML = '<svg viewBox="0 0 24 24" width="11" height="11" aria-hidden="true"><path d="M8 5v14l11-7z" fill="currentColor"/></svg> Replay task';
+  wrap.appendChild(bar);
+
+  const insights = document.createElement('a');
+  insights.href = 'insights.php#race';
+  insights.target = '_blank';
+  insights.rel = 'noopener';
+  insights.className = 'comp-replay-insights-link';
+  insights.style.fontSize = '12px';
+  insights.style.whiteSpace = 'nowrap';
+  insights.textContent = '📊 Insights';
+  insights.title = 'Open race insights';
+  wrap.appendChild(insights);
+
+  return wrap;
 }
 // One competition's collapsible section: toggle head + body (replay bar
 // first, then placeholder or cards). Body starts hidden when collapsed.
@@ -6241,7 +6257,7 @@ function renderCompLiveSummary() {
   // head (title/count/caret) is already synced above on every call.
   const singleFlatOk = !!groups[0]
     && !body.querySelector(':scope > .comp-group')
-    && body.querySelector(':scope > .comp-replay-bar')?.dataset.compReplay === groups[0].entry.id;
+    && body.querySelector(':scope > [data-comp-replay], :scope > .comp-replay-bar-row > [data-comp-replay], :scope > .comp-replay-bar')?.dataset.compReplay === groups[0].entry.id;
   if (orderSig === lastCompOrderSig && singleFlatOk) {
     // Same order: only rows whose signature changed are touched.
     let changed = 0;

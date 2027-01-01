@@ -358,7 +358,7 @@ function insCompTimelineWave(array $rows, array $goals): string {
         . '<line x1="' . $L . '" y1="' . $base . '" x2="' . $R . '" y2="' . $base . '" stroke="#334155" stroke-width="2"/>'
         . '<text x="' . $L . '" y="' . ($base + 16) . '" fill="#8fa3b0" font-size="10">first start</text>'
         . '<text x="' . $R . '" y="' . ($base + 16) . '" fill="#8fa3b0" font-size="10" text-anchor="end">last goal</text></svg>'
-        . '<div class="comp-ins-legend"><span style="color:#22c55e">▬</span> cumulative goals · ● goal · ● landed out</div>';
+        . '<div class="comp-ins-legend"><span style="color:#22c55e">▬</span> cumulative goals · <span style="color:#22c55e">●</span> goal · <span style="color:#94a3b8">●</span> landed out</div>';
 }
 
 /** T2: swimlanes — one dot per pilot event, lane per outcome, shared clock. */
@@ -441,7 +441,7 @@ function insCompMap(array $task, array $rows, array $seedPilots): string {
     $firstIdx = min(array_keys($tps));
     $out .= '<circle cx="' . number_format($X($tps[$firstIdx][1]), 1) . '" cy="' . number_format($Y($tps[$firstIdx][0]), 1) . '" r="5" fill="#38bdf8"/>'
         . '<circle cx="' . number_format($X($goalLon), 1) . '" cy="' . number_format($Y($goalLat), 1) . '" r="7" fill="none" stroke="#22c55e" stroke-width="3"/></svg>';
-    $out .= '<div class="comp-ins-legend">● goal · ● landed out · ● still out — dashed line is the task route'
+    $out .= '<div class="comp-ins-legend"><span style="color:#22c55e">●</span> goal · <span style="color:#ef4444">●</span> landed out · <span style="color:#38bdf8">●</span> still out — dashed line is the task route'
         . ($furthest !== null ? ' · furthest landing from goal: <b>' . h($furthest) . '</b> (' . number_format($furthestKm, 0) . ' km)' : '') . '</div>';
     return $out;
 }
@@ -1244,7 +1244,7 @@ $genDuration = microtime(true) - $generationStarted;
   .ins-delta-down{color:var(--down-red);background:var(--danger-bg)}
   .ins-delta-flat{color:var(--muted);background:var(--table-line)}
   .ins-grid{display:grid;grid-template-columns:1fr;gap:12px;align-items:start}
-  .ins-section{grid-column:1/-1;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:6px 0 -2px;padding-bottom:6px;border-bottom:1px solid var(--line)}
+  .ins-section{grid-column:1/-1;font-size:11px;text-transform:uppercase;letter-spacing:1px;color:var(--muted);margin:6px 0 -2px;padding-bottom:6px;border-bottom:1px solid var(--line);scroll-margin-top:12px}
   .comp-ins-poster{display:flex;gap:18px;align-items:center;flex-wrap:wrap}
   .comp-ins-big{font-size:22px;font-weight:800;line-height:1.15}
   .comp-ins-sub{color:var(--muted);font-size:12px}
@@ -1604,7 +1604,6 @@ $genDuration = microtime(true) - $generationStarted;
       else if (genAge <= 270) { cls += ' live'; label = 'Snapshot OK'; }
       else { cls += ' error'; label = 'Snapshot overdue'; }
       const parts = [];
-      if (dataTs > 0) parts.push('data ' + dataAge + 'm ago');
       parts.push('snapshot ' + genAge + 'm ago');
       if (age) age.textContent = parts.join(' · ');
     }
