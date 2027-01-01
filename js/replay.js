@@ -1149,6 +1149,32 @@ export function interpolateTrackPointsAt(pts, tsMs, opts) {
   };
 }
 
+// Resolve a replay id to its selected-track entry, alias-aware (raw key,
+// canonical hex, live aircraft address). Comp replay soft-focus intentionally
+// does not reload G.replayTrackPoints, so selected-track points are the
+// fallback source for HUD metrics/position until/without a focus track load.
+function replaySelectedEntryFor(address) {
+  const selected = G.selectedTracks;
+  if (!selected || typeof selected.get !== 'function') return null;
+  const raw = String(address || '').trim().toLowerCase();
+  if (!raw) return null;
+  const canon = G.canonicalAddress ? String(G.canonicalAddress(raw) || raw).toLowerCase() : raw;
+  let entry = selected.get(raw) || (canon && canon !== raw ? selected.get(canon) : null);
+  if (!entry) {
+    const live = G.findAircraftByAddress?.(raw);
+    if (live?.address) {
+      const lk = String(G.canonicalAddress?.(live.address) || live.address).toLowerCase();
+      entry = selected.get(lk) || null;
+    }
+  }
+  return entry || null;
+}
+
+function replaySelectedTrackPointsFor(address) {
+  const pts = replaySelectedEntryFor(address)?.points;
+  return Array.isArray(pts) && pts.length >= 2 ? pts : null;
+}
+
 export function interpolateReplayFocusPosition(tsMs) {
   if (!G.replayFollowAddress || !Number.isFinite(tsMs)) return null;
   if (G.replaySource === 'igc') {
@@ -1159,7 +1185,16 @@ export function interpolateReplayFocusPosition(tsMs) {
     // keep ts as global replay time for UI; course from interpolation is fine
     return { ...pos, ts: tsMs / 1000 };
   }
-  const pts = G.replayTrackPoints;
+  const selPts = replaySelectedTrackPointsFor(G.replayFollowAddress);
+  let pts;
+  if (G.replayCompWindow) {
+    // Comp soft-focus switches between selected pilots without reloading
+    // G.replayTrackPoints; always use the current focus's selected track so a
+    // previous pilot's track can never leak into the HUD/camera.
+    pts = selPts || [];
+  } else {
+    pts = (Array.isArray(G.replayTrackPoints) && G.replayTrackPoints.length) ? G.replayTrackPoints : (selPts || []);
+  }
   const n = pts.length;
   if (!n) return null;
   const metrics = (a, b) => {
@@ -1700,13 +1735,42 @@ function mergeReplayFieldChunk(id, chunk, pts) {
   }
   replayFieldChunks.set(id, chunks);
   if (Array.isArray(pts) && pts.length) {
-    kept = kept.concat(pts.filter(p => p[3] >= lo && p[3] < hi));
-    kept.sort((a, b) => a[3] - b[3]);
-    const dedup = [];
-    for (const p of kept) if (!dedup.length || p[3] !== dedup[dedup.length - 1][3]) dedup.push(p);
-    // Display-only spike fold (never touches scoring, which reads
-    // replayAllPoints): a merged timeline can interleave foreign positions.
-    kept = filterTrackSpikes(dedup);
+    const fresh = [];
+    for (let i = 0; i < pts.length; i++) {
+      const p = pts[i];
+      if (p[3] >= lo && p[3] < hi) fresh.push(p);
+    }
+    if (fresh.length) {
+      const lastKept = kept[kept.length - 1];
+      // Fast path: sequential append (new chunk after tail) — avoids full copy/sort/dedup.
+      if (!lastKept || fresh[0][3] >= lastKept[3]) {
+        let start = 0;
+        if (lastKept && fresh[0][3] === lastKept[3]) { kept[kept.length - 1] = fresh[0]; start = 1; }
+        for (let i = start; i < fresh.length; i++) {
+          const p = fresh[i];
+          const prev = kept[kept.length - 1];
+          if (prev && prev[3] === p[3]) kept[kept.length - 1] = p;
+          else kept.push(p);
+        }
+        kept = filterTrackSpikes(kept);
+      } else {
+        // Out-of-order merge: linear merge of two sorted arrays, fetched data
+        // wins on equal timestamps (same rule as the sequential fast path).
+        const out = [];
+        const push = p => {
+          if (out.length && out[out.length - 1][3] === p[3]) out[out.length - 1] = p;
+          else out.push(p);
+        };
+        let i = 0, j = 0;
+        while (i < kept.length || j < fresh.length) {
+          const a = kept[i], b = fresh[j];
+          if (!b || (a && a[3] < b[3])) { out.push(a); i++; }
+          else if (!a || b[3] < a[3]) { push(b); j++; }
+          else { push(b); i++; j++; } // same ts: fetched data wins
+        }
+        kept = filterTrackSpikes(out);
+      }
+    }
   }
   replayFieldTracks.set(id, kept);
 }
@@ -1825,12 +1889,14 @@ export function updateReplayFieldMarkers(tsMs) {
   // visible track, so resolve it once per frame instead of per replay point.
   const igcBoundsStartMs = (G.replaySource === 'igc' && G.igcAlignMode === 'start')
     ? (igcTimeBounds()?.startMs ?? undefined) : undefined;
-  const interpOpts = refreshTooltip ? { igcBoundsStartMs } : { skipMetrics: true, igcBoundsStartMs };
   const updates = [];
   for (const p of G.replayPoints || []) {
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
     const id = String(p.id).toLowerCase();
     if (focusId != null && (G.canonicalAddress ? G.canonicalAddress(id) : id) === focusId) continue;
+    const selEntry = replaySelectedEntryFor(p.id);
+    const isSelected = !!selEntry;
+    const interpOpts = (refreshTooltip || isSelected) ? { igcBoundsStartMs } : { skipMetrics: true, igcBoundsStartMs };
     let pos = null;
     if (G.replaySource === 'igc') {
       const track = G.igcTracks.get(p.id);
@@ -1838,21 +1904,31 @@ export function updateReplayFieldMarkers(tsMs) {
     } else {
       const pts = replayFieldTracks.get(id);
       if (pts?.length) pos = interpolateTrackPointsAt(pts, tsMs, interpOpts);
+      if (!pos && Array.isArray(selEntry?.points) && selEntry.points.length >= 2) {
+        pos = interpolateTrackPointsAt(selEntry.points, tsMs, interpOpts);
+      }
     }
     if (!pos || !Number.isFinite(pos.lat) || !Number.isFinite(pos.lon)) continue;
     const alt = Number.isFinite(pos.alt) ? pos.alt : null;
     p.lat = pos.lat;
     p.lon = pos.lon;
     p.alt = alt;
+    p.noFix = !!pos.noFix;
+    p.replayStatus = pos.status || '';
     if (Number.isFinite(pos.ts)) p.ts = Math.floor(pos.ts);
     if (Number.isFinite(pos.speed)) p.speed = pos.speed;
     if (Number.isFinite(pos.climb)) p.climb = pos.climb;
     if (Number.isFinite(pos.course)) p.course = pos.course;
-    updates.push({ id: p.id, lat: p.lat, lon: p.lon, alt, speed: p.speed, climb: p.climb, course: p.course, ts: p.ts });
+    const hudText = isSelected ? replayFocusHudText(pos) : null;
+    updates.push({ id: p.id, lat: p.lat, lon: p.lon, alt, speed: p.speed, climb: p.climb, course: p.course, ts: p.ts, hudText });
     if (!G.map3dActive) {
       const marker = markers.get(p.id);
       if (marker) {
         marker.setLatLng([p.lat, p.lon]);
+        if (hudText != null) {
+          const hudLine = marker.getElement?.()?.querySelector?.('.hud-line');
+          if (hudLine && hudLine.textContent !== hudText) hudLine.textContent = hudText || '—';
+        }
         if (refreshTooltip) {
           const tip = `${G.esc(p.label)}${alt != null ? ' · ' + G.fmtAlt(alt) : ''}${Number.isFinite(p.ts) ? ' · ' + new Date(p.ts * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }) : ''}`;
           if (marker._tooltipSig !== tip) { marker.setTooltipContent(tip); marker._tooltipSig = tip; }
@@ -2677,8 +2753,10 @@ function resetReplayRenderCache() {
 // gap each frame; the body keeps its own cadence.
 let replayHeadAnchor = null; // { lat, lon, alt, color } - last drawn progress tip
 let replayHeadLayer = null;
+let replayHeadGlideSig = '';
 function resetReplayHeadGlide() {
   replayHeadAnchor = null;
+  replayHeadGlideSig = '';
   if (replayHeadLayer) replayHeadLayer.setLatLngs([]);
 }
 function glideReplayProgressHead() {
@@ -2687,10 +2765,13 @@ function glideReplayProgressHead() {
   }
   const anchor = replayHeadAnchor;
   const focus = (G.replayActive && G.replayTsMs) ? interpolateReplayFocusPosition(G.replayTsMs) : null;
-  const empty = () => { if (replayHeadLayer.getLatLngs().length) replayHeadLayer.setLatLngs([]); };
+  const empty = () => { if (replayHeadGlideSig !== 'empty') { replayHeadGlideSig = 'empty'; if (replayHeadLayer.getLatLngs().length) replayHeadLayer.setLatLngs([]); } };
   if (!anchor || !focus || focus.noFix) { empty(); return; }
   if (Math.abs(anchor.lat - focus.lat) < 1e-7 && Math.abs(anchor.lon - focus.lon) < 1e-7) { empty(); return; }
   const color = anchor.color || G.THEME.accent;
+  const key = `${anchor.lat},${anchor.lon},${focus.lat},${focus.lon},${color}`;
+  if (replayHeadGlideSig === key) return;
+  replayHeadGlideSig = key;
   if (replayHeadLayer.options.color !== color) replayHeadLayer.setStyle({ color });
   replayHeadLayer.setLatLngs([[anchor.lat, anchor.lon], [focus.lat, focus.lon]]);
   if (!G.replayTrackGroup.hasLayer(replayHeadLayer)) G.replayTrackGroup.addLayer(replayHeadLayer);
@@ -3165,7 +3246,7 @@ export async function loadReplaySlice(forceProgress = true, opts = {}) {
         marker = L.marker([pt.lat, pt.lon], {
           icon: L.divIcon({
             className: 'glider-icon replay-icon',
-            html: `<div class="replay-dot" style="${G.markerColorStyle(color)}"></div><div class="glider-label" style="${G.markerColorStyle(color)}" title="${name}"><span class="label-name">${name}</span></div>`,
+            html: `<div class="replay-dot" style="${G.markerColorStyle(color)}"></div><div class="glider-label" style="${G.markerColorStyle(color)}" title="${name}"><span class="label-name">${name}</span></div>${focusHudHtml('')}`,
             iconSize: [16, 16], iconAnchor: [8, 8]
           })
         }).bindTooltip(tooltip);
@@ -3299,7 +3380,7 @@ export async function loadReplaySlice(forceProgress = true, opts = {}) {
       marker = L.marker([p.lat, p.lon], {
         icon: L.divIcon({
           className: 'glider-icon replay-icon',
-          html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" style="${G.markerColorStyle(dotColor)}" title="${name}"><span class="label-name">${name}</span></div>`,
+          html: `<div class="replay-dot" style="${G.markerColorStyle(dotColor)}"></div><div class="glider-label" style="${G.markerColorStyle(dotColor)}" title="${name}"><span class="label-name">${name}</span></div>${focusHudHtml('')}`,
           iconSize: [16, 16], iconAnchor: [8, 8]
         })
       }).bindTooltip(tooltip);

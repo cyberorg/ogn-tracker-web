@@ -228,10 +228,12 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 .first-visit-overlay .overlay-btn:hover{border-color:var(--accent);}
 .first-visit-overlay .overlay-btn.primary{border-color:var(--accent);background:color-mix(in srgb,var(--accent) 20%,transparent);color:#06202b;font-weight:600;}
 .first-visit-overlay .overlay-btn.secondary{background:transparent;}
-.comp-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 1);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 12px;border-radius:9px;display:none;align-items:center;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
+.comp-banner{position:absolute;top:var(--edge-gutter);left:50%;transform:translateX(-50%);z-index:calc(var(--emergency-z) - 1);background:color-mix(in srgb,var(--panel) 92%,transparent);border:1px solid var(--accent);color:var(--text);padding:7px 12px;border-radius:9px;display:none;align-items:flex-start;gap:10px;box-shadow:0 4px 16px #000a;font-size:12px;max-width:calc(100% - 16px)}
 .comp-banner.show{display:flex}
+.comp-banner-items{display:flex;flex-direction:column;gap:6px;min-width:0}
+.comp-banner-item{display:flex;align-items:center;gap:10px;min-width:0}
+.comp-banner-item .comp-banner-text{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comp-banner button{background:var(--accent);color:#06202b;border:0;font-weight:700;padding:4px 9px;font-size:11px;border-radius:6px}
-#compBannerText{min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .comp-banner-timer{font-variant-numeric:tabular-nums;color:var(--accent);font-weight:700;white-space:nowrap}
 .map-wrap.has-emergency .comp-banner{top:calc(var(--edge-gutter) + 42px)}
 .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-banner.show{top:44px}
@@ -245,13 +247,13 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
    keep the 44px touch box from inflating banners past their 42px stacking
    slot (below); margin-right tucks it toward the 12px banner padding. */
 :is(.emerg-banner,.comp-banner,.comp-replay-banner) .icon-close--corner{position:static;flex:0 0 auto;margin:-9px -5px -9px 0}
-.map-wrap:has(#emergencyBanner.show) .comp-replay-banner,
-.map-wrap:has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 42px)}
-.map-wrap:has(#emergencyBanner.show):has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 84px)}
+.map-wrap:has(#emergencyBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 42px)}
+.map-wrap:has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + var(--comp-banner-h, 34px) + 8px)}
+.map-wrap:has(#emergencyBanner.show):has(#compBanner.show) .comp-replay-banner{top:calc(var(--edge-gutter) + 42px + var(--comp-banner-h, 34px) + 8px)}
 .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:44px}
-.map-wrap:has(#emergencyBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show,
-.map-wrap:has(#compBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:86px}
-.map-wrap:has(#emergencyBanner.show):has(#compBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:128px}
+.map-wrap:has(#emergencyBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:86px}
+.map-wrap:has(#compBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:calc(44px + var(--comp-banner-h, 34px) + 8px)}
+.map-wrap:has(#emergencyBanner.show):has(#compBanner.show) .map-top-stack:has(#varioLegend:not([hidden])) ~ .comp-replay-banner.show{top:calc(86px + var(--comp-banner-h, 34px) + 8px)}
 .baro-head{display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11px;margin-bottom:4px}
 .baro-head strong{min-width:0}
 .baro-svg{width:100%;height:70px;display:block;cursor:crosshair;touch-action:none;border-radius:4px}
@@ -290,6 +292,11 @@ main{display:grid;grid-template-columns:minmax(0,1fr) 350px;min-height:0}
 #replayReverse.active{background:#5c3a23;border-color:#f59e0b;color:#fff}
 #replayChase{width:36px;height:36px;min-width:36px;min-height:36px;padding:0;line-height:1;text-align:center;white-space:nowrap}
 #replayChase[aria-pressed="true"]{background:#23465c;border-color:var(--focus);color:#fff}
+/* Replay field HUD lines: only selected/focused aircraft show the metrics
+   line; unselected replay markers carry the element hidden (so selection can
+   reveal it without rebuilding the marker icon). */
+.glider-icon.replay-icon:not(.selected):not(.focused) .focus-hud,
+.ogn-3d-dom-marker.s3d-replay-point:not(.selected):not(.focused) .focus-hud{display:none!important}
 /* Aircraft labels toggle (Preferences): only selected/focused aircraft keep
    their label (and replay HUD line) — live and replay, 2D and 3D. */
 body.replay-labels-hidden .ogn-3d-dom-marker:not(.selected):not(.focused) .glider-label,

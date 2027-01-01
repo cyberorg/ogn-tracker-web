@@ -45,19 +45,44 @@ function mergePoints(entry, pts, from, to) {
   // array in one linear pass instead of rebuilding a Map and re-sorting the
   // whole track for every chunk.
   if (pts.length) {
-    const out = [];
-    const push = p => {
-      if (out.length && out[out.length - 1][3] === p[3]) out[out.length - 1] = p; // fetched wins
-      else out.push(p);
-    };
-    let i = 0, j = 0;
-    while (i < entry.pts.length || j < pts.length) {
-      const a = entry.pts[i], b = pts[j];
-      if (!b || (a && a[3] < b[3])) { out.push(a); i++; }
-      else if (!a || b[3] < a[3]) { push(b); j++; }
-      else { push(b); i++; j++; } // same ts: fetched data wins
+    if (!entry.pts.length) {
+      // Fast path: first fill; dedup same-ts (later/fetched wins) in one pass.
+      const out = [];
+      for (let i = 0; i < pts.length; i++) {
+        const p = pts[i];
+        if (out.length && out[out.length - 1][3] === p[3]) out[out.length - 1] = p;
+        else out.push(p);
+      }
+      entry.pts = out;
+    } else {
+      const lastTs = entry.pts[entry.pts.length - 1][3];
+      const firstNewTs = pts[0][3];
+      // Fast path: sequential append (new chunk is after tail) — avoids full copy/merge.
+      if (firstNewTs >= lastTs) {
+        let i = 0;
+        if (firstNewTs === lastTs) { entry.pts[entry.pts.length - 1] = pts[0]; i = 1; } // fetched wins
+        for (; i < pts.length; i++) {
+          const p = pts[i];
+          const prev = entry.pts[entry.pts.length - 1];
+          if (prev && prev[3] === p[3]) entry.pts[entry.pts.length - 1] = p;
+          else entry.pts.push(p);
+        }
+      } else {
+        const out = [];
+        const push = p => {
+          if (out.length && out[out.length - 1][3] === p[3]) out[out.length - 1] = p; // fetched wins
+          else out.push(p);
+        };
+        let i = 0, j = 0;
+        while (i < entry.pts.length || j < pts.length) {
+          const a = entry.pts[i], b = pts[j];
+          if (!b || (a && a[3] < b[3])) { out.push(a); i++; }
+          else if (!a || b[3] < a[3]) { push(b); j++; }
+          else { push(b); i++; j++; } // same ts: fetched data wins
+        }
+        entry.pts = out;
+      }
     }
-    entry.pts = out;
   }
   // Add the covered interval, merging overlaps/adjacent ranges. An EMPTY
   // response still covers the window: skipping it made the same gap look

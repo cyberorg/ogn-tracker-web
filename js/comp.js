@@ -3654,6 +3654,12 @@ function renderCompetitionParticipants() {
     dash.textContent = bits.join(' · ');
   }
   if (!el) return;
+  const pSigTime = (G.replayActive && G.replayTsMs)
+    ? Math.floor(G.replayTsMs / 60000)
+    : Math.floor((ctx.serverNow?.() ?? Date.now()) / 1000);
+  const pSig = rows.map(p=>`${p.address}|${p.name||''}|${p.status}|${Math.round((Number(p.madeKm)||0)*100)}|${Math.round((Number(p.bestMadeKm)||0)*100)}|${Math.round((Number(p.totalKm)||0)*100)}|${p.startedAtMs||0}|${p.finishedAtMs||0}|${p.essAtMs||0}|${p.armedAtMs||0}|${p.retrieve?'1':'0'}|${Number(p.avgKmh)||0}|${JSON.stringify(p.tpReachedAtMs||null)}`).join(';') + `|${compDetailAddr}|${pSigTime}|${activeTaskId}|${rows.length}|${sortTask?.scoringKm||0}|${taskEssGoalSliceKm(sortTask)}`;
+  if (el.dataset.pSig === pSig) return;
+  el.dataset.pSig = pSig;
   if (!rows.length) {
     const entry = getActiveTaskEntry();
     if (entry?.cachedResults) {
@@ -5646,6 +5652,7 @@ function compParticipantType(p) {
   }
   return 7;
 }
+const offlineCompAircraftCache = new Map();
 function offlineCompAircraft(m, taskOverride) {
   const p = m?.participant;
   if (!p) return null;
@@ -5654,22 +5661,29 @@ function offlineCompAircraft(m, taskOverride) {
   const fallbackLat = Number.isFinite(p.lastLat) ? p.lastLat : (Number.isFinite(tp?.lat) ? tp.lat : 0);
   const fallbackLon = Number.isFinite(p.lastLon) ? p.lastLon : (Number.isFinite(tp?.lon) ? tp.lon : 0);
   const name = compDisplayName(m);
-  return {
+  const seenMs = Number(p.lastSeenMs) || 0;
+  const key = `${m.address}|${seenMs}|${Number(p.lastReceiptMs)||0}|${fallbackLat}|${fallbackLon}|${name}|${p.type||0}|${p.aprsPacket||''}`;
+  const cached = offlineCompAircraftCache.get(key);
+  if (cached) return cached;
+  const obj = {
     address: m.address,
     lat: fallbackLat,
     lon: fallbackLon,
-    receivedAtMs: Number(p.lastSeenMs) || 0,
+    receivedAtMs: seenMs,
     receiptAtMs: Number(p.lastReceiptMs) || 0,
     liveLabel: name,
     streamName: name,
     type: compParticipantType(p),
     ddbAircraftType: compParticipantType(p),
     aprsPacket: p.aprsPacket || '',
-    aprsReceivedAt: Number.isFinite(Number(p.lastSeenMs)) && Number(p.lastSeenMs) > 0
-      ? new Date(Number(p.lastSeenMs)).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
+    aprsReceivedAt: Number.isFinite(seenMs) && seenMs > 0
+      ? new Date(seenMs).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit', second: '2-digit' })
       : '',
     __offline: true,
   };
+  if (offlineCompAircraftCache.size > 2000) offlineCompAircraftCache.clear();
+  offlineCompAircraftCache.set(key, obj);
+  return obj;
 }
 
 // Browser-local time is the primary display; the second time is the task
@@ -6006,6 +6020,7 @@ function compOutcomeCounts(entry) {
   return counts;
 }
 let compOutcomeStripSig = '';
+let compLiveSummarySig = '';
 function syncCompOutcomeStrip(entry) {
   const el = $('compOutcomeStrip');
   if (!el) return;
@@ -6041,6 +6056,29 @@ function renderCompLiveSummary() {
   const count = $('compListCount');
   const primaryEntry = getActiveTaskEntry();
   const task = primaryEntry?.task || null;
+  // Freeze sidebar standings after final results (user request): once final
+  // results are shown for a task, skip live-data rebuilds until the task /
+  // results or a UI interaction (search, collapse, follow) changes.
+  const finalSig = (primaryEntry?.cachedResults?.final)
+    ? `${primaryEntry.serverId || primaryEntry.id}|${primaryEntry.cachedResults?.results_hash || primaryEntry.cachedResults?.built_at || 1}`
+    : '';
+  // CPU: skip heavy rows/DOM rebuild while hidden (collapsed section, desktop
+  // sidebar hidden, or mobile aircraft list not open).
+  const root = document.documentElement;
+  const compactListClosed = !!(window.matchMedia && window.matchMedia('(max-width: 800px)').matches && !root.classList.contains('list-mode'));
+  const standingsUiHidden = compListCollapsed || root.classList.contains('sidebar-hidden') || compactListClosed;
+  if (standingsUiHidden) {
+    if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
+    if (!compListCollapsed) syncCompOutcomeStrip(primaryEntry);
+    if (head) head.hidden = !task;
+    if (body) body.hidden = true;
+    const caret = head?.querySelector('.section-caret');
+    if (caret) caret.textContent = compListCollapsed ? '▸' : '▾';
+    const btn = $('compListToggle');
+    if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
+    syncCompReplayBanner();
+    return;
+  }
   // MT-2 + inactive sections (user decision Dec 13 2026): one standings
   // group per SAVED competition — primary first, then every other saved
   // task in saved order. Display-visible variants score live (the evaluate
@@ -6050,6 +6088,34 @@ function renderCompLiveSummary() {
   const sidebarEntries = primaryEntry
     ? [primaryEntry, ...savedTasks.filter(e => e?.task && e.id !== primaryEntry.id)]
     : [];
+  // Dirty-signature gate (CPU): skip expensive rebuild when visible state unchanged.
+  {
+    const followed = ctx.followedAddress?.() || '';
+    const sidebarMeta = sidebarEntries.map(e => `${e.id}:${compReplayReady(e)?1:0}:${JSON.stringify(overridesFor(e.id))}`).join(',');
+    let sig = `${primaryEntry?.id||''}|${compSearchQuery}|${JSON.stringify(compGroupCollapsed)}|${followed}|${activeTaskId||''}|${task?.name||''}|${task?.scoringKm||0}|${task ? taskEssGoalSliceKm(task) : 0}|${finalSig}|${sidebarMeta}`;
+    if (!finalSig) {
+      for (const entry of sidebarEntries) {
+        const pmap = participantsFor(entry.id, 'live');
+        sig += `|${entry.id}:${pmap.size}`;
+        for (const [addr, p] of pmap) {
+          const color = ctx.compMemberColor?.(addr) || ctx.selectedTracks?.get?.(addr)?.color || '';
+          sig += `;${addr}:${p?.status||''}:${p?.name||''}:${Math.round((Number(p?.madeKm)||0)*100)}:${Math.round((Number(p?.bestMadeKm)||0)*100)}:${p?.startedAtMs||0}:${p?.finishedAtMs||0}:${p?.essAtMs||0}:${p?.landedAtMs||0}:${p?.armedAtMs||0}:${p?.tpIndexReached||0}:${Math.round((Number(p?.avgKmh)||0)*10)}:${Math.round((Number(p?.derivedClimbMps)||0)*10)}:${p?.goal?'1':'0'}:${p?.retrieve?'1':'0'}:${p?.lastSeenMs||0}:${p?.lastReceiptMs||0}:${ctx.selectedTracks?.has?.(addr)?1:0}:${ctx.isLiveHudActive?.(addr)?1:0}:${color}:${ctx.findAircraftByAddress?.(addr)?1:0}`;
+        }
+      }
+    }
+    if (sig === compLiveSummarySig) {
+      syncCompOutcomeStrip(primaryEntry);
+      if (head) head.hidden = !task;
+      if (body) body.hidden = !task || compListCollapsed;
+      const caret = head?.querySelector('.section-caret');
+      if (caret) caret.textContent = compListCollapsed ? '▸' : '▾';
+      const btn = $('compListToggle');
+      if (btn) btn.setAttribute('aria-expanded', String(!compListCollapsed));
+      syncCompReplayBanner();
+      return;
+    }
+    compLiveSummarySig = sig;
+  }
   // Every competition member in the database gets a card: live aircraft use
   // their live object, offline members fall back to their last known position
   // (or the task centre when no fix exists) so landed or dropped pilots stay
@@ -6605,7 +6671,7 @@ function sharedTaskIsLive(startsSec, endsSec, expiresSec, nowSec) {
 // shared-list fetch (panel open / manual refresh / the 60 s poll below);
 // the seen set persists in localStorage so × or Jump silences it on reload.
 const COMP_BANNER_SEEN_KEY = 'ogn_comp_banner_seen_v1';
-let compBannerTask = null; // {id, starts} of the bannered task
+let compBannerTasks = []; // [{id, starts, name}] tasks shown in new-comp banner
 let sharedListSig = ''; // signature of the rows renderSharedTaskList last painted
 function compBannerSeenIds() {
   try { const v = JSON.parse(localStorage.getItem(COMP_BANNER_SEEN_KEY) || '[]'); return new Set(Array.isArray(v) ? v.map(String) : []); } catch (_) { return new Set(); }
@@ -6664,10 +6730,34 @@ function syncCompReplayBanner() {
   banner.classList.add('show');
   compReplayBannerKey = key;
 }
-function hideCompBanner() {
-  compBannerTask = null;
+function syncCompBannerHeight() {
   const b = $('compBanner');
-  if (b) { b.classList.remove('show'); delete b.dataset.taskId; }
+  if (!b) return;
+  const host = b.closest?.('.map-wrap') || document.documentElement;
+  const h = b.classList.contains('show') ? Math.ceil(b.offsetHeight || 0) : 0;
+  host.style.setProperty('--comp-banner-h', `${h > 0 ? h : 34}px`);
+}
+function hideCompBanner() {
+  compBannerTasks = [];
+  const b = $('compBanner');
+  if (b) { b.classList.remove('show'); const items = $('compBannerItems'); if (items) items.innerHTML = ''; }
+  syncCompBannerHeight();
+}
+function compBannerLocalDayKey(startsSec) {
+  const d = new Date((Number(startsSec) || 0) * 1000);
+  if (!Number.isFinite(d.getTime()) || !startsSec) return '';
+  return `${d.getFullYear()}-${d.getMonth()}-${d.getDate()}`;
+}
+function renderCompBannerItems() {
+  const items = $('compBannerItems');
+  if (!items) return;
+  const nowSec = Math.floor(Date.now() / 1000);
+  items.innerHTML = compBannerTasks.map(t => {
+    const name = ctx.esc(t.name || 'Task');
+    const timer = t.starts ? `<span class="comp-banner-timer" data-banner-starts="${t.starts}">${fmtSharedTimer(t.starts, nowSec)}</span>` : '';
+    return `<div class="comp-banner-item"><span class="comp-banner-text">🏁 New competition: ${name}</span>${timer}<button type="button" class="comp-banner-jump" data-banner-jump="${ctx.esc(t.id)}">Jump</button></div>`;
+  }).join('');
+  syncCompBannerHeight();
 }
 function updateCompNewBanner(rows) {
   const banner = $('compBanner');
@@ -6680,27 +6770,34 @@ function updateCompNewBanner(rows) {
     return !(ends && nowSec > ends);
   });
   if (!candidates.length) { hideCompBanner(); return; }
-  candidates.sort((a, b) => (Number(b.created_at) || 0) - (Number(a.created_at) || 0));
-  const newest = candidates[0];
-  // Only the latest competition may produce the banner. Older unseen ones
-  // are silenced so they never surface later.
+  const tsOf = r => Number(r.starts_at) || Number(r.created_at) || 0;
   const seen = compBannerSeenIds();
-  if (seen.has(String(newest.id))) { hideCompBanner(); return; }
-  for (let i = 1; i < candidates.length; i++) markCompBannerSeen(candidates[i].id);
-  const msg = `🏁 New competition: ${newest.name || 'Task'}`;
-  const textEl = $('compBannerText');
-  if (textEl && textEl.textContent !== msg) textEl.textContent = msg;
-  banner.dataset.taskId = newest.id;
+  const unseen = candidates.filter(r => !seen.has(String(r.id)));
+  if (!unseen.length) { hideCompBanner(); return; }
+  unseen.sort((a, b) => tsOf(b) - tsOf(a));
+  // Latest unseen by SSS/start time; show all unseen tasks from that same local day.
+  const latest = unseen[0];
+  const latestTs = tsOf(latest);
+  const latestDay = compBannerLocalDayKey(latestTs);
+  const dayTasks = latestDay ? unseen.filter(r => compBannerLocalDayKey(tsOf(r)) === latestDay) : [latest];
+  const shown = dayTasks.slice();
+  // Silence unseen tasks outside the shown day group so they never surface later.
+  for (const r of unseen) {
+    if (!shown.some(s => s.id === r.id)) markCompBannerSeen(r.id);
+  }
+  if (!shown.length) { hideCompBanner(); return; }
+  shown.sort((a, b) => tsOf(a) - tsOf(b));
+  compBannerTasks = shown.map(r => ({ id: String(r.id), starts: Number(r.starts_at) || 0, name: r.name || 'Task' }));
+  renderCompBannerItems();
   banner.classList.add('show');
-  compBannerTask = { id: newest.id, starts: Number(newest.starts_at) || 0 };
-  const timerEl = $('compBannerTimer');
-  if (timerEl) timerEl.textContent = compBannerTask.starts ? fmtSharedTimer(compBannerTask.starts, nowSec) : '';
+  syncCompBannerHeight();
 }
-async function jumpToBannerTask() {
-  const id = $('compBanner')?.dataset.taskId || compBannerTask?.id;
+async function jumpToBannerTask(id) {
+  id = id || compBannerTasks[0]?.id;
   if (!id) return;
   markCompBannerSeen(id);
-  hideCompBanner();
+  compBannerTasks = compBannerTasks.filter(t => t.id !== id);
+  if (!compBannerTasks.length) hideCompBanner(); else renderCompBannerItems();
   closeCompetitions(false);
   ctx.revealMapForListAction?.();
   await loadSharedCompetitionById(id, { sole: true });
@@ -6712,11 +6809,18 @@ async function jumpToBannerTask() {
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
   }
 }
-$('compBannerJump')?.addEventListener('click', () => { jumpToBannerTask(); });
+$('compBannerItems')?.addEventListener('click', e => {
+  const btn = e.target.closest('[data-banner-jump]');
+  if (btn) { e.stopPropagation(); jumpToBannerTask(btn.dataset.bannerJump); }
+});
 $('compBannerClose')?.addEventListener('click', () => {
-  markCompBannerSeen($('compBanner')?.dataset.taskId || compBannerTask?.id);
+  for (const t of compBannerTasks) markCompBannerSeen(t.id);
   hideCompBanner();
 });
+if (typeof ResizeObserver !== 'undefined') {
+  const compBannerEl = $('compBanner');
+  if (compBannerEl) new ResizeObserver(syncCompBannerHeight).observe(compBannerEl);
+}
 $('compReplayBannerPlay')?.addEventListener('click', () => {
   const entry = getActiveTaskEntry();
   if (!entry) return;
@@ -6740,11 +6844,12 @@ function tickSharedTimers() {
     const dot = btn.querySelector('.comp-live-dot');
     if (dot) dot.hidden = !sharedTaskIsLive(starts, Number(btn.dataset.ends) || 0, Number(btn.dataset.expires) || 0, nowSec);
   });
-  const bannerTimer = $('compBannerTimer');
-  if (bannerTimer && compBannerTask?.starts) {
-    const txt = fmtSharedTimer(compBannerTask.starts, nowSec);
-    if (bannerTimer.textContent !== txt) bannerTimer.textContent = txt;
-  }
+  document.querySelectorAll('#compBanner [data-banner-starts]').forEach(el => {
+    const starts = Number(el.dataset.bannerStarts) || 0;
+    if (!starts) return;
+    const txt = fmtSharedTimer(starts, nowSec);
+    if (el.textContent !== txt) el.textContent = txt;
+  });
 }
 async function fetchSharedCompetitionRows() {
   const res = await fetch('ogn-proxy.php?competitions=1', { cache: 'no-store' });

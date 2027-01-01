@@ -851,7 +851,7 @@ function s3dInspectFocusedGlider() {
   setTimeout(() => {
     if (!ctx.map3dActive() || ctx.map3dPaused()) return;
     s3dUpdateDomMarkerPositions();
-    try { ctx.map3d().triggerRepaint?.(); } catch (_) {}
+    s3dRequestRepaint();
   }, 140);
 }
 
@@ -1013,9 +1013,13 @@ function sync3DReplayPoints() {
     if (existing && existing.replaySig === replaySig) continue;
     changed = true;
     const name = ctx.esc(p.label);
+    const initialHud = selected
+      ? ctx.replayFocusMetricsText({ speed: p.speed, climb: p.climb, alt: p.alt, noFix: !!p.noFix, status: p.replayStatus })
+      : '';
+    const hudHtml = ctx.focusHudHtml(initialHud);
     const iconHtml = selectedColor
-      ? `<div class="glider-wrap" style="${ctx.markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`
-      : `<div class="glider-wrap" style="${ctx.markerColorStyle(ctx.THEME.yellow)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div></div>`;
+      ? `<div class="glider-wrap" style="${ctx.markerColorStyle(selectedColor)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div>${hudHtml}</div>`
+      : `<div class="glider-wrap" style="${ctx.markerColorStyle(ctx.THEME.yellow)}"><div class="glider-label" title="${name}"><span class="label-name">${name}</span></div>${hudHtml}</div>`;
     const popupObj = {
       lat: p.lat,
       lon: p.lon,
@@ -1073,12 +1077,19 @@ function sync3DReplayFieldPositions(entries) {
     const item = ctx.map3dDomMarkers().get(`rpts:${e.id}`);
     if (!item) continue;
     const alt = Number.isFinite(e.alt) ? e.alt : null;
-    if (item.lat === e.lat && item.lon === e.lon && item.alt === alt) continue;
+    const hudText = typeof e.hudText === 'string' ? e.hudText : null;
+    const hudChanged = hudText != null && item._replayHudText !== hudText;
+    if (item.lat === e.lat && item.lon === e.lon && item.alt === alt && !hudChanged) continue;
     item.lat = e.lat;
     item.lon = e.lon;
     item.alt = alt;
     // Force the projection cache to re-project this marker on the next frame.
     item.s3dProjFrame = -1;
+    if (hudChanged) {
+      item._replayHudText = hudText;
+      const hudLine = item.el?.querySelector?.('.hud-line');
+      if (hudLine && hudLine.textContent !== hudText) hudLine.textContent = hudText || '—';
+    }
     if (item.popupData) {
       const p = item.popupData;
       p.lat = e.lat;
@@ -1092,7 +1103,7 @@ function sync3DReplayFieldPositions(entries) {
     changed = true;
   }
   if (changed) {
-    try { ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+    s3dRequestRepaint();
   }
 }
 
@@ -1164,7 +1175,7 @@ function sync3DReplayFocus(pos) {
     if (hudLine && hudLine.textContent !== metricsText) hudLine.textContent = metricsText || '—';
   }
   ctx.s3dScheduleLabelUpdate();
-  try { if (ctx.map3dActive()) ctx.map3d()?.triggerRepaint?.(); } catch (_) {}
+  if (ctx.map3dActive()) s3dRequestRepaint();
 }
 
 // Coalesce 3D line geometry rebuilds into one pass per frame. Several

@@ -10864,6 +10864,7 @@ function activeShareOptions() {
 }
 function openShareViewModal() {
   if (!shareViewModal) return;
+  openToolbarMenu();
   shareOptions = saveShareOptions(activeShareOptions());
   syncShareOptionsUi();
   shareViewModal.hidden = false;

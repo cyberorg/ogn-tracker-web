@@ -557,9 +557,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
       <button id="emergencyBannerClose" type="button" class="icon-close icon-close--corner" aria-label="Dismiss emergency banner" title="Dismiss">×</button>
     </div>
     <div id="compBanner" class="comp-banner" role="status" aria-live="polite" aria-atomic="true">
-      <span id="compBannerText">🏁 New competition</span>
-      <span id="compBannerTimer" class="comp-banner-timer"></span>
-      <button id="compBannerJump" type="button">Jump</button>
+      <div id="compBannerItems" class="comp-banner-items"></div>
       <button id="compBannerClose" type="button" class="icon-close icon-close--corner" aria-label="Dismiss competition banner" title="Dismiss">×</button>
     </div>
     <div id="compReplayBanner" class="comp-replay-banner" role="status" aria-live="polite" aria-atomic="true">
