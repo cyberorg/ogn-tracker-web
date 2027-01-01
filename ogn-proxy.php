@@ -624,6 +624,39 @@ function comp_task_normalize_gate(array $task): array {
     return $task;
 }
 
+/** Geometry-only signature of a task, for replay-snapshot invalidation.
+ *  Compares start/turnpoint geometry only — presentation and derived
+ *  fields (sssTime format, tz, the flymaster block, client-computed
+ *  legs/meta) drift constantly in client pushes and must not invalidate
+ *  the snapshot blob the way a whole-task_json string compare did
+ *  (Forbes Flatlands 1, 2027-01-01: blob repeatedly nulled, snapshot
+ *  endpoint 404ing while clients fell back to full client-side builds). */
+function comp_task_geometry_sig(array $task): string {
+    $tps = [];
+    foreach ((array)($task['turnpoints'] ?? []) as $tp) {
+        if (!is_array($tp)) continue;
+        $tps[] = [
+            (string)($tp['kind'] ?? ''), (string)($tp['name'] ?? ''),
+            is_numeric($tp['lat'] ?? null) ? (float)$tp['lat'] : null,
+            is_numeric($tp['lon'] ?? null) ? (float)$tp['lon'] : null,
+            is_numeric($tp['radiusM'] ?? null) ? (float)$tp['radiusM'] : null,
+        ];
+    }
+    $gate = comp_task_gate_epoch($task);
+    $sig = [
+        'mode' => (string)($task['startMode'] ?? ''),
+        'sss' => $gate > 0 ? $gate * 1000 : (is_numeric($task['sssEpochMs'] ?? null) ? (float)$task['sssEpochMs'] : null),
+        'gates' => array_values((array)($task['timeGatesMs'] ?? [])),
+        'before' => $task['windowBeforeMin'] ?? null,
+        'after' => $task['windowHoursAfter'] ?? null,
+        'takeoff' => [(int)($task['takeoffOpenMs'] ?? 0), (int)($task['takeoffCloseMs'] ?? 0)],
+        'idx' => [(int)($task['sssIndex'] ?? -1), isset($task['essIndex']) ? (int)$task['essIndex'] : null, isset($task['goalIndex']) ? (int)$task['goalIndex'] : null],
+        'tps' => $tps,
+    ];
+    $out = json_encode($sig, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+    return is_string($out) ? $out : '';
+}
+
 // Flymaster has its own DB (same directory as the live DB). The daemon is its
 // only writer; these helpers are read-only, so proxy reads never contend with
 // the collector's writes to the main DB.
@@ -4687,16 +4720,30 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $snapBlob = null;
             if ($snapBuckets > 0 && !empty($snapHeadPilots)) {
                 try {
-                    $snapHeader = json_encode([
+                    $snapHdr = [
                         'v' => 1, 'id' => $id, 'hash' => $resultsHash,
                         'startBucket' => $snapStartBucket, 'buckets' => $snapBuckets,
                         'flagged' => array_keys($snapFlaggedKeys), 'pilots' => $snapHeadPilots,
-                    ], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                    ];
+                    $snapHeader = json_encode($snapHdr, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                    if ($snapHeader === false) {
+                        // Non-finite pilot fields (NaN/Inf bestMade) fail the
+                        // whole encode; sanitize and retry once, then log.
+                        foreach ($snapHdr['pilots'] as &$snapSh) {
+                            if (isset($snapSh['b']) && !is_finite((float)$snapSh['b'])) $snapSh['b'] = 0.0;
+                        }
+                        unset($snapSh);
+                        $snapHeader = json_encode($snapHdr, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                        if ($snapHeader === false) error_log('competition snapshot header encode failed for ' . $id);
+                    }
                     if (is_string($snapHeader)) {
                         $snapBlob = pack('V', strlen($snapHeader)) . $snapHeader
                             . implode('', $snapMadeParts) . implode('', $snapTpParts) . implode('', $snapStParts);
                     }
-                } catch (Throwable $e) { $snapBlob = null; }
+                } catch (Throwable $e) {
+                    $snapBlob = null;
+                    error_log('competition snapshot pack failed for ' . $id . ': ' . $e->getMessage());
+                }
             }
             // Final = a build (any source) in which every valid participant
             // is marked goal/landed by the scoring landed detection itself (or
@@ -5057,10 +5104,13 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             }
             $task = $compJsonParam('task');
             $taskJson = $row['task_json'];
+            $geometryChanged = false;
             if (is_array($task)) {
                 $gateSec = comp_task_gate_epoch($task);
                 if ($gateSec > 0) { $startsAt = $gateSec; $task = comp_task_normalize_gate($task); }
                 $task['name']=$name; $taskJson = json_encode($task, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
+                $storedTask = json_decode((string)$row['task_json'], true);
+                $geometryChanged = !is_array($storedTask) || comp_task_geometry_sig($task) !== comp_task_geometry_sig($storedTask);
             }
             // live standings snapshot pushed by the active client (last-writer-wins)
             $participants = $compJsonParam('participants');
@@ -5100,8 +5150,10 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // A changed task geometry invalidates the replay snapshot blob;
             // override/participant-only pushes keep it (clients fill any
             // newly flagged pilots with empty entries at adoption time).
+            // Geometry-subset compare (comp_task_geometry_sig): whole-JSON
+            // drift in derived/presentation fields must not invalidate it.
             $updSql = 'UPDATE competitions SET name=:name, starts_at=:starts_at, expires_at=:expires_at, pilot_overrides_json=:pilot_overrides_json, task_json=:task_json, participants_json=:participants_json'
-                . (($taskJson !== (string)$row['task_json']) ? ', snapshot_bin=NULL' : '') . ' WHERE id=:id';
+                . ($geometryChanged ? ', snapshot_bin=NULL' : '') . ' WHERE id=:id';
             $st = $db->prepare($updSql);
             $st->bindValue(':name', $name, SQLITE3_TEXT);
             $st->bindValue(':starts_at', $startsAt, SQLITE3_INTEGER);
