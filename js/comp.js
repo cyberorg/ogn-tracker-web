@@ -3264,7 +3264,7 @@ export function startCompReplay(taskId, opts = {}) {
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
   // Competition replay always opens in satellite 3D.
   try { G.set3DBaseStyle?.('satellite'); } catch (_) {}
-  try { if (!G.viewMode3D?.()) G.setViewMode?.('3d'); } catch (_) {}
+  try { if (G.viewMode3D !== '3d') G.setViewMode?.('3d'); } catch (_) {}
   // Snapshot the user's track selection once per comp-replay session (not on
   // a task-to-task switch within one): compReplayClear uses it to avoid
   // deleting tracks that pre-date the replay.
