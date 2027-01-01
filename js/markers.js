@@ -19,6 +19,22 @@ export function initMarkers(c) {
   ctx = c;
 }
 
+// Live-track append guard: a re-delivered fix is only a duplicate when the
+// timestamp is the same fix (within milliseconds) or the same position inside
+// the same second. Consecutive 1 Hz fixes differ by 1 s and must append.
+export function liveTrackFixTs(receivedAtMs) {
+  const recMs = Number(receivedAtMs);
+  return Number.isFinite(recMs) && recMs > 0 ? recMs / 1000 : Date.now() / 1000;
+}
+export function liveTrackFixIsDuplicate(lastPt, lat, lon, fixTs) {
+  if (!lastPt) return false;
+  const lastTs = Number(lastPt[3]);
+  const dtSec = Number.isFinite(lastTs) ? Math.abs(lastTs - fixTs) : Infinity;
+  const samePos = Math.abs(Number(lastPt[0]) - Number(lat)) < 1e-6 &&
+    Math.abs(Number(lastPt[1]) - Number(lon)) < 1e-6;
+  return dtSec < 0.05 || (samePos && dtSec < 1);
+}
+
 function markerRectsOverlap(a, b, pad = 0) {
   return !(a.right + pad < b.left || b.right + pad < a.left ||
            a.bottom + pad < b.top || b.bottom + pad < a.top);
@@ -1103,12 +1119,12 @@ function syncLiveMarkers(visible, keep, now) {
           // legs the aircraft never flew (user directive Dec 31 2026). The
           // line rests at the last real fix while the marker glides ahead;
           // each new fix is revealed as a smooth growing leg.
-          const fixTs = Math.floor((Number(a.receivedAtMs) || Date.now()) / 1000);
+          const fixTs = liveTrackFixTs(a.receivedAtMs);
           const lastPt = trackEntry.points[trackEntry.points.length - 1];
-          const duplicate = !!lastPt && (
-            Math.abs(Number(lastPt[3]) - fixTs) <= 1 ||
-            (Math.abs(Number(lastPt[0]) - Number(a.lat)) < 1e-6 &&
-             Math.abs(Number(lastPt[1]) - Number(a.lon)) < 1e-6));
+          // True duplicate only: same fix/relay re-delivery (milliseconds apart)
+          // or the same position inside the same second. Do not drop the next
+          // real fix just because a 1 Hz feeder lands exactly one second later.
+          const duplicate = liveTrackFixIsDuplicate(lastPt, a.lat, a.lon, fixTs);
           if (!duplicate && Number.isFinite(Number(a.lat)) && Number.isFinite(Number(a.lon))) {
             const fix = [
               Number(a.lat),

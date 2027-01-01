@@ -12,7 +12,9 @@ const $ = id => document.getElementById(id);
 // aircraft glide slowly; 30fps is smooth enough and cuts the per-frame
 // projection + DOM update cost nearly in half.
 let s3dLastMarkerMotionMs = 0;
+let s3dLastMarkerLabelCollisionMs = 0;
 const S3D_MARKER_MOTION_INTERVAL_MS = 66;
+const S3D_MARKER_LABEL_COLLISION_INTERVAL_MS = 300;
 
 let s3dMarkerPosDirty = true;
 function s3dMarkPositionsDirty() { s3dMarkerPosDirty = true; }
@@ -562,6 +564,16 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     // zoom fail when fingers landed on the dense marker layer.
     (ctx.map3d().getCanvasContainer?.() || $('ctx.map3d()') || ctx.map3d().getContainer()).appendChild(el);
     el.addEventListener('click', ev => {
+      // A synthetic touchend pick already handled this tap on touch (the map
+      // container synthesizes picks for jitter-proof taps, then the browser's
+      // compatibility click lands on the marker). Consume it once instead of
+      // double-handling select/popup/measure.
+      if (el._s3dSyntheticPickAt && performance.now() - el._s3dSyntheticPickAt <= 700) {
+        el._s3dSyntheticPickAt = 0;
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       // 3D marker owns the tap: don't let it fall through to the map/ground
       // handler (ogn-3d-marker-ground), which would open popup on the ground spot.
       ev.preventDefault();
@@ -1615,7 +1627,11 @@ function s3dScheduleMarkerMotion() {
       s3dUpdateDomMarkerPositions();
       // Refresh label visibility/collision while the camera moves (cine/chase):
       // positions update continuously, but deferred label sync is one-shot.
-      if (moving) s3dUpdateDomLabelsCollision();
+      // Collision layout is heavier than projection, so run it at ~3 Hz.
+      if (moving && now - s3dLastMarkerLabelCollisionMs >= S3D_MARKER_LABEL_COLLISION_INTERVAL_MS) {
+        s3dLastMarkerLabelCollisionMs = now;
+        s3dUpdateDomLabelsCollision();
+      }
     }
     // Re-schedule while the camera keeps moving.
     if (moving) s3dScheduleMarkerMotion();

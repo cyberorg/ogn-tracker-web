@@ -5,6 +5,15 @@ import { filterTrackSpikes, splitTrackOnImpossibleLegs, repairTrackReversals } f
 import { G } from './globals.js';
 
 let ctx = null;
+// Active 2D leg reveal animations, keyed by track entry. A new fix finalizes
+// the pending head to its previous target before starting the next leg.
+const tailRevealCancels = new WeakMap();
+function cancelTrackLegReveal(entry, finalize = true) {
+  const cancel = entry ? tailRevealCancels.get(entry) : null;
+  if (!cancel) return;
+  tailRevealCancels.delete(entry);
+  try { cancel(finalize); } catch (_) {}
+}
 
 function syncClearTracksButton() {
   const button = ctx.mapFullscreenControl()?._clearTracksButton;
@@ -195,6 +204,18 @@ function redrawAllTracks() {
 
 let lastReplayTrackRebuildTsMs = -Infinity;
 let lastReplayTrackRebuildWallMs = 0;
+const replaySelectedTrackLayerSigs = new WeakMap();
+function replayRevealedPointCount(points, tsMs) {
+  if (!Array.isArray(points) || !points.length) return 0;
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const t = Number(points[mid]?.[3]);
+    if (Number.isFinite(t) && t * 1000 <= tsMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
 function refreshReplaySelectedTrackLayers(force = false) {
   if (!ctx.replayActive() || ctx.replaySource?.() === 'igc') return;
   // Comp/no-follow server replay uses the dedicated progress renderer.
@@ -206,12 +227,21 @@ function refreshReplaySelectedTrackLayers(force = false) {
   if (!force && now - lastReplayTrackRebuildWallMs < 250) return;
   lastReplayTrackRebuildTsMs = ts;
   lastReplayTrackRebuildWallMs = now;
+  const vario = !!ctx.varioTrackMode();
+  let changed = false;
   for (const [addr, entry] of ctx.selectedTracks().entries()) {
+    const points = entry.points || [];
+    const count = replayRevealedPointCount(points, ts);
+    const lastTs = count > 0 ? points[count - 1]?.[3] ?? '' : '';
+    const sig = `${points.length}|${count}|${lastTs}|${entry.color || ''}|${vario ? 1 : 0}`;
+    if (!force && replaySelectedTrackLayerSigs.get(entry) === sig) continue;
+    replaySelectedTrackLayerSigs.set(entry, sig);
     if (entry.layer) ctx.map().removeLayer(entry.layer);
     entry.layer = buildTrackLayer(entry.points, entry.color);
     addTrackLayerIfVisible(addr, entry);
+    changed = true;
   }
-  ctx.sync3DTracks?.();
+  if (changed) ctx.sync3DTracks?.();
 }
 function isTrackVisible() {
   if (!ctx.tracksVisible) return false;
@@ -264,6 +294,7 @@ function syncVarioSoundState() {
 function removeTrack(address) {
   const entry = ctx.selectedTracks().get(address);
   if (entry) {
+    cancelTrackLegReveal(entry, false);
     if (entry.layer) ctx.map().removeLayer(entry.layer);
     ctx.selectedTracks().delete(address);
   }
@@ -293,6 +324,7 @@ function clearAllTracks() {
     ctx.toggleFollow(ctx.followedAddress(), { noFocus: true });
   }
   for (const entry of ctx.selectedTracks().values()) {
+    cancelTrackLegReveal(entry, false);
     if (entry.layer) ctx.map().removeLayer(entry.layer);
   }
   for (const addr of [...ctx.trackHeadLines().keys()]) removeTrackHeadLine(addr);
@@ -418,7 +450,6 @@ function appendLiveTrackTail(entry, point) {
 // true A->B leg progressively when a packet arrives (user directive Dec 31
 // 2026). Duration is distance-adaptive (~400 m/s draw speed, 0.7-2.5 s).
 // Returns false for unsupported layer shapes so callers can fall back.
-const tailRevealCancels = new WeakMap();
 function revealTrackLeg(entry, toPoint, durationMs) {
   const layer = entry?.layer;
   // Vario tracks are multi-segment colored LayerGroups rebuilt per fix; the
@@ -426,6 +457,10 @@ function revealTrackLeg(entry, toPoint, durationMs) {
   // rebuild; the 3D ribbon reveal still animates the same leg.
   if (!layer || ctx.varioTrackMode?.()) return false;
   if (!Array.isArray(toPoint) || !Number.isFinite(+toPoint[0]) || !Number.isFinite(+toPoint[1])) return false;
+  // Overlapping fixes are normal on fast feeds: finalize the previous head at
+  // its target before reading the current end, otherwise the next leg starts
+  // from an interpolated midpoint and the previous real fix is lost.
+  cancelTrackLegReveal(entry, true);
   let poly = null;
   if (typeof layer.spliceLatLngs === 'function' && typeof layer.getLatLngs === 'function') poly = layer;
   else if (typeof layer.eachLayer === 'function') {
@@ -446,13 +481,19 @@ function revealTrackLeg(entry, toPoint, durationMs) {
     (to[1] - from[1]) * 111320 * Math.cos(from[0] * Math.PI / 180));
   if (!(legM > 1)) { try { poly.addLatLng(L.latLng(to[0], to[1])); } catch (_) {} return true; }
   const dur = Number.isFinite(durationMs) ? durationMs : Math.max(700, Math.min(2500, (legM / 400) * 1000));
-  tailRevealCancels.get(entry)?.();
   // Append an animated head vertex starting at the current end (zero-length).
   poly.addLatLng(L.latLng(from[0], from[1]));
   const idx = poly.getLatLngs().length - 1;
   const t0 = (typeof performance !== 'undefined' ? performance.now() : Date.now());
   let raf = 0;
+  let cancelled = false;
+  const cancel = (finalize) => {
+    cancelled = true;
+    try { cancelAnimationFrame(raf); } catch (_) {}
+    if (finalize) { try { poly.spliceLatLngs(idx, 1, L.latLng(to[0], to[1])); } catch (_) {} }
+  };
   const step = (nowMs) => {
+    if (cancelled) return;
     const t = Math.max(0, Math.min(1, ((nowMs || Date.now()) - t0) / dur));
     const lat = from[0] + (to[0] - from[0]) * t;
     const lng = from[1] + (to[1] - from[1]) * t;
@@ -460,12 +501,12 @@ function revealTrackLeg(entry, toPoint, durationMs) {
     if (t < 1) {
       raf = requestAnimationFrame(step);
     } else {
-      tailRevealCancels.delete(entry);
+      if (tailRevealCancels.get(entry) === cancel) tailRevealCancels.delete(entry);
       try { poly.spliceLatLngs(idx, 1, L.latLng(to[0], to[1])); } catch (_) {}
     }
   };
+  tailRevealCancels.set(entry, cancel);
   raf = requestAnimationFrame(step);
-  tailRevealCancels.set(entry, () => { try { cancelAnimationFrame(raf); } catch (_) {} });
   return true;
 }
 async function readTrackPayload(url, opts = {}) {

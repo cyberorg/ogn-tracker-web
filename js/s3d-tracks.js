@@ -1117,9 +1117,15 @@ function s3dSyncThreeLines() {
     const otherTracks = [];
     s3dClearTrackHeads();
     s3dClearLiveLineStrips();
+    // Comp replay and no-follow multi-track replay render every selected
+    // track through the replay progress renderer; do not also build tubes for
+    // them here (double thickness/colour) or leak non-roster selections.
+    const progressOwnsSelected = ctx.replaySource?.() !== 'igc'
+      && (!!ctx.replayCompWindow?.() || !ctx.replayFollowAddress());
     for (const [address, entry] of ctx.selectedTracks().entries()) {
       // Only the replay aircraft's live track is replaced by the replay line.
       if (address === ctx.replayFollowAddress()) continue;
+      if (progressOwnsSelected) continue;
       let ptsSrc = entry.points || [];
       if (ctx.replaySource?.() !== 'igc') {
         const tsMs = Number(ctx.replayTsMs?.());
@@ -1668,46 +1674,252 @@ function s3dSyncLiveLineStrips() {
   return true;
 }
 
+const s3dProgressLineStrips = new Map(); // id -> {line, sig, count}
+
+function s3dProgressDisposeRec(rec, group) {
+  if (!rec) return;
+  if (rec.line) {
+    if (group && rec.line.parent === group) group.remove(rec.line);
+    else rec.line.parent?.remove?.(rec.line);
+    ctx.s3dDisposeObject(rec.line);
+  }
+  if (rec.tipLine) {
+    if (group && rec.tipLine.parent === group) group.remove(rec.tipLine);
+    else rec.tipLine.parent?.remove?.(rec.tipLine);
+    ctx.s3dDisposeObject(rec.tipLine);
+  }
+}
+function s3dProgressStripClear() {
+  const group = ctx.s3dArrowLayer()?.lines?.progress;
+  for (const [, rec] of s3dProgressLineStrips) s3dProgressDisposeRec(rec, group);
+  s3dProgressLineStrips.clear();
+}
+
+function s3dProgressPointArray(seg) {
+  if (Array.isArray(seg.points)) return seg.points;
+  if (Array.isArray(seg.pointsRef)) return seg.pointsRef;
+  return [];
+}
+
+function s3dProgressWritePoint(arr, idx, lon, lat, alt) {
+  const renderAlt = s3dTrackCentreAltitude(lon, lat, alt);
+  const mc = maplibregl.MercatorCoordinate.fromLngLat([lon, lat], Number.isFinite(renderAlt) ? renderAlt : 0);
+  arr[idx * 3] = mc.x; arr[idx * 3 + 1] = mc.y; arr[idx * 3 + 2] = mc.z;
+}
+
+function s3dProgressBuildLine(seg, color) {
+  const THREE = ctx.s3dThree();
+  if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
+  const src = s3dProgressPointArray(seg);
+  if (src.length < 2) return null;
+  const vario = !!ctx.varioTrackMode();
+  const pointColors = vario ? s3dVarioTrackColors(src, color) : null;
+  const positions = new Float32Array(src.length * 3);
+  for (let i = 0; i < src.length; i++) {
+    const p = src[i];
+    const lat = Array.isArray(p) ? p[0] : p?.lat;
+    const lon = Array.isArray(p) ? p[1] : p?.lon;
+    const alt = Array.isArray(p) ? p[2] : p?.alt;
+    s3dProgressWritePoint(positions, i, lon, lat, alt);
+  }
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+  if (pointColors) {
+    const colorArr = new Float32Array(src.length * 3);
+    for (let i = 0; i < src.length; i++) {
+      const rgb = s3dVarioRgb(THREE, pointColors[i], color);
+      colorArr[i * 3] = rgb[0]; colorArr[i * 3 + 1] = rgb[1]; colorArr[i * 3 + 2] = rgb[2];
+    }
+    geom.setAttribute('color', new THREE.BufferAttribute(colorArr, 3));
+  }
+  geom.setDrawRange(0, 0);
+  const mat = new THREE.LineBasicMaterial({
+    color: pointColors ? 0xffffff : ctx.s3dResolveColor(color, ctx.THEME.accent),
+    transparent: true,
+    opacity: Number.isFinite(seg.opacity) ? seg.opacity : 1,
+    vertexColors: !!pointColors,
+  });
+  const line = new THREE.Line(geom, mat);
+  line.frustumCulled = false;
+  line.renderOrder = -1;
+  return line;
+}
+
+function s3dProgressBuildTipLine(opacity) {
+  const THREE = ctx.s3dThree();
+  if (!THREE || !window.maplibregl?.MercatorCoordinate) return null;
+  const geom = new THREE.BufferGeometry();
+  geom.setAttribute('position', new THREE.BufferAttribute(new Float32Array(6), 3).setUsage(THREE.DynamicDrawUsage));
+  geom.setDrawRange(0, 2);
+  const mat = new THREE.LineBasicMaterial({
+    color: 0xffffff,
+    transparent: true,
+    opacity: Number.isFinite(opacity) ? opacity : 1,
+  });
+  const line = new THREE.Line(geom, mat);
+  line.frustumCulled = false;
+  line.renderOrder = -1;
+  line.visible = false;
+  return line;
+}
+
+function s3dProgressTipColor(last, tip, fallback) {
+  if (!ctx.varioTrackMode()) return fallback;
+  const dt = Number(tip?.[3]) - Number(last?.[3]);
+  const a = Number(last?.[2]), b = Number(tip?.[2]);
+  const climb = (Number.isFinite(a) && Number.isFinite(b) && Number.isFinite(dt) && dt > 0 && dt < 300)
+    ? (b - a) / dt : null;
+  return ctx.varioColor(climb);
+}
+
 function s3dSyncThreeProgress(perSegment) {
   if (!ctx.s3dArrowLayer()?.lines) return;
   // First-person view: keep the forward view clean (no replay progress ribbon).
   if (ctx.replayActive() && ctx.replayFpvActive()) {
+    s3dProgressStripClear();
     s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
     s3dClearReplayLineStrip();
     return;
   }
   if (!ctx.tracksVisible()) {
+    s3dProgressStripClear();
     s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
     s3dClearReplayLineStrip();
     return;
   }
-  // Line-strip mode: the strip is the whole progress rendering (zero
-  // rebuilds, no glide tip tube — user directive Dec 23 2026).
+  // Focus line-strip mode: best quality for the followed enriched track.
+  let focusStripActive = false;
   if (!REPLAY_LINE_DISABLED && ctx.replayActive() && typeof ctx.enrichedFocusPoints === 'function') {
     const enriched = ctx.enrichedFocusPoints();
     if (enriched?.length >= 2) {
       s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress, []);
-      if (s3dUpdateReplayLineStrip(enriched, ctx.replayTsMs())) return;
+      // Keep non-focus progress strips for multi-track comp replay, but don't
+      // rebuild tubes. Focus strip handled below.
+      if (s3dUpdateReplayLineStrip(enriched, ctx.replayTsMs())) {
+        focusStripActive = true;
+        // Fall through to manage non-focus segments as lightweight drawRange lines.
+      } else {
+        s3dClearReplayLineStrip();
+      }
+    } else {
+      s3dClearReplayLineStrip();
     }
+  } else {
+    s3dClearReplayLineStrip();
   }
-  s3dClearReplayLineStrip();
+
   const fallbackColor = (ctx.replaySource() === 'igc' && ctx.igcTracks().has(ctx.replayFollowAddress()))
     ? ctx.igcTracks().get(ctx.replayFollowAddress()).color
     : (ctx.aircraftColorOverride(ctx.replayFollowAddress()) || ctx.selectedTracks().get(ctx.replayFollowAddress())?.color || ctx.replayColorFor(ctx.replayFollowAddress()));
-  s3dReplaceThreeLines(ctx.s3dArrowLayer().lines.progress,
-    (perSegment || []).map(seg => {
-      if (Array.isArray(seg)) {
-        return { points: seg, color: fallbackColor, opacity: 1, widthPx: ctx.S3D_PROGRESS_PX(), key: `prog:${seg[0]?.[3] ?? 0}` };
+  const segs = (perSegment || []).map(seg => {
+    if (Array.isArray(seg)) {
+      return { id: `arr:${seg[0]?.[3] ?? 0}`, points: seg, color: fallbackColor, opacity: 1, widthPx: ctx.S3D_PROGRESS_PX(), cutoff: seg.length, tip: seg.length ? seg[seg.length - 1] : null };
+    }
+    const pts = Array.isArray(seg.points) ? seg.points : (Array.isArray(seg.pointsRef) ? seg.pointsRef : []);
+    const cutoff = Number.isFinite(seg.cutoff) ? Math.max(0, Math.min(pts.length, seg.cutoff)) : (Array.isArray(seg.points) ? seg.points.length : pts.length);
+    return {
+      id: seg.id || `seg:${pts[0]?.[3] ?? 0}`,
+      points: Array.isArray(seg.points) ? seg.points : null,
+      pointsRef: Array.isArray(seg.pointsRef) ? seg.pointsRef : null,
+      color: seg.color || fallbackColor,
+      opacity: seg.opacity ?? 1,
+      widthPx: seg.widthPx ?? ctx.S3D_PROGRESS_PX(),
+      cutoff,
+      tip: seg.tip || null,
+      stripOwned: !!seg.stripOwned,
+    };
+  }).filter(s => (Array.isArray(s.points) ? s.points.length : (Array.isArray(s.pointsRef) ? s.pointsRef.length : 0)) >= 2);
+
+  // If the focus strip already rendered the main focus track, skip rebuilding
+  // that same track as a tube/line and just manage the others.
+  const focusId = ctx.replayFollowAddress?.();
+
+  const group = ctx.s3dArrowLayer().lines.progress;
+  const wanted = new Set();
+  let usedLightweight = false;
+
+  for (const seg of segs) {
+    if (focusStripActive && (seg.stripOwned || seg.id === focusId || String(seg.id || '').startsWith('focus-seg:'))) continue; // focus strip owns it
+    const src = Array.isArray(seg.points) ? seg.points : seg.pointsRef;
+    if (!Array.isArray(src) || src.length < 2) continue;
+    const id = String(seg.id || '');
+    const vario = !!ctx.varioTrackMode();
+    const sig = `${id}|${src.length}|${src[0]?.[3] ?? ''}|${src[src.length - 1]?.[3] ?? ''}|${seg.color}|${seg.opacity}|${vario ? 1 : 0}`;
+    wanted.add(id);
+    let rec = s3dProgressLineStrips.get(id);
+    if (!rec || rec.sig !== sig || !rec.line || rec.line.parent !== group) {
+      s3dProgressDisposeRec(rec, group);
+      const line = s3dProgressBuildLine({ ...seg, points: src }, seg.color);
+      if (!line) continue;
+      group.add(line);
+      rec = { line, tipLine: null, sig, count: src.length, vario, resolvedColor: ctx.s3dResolveColor(seg.color, ctx.THEME.accent), tipResolvedColor: '' };
+      s3dProgressLineStrips.set(id, rec);
+    }
+    const drawCount = Math.max(0, Math.min(rec.count, seg.cutoff || 0));
+    rec.line.geometry.setDrawRange(0, drawCount);
+    rec.line.visible = drawCount >= 2;
+    // Material updates only when the value actually changes (10 Hz sync).
+    const mat = rec.line.material;
+    if (mat && !rec.vario) {
+      const resolved = ctx.s3dResolveColor(seg.color, ctx.THEME.accent);
+      if (rec.resolvedColor !== resolved && mat.color) {
+        try { mat.color.set(resolved); } catch (_) {}
+        rec.resolvedColor = resolved;
       }
-      const pts = seg.points || [];
-      return {
-        points: pts,
-        color: seg.color || fallbackColor,
-        opacity: seg.opacity ?? 1,
-        widthPx: seg.widthPx ?? ctx.S3D_PROGRESS_PX(),
-        key: `prog:${seg.id || ''}:${pts[0]?.[3] ?? 0}`
-      };
-    }).filter(s => Array.isArray(s.points) && s.points.length >= 2));
+    }
+    if (mat && Number.isFinite(seg.opacity) && mat.opacity !== seg.opacity) {
+      mat.transparent = seg.opacity < 1;
+      mat.opacity = seg.opacity;
+    }
+    // Interpolated head tip (focus/IGC tracks): a 2-point extension so the
+    // 3D line reaches the playhead instead of stepping at the last real fix.
+    const tipRaw = seg.tip;
+    const tip = Array.isArray(tipRaw) && Number.isFinite(Number(tipRaw[0])) && Number.isFinite(Number(tipRaw[1])) ? tipRaw : null;
+    const last = drawCount > 0 ? src[drawCount - 1] : null;
+    const tipExtra = !!(tip && last &&
+      (Number(tip[0]) !== Number(last[0]) || Number(tip[1]) !== Number(last[1])));
+    if (tipExtra) {
+      if (!rec.tipLine) {
+        rec.tipLine = s3dProgressBuildTipLine(seg.opacity);
+        if (rec.tipLine) group.add(rec.tipLine);
+      }
+      const tl = rec.tipLine;
+      if (tl) {
+        const attr = tl.geometry.getAttribute('position');
+        if (attr?.array) {
+          s3dProgressWritePoint(attr.array, 0, last[1], last[0], last[2]);
+          s3dProgressWritePoint(attr.array, 1, tip[1], tip[0], tip[2]);
+          attr.needsUpdate = true;
+        }
+        const tipColor = rec.vario ? s3dProgressTipColor(last, tip, seg.color) : (seg.color || fallbackColor);
+        const tipResolved = ctx.s3dResolveColor(tipColor, ctx.THEME.accent);
+        if (tl.material?.color && rec.tipResolvedColor !== tipResolved) {
+          try { tl.material.color.set(tipResolved); } catch (_) {}
+          rec.tipResolvedColor = tipResolved;
+        }
+        if (tl.material && Number.isFinite(seg.opacity) && tl.material.opacity !== seg.opacity) {
+          tl.material.transparent = seg.opacity < 1;
+          tl.material.opacity = seg.opacity;
+        }
+        tl.visible = true;
+      }
+    } else if (rec.tipLine) {
+      rec.tipLine.visible = false;
+    }
+    usedLightweight = true;
+  }
+
+  for (const [id, rec] of [...s3dProgressLineStrips]) {
+    if (wanted.has(id)) continue;
+    s3dProgressDisposeRec(rec, group);
+    s3dProgressLineStrips.delete(id);
+  }
+
+  // If we used lightweight strips for everything, ensure no stale tubes remain.
+  // Also clear tubes on an explicit empty-progress update.
+  if (usedLightweight || focusStripActive || segs.length === 0) {
+    s3dReplaceThreeLines(group, []);
+  }
 }
 
 function s3dTrackPointCoords(p) {

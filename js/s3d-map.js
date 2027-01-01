@@ -1076,8 +1076,29 @@ function setup3DLayers() {
 }
 
 let _ensure3DMapPromise = null;
+// One-time WebGL2 capability probe. MapLibre GL v4+ requires WebGL2; boot
+// paths use this to fall back to 2D before paying the 3D library/tile cost.
+let _s3dWebGL2Supported = null;
+function s3dHasWebGL2() {
+  if (_s3dWebGL2Supported !== null) return _s3dWebGL2Supported;
+  try {
+    if (typeof document === 'undefined') return (_s3dWebGL2Supported = false);
+    const canvas = document.createElement('canvas');
+    const gl = canvas.getContext('webgl2');
+    _s3dWebGL2Supported = !!gl;
+    if (gl) { try { gl.getExtension('WEBGL_lose_context')?.loseContext(); } catch (_) {} }
+  } catch (_) {
+    _s3dWebGL2Supported = false;
+  }
+  return _s3dWebGL2Supported;
+}
 async function ensure3DMap() {
   if (ctx.map3d) return true;
+  if (!s3dHasWebGL2()) {
+    ctx.note3DError?.('WebGL2 unavailable');
+    try { ctx.showToast('3D view is not supported on this device.'); } catch (_) {}
+    return false;
+  }
   if (!window.maplibregl || !window.THREE) {
     if (window.__load3DLibs) {
       try {
@@ -1338,6 +1359,12 @@ async function ensure3DMap() {
       const domMarkerEl = domTarget && typeof domTarget.closest === 'function' ? domTarget.closest('.ogn-3d-dom-marker') : null;
       if (domMarkerEl) {
         origEvent?.stopPropagation?.();
+        // Synthetic touchend pick: the browser still fires a compatibility
+        // click on the marker element after this, which would run the marker's
+        // own click handler and double-handle the tap (select/popup/measure).
+        if (!origEvent) {
+          try { domMarkerEl._s3dSyntheticPickAt = performance.now(); } catch (_) {}
+        }
         const domKey = domMarkerEl.dataset?.s3dKey;
         const domItem = domKey ? ctx.map3dDomMarkers().get(domKey) : null;
         if (domItem) {
@@ -1594,10 +1621,11 @@ async function ensure3DMap() {
     ctx.map3d.on('click', e => {
       s3dLastClickPoint = { x: e.point.x, y: e.point.y, t: performance.now() };
       // A synthesized touchend pick already handled this tap; MapLibre's
-      // click can still arrive a few ms later on non-jittered taps.
+      // click can still arrive later (compatibility click delay / jank on
+      // mobile), so keep the dedup window generous enough to cover it.
       if (s3dLastSyntheticPick &&
           Math.hypot(e.point.x - s3dLastSyntheticPick.x, e.point.y - s3dLastSyntheticPick.y) <= 24 &&
-          performance.now() - s3dLastSyntheticPick.t <= 350) {
+          performance.now() - s3dLastSyntheticPick.t <= 700) {
         s3dLastSyntheticPick = null;
         return;
       }
@@ -3140,33 +3168,61 @@ function syncViewModeControl() {
   const compass = viewCtx.compass3DControl().getContainer();
   if (compass) compass.hidden = !is3D;
 }
+// Latest mode requested while an async 3D activation is in flight. The busy
+// guard used to drop it, so a 2D request during 3D startup was lost and the
+// activation still landed in 3D. The last request wins and is applied after
+// activation settles.
+let pendingViewModeRequest = null;
+function drainPendingViewMode() {
+  const pending = pendingViewModeRequest;
+  if (pending == null) return;
+  pendingViewModeRequest = null;
+  setViewMode(pending);
+}
 async function setViewMode(nextMode) {
   // No manually-settable globe mode: a stray 'globe' request just turns
   // 3D on, and auto-globe follows from zoom alone.
   const normalizedMode = (nextMode === '3d' || nextMode === 'globe' || nextMode === true) ? '3d' : '2d';
   const turningOn = normalizedMode === '3d';
+  // Queue before the no-op check: during 3D activation map3dActive/viewMode3D
+  // still read 2D, so an explicit 2D request would otherwise return as a
+  // no-op and let the activation win.
+  if (viewCtx._setViewModeBusy) { pendingViewModeRequest = normalizedMode; return; }
   if (turningOn === viewCtx.map3dActive && viewCtx.viewMode3D === normalizedMode) return;
-  if (viewCtx._setViewModeBusy) return;
   const el3d = viewCtx.$('map3d');
 
   // MapLibre measures its container on init, so reveal it before creating the map.
   if (turningOn && !viewCtx.map3d()) el3d.hidden = false;
   if (turningOn) {
     viewCtx._setViewModeBusy = true;
+    let activated = false;
     try {
-      if (!(await viewCtx.ensure3DMap())) {
-        if (!viewCtx.map3d()) el3d.hidden = true;
-        return;
-      }
+      activated = await viewCtx.ensure3DMap();
     } catch (err) {
       // Phones have no console: surface why 3D activation died (also lands in
       // the diagnostics report).
       viewCtx.note3DError?.('3d activation: ' + (err?.message || err));
       try { viewCtx.showToast('3D view failed: ' + (err?.message || err)); } catch (_) {}
-      if (!viewCtx.map3d()) el3d.hidden = true;
-      return;
     } finally {
       viewCtx._setViewModeBusy = false;
+    }
+    if (!activated) {
+      // 3D is unavailable: keep the current view, restore the Leaflet base
+      // layer if it was deferred for a 3D boot, and drop any retry.
+      if (!viewCtx.map3dActive) el3d.hidden = true;
+      pendingViewModeRequest = null;
+      viewCtx.ensure2DBaseLayer?.();
+      return;
+    }
+    // The user asked to go back to 2D while activation was in flight: keep
+    // the 2D view (the 3D map stays built for a later toggle).
+    if (pendingViewModeRequest === '2d') {
+      pendingViewModeRequest = null;
+      if (!viewCtx.map3dActive) {
+        el3d.hidden = true;
+        viewCtx.ensure2DBaseLayer?.();
+        return;
+      }
     }
   }
 
@@ -3273,16 +3329,18 @@ async function setViewMode(nextMode) {
         viewCtx.map().setView([fa.lat, fa.lon], Math.max(viewCtx.map().getZoom(), viewCtx.FOLLOW_START_ZOOM()), { animate: false });
       }
     }
+    viewCtx.ensure2DBaseLayer?.();
     requestAnimationFrame(() => viewCtx.map().invalidateSize({ pan: false, animate: false }));
   }
   viewCtx.syncWindFlow();
+  drainPendingViewMode();
 }
 
 export function initViewMode(c) {
   viewCtx = c;
 }
 
-export { buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode };
+export { buildSatelliteVectorStyle, syncAutoGlobeProjection, set3DBaseStyle, syncViewModeControl, setViewMode, s3dHasWebGL2 };
 
 // 3D helpers: painting the procedural sky environment and the 3D popup
 // controller. Extracted from app.js Dec 21 2026. Live state stays in app.js and

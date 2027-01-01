@@ -9,7 +9,7 @@ import process from 'node:process';
 import assert from 'node:assert/strict';
 
 const repo = resolve(process.argv[2] || fileURLToPath(new URL('../..', import.meta.url)));
-const { climbFrameStep, cineDesiredCourse, fpvRollForTurn, cineCenterShiftM, cineMinSubjectDistanceM, cineReplayZoomOutLevels, cineGimbalVelocityStep, cineGimbalPredOffsetM, cineEyeLiftStep, cineZoomSmoothStep, cineShiftSlewStep, cineTrimSlewStep } = await import('file://' + resolve(repo, 'js', 'camera.js'));
+const { climbFrameStep, cineDesiredCourse, fpvRollForTurn, cineCenterShiftM, cineMinSubjectDistanceM, cineReplayZoomOutLevels, cineGimbalVelocityStep, cineGimbalPredOffsetM, cineEyeLiftStep, cineZoomSmoothStep, cineShiftSlewStep, cineTrimSlewStep, initCamera, ccChaseElevation } = await import('file://' + resolve(repo, 'js', 'camera.js'));
 
 const SAFE = 14, PITCH = 60, FLOOR = 8, HORIZ = 1500;
 const rad = d => d * Math.PI / 180;
@@ -222,6 +222,32 @@ const thetaReal = (dv, lift) => deg(Math.atan2(lift - dv, HORIZ));
   assert.equal(cineTrimSlewStep(5, 0, 1), 0, 'slews down capped at 6 deg/s (target 0)');
   assert.equal(cineTrimSlewStep(2, 7, 0), 2, 'zero dt holds trim');
   assert.equal(cineTrimSlewStep(2, NaN, 0.1), 2, 'NaN target holds');
+}
+
+// --- 10) ccChaseElevation: finite DEM returns a finite elevation (R2 regression) ---
+{
+  initCamera({
+    map3d: () => ({
+      getZoom: () => 12,
+      getPitch: () => 60,
+      getBearing: () => 90,
+      getCenterElevation: () => 1000,
+    }),
+    replayActive: () => false,
+    replaySpeed: () => 1,
+    replayTsMs: () => 0,
+    interpolateReplayFocusPosition: () => null,
+    followedAddress: () => null,
+    findAircraftByAddress: () => null,
+    cinematicMode: () => false,
+    rawTerrainElevation: () => 1000,
+    rawTerrainMaxM: () => 1000,
+    s3dViewportSize: () => ({ width: 1200, height: 800 }),
+    stationRangePointKm: () => null,
+  });
+  const out = ccChaseElevation({ lat: 46.5, lng: 8.1 }, { pitch: 60, bearing: 90 });
+  assert.equal(Number.isFinite(out), true, `ccChaseElevation should return finite number, got ${out}`);
+  assert.ok(out >= 1000, `elevation should be >= DEM center (got ${out})`);
 }
 
 console.log('camera climb guard + centre-shift solver + gimbal/eye-lift/zoom/shift helpers: all assertions passed');

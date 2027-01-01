@@ -934,9 +934,38 @@ function applyCompetitionOverrides() {
   for (const [addr, p] of participantsFor().entries()) {
     if (compIsRemoved(addr)) { participantsFor().delete(addr); continue; }
     p.retrieve = compIsRetrieve(addr);
-    if (compOverrideHas(overridesFor().add, addr) && p.source !== 'auto') p.source = 'manual';
+    if (compOverrideHas(overridesFor().add, addr) && p.source !== 'auto' && p.source !== 'roster') p.source = 'manual';
   }
 }
+// Keep/prune roster membership and overrides against the fetched authoritative
+// roster. Manual imports preserve manually-added non-roster pilots/overrides;
+// strict auto imports keep only roster entries (plus remove/retrieve flags).
+function reconcileRosterMembership(rosterSet, preserveManual) {
+  const keptManual = new Set();
+  const keptOv = { add: new Set(), remove: new Set(), retrieve: new Set() };
+  if (preserveManual) {
+    const ov = overridesFor();
+    for (const [addr, p] of participantsFor().entries()) {
+      const k = compAddr(addr);
+      if (!k || rosterSet.has(k)) continue;
+      const manualAdd = p && (p.source === 'manual' || (p.source === 'auto' && compOverrideHas(ov.add, k)));
+      if (manualAdd) keptManual.add(k);
+    }
+    for (const k of (ov.add || []).map(compAddr)) { if (k && !rosterSet.has(k)) keptOv.add.add(k); }
+    for (const k of (ov.remove || []).map(compAddr)) { if (k && !rosterSet.has(k)) keptOv.remove.add(k); }
+    for (const k of (ov.retrieve || []).map(compAddr)) {
+      if (k && !rosterSet.has(k)) { keptOv.retrieve.add(k); keptOv.add.add(k); }
+    }
+  }
+  for (const [addr] of [...participantsFor().entries()]) {
+    const k = compAddr(addr);
+    if (!rosterSet.has(k) && !keptManual.has(k)) participantsFor().delete(addr);
+  }
+  overridesFor().add = (overridesFor().add || []).filter(a => rosterSet.has(compAddr(a)) || keptOv.add.has(compAddr(a)));
+  overridesFor().remove = (overridesFor().remove || []).filter(a => rosterSet.has(compAddr(a)) || keptOv.remove.has(compAddr(a)));
+  overridesFor().retrieve = (overridesFor().retrieve || []).filter(a => rosterSet.has(compAddr(a)) || keptOv.retrieve.has(compAddr(a)));
+}
+
 // The task's own zone (derived from its SSS coordinates) is authoritative for
 // SSS/end-time display and entry; the browser zone is only a fallback.
 async function detectTaskTimezone(task) {
@@ -1228,9 +1257,11 @@ async function fetchFlymasterRosterRows(group) {
       && ((nm !== '' && !/^\d+$/.test(nm)) || Number(p?.comp_no) > 0);
   });
 }
-async function applyFlymasterRoster(rows, group) {
+async function applyFlymasterRoster(rows, group, opts = {}) {
   const task = activeTask();
   if (!task) return 0;
+  if (!Array.isArray(rows) || !rows.length) return 0; // never purge on an empty roster
+  const preserveManual = !!opts.preserveManual;
   const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId; // primary-scoped import (sync part below)
   const rosterSet = new Set();
@@ -1239,12 +1270,9 @@ async function applyFlymasterRoster(rows, group) {
     if (addr) rosterSet.add(addr);
   }
   // Flymaster-sourced comp: roster is authoritative — keep only pilots fetched
-  // from Flymaster for this group (drop auto-detected and manual non-roster entries).
-  for (const [addr] of [...participantsFor().entries()]) {
-    if (!rosterSet.has(compAddr(addr))) participantsFor().delete(addr);
-  }
-  overridesFor().add = (overridesFor().add || []).filter(a => rosterSet.has(compAddr(a)));
-  overridesFor().remove = (overridesFor().remove || []).filter(a => rosterSet.has(compAddr(a)));
+  // from Flymaster for this group. Manual import preserves manually-added
+  // pilots/overrides that are not in the roster; auto import stays strict.
+  reconcileRosterMembership(rosterSet, preserveManual);
   let imported = 0;
   for (const p of rows) {
     const addr = compAddr(p?.address);
@@ -1324,7 +1352,7 @@ async function importFlymasterRoster() {
     ctx.showToast(`No Flymaster pilot list yet for group ${group} — enable the feed first, then retry.`, 3400);
     return;
   }
-  const imported = await applyFlymasterRoster(rows, group);
+  const imported = await applyFlymasterRoster(rows, group, { preserveManual: true });
   fmRosterLastSig = fmRosterSig(rows, group);
   ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Flymaster group ${group}.`, 3000);
 }
@@ -1352,17 +1380,9 @@ async function maybeAutoImportFlymasterRoster() {
   fmRosterAutoInFlight = true;
   try {
     const rows = await fetchFlymasterRosterRows(group);
-    // Unchanged roster already applied this session: stay silent even if
-    // the overrides poll wiped the local adds meanwhile (participants
-    // persist through a wipe; only the add entries flap). A stale
-    // non-roster participant still falls through to the purge below.
+    if (!rows.length) return; // transient empty/error response: never purge roster
     const sig = fmRosterSig(rows, group);
-    if (sig === fmRosterLastSig) {
-      const rosterSetNow = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
-      const allPresent = [...rosterSetNow].every(a => participantsFor().has(a) || compIsRemoved(a));
-      const hasStaleNow = [...participantsFor().keys()].some(a => !rosterSetNow.has(compAddr(a)));
-      if (allPresent && !hasStaleNow) return;
-    }
+    const rosterChanged = sig !== fmRosterLastSig;
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
       if (!addr || compIsRemoved(addr)) return false;
@@ -1380,14 +1400,22 @@ async function maybeAutoImportFlymasterRoster() {
       return needsName || !overridesFor().add.includes(addr) || !participantsFor().has(addr)
         || !cur?.type;
     });
+    if (!rosterChanged) {
+      // Same roster: repair missing roster rows/adds/names silently without
+      // purging manually-added non-roster pilots/overrides. Strict purge
+      // still runs when the roster signature actually changes below.
+      if (!missing.length) return;
+      await applyFlymasterRoster(rows, group, { preserveManual: true });
+      return;
+    }
     if (!missing.length) {
-      // Roster already contains all fetched pilots; still purge if any
-      // non-roster participants/overrides linger (strict Flymaster roster).
+      // Roster changed but all rows are present: purge lingering non-roster
+      // participants/overrides (strict Flymaster roster).
       const rosterSet = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
       const hasStale = [...participantsFor().keys()].some(a => !rosterSet.has(compAddr(a)))
         || (overridesFor().add || []).some(a => !rosterSet.has(compAddr(a)))
         || (overridesFor().remove || []).some(a => !rosterSet.has(compAddr(a)));
-      if (!hasStale) return;
+      if (!hasStale) { fmRosterLastSig = sig; return; }
     }
     // Toast only for genuinely new pilots — a pure name/type refresh of
     // already-imported pilots applies silently.
@@ -1699,9 +1727,11 @@ async function fetchAirtribuneRosterRows(race) {
     || String(p?.address || '').toLowerCase().startsWith(`air${race}_`))
     && (String(p?.name || '').trim() !== '' || Number(p?.contest_number) > 0));
 }
-async function applyAirtribuneRoster(rows, race) {
+async function applyAirtribuneRoster(rows, race, opts = {}) {
   const task = activeTask();
   if (!task) return 0;
+  if (!Array.isArray(rows) || !rows.length) return 0; // never purge on an empty roster
+  const preserveManual = !!opts.preserveManual;
   const prevCtx = compTaskCtx;
   compTaskCtx = activeTaskId;
   const rosterSet = new Set();
@@ -1710,12 +1740,9 @@ async function applyAirtribuneRoster(rows, race) {
     if (addr) rosterSet.add(addr);
   }
   // Airtribune-sourced comp: roster is authoritative — keep only pilots fetched
-  // from Airtribune for this race (drop auto-detected and manual non-roster entries).
-  for (const [addr] of [...participantsFor().entries()]) {
-    if (!rosterSet.has(compAddr(addr))) participantsFor().delete(addr);
-  }
-  overridesFor().add = (overridesFor().add || []).filter(a => rosterSet.has(compAddr(a)));
-  overridesFor().remove = (overridesFor().remove || []).filter(a => rosterSet.has(compAddr(a)));
+  // from Airtribune for this race. Manual import preserves manually-added
+  // pilots/overrides that are not in the roster; auto import stays strict.
+  reconcileRosterMembership(rosterSet, preserveManual);
   let imported = 0;
   for (const p of rows) {
     const addr = compAddr(p?.address);
@@ -1776,10 +1803,16 @@ async function importAirtribuneRoster() {
     ctx.showToast(`No Airtribune pilot list yet for race ${race} — enable the feed first, then retry.`, 3400);
     return;
   }
-  const imported = await applyAirtribuneRoster(rows, race);
+  const imported = await applyAirtribuneRoster(rows, race, { preserveManual: true });
+  atRosterLastSig = atRosterSig(rows, race);
   ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Airtribune race ${race}.`, 3000);
 }
 let atRosterAutoInFlight = false;
+let atRosterLastSig = '';
+function atRosterSig(rows, race) {
+  const parts = rows.map(p => `${compAddr(p?.address) || ''}|${String(p?.name || '').trim()}|${Number(p?.type) || 0}`).sort();
+  return `${activeTaskId}|${race}|${parts.join(',')}`;
+}
 async function maybeAutoImportAirtribuneRoster() {
   if (atRosterAutoInFlight) return;
   const task = activeTask();
@@ -1789,22 +1822,33 @@ async function maybeAutoImportAirtribuneRoster() {
   atRosterAutoInFlight = true;
   try {
     const rows = await fetchAirtribuneRosterRows(race);
+    if (!rows.length) return; // transient empty/error response: never purge roster
+    const sig = atRosterSig(rows, race);
+    const rosterChanged = sig !== atRosterLastSig;
     const missing = rows.filter(p => {
       const addr = compAddr(p?.address);
       return addr && !compIsRemoved(addr)
         && (!overridesFor().add.includes(addr) || !participantsFor().has(addr)
           || !participantsFor().get(addr)?.type);
     });
+    if (!rosterChanged) {
+      // Same roster: silent repair only; manual non-roster additions persist
+      // until the roster signature actually changes.
+      if (!missing.length) return;
+      await applyAirtribuneRoster(rows, race, { preserveManual: true });
+      return;
+    }
     if (!missing.length) {
-      // Roster already contains all fetched pilots; still purge if any
-      // non-roster participants/overrides linger (strict Airtribune roster).
+      // Roster changed but all rows are present: purge lingering non-roster
+      // participants/overrides (strict Airtribune roster).
       const rosterSet = new Set(rows.map(p => compAddr(p?.address)).filter(Boolean));
       const hasStale = [...participantsFor().keys()].some(a => !rosterSet.has(compAddr(a)))
         || (overridesFor().add || []).some(a => !rosterSet.has(compAddr(a)))
         || (overridesFor().remove || []).some(a => !rosterSet.has(compAddr(a)));
-      if (!hasStale) return;
+      if (!hasStale) { atRosterLastSig = sig; return; }
     }
     const imported = await applyAirtribuneRoster(rows, race);
+    atRosterLastSig = sig;
     if (imported > 0) ctx.showToast(`Imported ${imported} pilot${imported === 1 ? '' : 's'} from Airtribune race ${race}.`, 3000);
   } catch (_) {}
   finally { atRosterAutoInFlight = false; }
@@ -3262,22 +3306,6 @@ export function compReplayClear() {
 export function startCompReplay(taskId, opts = {}) {
   const entry = (taskId ? savedTasks.find(t => t.id === taskId || t.serverId === taskId) : null) || getActiveTaskEntry();
   if (!entry?.task) { ctx.showToast('Load a competition task first.', 2200); return false; }
-  // Competition replay always opens in satellite 3D. setViewMode is
-  // async: its post-init sync re-derives the 3D base from the Leaflet
-  // selection (terrain -> topo), clobbering an immediate assert — so
-  // assert now and again once 3D is ready (bounded retries, this replay only).
-  try { if (G.viewMode3D !== '3d') G.setViewMode?.('3d'); } catch (_) {}
-  try { G.set3DBaseStyle?.('satellite'); } catch (_) {}
-  let satTries = 0;
-  const assertSatellite = () => {
-    try {
-      if (compReplayTaskId !== entry.id || !G.replayActive) return;
-      if (G.map3dBaseKey !== 'satellite') G.set3DBaseStyle?.('satellite');
-      if ((G.viewMode3D === '3d' && G.map3dReady && G.map3dBaseKey === 'satellite') || satTries++ >= 24) return;
-      setTimeout(assertSatellite, 500);
-    } catch (_) {}
-  };
-  setTimeout(assertSatellite, 600);
   // Snapshot the user's track selection once per comp-replay session (not on
   // a task-to-task switch within one): compReplayClear uses it to avoid
   // deleting tracks that pre-date the replay.
@@ -3320,7 +3348,11 @@ export function startCompReplay(taskId, opts = {}) {
   if (Number.isInteger(opts.rangeIndex)) rangeIdx = Math.max(0, Math.min(ranges.length - 1, opts.rangeIndex));
   const explicitTs = Number.isFinite(Number(opts.tsMs)) && Number(opts.tsMs) > 0 ? Number(opts.tsMs) : null;
   if (typeof G === 'undefined' || !G.setReplayMode) { ctx.showToast('Replay unavailable.', 2200); return false; }
-  if (G.replayActive) G.setReplayMode(false);
+  if (G.replayActive) {
+    const snap = compReplayPreSelection;
+    G.setReplayMode(false); // calls compReplayClear() which nulls the session snapshot
+    if (snap) compReplayPreSelection = snap;
+  }
   G.replaySource = 'server';
   const winStartMs = explicitTs && typeof G.replayWindowStartForAnchor === 'function'
     ? G.replayWindowStartForAnchor(explicitTs, ranges[rangeIdx] * 60000, ctx.serverNow())
@@ -3396,13 +3428,24 @@ export function startCompReplay(taskId, opts = {}) {
   }
   if (entry.serverId) refreshSharedTaskState(entry);
   compSnapshotMaybeStart();
-  applyReplayTop3(entry);
+  const topIds = applyReplayTop3(entry, { setFollow: false });
   // Re-trigger cine activation now that replay top3 selections exist (cine was
-  // enabled on replay enter before top3/follow context was ready). Clear a
-  // stale aircraft follow so the tour, not a single-plane follow, drives.
+  // enabled on replay enter before top3/selection context was ready). Clear a
+  // stale pre-replay follow once so the cine subject resolver decides.
   if (G.cinematicMode) {
     try { G.replayFollowAddress = null; G.syncReplayFollowLabel?.(); } catch (_) {}
     G.setCinematicEnabled?.(true);
+  }
+  // Single follow writer: when cine did not pick a subject (or is off), focus
+  // the top-1 selected pilot so HUD metrics interpolate real track data.
+  if (!G.replayFollowAddress && topIds?.length) {
+    const k = String(topIds[0] || '').toLowerCase();
+    const c = String(G.canonicalAddress?.(k) || k).toLowerCase();
+    const live = c && c !== k ? G.findAircraftByAddress?.(c) : null;
+    const liveKey = live?.address ? String(G.canonicalAddress?.(live.address) || live.address).toLowerCase() : '';
+    const focusKey = G.selectedTracks?.has?.(k) ? k : (G.selectedTracks?.has?.(c) ? c : (liveKey && G.selectedTracks?.has?.(liveKey) ? liveKey : k));
+    G.replayFollowAddress = focusKey;
+    try { G.loadReplayTrack?.(); } catch (_) {}
   }
   const n = compReplayRosterIds()?.size || 0;
   ctx.showToast(`Replaying ${entry.name} — participants only (${n})`, 2800);
@@ -3414,10 +3457,10 @@ export function compReplayShareServerId() {
   if (!compReplayTaskId) return '';
   return savedTasks.find(t => t.id === compReplayTaskId)?.serverId || '';
 }
-function applyReplayTop3(entry) {
+function applyReplayTop3(entry, opts = {}) {
   // Static "replay top3": preselect top 3 from comp standing at comp replay start.
   // Comp replay only, not dynamic, and not based on live aircraft.
-  if (typeof G?.toggleSelection !== 'function') return;
+  if (typeof G?.toggleSelection !== 'function') return [];
   const e = entry || (compReplayTaskId && (savedTasks.find(t => t.id === compReplayTaskId) || getActiveTaskEntry())) || null;
   if (!e) return;
   // Only meaningful during comp replay (start path passes entry explicitly).
@@ -3439,13 +3482,27 @@ function applyReplayTop3(entry) {
     }
   }
   const topIds = ids.slice(0, 3);
+  const canon = (v) => String(G.canonicalAddress?.(v) || v || '').toLowerCase();
   for (const addr of topIds) {
-    if (G.selectedTracks?.has?.(addr)) continue;
+    const k = String(addr || '').toLowerCase();
+    const c = canon(addr);
+    const live = c && c !== k ? G.findAircraftByAddress?.(c) : null;
+    const liveKey = live?.address ? canon(live.address) : '';
+    const already = !!(G.selectedTracks?.has?.(k) || (c && G.selectedTracks?.has?.(c)) || (liveKey && G.selectedTracks?.has?.(liveKey)));
+    if (already) continue;
     try { G.toggleSelection(addr, false); } catch (_) {}
   }
-  // Set focus to the first top-3 address so its track points are used for HUD metrics
-  if (ids.length > 0) {
-    G.replayFollowAddress = ids[0];
+  // Standalone callers (clear-all restore) want the top-1 focus set here;
+  // startCompReplay opts out so it can resolve the subject once after cine.
+  if (opts.setFollow !== false && topIds.length > 0) {
+    const first = topIds[0];
+    const k = String(first || '').toLowerCase();
+    const c = canon(first);
+    const live = c && c !== k ? G.findAircraftByAddress?.(c) : null;
+    const liveKey = live?.address ? canon(live.address) : '';
+    const focusKey = G.selectedTracks?.has?.(k) ? k : (G.selectedTracks?.has?.(c) ? c : (G.selectedTracks?.has?.(liveKey) ? liveKey : k));
+    G.replayFollowAddress = focusKey;
+    try { G.loadReplayTrack?.(); } catch (_) {}
   }
   return topIds;
 }

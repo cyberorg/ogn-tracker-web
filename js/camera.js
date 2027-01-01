@@ -793,6 +793,7 @@ export function ccChaseElevation(dest, orientation) {
     const interval = CC_TERRAIN_CORRIDOR_MS / Math.max(1, speedScale);
     const due = !ccTerrainCorridorAtMs || (now - ccTerrainCorridorAtMs >= interval);
     const force = !ccTerrainSamplePos;
+    let demCenterSmooth = Number.isFinite(ccDemCenterSmooth) ? ccDemCenterSmooth : null;
     if (due || force) {
       ccTerrainCorridorAtMs = now;
       ccTerrainSamplePos = { lat: dest.lat, lng: dest.lng };
@@ -808,7 +809,7 @@ export function ccChaseElevation(dest, orientation) {
         const smoothScale = Math.min(speedScale, CC_DEM_SMOOTH_SCALE_MAX);
         if (ccDemCenterSmooth == null || !Number.isFinite(ccDemCenterSmooth)) ccDemCenterSmooth = demCenter;
         else ccDemCenterSmooth += (demCenter - ccDemCenterSmooth) * (1 - Math.exp(-dtDem * smoothScale / CC_DEM_SMOOTH_TAU_S));
-        const demCenterSmooth = ccDemCenterSmooth;
+        demCenterSmooth = ccDemCenterSmooth;
         const eye = camEyeFromCenter(dest.lat, dest.lng, demCenterSmooth, zoom, pitchDeg, bearing);
         let corridorMax = demCenterSmooth;
         if (eye) {
@@ -856,6 +857,7 @@ export function ccChaseElevation(dest, orientation) {
         // No DEM under lead point yet: hold current elevation.
         const cur = lastAppliedCenterElevationM ?? ctx.map3d().getCenterElevation?.();
         if (!Number.isFinite(ccDemCenterSmooth) && Number.isFinite(cur)) ccDemCenterSmooth = cur;
+        if (Number.isFinite(ccDemCenterSmooth)) demCenterSmooth = ccDemCenterSmooth;
       }
     }
     // No terrain sample yet at all: hold current elevation.

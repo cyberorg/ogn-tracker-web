@@ -241,12 +241,16 @@ function applyUnitPreset(mode) {
 function applySavedLayers() {
   ctx.applyingSavedLayers = true;
   try {
-    const baseKey = ctx.BASE_LAYER_KEYS()[ctx.savedBaseLayer] ? ctx.savedBaseLayer : 'terrain';
-    for (const [key, layer] of Object.entries(ctx.BASE_LAYER_KEYS())) {
-      if (key === baseKey) {
-        if (!ctx.map().hasLayer(layer)) ctx.map().addLayer(layer);
-      } else if (ctx.map().hasLayer(layer)) {
-        ctx.map().removeLayer(layer);
+    // Booting straight into 3D: leave the Leaflet base layer unattached so
+    // the hidden 2D map does not fetch a duplicate copy of the tiles.
+    if (!ctx.deferLeafletBaseLayer?.()) {
+      const baseKey = ctx.BASE_LAYER_KEYS()[ctx.savedBaseLayer] ? ctx.savedBaseLayer : 'terrain';
+      for (const [key, layer] of Object.entries(ctx.BASE_LAYER_KEYS())) {
+        if (key === baseKey) {
+          if (!ctx.map().hasLayer(layer)) ctx.map().addLayer(layer);
+        } else if (ctx.map().hasLayer(layer)) {
+          ctx.map().removeLayer(layer);
+        }
       }
     }
 

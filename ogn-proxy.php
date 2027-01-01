@@ -4780,16 +4780,44 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $st->execute();
             if ($final) {
                 try {
-                    // Generate insights once per final result (hash/id keyed marker).
-                    $cacheDir = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache';
-                    $markKey = preg_replace('/[^a-zA-Z0-9._-]/', '_', (string)($id . '_' . ($resultsHash ?? 'final')));
-                    $mark = $cacheDir . '/insights_regen_final_' . $markKey . '.once';
-                    if (!is_file($mark)) {
-                        @file_put_contents($mark, (string)time(), LOCK_EX);
-                        $php = PHP_BINARY ?: '/usr/bin/php';
-                        $script = __DIR__ . '/insights.php';
-                        if (is_file($script)) {
-                            @exec(escapeshellarg($php) . ' ' . escapeshellarg($script) . ' --generate >/dev/null 2>&1 &');
+                    // Generate insights once per final result (hash/id/script-version
+                    // keyed marker, so an insights.php update regenerates once).
+                    $insCacheDir = rtrim(sys_get_temp_dir(), '/\\') . '/ogn_tracker_cache';
+                    if (!is_dir($insCacheDir)) @mkdir($insCacheDir, 0755, true);
+                    $insScript = __DIR__ . '/insights.php';
+                    $insVer = @filemtime($insScript) ?: 0;
+                    $markKey = preg_replace('/[^a-zA-Z0-9._-]/', '_', (string)($id . '_' . ($resultsHash ?? 'final') . '_' . $insVer));
+                    $insMark = $insCacheDir . '/insights_regen_final_' . $markKey . '.once';
+                    if (is_dir($insCacheDir) && is_writable($insCacheDir)) {
+                        // Bound marker accumulation (keep the last 7 days).
+                        foreach ((glob($insCacheDir . '/insights_regen_final_*.once') ?: []) as $oldMark) {
+                            $mt = @filemtime($oldMark);
+                            if ($mt && $mt < time() - 7 * 86400) @unlink($oldMark);
+                        }
+                    }
+                    if (is_dir($insCacheDir) && is_writable($insCacheDir) && !is_file($insMark)) {
+                        $insLockPath = $insCacheDir . '/insights_regen_final.lock';
+                        $insFp = @fopen($insLockPath, 'c');
+                        if ($insFp) {
+                            if (@flock($insFp, LOCK_EX | LOCK_NB)) {
+                                if (!is_file($insMark)) {
+                                    $php = '';
+                                    foreach ([PHP_BINDIR . '/php', PHP_BINARY ?: '', '/usr/bin/php'] as $cand) {
+                                        if ($cand !== '' && @is_executable($cand)) { $php = $cand; break; }
+                                    }
+                                    if ($php !== '' && is_file($insScript)) {
+                                        $spawnOut = [];
+                                        $spawnRc = 1;
+                                        @exec(escapeshellarg($php) . ' ' . escapeshellarg($insScript) . ' --generate >/dev/null 2>&1 &', $spawnOut, $spawnRc);
+                                        // Mark only after the launch succeeded; a failed
+                                        // spawn stays retryable and the lock stops storms.
+                                        if ($spawnRc === 0) @file_put_contents($insMark, (string)time(), LOCK_EX);
+                                        else error_log('insights generation spawn failed for ' . $id);
+                                    }
+                                }
+                                @flock($insFp, LOCK_UN);
+                            }
+                            @fclose($insFp);
                         }
                     }
                 } catch (Throwable $e) { /* best-effort: cron remains the fallback */ }

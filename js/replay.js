@@ -2333,22 +2333,337 @@ export function replayTrackLineSignature() {
   return `${G.varioTrackMode ? 1 : 0}|${color}|${pts.length}|${G.replayTrackSegments.length}|${G.replayRenderSegments.length}|${first}|${last}|${winKey}`;
 }
 
-let replayProgressLayerSegs = [];
-let replayProgressAppendSig = '';
-let replayProgressLastTsMs = -1;
-// Flat-mode IGC progress polylines, reused per track instead of recreated.
-const igcProgressLayers = new Map();
-const serverProgressLayers = new Map();
-// Last render's vario/flat mode for the server multi-track branch, so a
-// vario->flat switch clears the orphaned vario segment layers once.
-let serverProgressLastVario = false;
+// Shared incremental replay-progress renderer state (all replay clients).
+const replayProgressTracks = new Map(); // id -> state
 function resetReplayProgressAppendState() {
-  replayProgressLayerSegs = [];
-  replayProgressAppendSig = '';
-  replayProgressLastTsMs = -1;
-  igcProgressLayers.clear();
-  serverProgressLayers.clear();
-  serverProgressLastVario = false;
+  replayProgressTracks.clear();
+}
+
+function replayProgressCutoffCount(points, tsMs) {
+  // Binary search: number of points with p[3]*1000 <= tsMs.
+  let lo = 0, hi = points.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    const t = Number(points[mid]?.[3]);
+    if (Number.isFinite(t) && t * 1000 <= tsMs) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+function replayProgressBuildFlatLayer(points, style) {
+  const smooth = G.roundedTrackPoints(points);
+  return L.polyline(smooth.map(p => [p[0], p[1]]), style);
+}
+
+function replayProgressBuildVarioLayers(points, style) {
+  const smooth = G.roundedTrackPoints(points);
+  return G.varioPolylineRuns(smooth, style);
+}
+
+function replayProgressPointColor(prev, next, fallbackColor) {
+  try {
+    if (typeof G.varioSegmentColor === 'function') return G.varioSegmentColor(prev, next) || fallbackColor;
+  } catch (_) {}
+  return fallbackColor;
+}
+
+function replayProgressEnsureTrackState(id) {
+  let st = replayProgressTracks.get(id);
+  if (!st) {
+    st = { id, layers: [], realCount: 0, hadFocus: false, ptsRef: null, mode: '', color: '', layerSig: '', varioRuns: [], tipLayer: null };
+    replayProgressTracks.set(id, st);
+  }
+  return st;
+}
+
+function replayProgressRemoveVarioTip(st) {
+  if (!st || !st.tipLayer) return;
+  try { G.replayProgressGroup.removeLayer(st.tipLayer); } catch (_) {}
+  st.tipLayer = null;
+}
+
+function replayProgressUpdateVarioTip(st, points, cutoff, tip, tipExtra, tipStyle, fallbackColor) {
+  if (!tipExtra || !tip || cutoff <= 0) { replayProgressRemoveVarioTip(st); return; }
+  const last = points[cutoff - 1];
+  if (!last) { replayProgressRemoveVarioTip(st); return; }
+  const segColor = replayProgressPointColor(last, tip, fallbackColor);
+  const latlngs = [[last[0], last[1]], [tip[0], tip[1]]];
+  if (!st.tipLayer) {
+    st.tipLayer = L.polyline(latlngs, { ...tipStyle, color: segColor });
+    st.tipLayer.addTo(G.replayProgressGroup);
+  } else {
+    st.tipLayer.setLatLngs(latlngs);
+    try { st.tipLayer.setStyle({ ...tipStyle, color: segColor }); } catch (_) {}
+  }
+}
+
+function replayProgressRemoveTrackState(id) {
+  const st = replayProgressTracks.get(id);
+  if (!st) return;
+  replayProgressRemoveVarioTip(st);
+  for (const l of st.layers || []) { try { G.replayProgressGroup.removeLayer(l); } catch (_) {} }
+  replayProgressTracks.delete(id);
+}
+
+function replayProgressSetFlatLatLngs(layer, points) {
+  const smooth = G.roundedTrackPoints(points);
+  layer.setLatLngs(smooth.map(p => [p[0], p[1]]));
+}
+
+function replayProgressAppendFlat(state, allPts, prevRealCount, newRealCount, hadFocus, hasFocus, focusPt) {
+  const layer = state.layers[0];
+  if (!layer || typeof layer.getLatLngs !== 'function' || typeof layer.addLatLng !== 'function') return false;
+  const existing = layer.getLatLngs();
+  if (state.hadFocus && existing.length > 0) existing.pop();
+  for (let j = Math.max(0, prevRealCount); j < newRealCount; j++) {
+    const p = allPts[j];
+    if (p) existing.push(L.latLng(p[0], p[1]));
+  }
+  if (hasFocus && focusPt) existing.push(L.latLng(focusPt[0], focusPt[1]));
+  layer.setLatLngs(existing);
+  return true;
+}
+
+function replayProgressBuildVarioState(points, style) {
+  // Build colored runs and keep run metadata for incremental append.
+  const smooth = G.roundedTrackPoints(points);
+  const runs = [];
+  const layers = [];
+  const segments = (typeof G.splitTrackSegments === 'function') ? G.splitTrackSegments(smooth) : [smooth];
+  for (const segment of segments) {
+    let runColor = null;
+    let runCoords = null;
+    let runStart = null;
+    let runEnd = null;
+    for (let i = 1; i < segment.length; i++) {
+      const a = segment[i - 1], b = segment[i];
+      const color = replayProgressPointColor(a, b, style.color);
+      if (runCoords && color === runColor) {
+        runCoords.push([b[0], b[1]]);
+        runEnd = b;
+        continue;
+      }
+      if (runCoords) {
+        const layer = L.polyline(runCoords, { ...style, color: runColor });
+        runs.push({ color: runColor, coords: runCoords, lastPoint: runEnd, layer });
+        layers.push(layer);
+      }
+      runColor = color;
+      runCoords = [[a[0], a[1]], [b[0], b[1]]];
+      runStart = a;
+      runEnd = b;
+    }
+    if (runCoords) {
+      const layer = L.polyline(runCoords, { ...style, color: runColor });
+      runs.push({ color: runColor, coords: runCoords, lastPoint: runEnd, layer });
+      layers.push(layer);
+    }
+  }
+  return { runs, layers, smooth };
+}
+
+function replayProgressRenderTrack(spec, tsMs, focus, force) {
+  const points = Array.isArray(spec.pointsRef) ? spec.pointsRef : (Array.isArray(spec.points) ? spec.points : []);
+  const id = spec.id || '';
+  if (points.length < 2) {
+    replayProgressRemoveTrackState(id);
+    return { id, points: null, pointsRef: points, realCount: 0, cutoff: 0, hasFocus: false, tip: null, color: spec.color };
+  }
+  const isFocus = !!spec.isFocus;
+  const hasCutoffOverride = Number.isFinite(spec.cutoff);
+  let cutoff = hasCutoffOverride ? Math.max(0, Math.min(points.length, spec.cutoff)) : replayProgressCutoffCount(points, tsMs);
+  let hasFocus = !!spec.hasFocus;
+  let tip = spec.tip !== undefined ? spec.tip : null;
+  if (!hasCutoffOverride && spec.tip === undefined) {
+    hasFocus = !!(isFocus && focus && !focus.noFix && cutoff > 0 && points.length &&
+      tsMs >= points[0][3] * 1000 && tsMs <= points[points.length - 1][3] * 1000);
+    if (hasFocus) {
+      const last = points[cutoff - 1];
+      if (!last || focus.lat !== last[0] || focus.lon !== last[1]) {
+        tip = [focus.lat, focus.lon, focus.alt, Number.isFinite(focus.ts) ? focus.ts : tsMs / 1000];
+      } else {
+        tip = last;
+      }
+    } else {
+      tip = cutoff > 0 ? points[cutoff - 1] : null;
+    }
+  } else if (spec.tip === undefined) {
+    tip = cutoff > 0 ? points[cutoff - 1] : null;
+  }
+  // Normalize tip shape
+  if (tip && !Array.isArray(tip)) tip = [tip.lat, tip.lon, tip.alt, tip.ts];
+  const tipExtra = !!(tip && cutoff > 0 && points[cutoff - 1] && (tip[0] !== points[cutoff - 1][0] || tip[1] !== points[cutoff - 1][1]));
+
+  const mode = G.varioTrackMode ? 'vario' : 'flat';
+  const color = spec.color || replayProgressColor();
+  const weight = spec.weight ?? 3;
+  const opacity = spec.opacity ?? 0.9;
+  const style = { pane: G.trackPaneName(), weight, opacity };
+  const sourcePoints = points;
+  const ptsKey = `${sourcePoints.length}:${sourcePoints[0]?.[3] ?? ''}:${sourcePoints[sourcePoints.length - 1]?.[3] ?? ''}`;
+  const layerSig = `${mode}|${color}|${weight}|${opacity}|${ptsKey}|src`;
+  const st = replayProgressEnsureTrackState(id);
+  const ptsRefChanged = st.ptsRef !== points || st.ptsKey !== ptsKey;
+  const needRebuild = force || ptsRefChanged || st.layerSig !== layerSig;
+  const buildRevealed = () => {
+    const out = [];
+    for (let i = 0; i < cutoff; i++) { const p = points[i]; if (p) out.push([p[0], p[1], p[2], p[3]]); }
+    if (tipExtra && tip) out.push([tip[0], tip[1], tip[2], tip[3]]);
+    return out;
+  };
+
+  if (mode === 'flat') {
+    replayProgressRemoveVarioTip(st);
+    const flatStyle = { ...style, color, dashArray: spec.dashed ? '3 6' : null };
+    if (needRebuild || st.layers.length !== 1) {
+      for (const l of st.layers || []) { try { G.replayProgressGroup.removeLayer(l); } catch (_) {} }
+      const revealed = buildRevealed();
+      const layer = replayProgressBuildFlatLayer(revealed.length ? revealed : [sourcePoints[0]], flatStyle);
+      layer.addTo(G.replayProgressGroup);
+      st.layers = [layer];
+      st.varioRuns = [];
+      st.realCount = cutoff;
+      st.hadFocus = tipExtra;
+    } else {
+      const canAppend = !force && !ptsRefChanged && cutoff >= st.realCount;
+      if (canAppend) {
+        const layer = st.layers[0];
+        if (layer && typeof layer.getLatLngs === 'function' && typeof layer.addLatLng === 'function') {
+          const existing = layer.getLatLngs();
+          if (st.hadFocus && existing.length > 0) existing.pop();
+          for (let j = Math.max(0, st.realCount); j < cutoff; j++) {
+            const p = sourcePoints[j];
+            if (p && Number.isFinite(p[0]) && Number.isFinite(p[1])) existing.push(L.latLng(p[0], p[1]));
+          }
+          if (tipExtra && tip) existing.push(L.latLng(tip[0], tip[1]));
+          layer.setLatLngs(existing);
+        } else {
+          replayProgressSetFlatLatLngs(st.layers[0], buildRevealed());
+        }
+      } else {
+        replayProgressSetFlatLatLngs(st.layers[0], buildRevealed());
+      }
+      try { st.layers[0].setStyle(flatStyle); } catch (_) {}
+      st.realCount = cutoff;
+      st.hadFocus = tipExtra;
+    }
+  } else {
+    // Vario: incremental forward append by color runs; rebuild on seek/reset/
+    // mode change. The focus tip is a separate 2-point layer so a moving head
+    // never forces the whole prefix to rebuild.
+    const varioStyle = { ...style, dashArray: spec.dashed ? '3 6' : null, color };
+    const canAppend = !needRebuild && cutoff >= st.realCount && st.layers.length > 0 && Array.isArray(st.varioRuns);
+    if (!canAppend) {
+      for (const l of st.layers || []) { try { G.replayProgressGroup.removeLayer(l); } catch (_) {} }
+      replayProgressRemoveVarioTip(st);
+      const realRevealed = [];
+      for (let i = 0; i < cutoff; i++) {
+        const p = points[i];
+        if (p) realRevealed.push([p[0], p[1], p[2], p[3]]);
+      }
+      // Only revealed points may build the vario prefix. With 0/1 revealed
+      // points there is no polyline yet; a focus tip (when present) is drawn
+      // separately by replayProgressUpdateVarioTip below.
+      const built = realRevealed.length >= 2
+        ? replayProgressBuildVarioState(realRevealed, varioStyle)
+        : { runs: [], layers: [] };
+      st.layers = built.layers;
+      st.varioRuns = built.runs;
+      for (const l of st.layers) l.addTo(G.replayProgressGroup);
+      st.realCount = cutoff;
+      st.hadFocus = tipExtra;
+    } else {
+      let prev = st.realCount > 0 ? points[st.realCount - 1] : null;
+      for (let j = st.realCount; j < cutoff; j++) {
+        const next = points[j];
+        if (!prev || !next) { prev = next; continue; }
+        const dt = Number(next[3]) - Number(prev[3]);
+        if (Number.isFinite(dt) && dt > 600) {
+          st.varioRuns.push({ gap: true });
+          prev = next;
+          continue;
+        }
+        const segColor = replayProgressPointColor(prev, next, color);
+        const lastRun = st.varioRuns.length ? st.varioRuns[st.varioRuns.length - 1] : null;
+        if (lastRun && !lastRun.gap && lastRun.color === segColor && lastRun.layer) {
+          lastRun.coords.push([next[0], next[1]]);
+          lastRun.lastPoint = next;
+          try { lastRun.layer.addLatLng([next[0], next[1]]); } catch (_) { lastRun.layer.setLatLngs(lastRun.coords); }
+        } else {
+          const coords = [[prev[0], prev[1]], [next[0], next[1]]];
+          const layer = L.polyline(coords, { ...varioStyle, color: segColor });
+          layer.addTo(G.replayProgressGroup);
+          st.varioRuns.push({ color: segColor, coords, lastPoint: next, layer });
+          st.layers.push(layer);
+        }
+        prev = next;
+      }
+      st.realCount = cutoff;
+      st.hadFocus = tipExtra;
+    }
+    replayProgressUpdateVarioTip(st, points, cutoff, tip, tipExtra, varioStyle, color);
+  }
+
+  st.ptsRef = points;
+  st.ptsKey = ptsKey;
+  st.layerSig = layerSig;
+  st.mode = mode;
+  st.color = color;
+
+  return {
+    id,
+    pointsRef: points,
+    points: null,
+    realCount: cutoff,
+    cutoff,
+    hasFocus: !!(hasFocus || tipExtra),
+    tip: tip ? [tip[0], tip[1], tip[2], tip[3]] : (cutoff > 0 ? [points[cutoff - 1][0], points[cutoff - 1][1], points[cutoff - 1][2], points[cutoff - 1][3]] : null),
+    color,
+    opacity: spec.opacity ?? 1,
+    widthPx: spec.widthPx ?? (isFocus ? G.S3D_PROGRESS_PX : 2)
+  };
+}
+
+function renderIncrementalReplayProgress(specs, tsMs, focus, opts = {}) {
+  const force = !!opts.force;
+  const wanted = new Set((specs || []).map(s => s.id).filter(Boolean));
+  for (const id of [...replayProgressTracks.keys()]) {
+    if (!wanted.has(id)) replayProgressRemoveTrackState(id);
+  }
+  const perSegment = [];
+  let focusTip = null;
+  for (const spec of (specs || [])) {
+    const out = replayProgressRenderTrack(spec, tsMs, focus, force);
+    const hasData = (out.cutoff >= 2) || (Array.isArray(out.points) && out.points.length >= 2) || (out.cutoff >= 1 && out.tip);
+    if (hasData) {
+      perSegment.push({
+        id: out.id,
+        points: out.points || null,           // only for precomputed revealed mode (IGC)
+        pointsRef: out.pointsRef || null,     // original points, no copy
+        cutoff: out.cutoff || 0,
+        tip: out.tip || null,
+        hasFocus: !!out.hasFocus,
+        stripOwned: !!spec.stripOwned,
+        color: spec.color || out.color,
+        opacity: spec.opacity ?? (spec.isFocus ? 1 : 0.6),
+        widthPx: spec.widthPx ?? (spec.isFocus ? G.S3D_PROGRESS_PX : 2),
+      });
+      if (spec.isFocus && out.tip) focusTip = { pt: out.tip, color: spec.color || out.color };
+    }
+  }
+  if (focusTip) {
+    replayHeadAnchor = { lat: focusTip.pt[0], lon: focusTip.pt[1], alt: focusTip.pt[2], color: focusTip.color || replayProgressColor() };
+  } else {
+    let last = null;
+    for (let i = perSegment.length - 1; i >= 0 && !last; i--) {
+      const s = perSegment[i];
+      const tip = s.tip || (Array.isArray(s.points) && s.points.length ? s.points[s.points.length - 1] : null);
+      if (tip) last = { pt: tip, color: s.color };
+    }
+    replayHeadAnchor = last ? { lat: last.pt[0], lon: last.pt[1], alt: last.pt[2], color: last.color || replayProgressColor() } : null;
+  }
+  return perSegment;
 }
 
 function resetReplayRenderCache() {
@@ -2379,7 +2694,6 @@ function glideReplayProgressHead() {
   if (replayHeadLayer.options.color !== color) replayHeadLayer.setStyle({ color });
   replayHeadLayer.setLatLngs([[anchor.lat, anchor.lon], [focus.lat, focus.lon]]);
   if (!G.replayTrackGroup.hasLayer(replayHeadLayer)) G.replayTrackGroup.addLayer(replayHeadLayer);
-  G.s3dGlideReplayProgressHead?.(focus.lat, focus.lon, focus.alt, color);
 }
 
 export function clearReplayTrackLayers() {
@@ -2461,6 +2775,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
   if (G.replaySource === 'igc') {
     if (!G.replayTsMs) {
       G.replayProgressGroup.clearLayers();
+      replayProgressTracks.clear();
       G.sync3DReplayProgress([]);
       G.replayProgressKey = '';
       resetReplayHeadGlide();
@@ -2475,63 +2790,56 @@ export function updateReplayProgressLine(wallNow, force = false) {
     const baseSig = [...G.igcTracks.values()].map(t => `${t.id}:${t.visible?1:0}:${t.color}:${t.points.length}:${G.replayFollowAddress===t.id?1:0}`).join('|');
     const focus = interpolateReplayFocusPosition(G.replayTsMs);
     const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
-    const progressKey = `${baseSig}|${focusKey}|${G.igcAlignMode}`;
+    const progressKey = `${baseSig}|${focusKey}|${G.igcAlignMode}|${G.varioTrackMode ? 1 : 0}`;
     if (!force && progressKey === G.replayProgressKey) return;
     G.replayProgressKey = progressKey;
-    const perSegment = [];
-    if (G.varioTrackMode) {
-      G.replayProgressGroup.clearLayers();
-      igcProgressLayers.clear();
-      for (const t of G.igcTracks.values()) {
-        if (!t.visible) continue;
-        const isFocus = t.id === G.replayFollowAddress;
-        const prog = igcTrackProgressPoints(t, G.replayTsMs);
-        if (prog.length >= 2) {
-          perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
-          replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, t.color)
-            .forEach(l => l.addTo(G.replayProgressGroup));
-        }
+    const bounds = igcTimeBounds();
+    const specs = [];
+    for (const t of G.igcTracks.values()) {
+      if (!t.visible) continue;
+      const isFocus = t.id === G.replayFollowAddress;
+      const points = Array.isArray(t.points) ? t.points : [];
+      const alignOffset = (G.igcAlignMode === 'start' && bounds) ? (bounds.startMs - t.startMs) : 0;
+      const localTs = (G.replayTsMs - alignOffset) / 1000;
+      let lo = 0, hi = points.length;
+      while (lo < hi) {
+        const mid = (lo + hi) >>> 1;
+        const ts = Number(points[mid]?.[3]);
+        if (Number.isFinite(ts) && ts <= localTs) lo = mid + 1;
+        else hi = mid;
       }
-    } else {
-      // Flat mode: reuse one polyline per track and only update its
-      // latlngs. Clearing and recreating every layer on each 100 ms update
-      // was the remaining IGC replay cost.
-      const seenTracks = new Set();
-      for (const t of G.igcTracks.values()) {
-        if (!t.visible) continue;
-        seenTracks.add(t.id);
-        const isFocus = t.id === G.replayFollowAddress;
-        const prog = igcTrackProgressPoints(t, G.replayTsMs);
-        if (prog.length >= 2) {
-          perSegment.push({ id: t.id, points: prog, color: t.color, opacity: isFocus ? 1 : 0.6, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
-          const latlngs = G.roundedTrackPoints(prog).map(p => [p[0], p[1]]);
-          const existing = igcProgressLayers.get(t.id);
-          if (existing) {
-            existing.setStyle({ color: t.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55 });
-            existing.setLatLngs(latlngs);
-          } else {
-            const layer = L.polyline(latlngs, { pane: G.trackPaneName(), color: t.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55 });
-            layer.addTo(G.replayProgressGroup);
-            igcProgressLayers.set(t.id, layer);
-          }
+      const cutoff = lo;
+      let tip = null;
+      let hasFocusTip = false;
+      const focusPt = isFocus ? interpolateReplayFocusPosition(G.replayTsMs)
+        : igcEffectivePoint(t, G.replayTsMs, G.igcAlignMode === 'start' ? { igcBoundsStartMs: bounds?.startMs } : undefined);
+      if (focusPt && !focusPt.noFix && cutoff > 0) {
+        const last = points[cutoff - 1];
+        if (!last || focusPt.lat !== last[0] || focusPt.lon !== last[1]) {
+          tip = [focusPt.lat, focusPt.lon, focusPt.alt, localTs];
+          hasFocusTip = true;
         } else {
-          const stale = igcProgressLayers.get(t.id);
-          if (stale) { G.replayProgressGroup.removeLayer(stale); igcProgressLayers.delete(t.id); }
+          tip = last;
         }
+      } else {
+        tip = cutoff > 0 ? points[cutoff - 1] : null;
       }
-      for (const [id, layer] of [...igcProgressLayers]) {
-        if (seenTracks.has(id)) continue;
-        G.replayProgressGroup.removeLayer(layer);
-        igcProgressLayers.delete(id);
+      if (cutoff >= 2 || (cutoff >= 1 && tip)) {
+        specs.push({
+          id: t.id,
+          pointsRef: points,
+          cutoff,
+          tip,
+          hasFocus: hasFocusTip,
+          color: t.color,
+          isFocus,
+          opacity: isFocus ? 1 : 0.6,
+          widthPx: isFocus ? G.S3D_PROGRESS_PX : 2,
+          weight: isFocus ? 3 : 2,
+        });
       }
     }
-    // The glide segment continues from the drawn tip, so it is anchored on the
-    // focus track's last drawn point (updated with the body at ~10 Hz).
-    const focusSeg = perSegment.find(s => s.id === G.replayFollowAddress);
-    const focusTip = focusSeg && focusSeg.points.length ? focusSeg.points[focusSeg.points.length - 1] : null;
-    replayHeadAnchor = focusTip
-      ? { lat: focusTip[0], lon: focusTip[1], alt: focusTip[2], color: focusSeg.color }
-      : null;
+    const perSegment = renderIncrementalReplayProgress(specs, G.replayTsMs, focus, { force });
     G.sync3DReplayProgress(perSegment);
     G.syncVarioLegend();
     return;
@@ -2542,8 +2850,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
   if (G.replaySource !== 'igc' && G.replayActive && (G.replayCompWindow || (!G.replayFollowAddress && G.selectedTracks?.size > 0))) {
     if (!G.replayTsMs) {
       G.replayProgressGroup.clearLayers();
-      serverProgressLayers.clear();
-      serverProgressLastVario = false;
+      replayProgressTracks.clear();
       G.sync3DReplayProgress([]);
       G.replayProgressKey = '';
       resetReplayHeadGlide();
@@ -2560,71 +2867,50 @@ export function updateReplayProgressLine(wallNow, force = false) {
       if (roster && roster.size) selected = selected.filter(([addr]) => roster.has(addr));
     }
     const baseSig = selected.map(([addr, e]) => `${addr}:${e?.points?.length||0}:${e?.color||''}:${G.replayFollowAddress===addr?1:0}`).join('|');
-    const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)},${Math.round(G.replayTsMs/1000)}` : String(Math.round(G.replayTsMs/1000));
-    const progressKey = `srvsel|${baseSig}|${focusKey}|${G.varioTrackMode?1:0}|${G.replayTsMs}`;
-    if (!force && progressKey === G.replayProgressKey) return;
-    G.replayProgressKey = progressKey;
-    // Vario runs are multi-segment polylines recreated every update (same
-    // trade-off as the IGC path): drop the previous batch first, otherwise the
-    // untracked vario layers accumulate at ~10 Hz. The same clear covers the
-    // vario -> flat transition so the last vario batch is not left underneath
-    // the reused flat polylines.
-    const serverVario = !!G.varioTrackMode;
-    if (serverVario || serverProgressLastVario) {
-      G.replayProgressGroup.clearLayers();
-      serverProgressLayers.clear();
-    }
-    serverProgressLastVario = serverVario;
-    const perSegment = [];
-    const seen = new Set();
+    // Build explicit revealed specs (cutoff/tip/hasFocus) per track once, then
+    // dedupe by the rendered state (cutoff + focus tip), never the raw clock:
+    // keying on replayTsMs defeated the cache on every tick during playback.
+    const specs = [];
+    const stateParts = [];
     for (const [addr, entry] of selected) {
       if (!addr || !entry || !Array.isArray(entry.points) || entry.points.length < 2) continue;
-      seen.add(addr);
+      const points = entry.points;
       const isFocus = G.replayFollowAddress === addr;
-      const prog = [];
-      const pts = entry.points;
-      for (let i = 0; i < pts.length; i++) {
-        const p = pts[i];
-        if (!Array.isArray(p) || !Number.isFinite(p[0]) || !Number.isFinite(p[1]) || !Number.isFinite(p[3])) continue;
-        if (p[3] * 1000 <= G.replayTsMs) prog.push([p[0], p[1], p[2], p[3]]);
-      }
-      if (isFocus && focus && !focus.noFix && prog.length) {
-        const last = prog[prog.length - 1];
-        if (focus.lat !== last[0] || focus.lon !== last[1]) prog.push([focus.lat, focus.lon, focus.alt, Number.isFinite(focus.ts) ? focus.ts : G.replayTsMs/1000]);
-      }
-      if (prog.length < 2) {
-        const stale = serverProgressLayers.get(addr);
-        if (stale) { G.replayProgressGroup.removeLayer(stale); serverProgressLayers.delete(addr); }
-        continue;
-      }
-      perSegment.push({ id: addr, points: prog, color: entry.color, opacity: isFocus ? 1 : 0.55, widthPx: isFocus ? G.S3D_PROGRESS_PX : 2 });
-      if (serverVario) {
-        // Layers are untracked and the whole group was cleared above; the
-        // end-of-loop seen-cleanup only manages flat-mode tracked layers.
-        replayTrackLayers(prog, isFocus ? 3 : 2, isFocus ? 0.95 : 0.55, false, entry.color)
-          .forEach(l => l.addTo(G.replayProgressGroup));
-      } else {
-        const latlngs = G.roundedTrackPoints(prog).map(p => [p[0], p[1]]);
-        const existing = serverProgressLayers.get(addr);
-        if (existing && typeof existing.setLatLngs === 'function') {
-          existing.setStyle({ color: entry.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55, pane: G.trackPaneName() });
-          existing.setLatLngs(latlngs);
+      const color = entry.color || G.replayColorFor(addr) || G.THEME.accent;
+      const cutoff = replayProgressCutoffCount(points, G.replayTsMs);
+      let tip = null;
+      let hasFocusTip = false;
+      if (isFocus && focus && !focus.noFix && cutoff > 0) {
+        const last = points[cutoff - 1];
+        if (!last || focus.lat !== last[0] || focus.lon !== last[1]) {
+          tip = [focus.lat, focus.lon, focus.alt, Number.isFinite(focus.ts) ? focus.ts : G.replayTsMs / 1000];
+          hasFocusTip = true;
         } else {
-          if (existing) G.replayProgressGroup.removeLayer(existing);
-          const layer = L.polyline(latlngs, { pane: G.trackPaneName(), color: entry.color, weight: isFocus ? 3 : 2, opacity: isFocus ? 0.95 : 0.55, interactive: false });
-          layer.addTo(G.replayProgressGroup);
-          serverProgressLayers.set(addr, layer);
+          tip = last;
         }
+      } else {
+        tip = cutoff > 0 ? points[cutoff - 1] : null;
       }
+      const tipSig = hasFocusTip && tip ? `${tip[0].toFixed(5)},${tip[1].toFixed(5)}` : '';
+      stateParts.push(`${addr}:${cutoff}:${color}:${isFocus ? 1 : 0}:${tipSig}`);
+      specs.push({
+        id: addr,
+        points,
+        cutoff,
+        tip,
+        hasFocus: hasFocusTip,
+        color,
+        isFocus,
+        opacity: isFocus ? 1 : 0.6,
+        weight: isFocus ? 3 : 2,
+        widthPx: isFocus ? G.S3D_PROGRESS_PX : 2,
+      });
     }
-    for (const [id, layer] of [...serverProgressLayers]) {
-      if (seen.has(id)) continue;
-      G.replayProgressGroup.removeLayer(layer);
-      serverProgressLayers.delete(id);
-    }
-    const focusSeg = perSegment.find(s => s.id === G.replayFollowAddress) || perSegment[perSegment.length - 1];
-    const tip = focusSeg && focusSeg.points.length ? focusSeg.points[focusSeg.points.length - 1] : null;
-    replayHeadAnchor = tip ? { lat: tip[0], lon: tip[1], alt: tip[2], color: focusSeg.color } : null;
+    const progressKey = `srvsel|${baseSig}|${stateParts.join(';')}|${G.varioTrackMode?1:0}`;
+    if (!force && progressKey === G.replayProgressKey) return;
+    G.replayProgressKey = progressKey;
+
+    const perSegment = renderIncrementalReplayProgress(specs, G.replayTsMs, focus, { force });
     G.sync3DReplayProgress(perSegment);
     G.syncVarioLegend();
     return;
@@ -2636,7 +2922,7 @@ export function updateReplayProgressLine(wallNow, force = false) {
       G.replayProgressCutoff = -1;
       G.replayProgressKey = '';
     }
-    serverProgressLayers.clear();
+    replayProgressTracks.clear();
     resetReplayHeadGlide();
     G.sync3DReplayProgress([]);
     return;
@@ -2647,115 +2933,29 @@ export function updateReplayProgressLine(wallNow, force = false) {
   const segments = G.replayRenderSegments;
   const focus = interpolateReplayFocusPosition(G.replayTsMs);
   let cutoffTotal = 0;
-  const perSegment = [];
-  const perMeta = [];
-  for (const seg of segments) {
-    const valid = seg.points || [];
-    let lo = 0, hi = valid.length;
-    while (lo < hi) {
-      const mid = (lo + hi) >>> 1;
-      if (valid[mid][3] * 1000 <= G.replayTsMs) lo = mid + 1;
-      else hi = mid;
-    }
-    cutoffTotal += lo;
-    const pts = replayProgressPoints(valid, focus, lo);
-    perSegment.push(pts);
-    perMeta.push({ realCount: lo, hasFocus: !!(focus && !focus.noFix && pts.length && valid.length && G.replayTsMs >= valid[0][3] * 1000 && G.replayTsMs <= valid[valid.length - 1][3] * 1000 && lo > 0) });
+  const specs = [];
+  for (let i = 0; i < segments.length; i++) {
+    const valid = segments[i].points || [];
+    cutoffTotal += replayProgressCutoffCount(valid, G.replayTsMs);
+    specs.push({
+      id: `focus-seg:${i}`,
+      points: valid,
+      color: replayProgressColor(),
+      isFocus: true, // renderer gates by in-range/focus validity
+      opacity: 0.9,
+      weight: 3,
+      widthPx: G.S3D_PROGRESS_PX,
+      stripOwned: true,
+    });
   }
-  let headTip = null;
-  for (let i = perSegment.length - 1; i >= 0 && !headTip; i--) {
-    if (perSegment[i].length) headTip = perSegment[i][perSegment[i].length - 1];
-  }
-  replayHeadAnchor = headTip
-    ? { lat: headTip[0], lon: headTip[1], alt: headTip[2], color: replayProgressColor() }
-    : null;
   const focusKey = focus ? `${focus.lat.toFixed(5)},${focus.lon.toFixed(5)}` : '';
-  const key = `${G.replayTrackLineSig}|${cutoffTotal}|${focusKey}`;
+  const key = `${G.replayTrackLineSig}|${cutoffTotal}|${focusKey}|${G.varioTrackMode ? 1 : 0}`;
   if (!force && key === G.replayProgressKey) return;
-  const canAppend = !force
-    && !G.varioTrackMode
-    && replayProgressAppendSig === (G.replayTrackLineSig + '|flat')
-    && replayProgressLastTsMs >= 0
-    && G.replayTsMs >= replayProgressLastTsMs
-    && replayProgressLayerSegs.length === perSegment.length;
-  if (canAppend) {
-    let appendOk = true;
-    for (let i = 0; i < perSegment.length; i++) {
-      const state = replayProgressLayerSegs[i];
-      const pts = perSegment[i];
-      const meta = perMeta[i];
-      const layer = state && state.layers && state.layers.length === 1 ? state.layers[0] : null;
-      if (!layer || typeof layer.addLatLng !== 'function' || typeof layer.getLatLngs !== 'function') { appendOk = false; break; }
-      if (meta.realCount < (state.realCount || 0)) { appendOk = false; break; }
-      const existing = layer.getLatLngs();
-      // Remove previous synthetic focus point if present.
-      if (state.hadFocus && existing.length > 0) existing.pop();
-      // Append only newly reached real points.
-      const startIdx = Math.max(0, state.realCount || 0);
-      for (let j = startIdx; j < meta.realCount && j < pts.length; j++) {
-        const p = pts[j];
-        existing.push(L.latLng(p[0], p[1]));
-      }
-      // Append current focus/head point when present.
-      if (meta.hasFocus && pts.length) {
-        const tail = pts[pts.length - 1];
-        existing.push(L.latLng(tail[0], tail[1]));
-      }
-      layer.setLatLngs(existing);
-      state.realCount = meta.realCount;
-      state.hadFocus = !!meta.hasFocus;
-    }
-    if (appendOk) {
-      G.replayProgressKey = key;
-      G.replayProgressCutoff = cutoffTotal;
-      replayProgressLastTsMs = G.replayTsMs;
-      G.sync3DReplayProgress(perSegment);
-      G.syncVarioLegend();
-      return;
-    }
-  }
-
-  // Backward/jump scrub: keep flat-mode layer and just reset its prefix.
-  const canPrefix = !force
-    && !G.varioTrackMode
-    && replayProgressAppendSig === (G.replayTrackLineSig + '|flat')
-    && replayProgressLayerSegs.length === perSegment.length;
-  if (canPrefix) {
-    let prefixOk = true;
-    for (let i = 0; i < perSegment.length; i++) {
-      const state = replayProgressLayerSegs[i];
-      const pts = perSegment[i];
-      const meta = perMeta[i];
-      const layer = state && state.layers && state.layers.length === 1 ? state.layers[0] : null;
-      if (!layer || typeof layer.setLatLngs !== 'function') { prefixOk = false; break; }
-      const smooth = G.roundedTrackPoints(pts);
-      layer.setLatLngs(smooth.map(p => [p[0], p[1]]));
-      state.realCount = meta.realCount;
-      state.hadFocus = !!meta.hasFocus;
-    }
-    if (prefixOk) {
-      G.replayProgressKey = key;
-      G.replayProgressCutoff = cutoffTotal;
-      replayProgressLastTsMs = G.replayTsMs;
-      G.sync3DReplayProgress(perSegment);
-      G.syncVarioLegend();
-      return;
-    }
-  }
-
   G.replayProgressKey = key;
   G.replayProgressCutoff = cutoffTotal;
-  G.sync3DReplayProgress(perSegment);
-  G.replayProgressGroup.clearLayers();
-  replayProgressLayerSegs = [];
-  replayProgressAppendSig = G.replayTrackLineSig + (G.varioTrackMode ? '|vario' : '|flat');
-  replayProgressLastTsMs = G.replayTsMs;
-  for (let i = 0; i < perSegment.length; i++) {
-    const pts = perSegment[i];
-    const layers = replayTrackLayers(pts, 3, 0.9);
-    layers.forEach(l => l.addTo(G.replayProgressGroup));
-    replayProgressLayerSegs.push({ layers, realCount: perMeta[i]?.realCount || 0, hadFocus: !!perMeta[i]?.hasFocus });
-  }
+  const rendered = renderIncrementalReplayProgress(specs, G.replayTsMs, focus, { force });
+  G.sync3DReplayProgress(rendered);
+  G.syncVarioLegend();
 }
 
 /** Full rebuild for non-animated callers. The rAF loop uses updateReplayTrackLine(false). */
@@ -3107,8 +3307,13 @@ export async function loadReplaySlice(forceProgress = true, opts = {}) {
       marker._replayId = p.id;
       // In replay a tap toggles manual selection (halo + track). Focus is
       // controlled separately by the replay bar's Only/All scope button.
+      // Comp replay: never toggle a track off (static top-3 / roster) — focus only.
       marker.on('click', () => {
-        G.toggleSelection(p.id, false);
+        if (G.replayCompWindow) {
+          G.handleReplayMarkerTap?.(p.id);
+        } else {
+          G.toggleSelection(p.id, false);
+        }
         marker.getElement?.()?.classList.toggle('selected', G.selectedTracks.has(G.findAircraftByAddress?.(p.id)?.address || G.canonicalAddress?.(p.id) || p.id));
         G.sync3DReplayPoints();
       });
@@ -3643,9 +3848,11 @@ export function setReplayMode(on, opts = {}) {
   const leavingReplay = !on && !!G.replayActive;
   if (enteringReplay) {
     cineStateBeforeReplay = !!G.cinematicMode;
-    G.setCinematicEnabled?.(true); // replay starts with cine on by default
   }
   G.replayActive = on;
+  if (enteringReplay) {
+    G.setCinematicEnabled?.(true); // replay starts with cine on by default
+  }
   // Replay owns its own focused marker; live selection/HUD is gated by G.replayActive.
   G.renderFeedStatusBanner();
   G.$('btnReplay').classList.toggle('active', on);
