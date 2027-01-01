@@ -176,16 +176,16 @@ function updateMarkerLabels() {
   const shownGrid = new Map();
   for (const c of candidates) {
     let overlapsIcon = false;
-    for (const iconRect of labelGridQuery(iconGrid, c.labelRect, 2)) {
-      if (iconRect !== c.iconRect && markerRectsOverlap(c.labelRect, iconRect, 2)) {
+    for (const iconRect of labelGridQuery(iconGrid, c.labelRect, 1)) {
+      if (iconRect !== c.iconRect && markerRectsOverlap(c.labelRect, iconRect, 1)) {
         overlapsIcon = true;
         break;
       }
     }
     if (overlapsIcon) continue;
     let overlapsShown = false;
-    for (const shownRect of labelGridQuery(shownGrid, c.labelRect, 3)) {
-      if (markerRectsOverlap(c.labelRect, shownRect, 3)) {
+    for (const shownRect of labelGridQuery(shownGrid, c.labelRect, 1)) {
+      if (markerRectsOverlap(c.labelRect, shownRect, 1)) {
         overlapsShown = true;
         break;
       }

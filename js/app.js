@@ -428,8 +428,8 @@ let savedMarkerWindow = '900';
 let savedTrackWindow = '43200';
 let savedVarioTrackMode = false;
 let savedBaroEnabled = false;
-let savedViewMode = '2d'; // '2d' | '3d' (globe is auto by zoom, not a mode)
-let savedBaseLayer = 'terrain';
+let savedViewMode = '3d'; // '2d' | '3d' (globe is auto by zoom, not a mode)
+let savedBaseLayer = 'satellite';
 let savedOverlays = ['atmosphere'];
 let listSort = 'name';
 let applyingSavedLayers = false;
@@ -914,7 +914,8 @@ if (typeof L === 'undefined' || typeof L.markerClusterGroup !== 'function') {
   throw new Error('Leaflet failed to load');
 }
 
-const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 18, layers: [terrainLayer] }).setView(initialCenter, initialZoom);
+const initialBaseLayer = ({ osm: osmLayer, terrain: terrainLayer, satellite: satelliteLayer }[savedBaseLayer]) || satelliteLayer;
+const map = L.map('map', { zoomControl: false, closePopupOnClick: false, minZoom: 1, maxZoom: 18, layers: [initialBaseLayer] }).setView(initialCenter, initialZoom);
 
 showFirstVisitOverlay();
 

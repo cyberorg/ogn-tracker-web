@@ -5177,6 +5177,17 @@ function autoTopTaskNotStarted(task) {
 export function suppressAutoTopSync() {
   autoTopSuppressed = true;
 }
+function viewportOutsideActiveTask(task) {
+  if (!task) return false;
+  const tb = activeTaskBounds();
+  if (!tb) return false;
+  const m = ctx?.map;
+  if (!m || typeof m.getBounds !== 'function') return false;
+  const b = m.getBounds();
+  if (!b || typeof b.getSouth !== 'function') return false;
+  // No intersection between viewport and task area (small pad).
+  return b.getNorth() < tb.south - 0.2 || b.getSouth() > tb.north + 0.2 || b.getEast() < tb.west - 0.2 || b.getWest() > tb.east + 0.2;
+}
 function scheduleAutoTopSync() {
   if (typeof ctx.syncAutoTracks !== 'function' || autoTopScheduled) return;
   autoTopScheduled = true;
@@ -5204,6 +5215,11 @@ function scheduleAutoTopSync() {
       }
       if (autoTopTaskNotStarted(task)) {
         autoTopStable = []; autoTopPendingKey = '';
+        ctx.syncAutoTracks([]);
+        return;
+      }
+      if (viewportOutsideActiveTask(task)) {
+        autoTopStable = []; autoTopPendingKey = ''; autoTopPendingSinceMs = 0;
         ctx.syncAutoTracks([]);
         return;
       }
@@ -7195,6 +7211,8 @@ function maybeLoadTaskFromHash() {
 export function initCompetitions(context) {
   ctx = context;
   ctx.map?.on?.('moveend zoomend', syncCompTaskTimer);
+  // Auto-selected top 3 is only meaningful while viewing the task area.
+  ctx.map?.on?.('moveend', () => { if (activeTask()) scheduleAutoTopSync(); });
   // Map Layers "Competition Task" toggle: uncheck deactivates the active
   // task (snapshot kept for restore); re-check reactivates the last task.
   ctx.map?.on?.('overlayremove', e => { if (e.layer === taskLayer) deactivateTasksFromMapLayer(); });

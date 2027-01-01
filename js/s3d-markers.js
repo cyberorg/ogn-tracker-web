@@ -1531,7 +1531,11 @@ function s3dUpdateDomLabelsCollision() {
   for (const [key, item] of ctx.map3dDomMarkers().entries()) {
     const el = item.el;
     if (!el) continue;
-    const iconRect = el.getBoundingClientRect();
+    // Use the .glider-wrap rect as the "icon rect" so the label's vertical
+    // offset (halo + padding) does not inflate the blocking area.
+    const wrap = el.querySelector('.glider-wrap');
+    if (!wrap) continue;
+    const iconRect = wrap.getBoundingClientRect();
     if (iconRect.width <= 0 || iconRect.height <= 0) continue;
     const label = el.querySelector('.glider-label');
     if (!label) continue;
@@ -1557,26 +1561,26 @@ function s3dUpdateDomLabelsCollision() {
   } else if (labelsMode !== 'none') {
   const iconGrid = new Map();
   const shownGrid = new Map();
-  for (const c of candidates) ctx.s3dGridAdd(iconGrid, c.iconRect, c, 2);
+  for (const c of candidates) ctx.s3dGridAdd(iconGrid, c.iconRect, c, 1);
   for (const c of candidates) {
     const stamp = ++ctx.s3dCollisionStamp;
     let blocked = false;
-    for (const other of ctx.s3dGridQuery(iconGrid, c.labelRect, 2, stamp)) {
-      if (other !== c && ctx.markerRectsOverlap(c.labelRect, other.iconRect, 2)) {
+    for (const other of ctx.s3dGridQuery(iconGrid, c.labelRect, 1, stamp)) {
+      if (other !== c && ctx.markerRectsOverlap(c.labelRect, other.iconRect, 1)) {
         blocked = true;
         break;
       }
     }
     if (blocked) continue;
-    for (const rect of ctx.s3dGridQuery(shownGrid, c.labelRect, 3, stamp)) {
-      if (ctx.markerRectsOverlap(c.labelRect, rect, 3)) {
+    for (const rect of ctx.s3dGridQuery(shownGrid, c.labelRect, 1, stamp)) {
+      if (ctx.markerRectsOverlap(c.labelRect, rect, 1)) {
         blocked = true;
         break;
       }
     }
     if (blocked) continue;
     showEls.add(c.el);
-    ctx.s3dGridAdd(shownGrid, c.labelRect, c.labelRect, 3);
+    ctx.s3dGridAdd(shownGrid, c.labelRect, c.labelRect, 1);
   }
   }
   for (const item of ctx.map3dDomMarkers().values()) {
