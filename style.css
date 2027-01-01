@@ -948,7 +948,6 @@ html.list-mode .list-back-to-map{display:grid}
 .type-option:has(input:checked){background:#203849;border-color:var(--focus)}
 .preset-row{display:inline-flex;gap:4px}
 .preset-row .unit-btn{padding:3px 7px;font-size:10px}
-.s3d-size-true{margin-left:6px}
 .unit-grid{display:grid;grid-template-columns:1fr 1fr;gap:4px}
 .unit-btn{padding:4px 5px;font-size:11px;line-height:1.2;border-radius:6px;background:var(--control-bg);border:1px solid var(--line);color:var(--text);text-align:center;white-space:nowrap}
 .unit-btn.active{background:#23465c;border-color:var(--focus);color:#fff;font-weight:600}

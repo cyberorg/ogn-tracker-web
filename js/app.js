@@ -11204,7 +11204,11 @@ function applyCineEntryFraming() {
     }
   }
   for (const [key, st] of map3dDomPopupState.entries()) {
-    if (!String(key).startsWith('live:')) continue;
+    // Aircraft popups only: live markers plus replay field/focus markers.
+    // Task (__task__), airspace (__airspace__), alert and station popups are
+    // deliberately preserved.
+    const k = String(key);
+    if (!(k.startsWith('live:') || k.startsWith('rpts:') || k.startsWith('rfocus:'))) continue;
     try { if (st.popup?.isOpen()) st.popup.remove(); } catch (_) {}
   }
   // Identical to cc entry framing (canonical): same bearing source, smoothed

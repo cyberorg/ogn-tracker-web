@@ -260,7 +260,7 @@ function s3dUpdateDomMarkerPositions() {
 const S3D_GROUND_SPOT_PX = 7;
 // The ground track is draped on the terrain by MapLibre itself; the dot keeps
 // a small lift so it reads as a spot sitting on that line, not inside it.
-const S3D_GROUND_SPOT_LIFT_M = 20;
+const S3D_GROUND_SPOT_LIFT_M = 30;
 const S3D_GROUND_SPOT_ELEV_MAX_AGE_MS = 1000;
 const S3D_GROUND_SPOT_ELEV_MAX_MOVE_M = 300;
 
@@ -305,8 +305,9 @@ function ensureMarkerGroundSpots() {
     // Depth-tested (user, Dec 31 2026): terrain occludes the spot like tracks
     // and models, instead of showing through ridges on the far side. The
     // earlier depthTest:false (Dec 22) avoided pop-in/out at 6 m lift; the
-    // lift is now 20 m over a footprint-max sample, and if ridge flicker
-    // shows up the fix is raising S3D_GROUND_SPOT_LIFT_M, not disabling test.
+    // lift is now 30 m over a footprint-max sample (raised 12→20 Dec 31,
+    // 20→30 Jan 1), and if ridge flicker shows up the fix is raising
+    // S3D_GROUND_SPOT_LIFT_M further, not disabling the test.
     depthTest: true
   });
   const pts = new THREE.Points(s3dGroundSpotGeometry(THREE, cap), mat);

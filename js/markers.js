@@ -831,11 +831,6 @@ function syncS3dMarkerPrefs() {
     haloBtn.textContent = liveCtx.s3dHaloEnabled() ? 'ON' : 'OFF';
   }
   document.body.classList.toggle('s3d-halo-off', !liveCtx.s3dHaloEnabled());
-  document.querySelectorAll('.s3d-size-btn').forEach(btn => {
-    const active = btn.dataset.s3dSize === String(liveCtx.s3dMarkerSize);
-    btn.classList.toggle('active', active);
-    btn.setAttribute('aria-pressed', String(active));
-  });
   const slider = liveCtx.$('s3dMarkerSize');
   if (slider) slider.value = String(s3dMarkerSizeSliderPos(liveCtx.s3dMarkerSize));
   const val = liveCtx.$('s3dMarkerSizeValue');

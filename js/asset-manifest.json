@@ -12,11 +12,11 @@
     "js/aircraft-list.js": "13621add5f",
     "js/airspace.js": "a04bb6987e",
     "js/alerts.js": "830502d801",
-    "js/app.js": "09debc890f",
+    "js/app.js": "80c6194103",
     "js/basemaps.js": "8249f4c271",
     "js/bookmarks.js": "a1f66aed66",
-    "js/build-id.js": "d4261e63a9",
-    "js/camera.js": "a8fd26fd34",
+    "js/build-id.js": "ab68698d3a",
+    "js/camera.js": "a4b6d266b9",
     "js/cine.js": "387cbc3b25",
     "js/comp-scoring.js": "ed8157efa0",
     "js/comp.js": "252a3d821f",
@@ -29,7 +29,7 @@
     "js/live-data.js": "da37d05cd7",
     "js/live-transport.js": "7880e70d1c",
     "js/map-controls.js": "3710806e03",
-    "js/markers.js": "dbbd2ed660",
+    "js/markers.js": "2e215fbc6a",
     "js/measure.js": "5c66656eb8",
     "js/mediabunny-1.66.8.js": "e3792bdb58",
     "js/mobile-ui.js": "12cadd4cf5",
@@ -43,7 +43,7 @@
     "js/replay-ui.js": "27646cdbf0",
     "js/replay.js": "3ad5d2e1f3",
     "js/s3d-map.js": "4b8df29f0a",
-    "js/s3d-markers.js": "5e8021d415",
+    "js/s3d-markers.js": "0534169d63",
     "js/s3d-models.js": "e1971a8e3f",
     "js/s3d-tracks.js": "aab39ad76a",
     "js/s3d-volumes.js": "3725c59520",
@@ -56,6 +56,6 @@
     "js/weather.js": "254883fd28",
     "js/wind-flow.js": "2c8aa35c5d",
     "manifest.json": "ede0adf732",
-    "style.css": "69f499aad1"
+    "style.css": "74ea20551f"
   }
 }

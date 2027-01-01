@@ -1362,9 +1362,11 @@ export function applyChaseEntryFraming(bearingOverride = null, doJump = true) {
     : null;
   if (hasMap3d) followCtx.chaseSmoothedBearing = bearing;
   if (doJump && !hasMap3d) return false;
-  if (doJump) jumpToChaseStartFraming(bearing);
+  // Surface a failed jump (paused/not-ready map makes jumpTo... return false)
+  // so deferred cine callers can retry; centring still runs either way.
+  const jumpOk = doJump ? jumpToChaseStartFraming(bearing) : true;
   centerOnFollowed(true, true, 0.35, true);
-  return true;
+  return jumpOk;
 }
 function focusFollowedOnMap(address) {
   const a = followCtx.findAircraftByAddress(address);
