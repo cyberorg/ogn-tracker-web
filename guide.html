@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101923">
-<meta name="description" content="A pilot's tour of Paratracker: the live map, wind aloft and weather, thermals, satellite clouds and rain radar, 3D terrain and profiles, competition tasks, replay with vario sound and video export, airspace, SAR tools and everything in between.">
+<meta name="description" content="A pilot's tour of Paratracker: the live map, wind aloft and weather, thermals, satellite clouds and rain radar, 3D terrain and profiles, competition tasks, replay with vario sound and video export, airspace, pilot groups, SAR tools and everything in between.">
 <title>Paratracker — Live Paragliding &amp; Flight Tracker Guide</title>
 <style>
 :root{
@@ -229,7 +229,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <h2>First time here? The 60-second version</h2>
       <ol>
         <li><strong>Open the map</strong> — every dot is a real aircraft or station, live. Tap any dot for its name, height, climb and how fresh its fix is.</li>
-        <li><strong>The gear button</strong> — your units, trail history and saved places.</li>
+        <li><strong>The gear button</strong> — your units, trail history, saved places and pilot groups.</li>
         <li><strong>The layers stack</strong> — weather pictures (wind, thermals, clouds, radar) drawn over the map.</li>
         <li><strong>The ☰ menu</strong> — replay the day, measure, competitions, insights.</li>
       </ol>
@@ -285,7 +285,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Show only the aircraft you care about</h3>
         <span class="where">List head → <b>Filtered</b> pill → type checklist</span><span class="level level-basics">Basics</span>
-        <p>By default the list shows Paragliders, <abbr title="Bircom — pilots carrying Meshtastic mesh trackers">Bircom</abbr> and Wx (weather stations) only. Tick <strong>Gliders/SP</strong> for the sailplanes, Hang gliders, <abbr title="FANET — the lightweight tracker network most paragliders fly with">FANET</abbr>, Other, Stations — or <strong>All</strong> — and the map and list follow. During a competition there's also a <strong>Competition</strong> tick that narrows everything to that task's roster. The hint line counts what's hidden: if the sky looks empty, this panel is the first place to check. The choice is remembered on your device.</p>
+        <p>By default the list shows Paragliders, <abbr title="Bircom — pilots carrying Meshtastic mesh trackers">Bircom</abbr> and Wx (weather stations) only. Tick <strong>Gliders/SP</strong> for the sailplanes, Hang gliders, <abbr title="FANET — the lightweight tracker network most paragliders fly with">FANET</abbr>, Other, Stations — or <strong>All</strong> — and the map and list follow. During a competition there's also a <strong>Competition</strong> tick that narrows everything to that task's roster, and once you've made pilot groups (<a href="#yours">Chapter 6</a>) their names appear here too — tick one or more to show pilots in any of those groups. The hint line counts what's hidden: if the sky looks empty, this panel is the first place to check. The choice is remembered on your device.</p>
         <div class="tip"><b>Pilot tip:</b> this filter lives with the list, not in the gear preferences — it's the first thing to check when the map looks empty.</div>
       </div>
       <figure class="shot">
@@ -676,7 +676,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
       <div class="menu-map">
         <div>
           <h4>The gear — preferences</h4>
-          <p>Units, track display, popup baro, halo, 3D marker and label sizes, the Active and Track windows, Locations, Airspaces, Notify, Defaults. (Aircraft types live in the list's Filtered pill; shortcuts in the ☰ menu.)</p>
+          <p>Units, track display, popup baro, halo, 3D marker and label sizes, altitude line, high contrast, aircraft labels, the Active and Track windows, Locations, Airspaces, Notify, Defaults. (Aircraft types live in the list's Filtered pill; shortcuts in the ☰ menu.)</p>
         </div>
         <div>
           <h4>The layers stack — overlays</h4>
@@ -695,18 +695,32 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     </figure>
     <div class="tip" style="margin-top:16px"><b>Worth knowing:</b> the gear also holds the two time windows — <strong>Active</strong> sets how recent a fix must be for an aircraft to appear at all, <strong>Track</strong> sets how much history each trail draws. Short windows keep the map clean; long ones tell the whole day's story. The same panel carries the 3D marker size slider (from True scale through L at 1.0× up to 3×) and a label-size slider (1.0×–4.0×), halo rings, altitude lines and the three-way Aircraft labels control (none, decluttered, or every label).</div>
 
+    <div class="feature" style="margin-top:30px">
+      <div class="copy">
+        <h3>Groups — your regulars, one tap away</h3>
+        <span class="where">List row or popup <b>👥</b> → <b>Groups</b> · sidebar <b>Groups</b> section</span><span class="level level-up">Level up</span>
+        <p>Put the people you fly with in named groups. Tap the <strong>👥</strong> on any list row or in a pilot's popup to tick the groups they belong to — or type a new group name and create it on the spot. <strong>+ New group</strong> in the sidebar also takes pasted IDs or names, your selected tracks, or a competition field. A pilot can be in several groups at once, and joining one never selects, centres or halos them on the map — only your own tap does.</p>
+        <p>Each group is its own collapsible sidebar section with a colour, a live/total count and its members — live first, with offline members still listed so you can tap through to their last known position. The colour swatch in a group header paints that whole fleet one colour — click it to choose; ↺ restores random per-pilot colours. Groups also appear as checkboxes under <strong>Filtered</strong>: tick one or more to show pilots in any of them, combined with the Competition and type filters.</p>
+        <ul class="checks">
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>In more than one group? The pilot wears a small <strong>+</strong> badge on their marker</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Ring a group's 🔔 bell (and switch on Notify → Groups in the gear panel) to be alerted when a FANET status call or emergency involves a member</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>⋯ opens the group menu: rename, move, duplicate, merge, archive (tucks it under <em>Archived</em>), delete or export the roster — <strong>Export / Import JSON</strong> moves groups between devices</span></li>
+          <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Sharing: tick <strong>Groups</strong> in Share view/settings and pick which ones — groups travel only in the 30-day short link, never the long address-bar link</span></li>
+        </ul>
+        <div class="tip"><b>Stored on your device:</b> groups live in this browser like saved places (an old starred list arrives as a <em>Starred</em> group). Use Export or a short link to carry them to another phone — nothing is uploaded unless you share a link.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/37-groups.png" alt="The Groups section in the sidebar: New group, Export and Import JSON buttons above collapsible Regulars and Bir crew sections, each with its own colour, live count, notify bell and member cards, plus a collapsed Archived section" width="780" height="1688" loading="lazy">
+        <figcaption>Groups in the sidebar: collapsible headers with colours, live counts and notify bells, and live members shown as aircraft cards.</figcaption>
+      </figure>
+    </div>
+
     <div class="cards">
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 21s7-9.6 7-15a7 7 0 0 0-14 0c0 5.4 7 15 7 15z"/><circle cx="12" cy="6" r="2.5"/></svg>
         <h3>Saved places</h3>
         <p>Save your launch, the LZ, that lookout. One tap on the pin button cycles through them. On phones the map also reopens where you left it — or centres on you the very first time.</p>
         <span class="where">Gear → <b>Locations</b> · pin button cycles</span><span class="level level-basics">Basics</span>
-      </div>
-      <div class="card">
-        <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z"/></svg>
-        <h3>Groups &amp; notify</h3>
-        <p>Put your regulars in named groups — tap the 👥 on a list row or in a popup to add an aircraft to one or more groups, or create a new group there and then. A pilot in several groups wears a small + badge; groups appear in the sidebar with their own colour and live count, and in the list filter (“only these groups” works like the Competition filter). Joining a group never selects or centres on anyone — only your own tap does. Ring the 🔔 bell on a group (and turn on Notify → Groups in the gear panel) to get a notification when a FANET status call — distress, need medical help, need a ride — or an emergency alert involves a member.</p>
-        <span class="where">List row or popup 👥 → <b>Groups</b> · gear → <b>Notify → Groups</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v12m0 0 4-4m-4 4-4-4"/></svg>
@@ -749,7 +763,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3s6 6.5 6 11a6 6 0 1 1-12 0c0-4.5 6-11 6-11z"/></svg>
         <h3>Your colours</h3>
-        <p>Pick a colour for any selected pilot — their track line and marker follow. The colour dot in the Competition head recolours the whole field at once (emergency red and retrieve amber still win).</p>
+        <p>Pick a colour for any selected pilot — their track line and marker follow. The colour dot in the Competition head recolours the whole field at once, and a group header swatch recolours its members; your per-pilot pick still wins (as do emergency red and retrieve amber).</p>
         <span class="where">Selected row <b>dot</b> · Competition head <b>colour dot</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">

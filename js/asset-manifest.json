@@ -2,7 +2,7 @@
   "v": 1,
   "files": {
     "favicon.ico": "c6eb48022a",
-    "guide.html": "453397c722",
+    "guide.html": "8687fbd99d",
     "icons/apple-touch-icon-180.png": "021eb22b11",
     "icons/icon-192.png": "1ea8002130",
     "icons/icon-512-maskable.png": "8a9a68db72",
@@ -15,7 +15,7 @@
     "js/app.js": "b78268a626",
     "js/basemaps.js": "8249f4c271",
     "js/bookmarks.js": "a1f66aed66",
-    "js/build-id.js": "889ca6f28d",
+    "js/build-id.js": "ea8521aa0a",
     "js/camera.js": "840d68eb6b",
     "js/cine.js": "a84bbf094c",
     "js/comp-scoring.js": "c400a1a5fe",
