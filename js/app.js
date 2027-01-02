@@ -5099,6 +5099,8 @@ initGroups({
   displaySeenMs: (...a) => displaySeenMs(...a),
   revealMapForListAction: (...a) => revealMapForListAction(...a),
   openAircraftOnMap: (...a) => openAircraftOnMap(...a),
+  openLastKnownGroupMember: (...a) => openLastKnownGroupMember(...a),
+  lastKnownForAddress: (...a) => lastKnownForAddress(...a),
   showToast: (...a) => showToast(...a),
   render: (...a) => render(...a),
   copyTextToClipboard: (...a) => copyTextToClipboard(...a),
@@ -6544,6 +6546,84 @@ function alertAircraftForItem(item, key, altM, lastSeenMs) {
     a.ddbAircraftType = live?.ddbAircraftType ?? parsed?.ddbAircraftType ?? a.ddbAircraftType;
   }
   return a;
+}
+
+function lastKnownForAddress(address) {
+  const rawKey = String(address || '').toLowerCase();
+  const key = canonicalAddress(rawKey);
+  if (!key) return null;
+  const cached = lastKnownCache.get(key) || lastKnownCache.get(rawKey);
+  if (!cached?.raw) return null;
+  let a = null;
+  try { a = parseAprsLineCached(cached.raw, cached.timestamp); } catch (_) { a = null; }
+  const seenMs = Number(cached.receipt || cached.timestamp || 0) || null;
+  const reg = a ? (displayRegistration(a) || '') : '';
+  const model = a ? (displayModel(a) || '') : '';
+  const type = a ? typeName(a) : '';
+  return { raw: String(cached.raw || ''), seenMs, aircraft: a, registration: reg, model, typeName: type };
+}
+
+function openLastKnownGroupMember(address) {
+  const rawKey = String(address || '').toLowerCase();
+  const key = canonicalAddress(rawKey);
+  if (!key) return;
+  const live = findAircraftByAddress(key);
+  if (live && Number.isFinite(live.lat) && Number.isFinite(live.lon)) {
+    revealMapForListAction();
+    openAircraftOnMap(key, live);
+    return;
+  }
+  const known = lastKnownForAddress(key);
+  let a = known?.aircraft || null;
+  let raw = known?.raw || '';
+  let seenMs = known?.seenMs || null;
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) {
+    const item = alerts24hHistory.get(key) || alerts24hHistory.get(rawKey);
+    if (item && Number.isFinite(item.lat) && Number.isFinite(item.lon)) {
+      seenMs = seenMs || item.latestTsMs || item.tsMs || null;
+      raw = raw || item.raw || '';
+      a = alertAircraftForItem(item, key, Number.isFinite(item.alt) ? item.alt : null, seenMs || serverNow());
+    }
+  }
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) {
+    showToast('No last known position available.', 2600);
+    return;
+  }
+  const name = displayName(a) || nameCache.get(canonicalAddress(key)) || key.toUpperCase();
+  const nowMs = serverNow();
+  const lastSeenMs = seenMs || a.receivedAtMs || a.lastSeen || nowMs;
+  const lastSeenAge = fmtAge(Math.max(0, Math.floor((nowMs - lastSeenMs) / 1000)));
+  const exactTime = formatClockAtZone(lastSeenMs);
+  const lastSeenClock = lastSeenClockText(lastSeenMs, a.lat, a.lon, exactTime);
+  const latStr = a.lat.toFixed(6), lonStr = a.lon.toFixed(6);
+  const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lonStr)}`;
+  const altM = Number.isFinite(a.altitude) ? a.altitude : null;
+  const posText = altM != null ? `${latStr},${lonStr},${fmtAltCompact(altM)}` : `${latStr},${lonStr}`;
+  const popupA = { ...a, address: key, name, lat: a.lat, lon: a.lon, altitude: altM, receivedAtMs: lastSeenMs, aprsPacket: raw || a.aprsPacket || '' };
+  const html = `
+        <div class="popup-title">${esc(name)}</div>
+        <div class="popup-grid">
+          <div class="popup-value"><span>Status</span><br><b style="color:var(--muted)">Offline</b></div>
+          <div class="popup-value"><span>Type</span><br><b>${esc(typeName(popupA))}</b></div>
+          <div class="popup-value popup-full popup-last-seen"><span>Last seen</span><b>${esc(`${lastSeenClock} (${lastSeenAge})`)}</b></div>
+          <div class="popup-value popup-full"><span>Position</span><br><a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline">${esc(posText)}</a></div>
+        </div>
+        ${raw ? `<div class="popup-raw">${esc(raw)}</div>` : ''}`;
+  clearLastKnownAlertVisuals();
+  revealMapForListAction();
+  showLastKnownAlertMarker(popupA, html);
+  if (map3dReady && map3dActive) {
+    openAircraftOnMap(key, popupA, ALERT_FOCUS_ZOOM, false);
+    openAlertPopup3D(`group:${key}`, html, popupA);
+  } else {
+    map.setView([a.lat, a.lon], Math.max(map.getZoom(), ALERT_FOCUS_ZOOM));
+    requestAnimationFrame(() => {
+      L.popup({ ...POPUP_OPTIONS, maxWidth: 360 })
+        .setLatLng([a.lat, a.lon])
+        .setContent(html)
+        .openOn(map);
+    });
+  }
 }
 
 

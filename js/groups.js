@@ -27,7 +27,7 @@ let groupsVersion = 0;
 // Sidebar UI state (session-only, except the migrated legacy group collapsed seed).
 const collapsedGroupIds = new Set();
 let archivedCollapsed = true; // Archived subsection starts collapsed (session-only).
-const showOfflineGroupIds = new Set();
+
 const showAllGroupIds = new Set();
 let sectionsSig = '';
 
@@ -316,7 +316,6 @@ export function deleteGroup(id) {
   if (idx === -1) return false;
   groups.splice(idx, 1);
   collapsedGroupIds.delete(id);
-  showOfflineGroupIds.delete(id);
   showAllGroupIds.delete(id);
   touch();
   return true;
@@ -358,7 +357,6 @@ export function mergeGroupInto(srcId, dstId) {
   if (dst.members.length > MAX_MEMBERS_PER_GROUP) dst.members.length = MAX_MEMBERS_PER_GROUP;
   groups = groups.filter(g => g !== src);
   collapsedGroupIds.delete(src.id);
-  showOfflineGroupIds.delete(src.id);
   showAllGroupIds.delete(src.id);
   touch();
   return true;
@@ -1020,6 +1018,7 @@ function buildGroupRowHtml(group, addr, nowMs, liveHint = null) {
   const color = rosterMemberColor(addr);
   let meta = '';
   let statusHtml = '';
+  let lastKnown = null;
   try {
     if (live) {
       const parts = [ctx?.displayRegistration?.(live), ctx?.displayModel?.(live), ctx?.typeName?.(live)].filter(Boolean);
@@ -1027,10 +1026,15 @@ function buildGroupRowHtml(group, addr, nowMs, liveHint = null) {
       const status = ctx?.getDisplayStatus?.(live);
       if (status) statusHtml = `<br><span style="color:var(--accent);font-weight:600">${esc(status)}</span>`;
     } else {
-      meta = 'Not live in current view';
+      try { lastKnown = ctx?.lastKnownForAddress?.(addr) || null; } catch (_) { lastKnown = null; }
+      const parts = [lastKnown?.registration, lastKnown?.model, lastKnown?.typeName].filter(Boolean);
+      meta = esc(parts.join(' · ')) || 'Not in current view';
+      statusHtml = `<br><span style="color:var(--muted);font-weight:600">Offline</span>`;
     }
-  } catch (_) { meta = 'Not live in current view'; }
-  const seenMs = live ? (Number(ctx?.displaySeenMs?.(live)) || live.receivedAtMs || null) : null;
+  } catch (_) { meta = live ? '' : 'Not in current view'; statusHtml = live ? '' : `<br><span style="color:var(--muted);font-weight:600">Offline</span>`; }
+  const seenMs = live
+    ? (Number(ctx?.displaySeenMs?.(live)) || live.receivedAtMs || null)
+    : (Number(lastKnown?.seenMs) || null);
   const age = seenMs != null && Number.isFinite(nowMs)
     ? (() => { try { return ctx?.fmtAge?.(Math.max(0, Math.floor((nowMs - seenMs) / 1000))) || 'saved'; } catch (_) { return 'saved'; } })()
     : 'saved';
@@ -1103,13 +1107,12 @@ export function renderGroupSections(nowMs) {
     }
     const byName = (a, b) => NAME_COLLATOR.compare(a.name, b.name);
     liveRows.sort(byName);
-    // Offline rows are only displayed (and only need sorting) when expanded.
-    if (showOfflineGroupIds.has(g.id)) offlineRows.sort(byName);
+    offlineRows.sort(byName);
     return { group: g, liveRows, offlineRows, emergency };
   });
 
   const sigParts = [`v${groupsVersion}`, `t${Math.floor(now / 15000)}`,
-    `c${[...collapsedGroupIds].join(',')}`, `o${[...showOfflineGroupIds].join(',')}`, `a${[...showAllGroupIds].join(',')}`];
+    `c${[...collapsedGroupIds].join(',')}`, `a${[...showAllGroupIds].join(',')}`];
   for (const pg of perGroup) {
     const g = pg.group;
     sigParts.push(`${g.id}|${g.name}|${g.color || ''}|${g.notify ? 1 : 0}|${g.members.length}`);
@@ -1131,13 +1134,11 @@ export function renderGroupSections(nowMs) {
   listEl.innerHTML = perGroup.map(pg => {
     const g = pg.group;
     const collapsed = collapsedGroupIds.has(g.id);
-    const showOffline = showOfflineGroupIds.has(g.id);
     const showAll = showAllGroupIds.has(g.id);
     const bellTitle = g.notify
       ? (masterOn ? 'Notifications on for this group' : 'Groups preference off — bell still armed')
       : 'Notify for this group';
-    const offlineShown = showOffline ? pg.offlineRows : [];
-    let shownRows = [...pg.liveRows, ...offlineShown];
+    let shownRows = [...pg.liveRows, ...pg.offlineRows];
     let hiddenCount = 0;
     if (!showAll && shownRows.length > SIDEBAR_ROW_CAP) {
       hiddenCount = shownRows.length - SIDEBAR_ROW_CAP;
@@ -1161,9 +1162,6 @@ export function renderGroupSections(nowMs) {
       + shownRows.map(r => buildGroupRowHtml(g, r.addr, now, r.live)).join('')
       + `</div>`
       + (hiddenCount ? `<button type="button" class="comp-btn group-show-all" data-group-show-all="${esc(g.id)}">Show all (${g.members.length})</button>` : '')
-      + (pg.offlineRows.length
-        ? `<button type="button" class="comp-btn group-show-offline" data-group-offline="${esc(g.id)}">${showOffline ? 'Hide offline' : `Show offline (${pg.offlineRows.length})`}</button>`
-        : '')
       + `</div></div>`;
   }).join('') + (archivedGroups.length ? `<div class="group-section group-archived-section">
       <div class="section-head section-head-toggle group-head${archivedCollapsed ? ' collapsed' : ''}">
@@ -1191,12 +1189,18 @@ async function handleBellClick(id) {
 function openGroupRow(addr) {
   let live = null;
   try { live = ctx?.findAircraftByAddress?.(addr); } catch (_) { live = null; }
-  if (!live) {
-    try { ctx?.showToast?.('Not live in the current view.', 2600); } catch (_) {}
+  if (live) {
+    try { ctx?.revealMapForListAction?.(); } catch (_) {}
+    try { ctx?.openAircraftOnMap?.(addr, live); } catch (_) {}
     return;
   }
-  try { ctx?.revealMapForListAction?.(); } catch (_) {}
-  try { ctx?.openAircraftOnMap?.(addr, live); } catch (_) {}
+  try {
+    if (typeof ctx?.openLastKnownGroupMember === 'function') {
+      ctx.openLastKnownGroupMember(addr);
+      return;
+    }
+  } catch (_) {}
+  try { ctx?.showToast?.('No last known position available.', 2600); } catch (_) {}
 }
 
 function registerSectionsDom() {
@@ -1229,14 +1233,6 @@ function registerSectionsDom() {
       }
       if (event.target.closest?.('[data-group-archived-toggle]')) {
         archivedCollapsed = !archivedCollapsed;
-        sectionsSig = '';
-        try { ctx?.render?.(); } catch (_) {}
-        return;
-      }
-      const offlineBtn = event.target.closest?.('[data-group-offline]');
-      if (offlineBtn) {
-        const id = offlineBtn.dataset.groupOffline;
-        if (showOfflineGroupIds.has(id)) showOfflineGroupIds.delete(id); else showOfflineGroupIds.add(id);
         sectionsSig = '';
         try { ctx?.render?.(); } catch (_) {}
         return;
