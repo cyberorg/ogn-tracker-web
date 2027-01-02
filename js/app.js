@@ -5102,6 +5102,7 @@ initGroups({
   displaySeenMs: (...a) => displaySeenMs(...a),
   buildRowHtml: (...a) => buildRowHtml(...a),
   revealMapForListAction: (...a) => revealMapForListAction(...a),
+  selectAircraftFromList: (...a) => selectAircraftFromList(...a),
   openAircraftOnMap: (...a) => openAircraftOnMap(...a),
   openLastKnownGroupMember: (...a) => openLastKnownGroupMember(...a),
   lastKnownForAddress: (...a) => lastKnownForAddress(...a),

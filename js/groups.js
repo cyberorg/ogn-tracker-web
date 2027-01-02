@@ -1365,9 +1365,11 @@ function openGroupRow(addr) {
   try { live = ctx?.findAircraftByAddress?.(addr); } catch (_) { live = null; }
   if (live && !live.__lastKnown) {
     try { ctx?.revealMapForListAction?.(); } catch (_) {}
-    // Live Flymaster/alias members may be stored under a synthetic key: open
-    // the resolved live address so marker/popup lookups hit the real marker.
-    try { ctx?.openAircraftOnMap?.(live.address || addr, live); } catch (_) {}
+    // Same selection as the main aircraft list: select the member (track + HUD),
+    // centre the 2D/3D marker with the altitude correction and open the popup.
+    // Live Flymaster/alias members may be stored under a synthetic key: pass the
+    // resolved live address so marker/popup lookups hit the real marker.
+    try { ctx?.selectAircraftFromList?.(live.address || addr, false, live); } catch (_) {}
     return;
   }
   try {
