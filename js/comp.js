@@ -2463,6 +2463,11 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
   // were seen — the Active-window preference must not expire their cards.
   // Removal is handled by applyCompetitionOverrides(), not by an age cutoff.
   for (const [addr, p] of participantsFor(entry.id).entries()) {
+    const rosterOnly = !!(task?.flymaster?.rosterOnly || task?.airtribune?.rosterOnly);
+    if (rosterOnly) {
+      if (compRosterBlocks(task, entry.id, addr)) { participantsFor(entry.id).delete(addr); changed = true; }
+      continue;
+    }
     if (p.status === 'started' || p.status === 'goal' || p.status === 'landed') continue;
     if (!compPilotIsInListFor(entry.id, addr)) { participantsFor(entry.id).delete(addr); changed = true; }
   }
@@ -7022,10 +7027,13 @@ function seedCompetitionFromResults(rows, force = false, entryId = null) {
   if (entryId != null && compTaskCtx !== entryId) return withCompStoreScope('live', () => withCompTask(entryId, () => seedCompetitionFromResults(rows, force, null)));
   if (compStoreScope !== 'live') return withCompStoreScope('live', () => seedCompetitionFromResults(rows, force, entryId));
   if (!Array.isArray(rows)) return 0;
+  const entryIdNow = compTaskCtx ?? activeTaskId;
+  const task = (entryIdNow ? savedTasks.find(t => t.id === entryIdNow)?.task : null) || activeTask();
   let n = 0;
   for (const r of rows) {
     const addr = compAddr(r?.address);
     if (!addr || compIsRemoved(addr)) continue;
+    if (compRosterBlocks(task, entryIdNow, addr)) continue;
     if (r.status !== 'started' && r.status !== 'goal' && r.status !== 'landed') continue;
     const prev = participantsFor().get(addr);
     if (prev && !force) {
@@ -7124,10 +7132,12 @@ function seedCompetitionParticipants(list, entryId = null) {
   if (compStoreScope !== 'live') return withCompStoreScope('live', () => seedCompetitionParticipants(list, entryId));
   if (!Array.isArray(list)) return 0;
   const seedTask = (entryId ? savedTasks.find(t => t.id === entryId)?.task : null) || activeTask();
+  const entryIdNow = compTaskCtx ?? entryId ?? activeTaskId;
   let n = 0;
   for (const p of list) {
     const addr = compAddr(p?.address);
     if (!addr || compIsRemoved(addr)) continue;
+    if (compRosterBlocks(seedTask, entryIdNow, addr)) continue;
     const existing = participantsFor().get(addr);
     if (existing) {
       // Upgrade an address-like name with a real one (never the reverse).
@@ -7260,10 +7270,13 @@ function applyCompetitionSeed(seed, entryId = null) {
   if (compStoreScope !== 'live') return withCompStoreScope('live', () => applyCompetitionSeed(seed, entryId));
   const pilots = seed?.pilots;
   if (!pilots || typeof pilots !== 'object') return 0;
+  const entryIdNow = compTaskCtx ?? entryId ?? activeTaskId;
+  const task = (entryIdNow ? savedTasks.find(t => t.id === entryIdNow)?.task : null) || activeTask();
   let n = 0;
   for (const [addrKey, s] of Object.entries(pilots)) {
     const addr = compAddr(addrKey);
     if (!addr || compIsRemoved(addr)) continue;
+    if (compRosterBlocks(task, entryIdNow, addr)) continue;
     const prev = participantsFor().get(addr) || {};
     const patch = {
       ...prev,
@@ -7361,6 +7374,7 @@ async function refreshSharedTaskState(entry, opts = {}) {
         for (const p of comp.participants) {
           const addr = compAddr(p?.address);
           if (!addr || compIsRemoved(addr)) continue;
+          if (compRosterBlocks(entry.task, entry.id, addr)) continue;
           const existing = participantsFor().get(addr);
           if (existing) {
             // An armed placeholder (e.g. just created from overrides above)
@@ -7495,6 +7509,18 @@ export function compPilotIsInListFor(taskId, addr) {
   const ov = overridesFor(taskId);
   if (compOverrideHas(ov.remove, key)) return false;
   return participantsFor(taskId).has(key) || compOverrideHas(ov.add, key);
+}
+// Roster-only tasks (Flymaster/Airtribune rosterOnly): only roster/flagged
+// members may enter the participant list. Gates live seeding/refresh too so
+// stale server snapshots/results cannot resurrect non-roster pilots after a
+// roster import. Allowlist is overrides.add (roster import + manual 🏁
+// flags); participants-map membership alone is not enough (stale seeded rows).
+function compRosterBlocks(task, entryId, addr) {
+  if (!task?.flymaster?.rosterOnly && !task?.airtribune?.rosterOnly) return false;
+  const key = compAddr(addr);
+  const ov = overridesFor(entryId);
+  if (compOverrideHas(ov.remove, key)) return true;
+  return !compOverrideHas(ov.add, key);
 }
 // Union over visible tasks (app.js stripe colour, prune exemptions, track
 // auto-expand). Falls back to the primary map when nothing is marked visible.
