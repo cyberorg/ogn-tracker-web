@@ -343,6 +343,45 @@ function rebuildAircraftArray() {
   ctx.record24hAlerts(ctx.aircraft, now);
   ctx.checkPinnedNotifications();
 }
+// Group members outside the current viewport (or absent from the previous
+// live array) are requested explicitly so a live member is not shown Offline
+// just because the map is watching another region. Server caps this at 200.
+function groupIdsForLive(bounds) {
+  let members = [];
+  try { members = ctx.groupMemberAddresses?.() || []; } catch (_) { return []; }
+  if (!members.length) return [];
+  const inBounds = (lat, lon) => {
+    if (!bounds) return false;
+    const south = bounds.getSouth(), north = bounds.getNorth();
+    if (lat < south || lat > north) return false;
+    const west = bounds.getWest(), east = bounds.getEast();
+    return west <= east ? (lon >= west && lon <= east) : (lon >= west || lon <= east);
+  };
+  const present = new Map();
+  for (const a of (ctx.aircraft || [])) {
+    if (!a) continue;
+    for (const f of [a.address, a.liveLabel, a.ddbId, a.id]) {
+      const k = f ? ctx.canonicalAddress(f) : '';
+      if (k && !present.has(k)) present.set(k, a);
+    }
+  }
+  const out = [];
+  const seen = new Set();
+  for (const raw of members) {
+    const key = ctx.canonicalAddress(raw);
+    if (!key || seen.has(key)) continue;
+    // Mirrors the info=1 / live extra-id validator; skips Bircom/oversized ids.
+    if (!/^[a-z0-9_-]{1,20}$/.test(key)) continue;
+    seen.add(key);
+    const a = present.get(key);
+    if (a && Number.isFinite(a.lat) && Number.isFinite(a.lon) && inBounds(a.lat, a.lon)) continue;
+    out.push(key);
+    if (out.length >= 200) break;
+  }
+  out.sort();
+  return out;
+}
+
 async function fetchLive(force = false) {
   // Keep polling live data during replay: the Competition sidebar must show
   // realtime standings while replay scoring only drives the Top-10 panel.
@@ -364,6 +403,8 @@ async function fetchLive(force = false) {
       window: ctx.$('markerWindow').value,
       meta: shouldFetchMeta ? '1' : '0'
     });
+    const extraGroupIds = groupIdsForLive(b);
+    if (extraGroupIds.length) params.set('ids', extraGroupIds.join(','));
     // Use the server's name version as the cache key instead of a timestamp.
     // The proxy cache key already changes with names_updated, so browsers can
     // reuse the short public cache without holding stale names across updates.

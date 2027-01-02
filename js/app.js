@@ -7806,6 +7806,7 @@ initLiveData({
   canonicalAddress: (...a) => canonicalAddress(...a),
   selectedTracks: () => selectedTracks,
   rosterKeepsAlive: (...a) => rosterKeepsAlive(...a),
+  groupMemberAddresses: () => groupMemberAddresses(),
   pinnedAircraft: () => pinnedAircraft,
   knownIds: () => knownIds,
   extractStreamName: (...a) => extractStreamName(...a),

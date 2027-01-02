@@ -419,7 +419,8 @@ function latest_aircraft_by_group(PDO $pdo, array $ids): array {
 
     $select = "
         SELECT a.id, a.ddb_id, a.raw, a.lat, a.lon, a.timestamp, a.is_emergency,
-               COALESCE(n.name, pn.name) AS name, d.callsign, d.registration
+               COALESCE(n.name, pn.name) AS name, pn.name AS hex_name,
+               d.callsign, d.registration, d.model, d.aircraft_type
         FROM aircraft a
         LEFT JOIN names n ON a.id = n.id
         LEFT JOIN names pn ON a.ddb_id != '' AND a.ddb_id = pn.id
@@ -427,6 +428,11 @@ function latest_aircraft_by_group(PDO $pdo, array $ids): array {
     ";
     $latest = [];
     $ddbIds = [];
+    // Callers often pass a canonical device hex that is stored in ddb_id while
+    // the aircraft row id carries a relay-prefixed callsign (fnt…/pgp…/flr…).
+    foreach ($ids as $id) {
+        if (preg_match('/^[0-9a-f]{6,8}$/', $id)) $ddbIds[$id] = true;
+    }
     $collect = static function (PDOStatement $stmt) use (&$latest, &$ddbIds): void {
         while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
             $key = device_group_key(
@@ -6304,6 +6310,22 @@ $window = max(60, min(86400, $window));
 
 $includeMeta = (!isset($_GET['meta']) || $_GET['meta'] !== '0');
 
+// Optional roster/group member IDs to include independent of the viewport
+// bbox (so live group members stay visible while the map is panned away).
+// Same ID regex as info=1; bounded to keep the query and cache key sane.
+$extraIds = [];
+$rawExtraIds = isset($_GET['ids']) ? (is_array($_GET['ids']) ? implode(',', $_GET['ids']) : (string)$_GET['ids']) : '';
+if ($rawExtraIds !== '') {
+    foreach (explode(',', $rawExtraIds) as $part) {
+        $eid = strtolower(trim($part));
+        if ($eid === '' || !preg_match('/^[a-z0-9_-]{1,20}$/', $eid)) continue;
+        if (!isset($extraIds[$eid])) $extraIds[$eid] = true;
+        if (count($extraIds) >= 200) break;
+    }
+    $extraIds = array_keys($extraIds);
+    sort($extraIds);
+}
+
 // Large views are expensive and change slowly; cache them longer so a browser
 // left zoomed out cannot force a fresh DB query on every 5s poll.
 $spanLat = max(0.0, $north - $south);
@@ -6318,6 +6340,9 @@ if ($fullWorld || $viewArea >= 2000) {
     // collected since the last flush (a live query is ~50 ms server-side).
     $liveTtl = 4;
 }
+// Roster/group members should track live updates even when the map spans a
+// wide area (whose viewport cache would otherwise stick for 15-30 s).
+if ($extraIds && $liveTtl > 5) $liveTtl = 5;
 
 $noCache = isset($_GET['nc']) && $_GET['nc'] !== '';
 // Live payloads are short-lived and their `updated`/`server_time` fields are
@@ -6391,7 +6416,8 @@ try {
     // to $liveTtl seconds, polls inside a bucket share one cached payload.
     $fmBucket = intdiv((int)$fmStamp, max(1, $liveTtl) * 1000);
     $atBucket = intdiv((int)$atStamp, max(1, $liveTtl) * 1000);
-    $cacheKey = 'live6_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmBucket, $atBucket)) . ($binaryLive ? '_bin' : '');
+    $extraKey = $extraIds ? substr(md5(implode(',', $extraIds)), 0, 12) : '0';
+    $cacheKey = 'live7_' . md5(sprintf('%.1f_%.1f_%.1f_%.1f_%d_%d_%d_%d_%d_at%d_x%s', $south, $north, $w, $e, $fullWorld ? 1 : 0, $window, $includeMeta ? 1 : 0, $namesUpdated, $fmBucket, $atBucket, $extraKey)) . ($binaryLive ? '_bin' : '');
     if (!$noCache && ($cached = cache_get($cacheDir, $cacheKey, $liveTtl)) !== null) {
         // Keep the collector clock honest on cache hits: a cached payload can be
         // up to $liveTtl old, which used to age the banner by another full TTL.
@@ -6556,6 +6582,42 @@ try {
     $stmt->execute($params);
     while ($row = $stmt->fetch(PDO::FETCH_ASSOC)) {
         $collectRow($row);
+    }
+
+    // Roster/group member IDs requested outside the current viewport bbox.
+    // Only rows still within the same Active-window cutoff count as live; older
+    // members fall back to the normal Offline/last-known path.
+    if ($extraIds) {
+        try {
+            $extraRows = latest_aircraft_by_group($pdo, $extraIds);
+            foreach ($extraRows as $row) {
+                if ((int)($row['timestamp'] ?? 0) < $cutoff) continue;
+                $collectRow($row);
+            }
+        } catch (Throwable $e) {}
+        // Synthetic feeder addresses are not in the main aircraft table.
+        foreach ($extraIds as $eid) {
+            if (!preg_match('/^(?:fly|air)\d+_\d+x$/', $eid)) continue;
+            $syn = null;
+            try {
+                if (str_starts_with($eid, 'fly')) $syn = $fmPdo ? flymasterLatest($fmPdo, $eid) : null;
+                else $syn = $atPdo ? airtribuneLatest($atPdo, $eid) : null;
+            } catch (Throwable $e) { $syn = null; }
+            if (!$syn) continue;
+            $ts = (int)($syn['timestamp'] ?? 0);
+            if ($ts < $cutoff) continue;
+            $sid = strtolower((string)($syn['id'] ?? $eid));
+            $packets[$sid] = [
+                'raw'       => (string)($syn['raw'] ?? ''),
+                'timestamp' => $ts,
+                'received'  => (int)($syn['received'] ?? $ts),
+                'hex_id'    => '',
+            ];
+            if ($includeMeta) {
+                $sn = clean_ogn_name($syn['name'] ?? '');
+                if ($sn !== '') $names[$sid] = $sn;
+            }
+        }
     }
 
     // Global emergency aircraft
