@@ -7881,6 +7881,11 @@ function getSelectedTypes() {
 function typeHiddenViewportCount(candidates = aircraft, bounds = null) {
   const selectedTypes = getSelectedTypes();
   if (!selectedTypes || $('search').value.trim()) return 0;
+  // With a roster restriction checked, types hide nothing: roster members
+  // bypass the type filter and non-members are hidden by the roster gate.
+  const onlyRosters = parseOnlyRosterValues(
+    [...$('type').querySelectorAll('input[type="checkbox"]:checked')].map(b => b.value));
+  if (onlyRosters.comp || onlyRosters.groupIds.size) return 0;
   const b = bounds || currentBounds();
   return (candidates || []).reduce((n, a) => {
     if (isEmergency(a) || !isInCurrentViewport(a.lat, a.lon, b, a.altitude)) return n;
@@ -7938,8 +7943,11 @@ function filtered() {
     // unchecked in the preference filter; emergencies always stay visible.
     if (isEmergency(a) || q) return true;
     // Roster-only restriction: checked groups union together and AND with
-    // the competition restriction (passesOnlyRosters); types AND below.
+    // the competition restriction (passesOnlyRosters). Checked-roster
+    // members bypass the type filter (a hang-glider comp must not vanish
+    // when Hang is unchecked); types apply only with no roster checked.
     if (!passesOnlyRosters(a.address, onlyRosters)) return false;
+    if (rosterFilterActive) return true;
     return matchesSelectedTypes(a, selectedTypes);
   });
 }

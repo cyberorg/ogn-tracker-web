@@ -6089,6 +6089,31 @@ function renderCompLiveSummary() {
   const standingsUiHidden = compListCollapsed || root.classList.contains('sidebar-hidden') || compactListClosed;
   if (standingsUiHidden) {
     if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
+    if (count) {
+      // Keep the badge honest while collapsed/hidden (it previously stayed
+      // at its initial "0" until the section was first expanded). Same
+      // member + search counting as the expanded build below.
+      let total = 0;
+      if (task) {
+        const countEntries = [primaryEntry, ...savedTasks.filter(e => e?.task && e.id !== primaryEntry.id)];
+        for (const entry of countEntries) {
+          const seenLive = new Set();
+          for (const m of competitionListMembers(entry, participantsFor(entry.id, 'live'))) {
+            const live = ctx.findAircraftByAddress(m.address);
+            const key = live?.address || m.address;
+            if (seenLive.has(key)) continue;
+            seenLive.add(key);
+            if (compSearchQuery) {
+              const hay = `${compBestName(m.address, m.participant?.name || '')} ${m.address}`.toLowerCase();
+              if (!hay.includes(compSearchQuery)) continue;
+            }
+            total++;
+          }
+        }
+      }
+      const txt = String(total);
+      if (count.textContent !== txt) count.textContent = txt;
+    }
     if (!compListCollapsed) syncCompOutcomeStrip(primaryEntry);
     if (head) head.hidden = !task;
     if (body) body.hidden = true;
