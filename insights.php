@@ -59,7 +59,7 @@ if (!$doGenerate) {
 <link rel="stylesheet" href="style.css?v=<?php echo filemtime(__DIR__ . '/style.css'); ?>"></head><body>
 <div class="app"><header><div class="brand"><div class="logo">✈</div><div>
 <h1>Paratracker — Insights</h1><div class="sub">Waiting for the scheduled refresh</div>
-</div><nav style="margin-left:auto;font-size:13px"><a href="index.html" style="color:var(--accent-ink)">← Tracker</a> · <a href="guide.html" style="color:var(--accent-ink)">📖 Guide</a></nav></div></header><main><div class="ins-page">
+</div><nav style="margin-left:auto;font-size:13px"><a href="./" style="color:var(--accent-ink)">← Tracker</a> · <a href="guide.html" style="color:var(--accent-ink)">📖 Guide</a></nav></div></header><main><div class="ins-page">
 <div class="ins-error">No snapshot has been generated yet. The 4-hourly refresh job will create it shortly.</div>
 </div></main></div></body></html><?php
     exit;
@@ -1224,6 +1224,8 @@ $genDuration = microtime(true) - $generationStarted;
   .ins-headline p{margin:3px 0 0;color:var(--muted);font-size:12px}
   .ins-refresh{font-size:12px;color:var(--muted);text-decoration:none;border:1px solid var(--line);border-radius:8px;padding:7px 10px;background:var(--control-bg)}
   .ins-refresh:hover{border-color:var(--accent);color:var(--text)}
+  .ins-status-state{display:inline-flex;align-items:center;gap:7px}
+  .ins-head-links{display:inline-flex;align-items:center;gap:6px}
   .ins-gen{display:inline-block;font-size:11px;color:var(--muted);background:var(--panel2);border:1px solid var(--line);border-radius:999px;padding:4px 9px;margin-left:6px;white-space:nowrap}
   .ins-nav{display:flex;flex-wrap:wrap;gap:6px;margin:0 0 16px}
   .ins-nav a{font-size:11px;color:var(--muted);text-decoration:none;border:1px solid var(--line);border-radius:999px;padding:5px 11px;background:var(--control-bg)}
@@ -1293,6 +1295,18 @@ $genDuration = microtime(true) - $generationStarted;
   .ins-split{display:grid;grid-template-columns:1fr 1fr;gap:18px}
   .ins-split h3{font-size:11px;margin:0 0 6px;color:var(--muted);text-transform:uppercase;letter-spacing:.5px}
   @media(max-width:800px){
+    /* Insights header: two clean rows instead of an overlapping brand and status. */
+    body > header{position:static;display:grid;grid-template-columns:minmax(0,1fr);align-items:start;gap:8px;padding:calc(10px + env(safe-area-inset-top,0px)) 12px 10px}
+    body > header .brand{min-width:0;flex:none;gap:8px;align-items:center}
+    body > header .brand>div:last-child{min-width:0}
+    body > header .logo{height:34px;font-size:26px;line-height:1}
+    body > header h1{font-size:16px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;letter-spacing:0}
+    body > header .sub{font-size:11px;line-height:1.35;white-space:normal}
+    body > header .status{display:flex;flex-wrap:wrap;align-items:center;gap:6px 8px;width:100%;padding-top:8px;border-top:1px solid var(--line);white-space:normal;font-size:12px}
+    body > header .status .dot{flex:0 0 8px}
+    body > header .status-updated{font-size:11px}
+    body > header .ins-head-links{margin-left:auto}
+    body > header .ins-refresh{display:inline-flex;align-items:center;justify-content:center;min-height:34px;padding:6px 11px;font-size:11px;line-height:1.2}
     .ins-split{grid-template-columns:1fr}
     .ins-nav{margin-bottom:12px}
     .ins-col-val{font-size:12px}
@@ -1305,8 +1319,6 @@ $genDuration = microtime(true) - $generationStarted;
     .ins-gen{display:none}
     .ins-headline h2{font-size:18px}
     .ins-headline .sub{font-size:11px}
-    .status{white-space:normal}
-    .status-updated{width:100%;text-align:right}
     .ins-kpi-hero{padding:13px 14px}
     .ins-kpi-hero .ins-kpi-value{font-size:27px}
     .ins-section{margin-top:10px}
@@ -1314,6 +1326,12 @@ $genDuration = microtime(true) - $generationStarted;
     .ins-bar-track{max-width:120px}
     .ins-table{font-size:11px}
     .ins-table th,.ins-table td{padding:5px 6px}
+  }
+  @media (orientation: landscape) and (max-height: 480px){
+    body > header{display:flex!important;flex-wrap:wrap;align-items:center;gap:6px 10px;position:static;padding:calc(6px + env(safe-area-inset-top,0px)) 12px 6px}
+    body > header .brand{flex:1 1 auto;min-width:0}
+    body > header .logo{height:26px;font-size:22px}
+    body > header .status{flex:0 1 auto;width:auto;padding-top:0;border-top:0;gap:4px 8px}
   }
 </style>
 </head>
@@ -1327,13 +1345,11 @@ $genDuration = microtime(true) - $generationStarted;
     </div>
   </div>
   <div class="status" id="insStatus" data-data-ts="<?php echo $dataUpdated; ?>" data-gen-ts="<?php echo $generatedAt; ?>">
-    <span class="dot <?php echo isset($fatal) ? 'error' : 'live'; ?>"></span>
-    <span id="insStatusText"><?php echo isset($fatal) ? 'Unavailable' : 'Snapshot OK'; ?></span>
+    <span class="ins-status-state"><span class="dot <?php echo isset($fatal) ? 'error' : 'live'; ?>"></span><span id="insStatusText"><?php echo isset($fatal) ? 'Unavailable' : 'Snapshot OK'; ?></span></span>
     <span class="status-updated" id="insStatusAge">
       <?php if ($dataUpdated > 0): ?>data @ <time class="ins-time" data-ts="<?php echo $dataUpdated; ?>"><?php echo h(date('H:i', $dataUpdated)); ?></time><?php else: ?>no data timestamp<?php endif; ?>
     </span>
-    <a class="ins-refresh" href="index.html">← Tracker</a>
-    <a class="ins-refresh" href="guide.html">📖 Guide</a>
+    <span class="ins-head-links"><a class="ins-refresh" href="./">← Tracker</a><a class="ins-refresh" href="guide.html">📖 Guide</a></span>
   </div>
 </header>
 
@@ -1450,7 +1466,7 @@ $genDuration = microtime(true) - $generationStarted;
             $startTxt = $start > 0 ? date('Y-m-d H:i', $start) : '—';
             $dist = isset($cr['distance_km']) && is_numeric($cr['distance_km']) ? n(round((float)$cr['distance_km'], 1)) . ' km' : '—';
             $tps = isset($cr['turnpoint_count']) && is_numeric($cr['turnpoint_count']) ? n((int)$cr['turnpoint_count']) : '—';
-            $link = $cid !== '' ? '<a href="index.html#task=' . rawurlencode($cid) . '" style="color:var(--accent-ink)">' . h($cname) . '</a>' : h($cname);
+            $link = $cid !== '' ? '<a href="./#task=' . rawurlencode($cid) . '" style="color:var(--accent-ink)">' . h($cname) . '</a>' : h($cname);
             $compRowsHtml[] = [$link, $startTxt, $dist, $tps];
         }
         $compHtml = simpleTable(['Task', 'SSS (server time)', 'Distance', 'TPs'], $compRowsHtml)

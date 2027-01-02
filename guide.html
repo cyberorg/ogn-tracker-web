@@ -118,7 +118,10 @@ abbr{text-decoration:underline dotted var(--accent) 1px;text-underline-offset:3p
 .expert-fold .checks{margin-top:8px}
 .card .expert-fold{margin-top:4px}
 .shot{min-width:0}
-.shot img,.shot video{border-radius:var(--radius);border:1px solid var(--line);width:100%;height:auto;background:var(--panel)}
+.shot img{border-radius:var(--radius);border:1px solid var(--line);width:100%;height:auto;background:var(--panel)}
+.shot video{display:block;border-radius:var(--radius);border:1px solid var(--line);width:auto;max-width:100%;height:auto;max-height:70vh;margin:0 auto;background:var(--panel)}
+.feature.solo .shot,.shot-narrow{max-width:420px;margin:0 auto}
+.shot-narrow img{width:auto;max-width:100%;max-height:75vh;margin:0 auto}
 .shot figcaption{color:var(--muted);font-size:14px;margin-top:10px}
 .shot-duo{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:16px}
 .fallback{
@@ -197,7 +200,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
 
 <header class="site-head">
   <div class="wrap head-inner">
-    <a class="brand" href="index.html">
+    <a class="brand" href="./">
       <img src="icons/icon-192.png" alt="" width="30" height="30">
       <span>Paratracker</span>
     </a>
@@ -212,7 +215,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <a href="#matters">When it matters</a>
       <a href="#yours">Make it yours</a>
       <a href="#competition">Racers</a>
-      <a class="nav-cta" href="index.html">Open the map</a>
+      <a class="nav-cta" href="./">Open the map</a>
     </nav>
   </div>
 </header>
@@ -236,7 +239,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <p>That's genuinely enough for your first day — and if something matters, <a href="#matters">Chapter 5 · when it matters</a> is the one to read. Read on when you're curious: the tour follows one flying day, and every chapter leaves you knowing one more trick. Green <strong>Basics</strong> tags mark the essentials; everything else is there when you want it.</p>
     </div>
     <div class="cta-row">
-      <a class="btn btn-primary" href="index.html">Open the live map</a>
+      <a class="btn btn-primary" href="./">Open the live map</a>
       <a class="btn btn-ghost" href="#launch">Start the tour</a>
     </div>
     <p class="hero-note">No install, no login. Bookmark it, or add it to your home screen to use it like an app.</p>
@@ -689,7 +692,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
       </div>
     </div>
 
-    <figure class="shot" style="margin-top:30px">
+    <figure class="shot shot-narrow" style="margin-top:30px">
       <img src="guide/screenshots/04-preferences.png" alt="The gear preferences panel: Units (collapsed), Track on/off with Flat and Vario plus Ground Track, Popup baro, Halo, a 3D marker size slider set to L (1.0×) and a Label size slider at 1.0×, Altitude line, High contrast, Aircraft labels as three icons (none, decluttered, all), Active and Track windows, Locations, Airspaces, Notify for Pinned and Groups, and Defaults" width="780" height="1688" loading="lazy">
       <figcaption>The gear panel: everything personal, nothing scary. Look for: the 3D marker size and Label size sliders — and the three label icons under Aircraft labels (none, decluttered, or all).</figcaption>
     </figure>
@@ -796,7 +799,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     <h2>Race day, scored live</h2>
     <p class="intro">Everything in this chapter is optional — but if you fly or organise tasks, this is where Paratracker becomes a race office. A task is a course of turnpoint gates (SSS = start gate, ESS = end of the timed section, TPs in between, goal at the end): load one and the map scores everyone flying it, live.</p>
 
-<div class="feature">
+    <div class="feature">
       <div class="copy">
         <h3>Fly a competition task with the whole field</h3>
         <span class="where">☰ menu → <b>Competitions</b> (or a shared <b>?task=</b> link)</span><span class="level level-expert">Expert</span>
@@ -830,6 +833,19 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
         <figcaption>Left: roster replay — the Top-10 panel rides along and the task clock counts from the gate. Right: the task's standings cards in the sidebar, headed by the live outcome strip (goal · in air · landed). Look for: the T+ task clock (left), and the outcome strip plus the turnpoint ticks on the progress bars (right).</figcaption>
       </figure>
     </div>
+
+    <div class="feature">
+      <div class="copy">
+        <h3>Race insights — the debrief, in charts</h3>
+        <span class="where">Replay bar → <b>📊 Insights</b> · or ☰ menu → Insights → <b>Race insights</b></span><span class="level level-expert">Expert</span>
+        <p>Once a task's results are final, the Insights page turns the day into a one-glance debrief under <strong>Race insights</strong> (finalised competitions stay there for 24 hours). The goal-rate donut and winner's margin open the card; then come where the task broke people — landings grouped by the last turnpoint reached — who led at each gate and how many lead changes there were, cumulative goals and per-pilot outcome lanes on one shared clock, fastest time on every leg, landings by hour, and day extremes such as longest flight, highest altitude and best sustained climb.</p>
+        <div class="tip"><b>Pilot tip:</b> the <strong>📊 Insights</strong> link sits beside the <strong>Replay task</strong> button once results are final — open it in a new tab and compare your line with the lead changes.</div>
+      </div>
+      <figure class="shot">
+        <img src="guide/screenshots/38-competition-insights.png" alt="Race insights card on the Insights page for Forbes Flatlands 2: an 18/46 goal-rate donut with winner Attila Bertok, bars showing where the task broke people by turnpoint, a who-led summary with lead changes, a cumulative goals timeline and per-pilot outcome lanes" width="1800" height="1922" loading="lazy">
+        <figcaption>Race insights for a finished task: goal rate and winner at the top, where the task broke people, who led each gate, then the cumulative-goal curve and outcome lanes on a shared clock.</figcaption>
+      </figure>
+    </div>
   </div>
 </section>
 
@@ -839,7 +855,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     <h2>Tomorrow morning, before you drive up — look at the sky on the map first.</h2>
     <p>Wind aloft, the last day's thermals, who's already launching — all on one link. It takes less time than clipping in.</p>
     <div class="cta-row" style="justify-content:center">
-      <a class="btn btn-primary" href="index.html">Open the live map</a>
+      <a class="btn btn-primary" href="./">Open the live map</a>
     </div>
   </div>
 </section>
@@ -851,7 +867,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     <div>Paratracker — a live map for pilots. Free, no account, works on any modern phone or browser.</div>
     <div>Map data © OpenStreetMap contributors · imagery © Esri &amp; OpenTopoMap · vector labels © OpenFreeMap/OpenMapTiles · terrain © Mapterhorn (Copernicus GLO-30 terrarium) · weather © Open-Meteo / OpenWeatherMap · radio stations © Radio Browser contributors — full credits shown on the map.</div>
     <div>
-      <a href="index.html">Live map</a> ·
+      <a href="./">Live map</a> ·
       <a href="insights.php">Insights</a> ·
       <a href="https://github.com/cyberorg/ogn-tracker">Source</a>
     </div>
