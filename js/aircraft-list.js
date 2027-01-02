@@ -51,8 +51,10 @@ function rowSignature(a) {
 }
 function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts = {}) {
   const { compactAge = false, afterAgeHtml = '' } = rowOpts || {};
-  const seenMs = ctx.displaySeenMs(a) || a.receivedAtMs;
-  const ageSec = Math.max(0, Math.floor((now - seenMs) / 1000));
+  const rawSeenMs = Number(ctx.displaySeenMs(a) || a.receivedAtMs);
+  const hasSeenMs = Number.isFinite(rawSeenMs) && rawSeenMs > 0;
+  const seenMs = hasSeenMs ? rawSeenMs : 0;
+  const ageSec = hasSeenMs ? Math.max(0, Math.floor((now - seenMs) / 1000)) : 0;
   const f = aircraftRowFacts(a);
   const trackEntryKey = ctx.selectedTracks().has(a.address) ? a.address
     : (a.liveLabel && ctx.selectedTracks().has(ctx.canonicalAddress(a.liveLabel)) ? ctx.canonicalAddress(a.liveLabel) : a.address);
@@ -76,8 +78,10 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const statusColorValue = f.statusColor;
   const stripeColor = ctx.typeStripeColor(a);
   const nameText = ctx.esc(f.name);
-  const ageText = compactAge ? ctx.fmtAge(ageSec).replace(' ago', '') : ctx.fmtAge(ageSec);
+  const ageText = !hasSeenMs ? '—' : (compactAge ? ctx.fmtAge(ageSec).replace(' ago', '') : ctx.fmtAge(ageSec));
   const ageAttrs = compactAge ? ' data-compact-age="1"' : '';
+  const ageTsAttr = hasSeenMs ? ` data-ts="${seenMs}"` : '';
+  const ageSpanHtml = `<span class="age"${ageTsAttr}${ageAttrs}>${ageText}</span>${afterAgeHtml}`;
 
   const wxCompactHtml = a.weather ? ctx.formatWeatherHtml(a.weather, true) : '';
   const metrics = rType === 15
@@ -112,13 +116,13 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
     : '';
   const groupBtnHtml = `<button type="button" class="roster-toggle-btn${groupClass}" data-group="${ctx.esc(a.address)}" title="${inGroup ? `Groups: ${ctx.esc(groupNames.join(', '))}` : `Add ${nameText} to a group`}" aria-label="${inGroup ? `Groups for ${nameText}: ${ctx.esc(groupNames.join(', '))}` : `Add ${nameText} to a group`}" aria-pressed="${inGroup ? 'true' : 'false'}">${'👥'}</button>${compBtnHtml}${retrieveBtnHtml}`;
 
-  let rightColHtml = `${ctx.fmtAlt(a.altitude)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
+  let rightColHtml = `${ctx.fmtAlt(a.altitude)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}${ageSpanHtml}</div>`;
   let altClass = 'alt';
   if (rType === 15) {
     altClass = 'alt station-alt';
     const rxStats = ctx.getStationReceptionStats(a);
     const heardCount = rxStats ? rxStats.count : 0;
-    rightColHtml = `${ctx.esc(`24h · ${heardCount}`)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
+    rightColHtml = `${ctx.esc(`24h · ${heardCount}`)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}${ageSpanHtml}</div>`;
   }
   // No per-card Follow button (removed Dec 16 2026): following is started
   // from the popup/HUD controls; the alt column is altitude + age only.

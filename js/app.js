@@ -5100,10 +5100,15 @@ initGroups({
   fmtAlt: (...a) => fmtAlt(...a),
   fmtAge: (...a) => fmtAge(...a),
   displaySeenMs: (...a) => displaySeenMs(...a),
+  buildRowHtml: (...a) => buildRowHtml(...a),
   revealMapForListAction: (...a) => revealMapForListAction(...a),
   openAircraftOnMap: (...a) => openAircraftOnMap(...a),
   openLastKnownGroupMember: (...a) => openLastKnownGroupMember(...a),
   lastKnownForAddress: (...a) => lastKnownForAddress(...a),
+  togglePin: (...a) => togglePin(...a),
+  openGroupPicker: (...a) => openGroupPicker(...a),
+  toggleCompetitionPilot: (...a) => toggleCompetitionPilot(...a),
+  toggleCompetitionRetrieve: (...a) => toggleCompetitionRetrieve(...a),
   showToast: (...a) => showToast(...a),
   render: (...a) => render(...a),
   replayActive: () => replayActive,
@@ -7736,6 +7741,7 @@ initLiveData({
   serverNow: (...a) => serverNow(...a),
   $: (...a) => $(...a),
   compPilotIsInList: (...a) => compPilotIsInList(...a),
+  isInAnyGroup: (...a) => isInAnyGroup(...a),
   refreshCompetitionOnReconnect: (...a) => refreshCompetitionOnReconnect(...a),
   evaluateCompetitionStarts: (...a) => evaluateCompetitionStarts(...a),
   fmtAge: (...a) => fmtAge(...a),
@@ -8259,6 +8265,8 @@ function filtered() {
     // when Hang is unchecked); types apply only with no roster checked.
     if (!passesOnlyRosters(a.address, onlyRosters)) return false;
     if (rosterFilterActive) return true;
+    // Group members are always listed regardless of aircraft type filter.
+    if (isInAnyGroup(a.address)) return true;
     return matchesSelectedTypes(a, selectedTypes);
   });
 }
@@ -8708,7 +8716,7 @@ function onCompStripeReset(e) {
   syncCompStripePicker();
   render();
 }
-for (const listEl of [$('aircraftList'), $('compLiveSummary')]) {
+for (const listEl of [$('aircraftList'), $('compLiveSummary'), $('groupSections')]) {
   listEl?.addEventListener('click', e => { if (e.target.closest?.('.track-color-input')) e.stopPropagation(); }, true);
   listEl?.addEventListener('keydown', e => { if (e.target.closest?.('.track-color-input')) e.stopPropagation(); }, true);
   listEl?.addEventListener('change', onTrackColorChange);

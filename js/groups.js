@@ -1081,42 +1081,93 @@ function buildGroupRowHtml(group, addr, nowMs, liveHint = null, lastKnownHint = 
     try { const n = ctx?.displayName?.(lastKnownAircraft); if (n && n !== 'Unknown') name = n; } catch (_) {}
   }
   if (!name) name = displayNameFor(addr);
-  const color = rosterMemberColor(addr);
-  let meta = '';
-  let statusHtml = '';
-  try {
-    if (live) {
-      const parts = [ctx?.displayRegistration?.(live), ctx?.displayModel?.(live), ctx?.typeName?.(live)].filter(Boolean);
-      meta = esc(parts.join(' · '));
-      const status = ctx?.getDisplayStatus?.(live);
-      if (status) statusHtml = `<br><span style="color:var(--accent);font-weight:600">${esc(status)}</span>`;
-    } else {
-      const src = lastKnownAircraft;
-      const parts = src
-        ? [ctx?.displayRegistration?.(src), ctx?.displayModel?.(src), ctx?.typeName?.(src)].filter(Boolean)
-        : [lastKnown?.registration, lastKnown?.model, lastKnown?.typeName].filter(Boolean);
-      meta = esc(parts.join(' · ')) || 'No saved position';
-      statusHtml = `<br><span style="color:var(--muted);font-weight:600">Offline</span>`;
+
+  // Identical card to the main aircraft list. Live members render as the real
+  // aircraft row; offline members render the same row shape from a stub plus an
+  // explicit Offline status line.
+  let rowObj = live;
+  let offlineMeta = '';
+  if (!live) {
+    const seenMs = Number(lastKnown?.seenMs)
+      || (lastKnownAircraft ? (Number(ctx?.displaySeenMs?.(lastKnownAircraft)) || Number(lastKnownAircraft.receiptAtMs) || Number(lastKnownAircraft.receivedAtMs) || 0) : 0);
+    const posLat = Number.isFinite(lastKnownAircraft?.lat)
+      ? lastKnownAircraft.lat
+      : (Number.isFinite(lastKnown?.lat) ? lastKnown.lat : undefined);
+    const posLon = Number.isFinite(lastKnownAircraft?.lon)
+      ? lastKnownAircraft.lon
+      : (Number.isFinite(lastKnown?.lon) ? lastKnown.lon : undefined);
+    const hasPos = Number.isFinite(posLat) && Number.isFinite(posLon);
+    rowObj = lastKnownAircraft || {
+      address: addr,
+      lat: posLat,
+      lon: posLon,
+      altitude: null,
+      speed: null,
+      climb: null,
+      receivedAtMs: seenMs || 0,
+      callsign: lastKnown?.callsign || '',
+      registration: lastKnown?.registration || '',
+      model: lastKnown?.model || '',
+      type: lastKnown?.type || lastKnown?.aircraftType || null,
+      typeName: lastKnown?.typeName || '',
+    };
+    if (rowObj && !rowObj.address) {
+      try { rowObj = { ...rowObj, address: addr }; } catch (_) {}
     }
-  } catch (_) { meta = live ? '' : 'No saved position'; statusHtml = live ? '' : `<br><span style="color:var(--muted);font-weight:600">Offline</span>`; }
-  const seenMs = live
-    ? (Number(ctx?.displaySeenMs?.(live)) || live.receivedAtMs || null)
-    : (Number(lastKnown?.seenMs) || (lastKnownAircraft ? (Number(ctx?.displaySeenMs?.(lastKnownAircraft)) || Number(lastKnownAircraft.receiptAtMs) || Number(lastKnownAircraft.receivedAtMs) || null) : null));
-  const age = seenMs != null && Number.isFinite(nowMs)
-    ? (() => { try { return ctx?.fmtAge?.(Math.max(0, Math.floor((nowMs - seenMs) / 1000))) || '—'; } catch (_) { return '—'; } })()
-    : '—';
-  const ageAttrs = seenMs != null ? ` data-ts="${seenMs}"` : '';
-  let alt = '—';
+    if (rowObj && !rowObj.receivedAtMs && seenMs) {
+      try { rowObj = { ...rowObj, receivedAtMs: seenMs }; } catch (_) {}
+    }
+    const posNote = hasPos ? '' : '<span style="color:var(--muted)"> · No saved position</span>';
+    // Age is already shown by the normal card's age column; only mark status.
+    offlineMeta = `<br><span style="color:var(--muted);font-weight:600">Offline</span>${posNote}`;
+  }
+
   try {
-    const altSrc = live || lastKnownAircraft;
-    if (altSrc && Number.isFinite(altSrc.altitude)) alt = ctx?.fmtAlt?.(altSrc.altitude) || '—';
+    if (typeof ctx?.buildRowHtml === 'function' && rowObj) {
+      let html = ctx.buildRowHtml(rowObj, nowMs, offlineMeta);
+      // Tag row for group-section click handling (open last-known/live) and keep
+      // group identity. Keep data-key from buildRowHtml for age refresh/selection.
+      html = html.replace(
+        '<div class="aircraft',
+        `<div data-group-addr="${esc(addr)}" data-group-id="${esc(group.id)}" class="aircraft group-member`
+      );
+      // Normal rows carry action buttons (pin/group/comp) which are identical to
+      // the main list; no extra remove button is added so the card stays identical.
+      return html;
+    }
+  } catch (_) { /* fall back to card-shaped markup below */ }
+
+  let fallbackMeta = offlineMeta;
+  let fallbackAlt = '—';
+  let fallbackAge = '—';
+  let fallbackTs = '';
+  try {
+    const parts = rowObj
+      ? [ctx?.displayRegistration?.(rowObj), ctx?.displayModel?.(rowObj), ctx?.typeName?.(rowObj)].filter(Boolean)
+      : [];
+    if (live) {
+      const status = ctx?.getDisplayStatus?.(live);
+      fallbackMeta = (parts.length ? esc(parts.join(' · ')) : '')
+        + (status ? `<br><span style="color:var(--accent);font-weight:600">${esc(status)}</span>` : '');
+    } else {
+      const baseMeta = parts.length ? esc(parts.join(' · ')) : (offlineMeta ? '' : 'No saved position');
+      fallbackMeta = baseMeta + offlineMeta;
+    }
+    if (rowObj && Number.isFinite(rowObj.altitude)) fallbackAlt = ctx?.fmtAlt?.(rowObj.altitude) || '—';
+    const seenMs = rowObj ? (Number(ctx?.displaySeenMs?.(rowObj)) || Number(rowObj.receivedAtMs) || 0) : 0;
+    if (seenMs > 0) {
+      fallbackTs = ` data-ts="${seenMs}"`;
+      if (Number.isFinite(nowMs)) {
+        fallbackAge = ctx?.fmtAge?.(Math.max(0, Math.floor((nowMs - seenMs) / 1000))) || '—';
+      }
+    }
   } catch (_) {}
+  const color = rosterMemberColor(addr);
   return `<div class="aircraft group-member" data-group-addr="${esc(addr)}" data-group-id="${esc(group.id)}" data-key="${esc(addr)}" tabindex="0" role="option" aria-selected="false" aria-label="${esc(name)}">`
     + `<div class="stripe" style="background:${esc(color)}" title="${esc(group.name)}"></div>`
     + `<div><div class="callsign"><span class="track-dot" style="background:${esc(color)}" title="${esc(group.name)} track"></span>${esc(name)}</div>`
-    + `<div class="meta">${meta}${statusHtml}</div></div>`
-    + `<div class="alt group-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age"${ageAttrs}>${esc(age)}</span></div>`
-    + `<button type="button" class="group-remove" data-remove-group-member="${esc(addr)}" data-group-id="${esc(group.id)}" title="Remove ${esc(name)} from ${esc(group.name)}" aria-label="Remove ${esc(name)} from ${esc(group.name)}">×</button></div>`
+    + `<div class="meta">${fallbackMeta}</div></div>`
+    + `<div class="alt group-alt"><span>${esc(fallbackAlt)}</span><div class="age-row"><span class="age"${fallbackTs}>${esc(fallbackAge)}</span></div></div>`
     + `</div>`;
 }
 
@@ -1148,16 +1199,34 @@ export function renderGroupSections(nowMs) {
   // findAircraftByAddress scan per member per render (matters at 1000s of
   // members, and this runs on the 1s tick).
   const liveForms = new Map();
+  const offlineForms = new Map();
   try {
     for (const a of (ctx?.aircraftList?.() || [])) {
-      if (!a || a.__lastKnown) continue;
+      if (!a) continue;
+      const target = a.__lastKnown ? offlineForms : liveForms;
       for (const f of [a.address, a.liveLabel, a.ddbId, a.id]) {
         const k = f ? canonicalAddress(f) : '';
-        if (k && !liveForms.has(k)) liveForms.set(k, a);
+        if (k && !target.has(k)) target.set(k, a);
       }
     }
   } catch (_) {}
   const lastKnownForRow = addr => { try { return ctx?.lastKnownForAddress?.(addr) || null; } catch (_) { return null; } };
+  const offlineLastKnownFor = (addr, offlineCand) => {
+    const known = lastKnownForRow(addr);
+    if (known || !offlineCand) return known;
+    let registration = '', model = '', typeName = '';
+    try { registration = ctx?.displayRegistration?.(offlineCand) || ''; } catch (_) {}
+    try { model = ctx?.displayModel?.(offlineCand) || ''; } catch (_) {}
+    try { typeName = ctx?.typeName?.(offlineCand) || ''; } catch (_) {}
+    return {
+      raw: String(offlineCand.aprsPacket || ''),
+      seenMs: Number(ctx?.displaySeenMs?.(offlineCand)) || Number(offlineCand.receivedAtMs) || null,
+      aircraft: offlineCand,
+      registration,
+      model,
+      typeName,
+    };
+  };
   const rowNameFor = (addr, live, lastKnown) => {
     if (live) { try { return ctx?.displayName?.(live) || addr.toUpperCase(); } catch (_) {} }
     const lkA = lastKnown?.aircraft;
@@ -1186,8 +1255,10 @@ export function renderGroupSections(nowMs) {
     const liveRows = [];
     const offlineRows = [];
     for (const addr of g.members) {
-      const live = liveForms.get(canonicalAddress(addr)) || null;
-      const lastKnown = live ? null : lastKnownForRow(addr);
+      const key = canonicalAddress(addr);
+      const live = liveForms.get(key) || null;
+      const offlineCand = live ? null : (offlineForms.get(key) || null);
+      const lastKnown = live ? null : offlineLastKnownFor(addr, offlineCand);
       const row = { addr, live, lastKnown, name: rowNameFor(addr, live, lastKnown) };
       if (live) {
         liveRows.push(row);
@@ -1322,13 +1393,6 @@ function registerSectionsDom() {
       const reset = event.target.closest?.('[data-group-color-reset]');
       if (reset) { event.stopPropagation(); setGroupColor(reset.dataset.groupColorReset, null); try { ctx?.render?.(); } catch (_) {} return; }
       if (event.target.closest?.('[data-group-color]')) return; // picker click never toggles
-      const remove = event.target.closest?.('[data-remove-group-member]');
-      if (remove) {
-        event.stopPropagation();
-        removeGroupMember(remove.dataset.groupId, remove.dataset.removeGroupMember);
-        try { ctx?.render?.(); } catch (_) {}
-        return;
-      }
       const unarchiveBtn = event.target.closest?.('[data-group-unarchive]');
       if (unarchiveBtn) {
         event.stopPropagation();
@@ -1358,6 +1422,18 @@ function registerSectionsDom() {
         try { ctx?.render?.(); } catch (_) {}
         return;
       }
+      // Normal aircraft-row action buttons (identical card). Handle them here
+      // because this container is outside #aircraftList's click handler.
+      const trackColor = event.target.closest?.('.track-color-input');
+      if (trackColor) { event.stopPropagation(); return; }
+      const pinBtn = event.target.closest?.('.pin-btn');
+      if (pinBtn) { event.stopPropagation(); try { ctx?.togglePin?.(pinBtn.dataset.pin); } catch (_) {} return; }
+      const compAddBtn = event.target.closest?.('[data-comp-add]');
+      if (compAddBtn) { event.stopPropagation(); try { ctx?.toggleCompetitionPilot?.(compAddBtn.dataset.compAdd, event.target.closest('.aircraft')?.__compTaskId || undefined); } catch (_) {} return; }
+      const retrieveBtn = event.target.closest?.('[data-comp-retrieve]');
+      if (retrieveBtn) { event.stopPropagation(); try { ctx?.toggleCompetitionRetrieve?.(retrieveBtn.dataset.compRetrieve, event.target.closest('.aircraft')?.__compTaskId || undefined); } catch (_) {} return; }
+      const groupBtn = event.target.closest?.('[data-group]');
+      if (groupBtn) { event.stopPropagation(); try { ctx?.openGroupPicker?.(groupBtn, groupBtn.dataset.group); } catch (_) {} return; }
       const row = event.target.closest?.('[data-group-addr]');
       if (row) openGroupRow(row.dataset.groupAddr);
     });
@@ -1384,7 +1460,7 @@ function registerSectionsDom() {
         return;
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;
-      if (event.target.closest?.('[data-remove-group-member]')) return; // native button handles it
+      if (event.target.closest?.('.pin-btn, [data-comp-add], [data-comp-retrieve], [data-group], .track-color-input')) return; // native button handles it
       const row = event.target.closest?.('[data-group-addr]');
       if (!row) return;
       event.preventDefault();

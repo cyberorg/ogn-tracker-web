@@ -44,25 +44,38 @@ function rebuildAircraftArray() {
   const activeDeviceKeys = new Set();
 
   for (const [id, cached] of ctx.aprsCache().entries()) {
-    // Competition pilots stay in live data even when their last packet is
-    // older than the Active window, so their cards/standings do not vanish.
+    // Competition pilots and group members stay in live data even when their
+    // last packet is older than the Active window, so their cards do not vanish.
     // Cap at the last-known TTL so stale cache entries cannot live forever.
     const ageMs = now - cached.timestamp;
     let compKeep = false;
+    let groupKeep = false;
     if (ageMs > maxAgeMs) {
       // Alias-keyed packets may carry the device hex only inside the raw line.
       const parsed = ctx.parseAprsLineCached(cached.raw, cached.timestamp);
+      const forms = [cached.hex_id, cached.hexId, id, parsed?.ddbId, parsed?.address, parsed?.liveLabel, parsed?.id];
       const compHex = ctx.aircraftHexId(cached.hex_id) || ctx.aircraftHexId(cached.hexId) || ctx.aircraftHexId(id)
         || ctx.aircraftHexId(parsed?.ddbId) || ctx.aircraftHexId(parsed?.address);
       compKeep = !!compHex && ctx.compPilotIsInList(compHex) && ageMs <= ctx.LAST_KNOWN_TTL_MS();
+      if (!compKeep && ageMs <= ctx.LAST_KNOWN_TTL_MS()) {
+        const seenForms = new Set();
+        for (const f of forms) {
+          const k = f ? ctx.canonicalAddress(f) : '';
+          if (k) seenForms.add(k);
+        }
+        groupKeep = [...seenForms].some(k => !!ctx.isInAnyGroup?.(k));
+      }
     }
-    if (ageMs > maxAgeMs && !compKeep) { ctx.aprsCache().delete(id); continue; }
+    if (ageMs > maxAgeMs && !compKeep && !groupKeep) { ctx.aprsCache().delete(id); continue; }
     const a = ctx.parseAprsLineCached(cached.raw, cached.timestamp);
     if (!a) continue;
     if (a.__telemetryOnly) {
       telemetryOnly.push(a);
       continue;
     }
+    // Retained group members are past the active window: keep them as
+    // offline/last-known cards rather than live rows/markers.
+    if (groupKeep) a.__lastKnown = true;
     a.aprsPacket = cached.raw;
     a.aprsReceivedAt = cached.received_at;
     a.receiptAtMs = Number(cached.receipt) > 0 ? Number(cached.receipt) : a.receivedAtMs;
@@ -359,7 +372,7 @@ function groupIdsForLive(bounds) {
   };
   const present = new Map();
   for (const a of (ctx.aircraft || [])) {
-    if (!a) continue;
+    if (!a || a.__lastKnown) continue;
     for (const f of [a.address, a.liveLabel, a.ddbId, a.id]) {
       const k = f ? ctx.canonicalAddress(f) : '';
       if (k && !present.has(k)) present.set(k, a);
