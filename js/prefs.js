@@ -33,6 +33,9 @@ function syncNotifyState() {
   ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyGroupsEnabled;
   syncNotifyButtons();
   saveMenuPrefs();
+  // Bell tooltips depend on the master Groups preference; refresh the group
+  // header immediately instead of waiting for the next tick.
+  try { ctx.renderGroupSections?.(); } catch (_) {}
 }
 function saveMenuPrefs() {
   const layers = ctx.currentLayerSelection();
@@ -94,6 +97,9 @@ function applySavedMenuPrefs() {
     if (b.value === 'all') b.checked = useAll;
     else b.checked = !useAll && targetTypes.includes(b.value);
   });
+  // Persist the validated/pruned selection so removed/archived group IDs do
+  // not linger in savedTypes and silently return if a group is recreated.
+  ctx.savedTypes = useAll ? ['all'] : targetTypes;
 
   if ([...ctx.$('markerWindow').options].some(o => o.value === ctx.savedMarkerWindow)) {
     ctx.$('markerWindow').value = ctx.savedMarkerWindow;
@@ -131,6 +137,9 @@ function applySavedMenuPrefs() {
   // Restore the view mode on load and on reconnect (feed recovery, tab focus,
   // online event) so a 3D selection survives disconnects and reloads.
   if (ctx.savedViewMode !== ctx.viewMode3D()) ctx.setViewMode(ctx.savedViewMode);
+  // Persist the validated/pruned type list so stale group filter IDs do not
+  // remain in storage after an archive/delete.
+  try { saveMenuPrefs(); } catch (_) {}
 }
 function resetFilters(restoreDefaults = false) {
   if (restoreDefaults) {

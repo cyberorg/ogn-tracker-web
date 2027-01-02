@@ -39,8 +39,11 @@ function s3dUpdateMarkerStateClasses(item) {
   const stale = Number.isFinite(age) && age > ctx.liveSeenDotFreshMs(a);
   const speed = Number(a.speed);
   const landed = !stale && type !== 15 && Number.isFinite(speed) && speed < 5;
+  const lastKnown = !!(item._offlineLastKnown || a.__lastKnown || a.__offlineLastKnown);
   item.el.classList.toggle('stale', stale);
   item.el.classList.toggle('landed', landed);
+  item.el.classList.toggle('offline-last-known', lastKnown);
+  item.el.querySelector('.glider-wrap')?.classList.toggle('offline-last-known', lastKnown);
 }
 
 function s3dUpdateMarkerFx(item, px, py, pos = null) {
@@ -551,7 +554,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   let item = ctx.map3dDomMarkers().get(key);
   if (!item) {
     const el = document.createElement('div');
-    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.multiGroup ? ' multi-group' : ''}`;
+    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.multiGroup ? ' multi-group' : ''}${opts.offlineLastKnown ? ' offline-last-known' : ''}`;
     el.dataset.s3dKey = key;
     el.innerHTML = iconHtml;
     el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
@@ -609,12 +612,15 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     item = {
       el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
       popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false, _isCarMarker: !!opts.isCarMarker, _isWalkingMarker: !!opts.isWalkingMarker,
+      _offlineLastKnown: !!opts.offlineLastKnown,
       replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
       haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
 
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
     el.classList.toggle('s3d-walking-marker', !!opts.isWalkingMarker);
+    el.classList.toggle('offline-last-known', !!opts.offlineLastKnown);
+    item.el.querySelector('.glider-wrap')?.classList.toggle('offline-last-known', !!opts.offlineLastKnown);
     ctx.map3dDomMarkers().set(key, item);
     ctx.s3dMarkerGeometryDirty = true;
     ctx.s3dTriggerJustSelectedFx(item);
@@ -657,6 +663,11 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     if (opts.multiGroup != null) {
       item.el.classList.toggle('multi-group', !!opts.multiGroup);
       item.el.querySelector('.glider-wrap')?.classList.toggle('multi-group', !!opts.multiGroup);
+    }
+    if (opts.offlineLastKnown != null) {
+      item._offlineLastKnown = !!opts.offlineLastKnown;
+      item.el.classList.toggle('offline-last-known', !!opts.offlineLastKnown);
+      item.el.querySelector('.glider-wrap')?.classList.toggle('offline-last-known', !!opts.offlineLastKnown);
     }
     item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused');
     ctx.s3dTriggerJustSelectedFx(item);
@@ -1237,6 +1248,7 @@ function sync3DLive(aircraftList) {
       focused,
       selected,
       multiGroup,
+      offlineLastKnown: !!(a.__lastKnown || a.__offlineLastKnown),
       iconSig,
       // Car markers gate off the WebGL model in the arrow layer (see the
       // isRetrieveMarker gate there) so the DOM car SVG is the 3D marker.

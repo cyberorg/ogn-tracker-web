@@ -403,9 +403,10 @@ function liveMarkerIconSig(a, focused = false) {
     || (ctx.inAnyGroup?.(a.address) ? ctx.rosterMemberColor?.(a.address) : '') || '';
   const selected = ctx.selectedTracks().has(a.address) ? 1 : 0;
   const multiGroup = ctx.inMultipleGroups?.(a.address) ? 1 : 0;
+  const lastKnown = (a.__lastKnown || a.__offlineLastKnown) ? 1 : 0;
   // typeStripeColor covers competition per-pilot/fleet colours (not in
   // trackColor) so a comp colour change rebuilds the 2D marker icon.
-  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${multiGroup}_${ctx.displayName(a)}_${liveSeenDotClass(a)}_${ctx.typeStripeColor(a)}`;
+  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${multiGroup}_${lastKnown}_${ctx.displayName(a)}_${liveSeenDotClass(a)}_${ctx.typeStripeColor(a)}`;
   if (!focused) return base;
   const hudText = ctx.shouldShowLiveHud(a) ? ctx.liveFocusHudText(a) : 'none';
   return `${base}_focus_${hudText}`;
@@ -464,6 +465,7 @@ function markerIcon(a, opts = {}) {
   // multi-group '+' badge rides alongside the device-count badge.
   const selected = ctx.selectedTracks().has(a.address);
   const multiGroup = !!ctx.inMultipleGroups?.(a.address);
+  const lastKnown = !!(a.__lastKnown || a.__offlineLastKnown);
   const markerColor = ctx.resolveCssColor(isRetrieve ? '#f59e0b' : ctx.typeStripeColor(a), ctx.THEME().accent);
   const trackColor = ctx.selectedTracks().get(a.address)?.color
     || (ctx.inAnyGroup?.(a.address) ? ctx.rosterMemberColor?.(a.address) : '') || ctx.THEME().accent;
@@ -494,9 +496,12 @@ function markerIcon(a, opts = {}) {
   // Always rendered; CSS shows it only under a .multi-group ancestor (3D
   // toggles the class on the outer element without rebuilding the icon).
   const multiBadgeHtml = '<span class="multi-group-badge" aria-hidden="true">+</span>';
+  const lastKnownBadgeHtml = lastKnown
+    ? '<span class="last-known-badge" title="Last known position" aria-hidden="true">◷</span>'
+    : '';
   return L.divIcon({
-    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${multiBadgeHtml}${countBadgeHtml}${nameHtml}${showHud ? ctx.focusHudHtml(ctx.liveFocusHudText(a)) : ''}</div>`
+    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}${lastKnown ? ' offline-last-known' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
+    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}${lastKnown ? ' offline-last-known' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${multiBadgeHtml}${countBadgeHtml}${lastKnownBadgeHtml}${nameHtml}${showHud ? ctx.focusHudHtml(ctx.liveFocusHudText(a)) : ''}</div>`
   });
 }
 export { markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon };
@@ -910,19 +915,31 @@ function setS3dMarkerSize(size) {
   if (liveCtx.map3dActive()) liveCtx.sync3DTracks();
   if (liveCtx.s3dTrueScaleEnabled && (!liveCtx.map() || liveCtx.map().getZoom() < 15)) liveCtx.showToast('True scale on: aircraft are real-size — zoom in to 16+ to see them.', 3600);
 }
-function showLastKnownAlertMarker(a, html) {
+function showLastKnownAlertMarker(a, html, opts = {}) {
   liveCtx.clearLastKnownAlertVisuals();
-  liveCtx.lastKnownAlert3DData = a;
-  liveCtx.lastKnownAlertPopupHtml = html;
+  const add2D = opts?.add2D !== false;
+  const add3D = opts?.add3D !== false;
+  if (add3D) {
+    liveCtx.lastKnownAlert3DData = a;
+    liveCtx.lastKnownAlertPopupHtml = html;
+  }
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return;
-  try {
-    liveCtx.lastKnownAlertMarker2D = L.marker([a.lat, a.lon], {
-      icon: liveCtx.markerIcon(a),
-      zIndexOffset: 1200,
-      keyboard: false
-    }).addTo(liveCtx.map());
-  } catch (_) {}
-  liveCtx.upsertLastKnownAlert3D();
+  if (add2D) {
+    try {
+      const marker = L.marker([a.lat, a.lon], {
+        icon: liveCtx.markerIcon(a),
+        zIndexOffset: 1200,
+        keyboard: false
+      });
+      marker.on('click', ev => {
+        try { if (ev?.originalEvent) L.DomEvent.stopPropagation(ev.originalEvent); } catch (_) {}
+        try { liveCtx.openLastKnownAlertPopup2D?.(a, html); } catch (_) {}
+      });
+      marker.addTo(liveCtx.map());
+      liveCtx.lastKnownAlertMarker2D = marker;
+    } catch (_) {}
+  }
+  if (add3D) liveCtx.upsertLastKnownAlert3D();
 }
 function isActiveSelectionMarker(marker) {
   if (!marker || liveCtx.replayActive()) return false;

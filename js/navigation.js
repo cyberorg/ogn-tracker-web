@@ -508,15 +508,19 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
   if (typeof ctx.replayActive() !== 'undefined' && ctx.replayActive()) return false;
   address = ctx.canonicalAddress(address);
   if (!address) return false;
-  if (ctx.followedAddress() && ctx.followedAddress() !== address) {
+  const a = ctx.findAircraftByAddress(address) || fallbackAircraft;
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
+  // Live records are normalized to their CRC hex even when a caller passed a
+  // stored Flymaster/alias key; resolve marker keys from the aircraft so the
+  // live marker + popup are found instead of creating a search-result duplicate.
+  const markerAddress = ctx.canonicalAddress(a.address) || address;
+  if (ctx.followedAddress() && ctx.followedAddress() !== address && ctx.followedAddress() !== markerAddress) {
     // Stop live follow so it cannot fight this popup's camera move.
     ctx.toggleFollow(ctx.followedAddress(), { noFocus: true });
   }
-  const a = ctx.findAircraftByAddress(address) || fallbackAircraft;
-  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) return false;
-  const m = ctx.markers().get(address);
+  const m = ctx.markers().get(markerAddress) || ctx.markers().get(address);
   const use3D = ctx.map3dReady() && ctx.map3dActive();
-  const key3D = `live:${address}`;
+  const key3D = `live:${markerAddress}`;
   const has3DMarker = use3D && ctx.map3dDomMarkers().has(key3D);
   const ground = L.latLng(a.lat, a.lon);
   const centerAndOpen = () => {
@@ -581,7 +585,7 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
       // without a DOM marker: a stale wind-aloft station (or a 24h search hit)
       // has no live 3D marker, but its popup can still be shown and positioned.
       if (has3DMarker) {
-        const leafletMarker = m || ctx.searchResultMarkers().get(address);
+        const leafletMarker = m || ctx.searchResultMarkers().get(markerAddress) || ctx.searchResultMarkers().get(address);
         if (leafletMarker?.isPopupOpen?.()) ctx.map().closePopup(leafletMarker.getPopup());
       }
       ctx.s3dOpenPopupForKey(key3D, a);
@@ -597,7 +601,7 @@ function openAircraftOnMap(address, fallbackAircraft = null, zoom3DOverride = nu
         const popupEl = st?.popup?.getElement?.();
         if (popupEl?.isConnected) ctx.s3dPositionPopup(popupEl);
         else {
-          const popupMarker = ctx.markers().get(address) || ctx.searchResultMarkers().get(address);
+          const popupMarker = ctx.markers().get(markerAddress) || ctx.markers().get(address) || ctx.searchResultMarkers().get(markerAddress) || ctx.searchResultMarkers().get(address);
           if (popupMarker?.isPopupOpen?.()) ctx.centerPopupInView(popupMarker);
         }
       });

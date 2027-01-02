@@ -300,4 +300,65 @@ console.log('== unit tests (groups) ==');
   assert.equal(b.notify, false);
 }
 
+// Move up/down skips archived groups so an active move is never a visual no-op.
+{
+  const { groups } = await freshGroups();
+  const a = groups.createGroup('ActiveA', { members: ['aa0001'] });
+  const b = groups.createGroup('ArchivedB', { members: ['bb0002'] });
+  const c = groups.createGroup('ActiveC', { members: ['cc0003'] });
+  groups.setGroupArchived(b.id, true);
+  assert.equal(groups.moveGroup(c.id, -1), true);
+  const vis = groups.groupsList().filter(g => !g.archived).map(g => g.name);
+  assert.deepEqual(vis, ['ActiveC', 'ActiveA'], 'active C moves above active A across archived B');
+  assert.equal(groups.moveGroup(c.id, -1), false, 'already first active group');
+  assert.equal(groups.groupsList().find(g => g.id === b.id).archived, true);
+  assert.ok(a && c && b);
+}
+
+// Paste: realistic names containing digits are not silently accepted as IDs.
+{
+  const { groups } = await freshGroups();
+  const { ids, dropped } = groups.membersFromPaste(
+    'Pilot123 Team2027 Cafe dead fly7197_746823x bircom:b1',
+    () => null,
+  );
+  assert.deepEqual(ids, ['fly7197_746823x', 'bircom:b1']);
+  assert.deepEqual(dropped, ['Pilot123', 'Team2027', 'Cafe', 'dead']);
+  assert.equal(groups.cleanGroupName('🚀'.repeat(40)) !== null, true, '40 code points accepted (matches PHP mb_strlen)');
+  assert.equal(groups.cleanGroupName('🚀'.repeat(41)), null);
+}
+
+// Share payloads omit personal notification preferences; shared imports can
+// explicitly refuse to adopt notify while local JSON import keeps it.
+{
+  const { groups } = await freshGroups();
+  const g = groups.createGroup('Notify Team', { members: ['aa0001'], notify: true });
+  const payload = groups.buildShareGroups(null);
+  assert.equal(payload.length, 1);
+  assert.equal('notify' in payload[0], false, 'shared roster carries no bell preference');
+  const res = groups.importSharedGroups(
+    [{ name: 'Incoming', notify: true, members: ['bb0002'] }],
+    { adoptNotify: false },
+  );
+  assert.deepEqual(res, { added: 1, merged: 0, skipped: 0 });
+  const incoming = groups.groupsList().find(x => x.name === 'Incoming');
+  assert.equal(incoming.notify, false, 'shared import does not arm a bell');
+  const merged = groups.importSharedGroups(
+    [{ name: 'Notify Team', notify: true, members: ['cc0003'] }],
+    { adoptNotify: false },
+  );
+  assert.deepEqual(merged, { added: 0, merged: 1, skipped: 0 });
+  assert.equal(g.notify, true, 'existing local bell is preserved');
+}
+
+// Diff labels mention unarchive and colour-only merges (fresh members 0).
+{
+  const { groups } = await freshGroups();
+  const g = groups.createGroup('Vault', { members: ['aa0001'], color: null });
+  groups.setGroupArchived(g.id, true);
+  const label = groups.groupsShareDiffLabel([{ name: 'Vault', color: '#112233', members: ['aa0001'] }]);
+  assert.match(label || '', /unarchived/);
+  assert.match(label || '', /colour added/);
+}
+
 console.log('unit-groups: ok');

@@ -3289,7 +3289,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $pragma = $db->query('PRAGMA table_info(competitions)');
             while ($pragma && ($col = $pragma->fetchArray(SQLITE3_ASSOC))) $compCols[$col['name']] = true;
         } catch (Throwable $e) {}
-        if (!$compCols || array_diff_key(array_flip(['results_json', 'results_built_at', 'participants_json', 'seed_json', 'snapshot_bin']), $compCols)) {
+        $needCompFinalCol = !isset($compCols['results_final_at']);
+        if (!$compCols || array_diff_key(array_flip(['results_json', 'results_built_at', 'results_final_at', 'participants_json', 'seed_json', 'snapshot_bin']), $compCols)) {
             $db->exec('CREATE TABLE IF NOT EXISTS competitions (
             id TEXT PRIMARY KEY,
             name TEXT NOT NULL,
@@ -3313,20 +3314,29 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             // lightweight migration for cached results
             try { $db->exec('ALTER TABLE competitions ADD COLUMN results_json TEXT'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN results_built_at INTEGER'); } catch (Throwable $e) {}
+            try { $db->exec('ALTER TABLE competitions ADD COLUMN results_final_at INTEGER'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN participants_json TEXT'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN seed_json TEXT'); } catch (Throwable $e) {}
             try { $db->exec('ALTER TABLE competitions ADD COLUMN snapshot_bin BLOB'); } catch (Throwable $e) {}
+            if ($needCompFinalCol) {
+                // Backfill existing final payloads: final results are retained
+                // until 24 h after they were published (the build timestamp).
+                try {
+                    $db->exec("UPDATE competitions SET results_final_at = results_built_at, expires_at = results_built_at + 86400 WHERE results_final_at IS NULL AND results_built_at IS NOT NULL AND results_json LIKE '%\"final\":true%'");
+                } catch (Throwable $e) {}
+            }
         }
         // Purge expired only when at least one row qualifies — otherwise skip
-        // the write transaction entirely.
+        // the write transaction entirely. Final results expire 24 h after
+        // publication even if an older row's expires_at was extended.
         $hasExpired = false;
         try {
-            $q = $db->prepare('SELECT 1 FROM competitions WHERE expires_at < :now LIMIT 1');
+            $q = $db->prepare('SELECT 1 FROM competitions WHERE expires_at < :now OR (results_final_at IS NOT NULL AND results_final_at > 0 AND results_final_at + 86400 <= :now) LIMIT 1');
             $q->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $hasExpired = $q->execute()->fetchArray(SQLITE3_NUM) !== false;
         } catch (Throwable $e) {}
         if ($hasExpired) {
-            $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now');
+            $del = $db->prepare('DELETE FROM competitions WHERE expires_at < :now OR (results_final_at IS NOT NULL AND results_final_at > 0 AND results_final_at + 86400 <= :now)');
             $del->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $del->execute();
         }
@@ -4772,9 +4782,12 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 if ($st !== 'total' && isset($summary[$st])) $summary[$st]++;
             }
             $payload = ['unofficial'=>true,'final'=>$final,'built_at'=>$compNow,'results_hash'=>$resultsHash,'seed'=>$seedPayload,'source_window'=>['from'=>$fromTs,'to'=>$toTs],'track_count'=>count($devices),'closed_silent'=>$closedSilent,'rows'=>$rowsOut,'summary'=>$summary];
-            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, snapshot_bin=:snap WHERE id=:id');
+            $st = $db->prepare('UPDATE competitions SET results_json=:r, results_built_at=:t, results_final_at=:f, expires_at=COALESCE(:exp, expires_at), snapshot_bin=:snap WHERE id=:id');
             $st->bindValue(':r', json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE), SQLITE3_TEXT);
             $st->bindValue(':t', $compNow, SQLITE3_INTEGER);
+            $st->bindValue(':f', $final ? $compNow : SQLITE3_NULL, $final ? SQLITE3_INTEGER : SQLITE3_NULL);
+            // Final results are cleared 24 h after publication.
+            $st->bindValue(':exp', $final ? ($compNow + 86400) : SQLITE3_NULL, $final ? SQLITE3_INTEGER : SQLITE3_NULL);
             $st->bindValue(':snap', $snapBlob, $snapBlob === null ? SQLITE3_NULL : SQLITE3_BLOB);
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->execute();
@@ -4836,7 +4849,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
             $id = trim((string)$_GET['competition_id']);
             // Explicit columns: snapshot_bin (multi-MB) has its own endpoint
             // below and must not be copied on every 15 s override poll.
-            $st = $db->prepare('SELECT id,name,task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at,pilot_overrides_json,participants_json,results_json,results_built_at FROM competitions WHERE id = :id AND expires_at >= :now LIMIT 1');
+            $st = $db->prepare('SELECT id,name,task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at,pilot_overrides_json,participants_json,results_json,results_built_at,results_final_at FROM competitions WHERE id = :id AND expires_at >= :now AND (results_final_at IS NULL OR results_final_at <= 0 OR results_final_at + 86400 > :now) LIMIT 1');
             $st->bindValue(':id', $id, SQLITE3_TEXT);
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $row = $st->execute()->fetchArray(SQLITE3_ASSOC);
@@ -4950,6 +4963,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 'participants' => $participantsOut,
                 'results' => $resultsOut,
                 'results_built_at' => $row['results_built_at'] !== null ? (int)$row['results_built_at'] : null,
+                'final_at' => $row['results_final_at'] !== null ? (int)$row['results_final_at'] : null,
                 'created_at' => (int)$row['created_at'], 'expires_at' => (int)$row['expires_at'],
             ]], JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
             exit;
@@ -4982,7 +4996,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
 
         if (isset($_GET['competitions'])) {
             $rows = [];
-            $st = $db->prepare('SELECT id,name,CASE WHEN COALESCE(starts_at,0) <= 0 THEN task_json ELSE \'\' END AS task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at FROM competitions WHERE expires_at >= :now ORDER BY starts_at DESC, created_at DESC LIMIT 200');
+            $st = $db->prepare('SELECT id,name,CASE WHEN COALESCE(starts_at,0) <= 0 THEN task_json ELSE \'\' END AS task_json,center_lat,center_lon,starts_at,ends_at,turnpoint_count,distance_km,created_at,expires_at,results_final_at FROM competitions WHERE expires_at >= :now AND (results_final_at IS NULL OR results_final_at <= 0 OR results_final_at + 86400 > :now) ORDER BY starts_at DESC, created_at DESC LIMIT 200');
             $st->bindValue(':now', $compNow, SQLITE3_INTEGER);
             $res = $st->execute();
             while ($r = $res->fetchArray(SQLITE3_ASSOC)) {
@@ -5013,6 +5027,7 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     'turnpoint_count'=>$r['turnpoint_count']!==null?(int)$r['turnpoint_count']:null,
                     'distance_km'=>$r['distance_km']!==null?(float)$r['distance_km']:null,
                     'created_at'=>(int)$r['created_at'], 'expires_at'=>(int)$r['expires_at'],
+                    'final_at'=>$r['results_final_at'] !== null ? (int)$r['results_final_at'] : null,
                 ];
             }
             echo json_encode(['competitions' => $rows], JSON_UNESCAPED_SLASHES);
@@ -5190,7 +5205,8 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                 $participantsJson = json_encode($clean, JSON_UNESCAPED_SLASHES | JSON_INVALID_UTF8_SUBSTITUTE);
                 if ($participantsJson === false || strlen($participantsJson) > 400000) $participantsJson = ($row['participants_json'] ?? null);
             }
-            $expiresAt = max($startsAt, (int)$row['created_at'], $compNow) + 24*3600;
+            $finalAt = isset($row['results_final_at']) ? (int)$row['results_final_at'] : 0;
+            $expiresAt = $finalAt > 0 ? ($finalAt + 86400) : (max($startsAt, (int)$row['created_at'], $compNow) + 24*3600);
             // A changed task geometry invalidates the replay snapshot blob;
             // override/participant-only pushes keep it (clients fill any
             // newly flagged pilots with empty entries at adoption time).
@@ -6182,7 +6198,13 @@ if (isset($_GET['share_put'])) {
         if (!$invalidGroups) {
             foreach ($rawGroups as $g) {
                 if (!is_array($g) || !isset($g['name']) || !is_string($g['name'])) { $invalidGroups = true; break; }
-                $gName = trim($g['name']);
+                // Mirror JS cleanGroupName(): strip control chars, collapse
+                // whitespace, trim, then enforce the 40-character cap.
+                $gName = preg_replace('/[\x{0000}-\x{001F}\x{007F}-\x{009F}]+/u', ' ', $g['name']);
+                if (!is_string($gName)) { $invalidGroups = true; break; }
+                $gName = preg_replace('/\s+/u', ' ', $gName);
+                if (!is_string($gName)) { $invalidGroups = true; break; }
+                $gName = trim($gName);
                 $gNameLen = function_exists('mb_strlen') ? mb_strlen($gName) : strlen($gName);
                 if ($gNameLen < 1 || $gNameLen > 40) { $invalidGroups = true; break; }
                 $gColor = null;

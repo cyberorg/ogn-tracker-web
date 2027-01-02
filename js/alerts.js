@@ -100,7 +100,8 @@ function jumpToAlertAddress(address) {
       ctx.map().setView([item.lat, item.lon], Math.max(ctx.map().getZoom(), ctx.ALERT_FOCUS_ZOOM()));
       // Defer until after the view move so Leaflet doesn't close/auto-pan it.
       requestAnimationFrame(() => {
-        L.popup({ ...ctx.POPUP_OPTIONS(), maxWidth: 360 })
+        if (ctx.openLastKnownAlertPopup2D) ctx.openLastKnownAlertPopup2D(alertA, alertHtml);
+        else L.popup({ ...ctx.POPUP_OPTIONS(), maxWidth: 360 })
           .setLatLng([item.lat, item.lon])
           .setContent(alertHtml)
           .openOn(ctx.map());

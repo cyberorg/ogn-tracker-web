@@ -95,9 +95,11 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const compDotColor = !dotEntry && inCompList && rType !== 15 && !ctx.compIsRetrieve(a.address)
     ? (ctx.compMemberColor?.(a.address) || null) : null;
   const dotColor = dotEntry ? dotEntry.color : compDotColor;
-  const dotTarget = trackEntry ? 'aircraft and track' : (groupEntry ? 'group marker' : 'competition pilot');
+  const dotTitle = trackEntry
+    ? 'Change aircraft and track colour'
+    : (groupEntry ? 'Change member marker colour (overrides group colour)' : 'Change competition pilot colour');
   const trackDotHtml = (dotEntry || compDotColor)
-    ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotColor)}" title="Change ${dotTarget} colour" aria-label="Change colour for ${nameText}">`
+    ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotColor)}" title="${dotTitle}" aria-label="Change colour for ${nameText}">`
     : '';
   // Members keep an active flag wherever they are; non-members only get the
   // "add" affordance while inside the task area.

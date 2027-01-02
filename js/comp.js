@@ -37,13 +37,15 @@ let taskPrefs = (() => {
   } catch (_) { return { ...TASK_DEFAULT_PREFS }; }
 })();
 function saveTaskPrefs() { try { localStorage.setItem(TASK_PREFS_STORAGE_KEY, JSON.stringify(taskPrefs)); } catch (_) {} }
-// Client-side task retention (user decision Dec 2026): a saved competition
-// is cleared once its task end is more than 24h past — the same basis as the
-// server's shared-task expiry (ends_at + 24h). Future tasks are never
-// cleared; tasks with no determinable end fall back to SSS+6h (or now+6h)
-// via taskEndMs, so they survive too.
-function compTaskExpired(task, nowMs = Date.now()) {
+// Client-side task retention: final results are kept 24 h after publication
+// (server results.final built_at); otherwise a saved competition is cleared
+// once its task end is more than 24h past — the same basis as the server's
+// shared-task expiry. Future tasks are never cleared; tasks with no
+// determinable end fall back to SSS+6h (or now+6h) via taskEndMs.
+function compTaskExpired(task, nowMs = Date.now(), cachedResults = null) {
   if (!task) return false;
+  const finalBuiltSec = cachedResults?.final ? Number(cachedResults.built_at) || 0 : 0;
+  if (finalBuiltSec > 0) return nowMs >= finalBuiltSec * 1000 + 86400000;
   const end = taskEndMs(task);
   return Number.isFinite(end) && nowMs > end + 86400000;
 }
@@ -51,12 +53,13 @@ function readSavedTasks() {
   try {
     const raw = JSON.parse(localStorage.getItem(TASKS_STORAGE_KEY) || 'null');
     if (!Array.isArray(raw)) return [];
+    const nowMs = Date.now();
     return raw.map((t, i) => {
       if (!t || typeof t !== 'object' || !t.task) return null;
       const task = renormalizeTaskDistances(t.task);
       repairTaskStartFromGate(task);
       return { id: String(t.id || ('task' + i)), serverId: t.serverId || null, serverExpiresAt: Number(t.serverExpiresAt) || null, name: String(t.name || 'Task').slice(0, 80), task, enabled: t.enabled !== false, cachedResults: t.cachedResults || null, pilotOverrides: t.pilotOverrides || null, visible: t.visible === true, color: (typeof t.color === 'string' && /^#[0-9a-f]{6}$/i.test(t.color)) ? t.color : null };
-    }).filter(e => e && !compTaskExpired(e.task));
+    }).filter(e => e && !compTaskExpired(e.task, nowMs, e.cachedResults));
   } catch (_) { return []; }
 }
 let savedTasks = readSavedTasks();
@@ -182,7 +185,7 @@ function reactivateTaskFromMapLayer() {
   const targetId = snap?.activeId || lastActiveTaskId;
   if (!targetId) return;
   const entry = savedTasks.find(t => t.id === targetId);
-  if (!entry || compTaskExpired(entry.task)) return;
+  if (!entry || compTaskExpired(entry.task, Date.now(), entry.cachedResults)) return;
   activeTaskId = targetId;
   saveActiveTaskId();
   if (snap && Array.isArray(snap.visibleIds) && snap.visibleIds.length) {
@@ -1539,7 +1542,8 @@ function checkAirtribuneExpiry() {
 function pruneExpiredSavedTasks() {
   if (!savedTasks.length) return;
   const replayingTaskId = (compReplayTaskId && ctx?.replayActive) ? compReplayTaskId : null;
-  const kept = savedTasks.filter(e => e && (!compTaskExpired(e.task) || e.id === replayingTaskId));
+  const nowMs = Date.now();
+  const kept = savedTasks.filter(e => e && (!compTaskExpired(e.task, nowMs, e.cachedResults) || e.id === replayingTaskId));
   if (kept.length === savedTasks.length) return;
   const activePruned = !!(activeTaskId && !kept.some(e => e.id === activeTaskId));
   savedTasks = kept;
@@ -6711,9 +6715,32 @@ function fmtSharedTimer(startsSec, nowSec) {
   const pad = n => String(n).padStart(2, '0');
   return `${d >= 0 ? 'T−' : 'T+'}${Math.floor(s / 3600)}:${pad(Math.floor(s / 60) % 60)}:${pad(s % 60)}`;
 }
-function sharedTaskIsLive(startsSec, endsSec, expiresSec, nowSec) {
-  if (!startsSec || nowSec < startsSec) return false;
-  return endsSec ? nowSec <= endsSec : (expiresSec ? nowSec < expiresSec : false);
+const COMP_SHARED_END_FALLBACK_SEC = 6 * 3600;
+const COMP_FINAL_RETENTION_SEC = 24 * 3600;
+// Shared rows carry ends_at only when the task has an explicit deadline; the
+// client scores the task until taskEndMs = explicit end or SSS + 6h, so the
+// shared dot uses the same window.
+function sharedTaskEndSec(startsSec, endsSec) {
+  const starts = Number(startsSec) || 0;
+  const ends = Number(endsSec) || 0;
+  if (ends > 0) return ends;
+  return starts > 0 ? starts + COMP_SHARED_END_FALLBACK_SEC : 0;
+}
+function sharedTaskIsLive(startsSec, endsSec, nowSec) {
+  const starts = Number(startsSec) || 0;
+  const end = sharedTaskEndSec(starts, endsSec);
+  return starts > 0 && end > 0 && nowSec >= starts && nowSec < end;
+}
+function sharedTaskHasEnded(startsSec, endsSec, nowSec) {
+  const starts = Number(startsSec) || 0;
+  const end = sharedTaskEndSec(starts, endsSec);
+  return starts > 0 && end > 0 && nowSec >= end;
+}
+// Final results are published once the server stamps results_final_at
+// (results.built_at with final:true); keep the shared row 24 h after that.
+function sharedFinalExpired(row, nowSec) {
+  const finalAt = Number(row?.final_at) || 0;
+  return finalAt > 0 && nowSec >= finalAt + COMP_FINAL_RETENTION_SEC;
 }
 // New-competition banner (mirrors the emergency banner): shown for the
 // newest published task that has not ended, is not already active, and was
@@ -6723,6 +6750,7 @@ function sharedTaskIsLive(startsSec, endsSec, expiresSec, nowSec) {
 const COMP_BANNER_SEEN_KEY = 'ogn_comp_banner_seen_v1';
 let compBannerTasks = []; // [{id, starts, name}] tasks shown in new-comp banner
 let sharedListSig = ''; // signature of the rows renderSharedTaskList last painted
+let sharedTaskRows = []; // last fetched shared rows (used to re-render on expiry)
 function compBannerSeenIds() {
   try { const v = JSON.parse(localStorage.getItem(COMP_BANNER_SEEN_KEY) || '[]'); return new Set(Array.isArray(v) ? v.map(String) : []); } catch (_) { return new Set(); }
 }
@@ -6816,7 +6844,10 @@ function updateCompNewBanner(rows) {
   const nowSec = Math.floor(Date.now() / 1000);
   const candidates = rows.filter(r => {
     if (!r?.id || r.id === activeServerId) return false;
+    if (sharedFinalExpired(r, nowSec)) return false;
+    const starts = Number(r.starts_at) || 0;
     const ends = Number(r.ends_at) || 0;
+    if (starts > 0) return !sharedTaskHasEnded(starts, ends, nowSec);
     return !(ends && nowSec > ends);
   });
   if (!candidates.length) { hideCompBanner(); return; }
@@ -6884,16 +6915,26 @@ $('compReplayBannerClose')?.addEventListener('click', () => {
 });
 function tickSharedTimers() {
   const nowSec = Math.floor(Date.now() / 1000);
-  document.querySelectorAll('#sharedTaskList [data-starts]').forEach(btn => {
+  let headerExpired = false;
+  document.querySelectorAll('#sharedTaskList [data-shared-task]').forEach(btn => {
     const starts = Number(btn.dataset.starts) || 0;
+    const finalAt = Number(btn.dataset.finalAt) || 0;
+    if (finalAt > 0 && nowSec >= finalAt + COMP_FINAL_RETENTION_SEC) { headerExpired = true; return; }
     const timerEl = btn.querySelector('.comp-shared-timer');
     if (timerEl) {
       const txt = fmtSharedTimer(starts, nowSec);
       if (timerEl.textContent !== txt) timerEl.textContent = txt;
     }
     const dot = btn.querySelector('.comp-live-dot');
-    if (dot) dot.hidden = !sharedTaskIsLive(starts, Number(btn.dataset.ends) || 0, Number(btn.dataset.expires) || 0, nowSec);
+    if (dot) {
+      const ends = Number(btn.dataset.ends) || 0;
+      const live = sharedTaskIsLive(starts, ends, nowSec);
+      const ended = sharedTaskHasEnded(starts, ends, nowSec);
+      dot.hidden = !(live || ended);
+      dot.classList.toggle('is-ended', ended);
+    }
   });
+  if (headerExpired && sharedTaskRows.length) renderSharedTaskList(sharedTaskRows);
   document.querySelectorAll('#compBanner [data-banner-starts]').forEach(el => {
     const starts = Number(el.dataset.bannerStarts) || 0;
     if (!starts) return;
@@ -6910,8 +6951,11 @@ function renderSharedTaskList(rows) {
   const list = $('sharedTaskList');
   const block = $('sharedBlock');
   if (!list) return;
-  sharedListSig = rows.map(r => `${r.id}|${r.created_at || 0}|${r.starts_at || 0}|${r.ends_at || 0}`).join(',');
-  if (!rows.length) {
+  sharedTaskRows = Array.isArray(rows) ? rows : [];
+  sharedListSig = sharedTaskRows.map(r => `${r.id}|${r.created_at || 0}|${r.starts_at || 0}|${r.ends_at || 0}`).join(',');
+  const nowSec = Math.floor(Date.now() / 1000);
+  const shownRows = sharedTaskRows.filter(r => !sharedFinalExpired(r, nowSec));
+  if (!shownRows.length) {
       // Always-visible block, but an empty list stays compact: the block
       // collapses to just its (non-toggle) title + loader row.
       list.innerHTML = '<span class="airspace-empty">No shared competitions (24h).</span>';
@@ -6919,18 +6963,19 @@ function renderSharedTaskList(rows) {
       return;
     }
     if (block) block.hidden = false;
-    const nowSec = Math.floor(Date.now() / 1000);
-    list.innerHTML = rows.map(r => {
+    list.innerHTML = shownRows.map(r => {
       const starts = Number(r.starts_at) || 0;
       const ends = Number(r.ends_at) || 0;
+      const finalAt = Number(r.final_at) || 0;
       const timer = starts ? `<span class="comp-shared-timer" data-starts="${starts}">${fmtSharedTimer(starts, nowSec)}</span>` : '';
       const meta = [timer, r.distance_km ? (Number(r.distance_km).toFixed(1)+'km') : ''].filter(Boolean).join(' · ');
       const canDelete = !!getTaskPublishToken(r.id) || !!String($('compAdminToken')?.value||'').trim();
-      const live = sharedTaskIsLive(starts, ends, Number(r.expires_at) || 0, nowSec);
-    const isActiveShared = getActiveTaskEntry()?.serverId === r.id;
+      const live = sharedTaskIsLive(starts, ends, nowSec);
+      const ended = sharedTaskHasEnded(starts, ends, nowSec);
+      const isActiveShared = getActiveTaskEntry()?.serverId === r.id;
       // Name shrinks/ellipsizes; meta (T± timer + km) never clips — the old
       // single-text pill capped at 150px hid the timer on long-named tasks.
-      return `<span class="bookmark-item airspace-item${isActiveShared ? ' is-active' : ''}"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" title="Load ${ctx.esc(r.name||'Task')}"${isActiveShared ? ' aria-current="true"' : ''}><span class="comp-live-dot" ${live ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
+      return `<span class="bookmark-item airspace-item${isActiveShared ? ' is-active' : ''}"><button type="button" class="bookmark-pill" data-shared-task="${ctx.esc(r.id)}" data-starts="${starts}" data-ends="${ends}" data-expires="${Number(r.expires_at) || 0}" data-final-at="${finalAt}" title="Load ${ctx.esc(r.name||'Task')}"${isActiveShared ? ' aria-current="true"' : ''}><span class="comp-live-dot${ended ? ' is-ended' : ''}" ${live || ended ? '' : 'hidden'}></span><span class="comp-shared-name">${ctx.esc(r.name||'Task')}</span>${meta?`<span class="comp-shared-meta">· ${meta}</span>`:''}</button>${canDelete?`<button type="button" class="bookmark-delete icon-close" data-shared-delete="${ctx.esc(r.id)}" title="Delete shared competition" aria-label="Delete">×</button>`:''}</span>`;
     }).join('');
 }
 async function loadSharedCompetitions() {

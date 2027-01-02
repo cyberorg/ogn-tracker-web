@@ -31,11 +31,13 @@ let archivedCollapsed = true; // Archived subsection starts collapsed (session-o
 const showAllGroupIds = new Set();
 let sectionsSig = '';
 
+let storageWriteFailed = false;
+
 function storageGet(key) {
   try { return localStorage.getItem(key); } catch (_) { return null; }
 }
 function storageSet(key, value) {
-  try { localStorage.setItem(key, value); } catch (_) {}
+  try { localStorage.setItem(key, value); return true; } catch (_) { return false; }
 }
 
 function bumpVersion() {
@@ -44,15 +46,22 @@ function bumpVersion() {
 
 function saveGroups() {
   bumpVersion();
+  let ok = false;
   try {
-    storageSet(GROUPS_STORAGE_KEY, JSON.stringify({
+    ok = storageSet(GROUPS_STORAGE_KEY, JSON.stringify({
       version: 1,
       groups: groups.map(g => ({
         id: g.id, name: g.name, color: g.color, notify: g.notify,
         archived: g.archived, members: [...g.members],
       })),
     }));
-  } catch (_) {}
+  } catch (_) { ok = false; }
+  if (!ok && !storageWriteFailed) {
+    storageWriteFailed = true;
+    try { ctx?.showToast?.('Could not save groups — browser storage is full.', 3200); } catch (_) {}
+  } else if (ok) {
+    storageWriteFailed = false;
+  }
 }
 
 function notifyGroupsChanged() {
@@ -104,7 +113,9 @@ function memberMatches(stored, keys) {
 // --- validation (pure) ---
 export function cleanGroupName(value) {
   const s = String(value ?? '').replace(/[\u0000-\u001F\u007F-\u009F]+/g, ' ').replace(/\s+/g, ' ').trim();
-  if (!s || s.length > MAX_GROUP_NAME_LEN) return null;
+  // Match the PHP share validator's mb_strlen(): count Unicode code points,
+  // not UTF-16 code units, so emoji/multibyte names round-trip consistently.
+  if (!s || [...s].length > MAX_GROUP_NAME_LEN) return null;
   return s;
 }
 
@@ -179,12 +190,16 @@ function loadGroups() {
       const parsed = JSON.parse(raw);
       const list = Array.isArray(parsed?.groups) ? parsed.groups : [];
       groups = [];
+      const usedIds = new Set();
       for (const item of list.slice(0, MAX_GROUPS)) {
         const name = cleanGroupName(item?.name);
         if (!name || nameTaken(name)) continue;
         const color = cleanGroupColor(item?.color);
+        let id = typeof item?.id === 'string' && item.id ? item.id : newGroupId();
+        if (usedIds.has(id)) id = newGroupId();
+        usedIds.add(id);
         groups.push({
-          id: typeof item?.id === 'string' && item.id ? item.id : newGroupId(),
+          id,
           name,
           color: color === undefined ? null : color,
           notify: item?.notify === true,
@@ -218,7 +233,7 @@ function loadGroups() {
         try { notify = ctx?.legacyNotifyGroupsEnabled?.() === true; } catch (_) {}
         const g = {
           id: newGroupId(), name: 'Starred', color: null,
-          notify, archived: false, members,
+          notify, archived: false, members: members.slice(0, MAX_MEMBERS_PER_GROUP),
         };
         groups = [g];
         if (storageGet(LEGACY_COLLAPSED_STORAGE_KEY) !== '0') collapsedGroupIds.add(g.id);
@@ -383,9 +398,18 @@ export function setGroupArchived(id, on) {
 
 export function moveGroup(id, dir) {
   const idx = groups.findIndex(g => g.id === id);
+  if (idx === -1) return false;
   const step = dir < 0 ? -1 : 1;
-  const target = idx + step;
-  if (idx === -1 || target < 0 || target >= groups.length) return false;
+  // Move among groups of the same archived state so moving an active group
+  // never silently swaps with an invisible archived neighbour.
+  const peers = [];
+  for (let i = 0; i < groups.length; i++) {
+    if (groups[i].archived === groups[idx].archived) peers.push(i);
+  }
+  const pos = peers.indexOf(idx);
+  const targetPos = pos + step;
+  if (targetPos < 0 || targetPos >= peers.length) return false;
+  const target = peers[targetPos];
   [groups[idx], groups[target]] = [groups[target], groups[idx]];
   touch();
   return true;
@@ -403,9 +427,12 @@ function isIdShapedToken(token) {
   if (!key) return false;
   if (aircraftHexId(token)) return true;
   if (key.startsWith('bircom:')) return true;
-  if (/^[0-9a-f]+$/.test(key)) return true;
-  if (key.includes('_') && /\d/.test(key)) return true;
-  if (key.length >= 5 && /\d/.test(key) && /^[a-z0-9:_-]+$/.test(key)) return true;
+  // 6+ hex device IDs (including 8-hex); require length so ordinary names
+  // like "Cafe"/"dead" are not mistaken for hex addresses.
+  if (key.length >= 6 && /^[0-9a-f]+$/.test(key)) return true;
+  // Synthetic feeder addresses: fly7197_746823x / air<race>_<n>x.
+  if (/^(?:fly|air)\d+_\d+x$/.test(key)) return true;
+  if (key.includes('_') && /\d/.test(key) && key.length >= 5 && /^[a-z0-9:_-]+$/.test(key)) return true;
   return false;
 }
 
@@ -443,7 +470,8 @@ export function buildShareGroups(selectedIds = null) {
   return list.map(g => ({
     name: g.name,
     color: g.color,
-    notify: g.notify === true,
+    // Bell preferences are personal: shared links carry the roster only, so a
+    // recipient never gets a silent armed notification bell.
     members: [...g.members],
   }));
 }
@@ -463,7 +491,13 @@ export function groupsShareDiffLabel(sharedGroups) {
     }
     const have = new Set(local.members);
     const fresh = members.filter(m => !have.has(m)).length;
-    if (fresh > 0) parts.push(local.archived ? `${name} — merged (+${fresh} new, unarchived)` : `${name} — merged (+${fresh} new)`);
+    const changes = [];
+    if (fresh > 0) changes.push(`+${fresh} new`);
+    if (local.archived) changes.push('unarchived');
+    const incomingColor = cleanGroupColor(incoming?.color);
+    if (local.color == null && incomingColor) changes.push('colour added');
+    if (!changes.length) continue;
+    parts.push(`${name} — merged (${changes.join(', ')})`);
   }
   if (!parts.length) return null;
   const shown = parts.slice(0, 4).join('; ');
@@ -471,12 +505,13 @@ export function groupsShareDiffLabel(sharedGroups) {
   return `Groups: ${shown}${extra} (yours kept)`;
 }
 
-export function importSharedGroups(shared) {
+export function importSharedGroups(shared, opts = {}) {
   let added = 0;
   let merged = 0;
   let skipped = 0;
   let changed = false;
   if (!Array.isArray(shared)) return { added, merged, skipped };
+  const adoptNotify = opts?.adoptNotify !== false;
   for (const incoming of shared) {
     // Merges into existing groups are allowed even at the group cap.
     const name = cleanGroupName(incoming?.name);
@@ -497,14 +532,14 @@ export function importSharedGroups(shared) {
         }
       }
       if (existing.color == null && color) { existing.color = color; changed = true; }
-      if (incoming?.notify === true && !existing.notify) { existing.notify = true; changed = true; }
+      if (adoptNotify && incoming?.notify === true && !existing.notify) { existing.notify = true; changed = true; }
     } else {
       if (groups.length >= MAX_GROUPS) { skipped += 1; continue; }
       groups.push({
         id: newGroupId(),
         name,
         color: color === undefined ? null : color,
-        notify: incoming?.notify === true,
+        notify: adoptNotify && incoming?.notify === true,
         archived: incoming?.archived === true,
         members,
       });
@@ -715,12 +750,18 @@ let activePopover = null;
 let activePopoverAnchor = null;
 let popoverOutsideHandler = null;
 let popoverKeyHandler = null;
+let popoverReflowHandler = null;
 
 function closeGroupPopovers() {
   if (popoverOutsideHandler) document.removeEventListener('pointerdown', popoverOutsideHandler, true);
   if (popoverKeyHandler) document.removeEventListener('keydown', popoverKeyHandler, true);
+  if (popoverReflowHandler) {
+    document.removeEventListener('scroll', popoverReflowHandler, true);
+    window.removeEventListener('resize', popoverReflowHandler);
+  }
   popoverOutsideHandler = null;
   popoverKeyHandler = null;
+  popoverReflowHandler = null;
   if (activePopover) {
     try { activePopover.remove(); } catch (_) {}
     activePopover = null;
@@ -769,8 +810,16 @@ function showGroupPopover(el, anchorEl) {
   popoverKeyHandler = event => {
     if (event.key === 'Escape') closeGroupPopovers();
   };
+  popoverReflowHandler = event => {
+    if (!activePopover) return;
+    if (event?.type === 'scroll' && activePopover.contains?.(event.target)) return;
+    if (activePopoverAnchor && !activePopoverAnchor.isConnected) { closeGroupPopovers(); return; }
+    if (activePopoverAnchor) positionPopover(activePopover, activePopoverAnchor);
+  };
   document.addEventListener('pointerdown', popoverOutsideHandler, true);
   document.addEventListener('keydown', popoverKeyHandler, true);
+  document.addEventListener('scroll', popoverReflowHandler, true);
+  window.addEventListener('resize', popoverReflowHandler);
   const focusTarget = el.querySelector('[data-autofocus]') || el.querySelector('input, textarea, button');
   try { focusTarget?.focus(); } catch (_) {}
 }
@@ -812,7 +861,7 @@ export function openGroupPicker(anchorEl, addr) {
         return `<label class="group-picker-row"><input type="checkbox" data-group-check="${esc(g.id)}"${checked ? ' checked' : ''}>`
           + `<span class="group-filter-dot" style="background:${g.color ? esc(g.color) : 'var(--muted)'}" aria-hidden="true"></span>`
           + `<span class="group-picker-name">${esc(g.name)}</span>`
-          + `<span class="muted">${g.members.length}</span></label>`;
+          + `<span class="muted group-picker-count" data-group-count="${esc(g.id)}">${g.members.length}</span></label>`;
       }).join('')
       : '<div class="muted group-picker-empty">No groups yet — create one below.</div>')
     + `</div>`
@@ -826,6 +875,9 @@ export function openGroupPicker(anchorEl, addr) {
     if (!cb) return;
     // Set-from-checked semantics (touch-safe: sync events can double-fire).
     setGroupMember(cb.dataset.groupCheck, key, cb.checked);
+    const g = groupById(cb.dataset.groupCheck);
+    const countEl = el.querySelector(`[data-group-count="${CSS.escape(cb.dataset.groupCheck)}"]`);
+    if (g && countEl) countEl.textContent = String(g.members.length);
     afterMembershipChanged(key);
   });
   const createFromInput = () => {
@@ -845,11 +897,14 @@ export function openGroupPicker(anchorEl, addr) {
       label.className = 'group-picker-row';
       label.innerHTML = `<input type="checkbox" data-group-check="${esc(g.id)}" checked>`
         + `<span class="group-filter-dot" style="background:${g.color ? esc(g.color) : 'var(--muted)'}" aria-hidden="true"></span>`
-        + `<span class="group-picker-name">${esc(g.name)}</span><span class="muted">${g.members.length}</span>`;
+        + `<span class="group-picker-name">${esc(g.name)}</span>`
+        + `<span class="muted group-picker-count" data-group-count="${esc(g.id)}">${g.members.length}</span>`;
       rows?.appendChild(label);
     } else {
       const cb = el.querySelector(`[data-group-check="${CSS.escape(g.id)}"]`);
       if (cb) cb.checked = true;
+      const countEl = el.querySelector(`[data-group-count="${CSS.escape(g.id)}"]`);
+      if (countEl) countEl.textContent = String(g.members.length);
     }
     if (input) { input.value = ''; input.focus(); }
     afterMembershipChanged(key);
@@ -877,16 +932,16 @@ function openGroupManageMenu(anchorEl, id) {
   const others = groups.filter(x => x.id !== id && !x.archived);
   el.innerHTML = `<div class="group-popover-title">${esc(g.name)}</div>`
     + `<div class="group-menu-actions">`
-    + `<button type="button" class="group-menu-item" data-menu-act="rename">Rename…</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="random">Random colours</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="up">Move up</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="down">Move down</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="duplicate">Duplicate</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="merge">Merge into…</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="archive">${g.archived ? 'Unarchive' : 'Archive'}</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="export-text">Export roster</button>`
-    + `<button type="button" class="group-menu-item" data-menu-act="export-json">Export JSON</button>`
-    + `<button type="button" class="group-menu-item group-menu-danger" data-menu-act="delete">Delete…</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="rename">Rename…</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="random">Random colours</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="up">Move up</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="down">Move down</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="duplicate">Duplicate</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="merge">Merge into…</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="archive">${g.archived ? 'Unarchive' : 'Archive'}</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="export-text">Export roster</button>`
+    + `<button type="button" class="group-menu-item" role="menuitem" data-menu-act="export-json">Export JSON</button>`
+    + `<button type="button" class="group-menu-item group-menu-danger" role="menuitem" data-menu-act="delete">Delete…</button>`
     + `</div>`
     + `<div class="group-menu-sub" hidden></div>`;
   showGroupPopover(el, anchorEl);
@@ -1012,13 +1067,23 @@ export function openNewGroupPopover(anchorEl) {
 }
 
 // --- sidebar sections ---
-function buildGroupRowHtml(group, addr, nowMs, liveHint = null) {
-  const live = liveHint || (() => { try { return ctx?.findAircraftByAddress?.(addr); } catch (_) { return null; } })();
-  const name = live ? (() => { try { return ctx?.displayName?.(live) || addr.toUpperCase(); } catch (_) { return displayNameFor(addr); } })() : displayNameFor(addr);
+function buildGroupRowHtml(group, addr, nowMs, liveHint = null, lastKnownHint = null) {
+  const candidate = liveHint || (() => { try { return ctx?.findAircraftByAddress?.(addr); } catch (_) { return null; } })();
+  // __lastKnown entries are materialized into aircraft by live-data.js, but
+  // they are not live — keep them in the Offline row branch.
+  const live = candidate && !candidate.__lastKnown ? candidate : null;
+  let lastKnown = live ? null : (lastKnownHint || (() => { try { return ctx?.lastKnownForAddress?.(addr) || null; } catch (_) { return null; } })());
+  const lastKnownAircraft = lastKnown?.aircraft || (!live && candidate?.__lastKnown ? candidate : null);
+  let name = '';
+  if (live) {
+    try { name = ctx?.displayName?.(live) || addr.toUpperCase(); } catch (_) { name = displayNameFor(addr); }
+  } else if (lastKnownAircraft) {
+    try { const n = ctx?.displayName?.(lastKnownAircraft); if (n && n !== 'Unknown') name = n; } catch (_) {}
+  }
+  if (!name) name = displayNameFor(addr);
   const color = rosterMemberColor(addr);
   let meta = '';
   let statusHtml = '';
-  let lastKnown = null;
   try {
     if (live) {
       const parts = [ctx?.displayRegistration?.(live), ctx?.displayModel?.(live), ctx?.typeName?.(live)].filter(Boolean);
@@ -1026,21 +1091,26 @@ function buildGroupRowHtml(group, addr, nowMs, liveHint = null) {
       const status = ctx?.getDisplayStatus?.(live);
       if (status) statusHtml = `<br><span style="color:var(--accent);font-weight:600">${esc(status)}</span>`;
     } else {
-      try { lastKnown = ctx?.lastKnownForAddress?.(addr) || null; } catch (_) { lastKnown = null; }
-      const parts = [lastKnown?.registration, lastKnown?.model, lastKnown?.typeName].filter(Boolean);
-      meta = esc(parts.join(' · ')) || 'Not in current view';
+      const src = lastKnownAircraft;
+      const parts = src
+        ? [ctx?.displayRegistration?.(src), ctx?.displayModel?.(src), ctx?.typeName?.(src)].filter(Boolean)
+        : [lastKnown?.registration, lastKnown?.model, lastKnown?.typeName].filter(Boolean);
+      meta = esc(parts.join(' · ')) || 'No saved position';
       statusHtml = `<br><span style="color:var(--muted);font-weight:600">Offline</span>`;
     }
-  } catch (_) { meta = live ? '' : 'Not in current view'; statusHtml = live ? '' : `<br><span style="color:var(--muted);font-weight:600">Offline</span>`; }
+  } catch (_) { meta = live ? '' : 'No saved position'; statusHtml = live ? '' : `<br><span style="color:var(--muted);font-weight:600">Offline</span>`; }
   const seenMs = live
     ? (Number(ctx?.displaySeenMs?.(live)) || live.receivedAtMs || null)
-    : (Number(lastKnown?.seenMs) || null);
+    : (Number(lastKnown?.seenMs) || (lastKnownAircraft ? (Number(ctx?.displaySeenMs?.(lastKnownAircraft)) || Number(lastKnownAircraft.receiptAtMs) || Number(lastKnownAircraft.receivedAtMs) || null) : null));
   const age = seenMs != null && Number.isFinite(nowMs)
-    ? (() => { try { return ctx?.fmtAge?.(Math.max(0, Math.floor((nowMs - seenMs) / 1000))) || 'saved'; } catch (_) { return 'saved'; } })()
-    : 'saved';
+    ? (() => { try { return ctx?.fmtAge?.(Math.max(0, Math.floor((nowMs - seenMs) / 1000))) || '—'; } catch (_) { return '—'; } })()
+    : '—';
   const ageAttrs = seenMs != null ? ` data-ts="${seenMs}"` : '';
   let alt = '—';
-  try { if (live && Number.isFinite(live.altitude)) alt = ctx?.fmtAlt?.(live.altitude) || '—'; } catch (_) {}
+  try {
+    const altSrc = live || lastKnownAircraft;
+    if (altSrc && Number.isFinite(altSrc.altitude)) alt = ctx?.fmtAlt?.(altSrc.altitude) || '—';
+  } catch (_) {}
   return `<div class="aircraft group-member" data-group-addr="${esc(addr)}" data-group-id="${esc(group.id)}" data-key="${esc(addr)}" tabindex="0" role="option" aria-selected="false" aria-label="${esc(name)}">`
     + `<div class="stripe" style="background:${esc(color)}" title="${esc(group.name)}"></div>`
     + `<div><div class="callsign"><span class="track-dot" style="background:${esc(color)}" title="${esc(group.name)} track"></span>${esc(name)}</div>`
@@ -1080,47 +1150,70 @@ export function renderGroupSections(nowMs) {
   const liveForms = new Map();
   try {
     for (const a of (ctx?.aircraftList?.() || [])) {
-      if (!a) continue;
+      if (!a || a.__lastKnown) continue;
       for (const f of [a.address, a.liveLabel, a.ddbId, a.id]) {
         const k = f ? canonicalAddress(f) : '';
         if (k && !liveForms.has(k)) liveForms.set(k, a);
       }
     }
   } catch (_) {}
-  const rowNameFor = (addr, live) => {
+  const lastKnownForRow = addr => { try { return ctx?.lastKnownForAddress?.(addr) || null; } catch (_) { return null; } };
+  const rowNameFor = (addr, live, lastKnown) => {
     if (live) { try { return ctx?.displayName?.(live) || addr.toUpperCase(); } catch (_) {} }
+    const lkA = lastKnown?.aircraft;
+    if (lkA) { try { const n = ctx?.displayName?.(lkA); if (n && n !== 'Unknown') return n; } catch (_) {} }
     try { return ctx?.nameForAddress?.(addr) || String(addr).toUpperCase(); } catch (_) { return String(addr).toUpperCase(); }
   };
 
+  let masterOn = false;
+  try { masterOn = ctx?.notifyGroupsEnabled?.() === true; } catch (_) { masterOn = false; }
   const now = Number.isFinite(nowMs) ? nowMs : Date.now();
   const perGroup = visible.map(g => {
+    const collapsed = collapsedGroupIds.has(g.id);
+    let emergency = false;
+    if (collapsed) {
+      // Collapsed sections only show the header count + emergency dot: avoid
+      // last-known parsing, name lookups and sorting hidden rows.
+      let liveCount = 0;
+      for (const addr of g.members) {
+        const live = liveForms.get(canonicalAddress(addr)) || null;
+        if (!live) continue;
+        liveCount += 1;
+        try { if (!emergency && ctx?.isEmergency?.(live)) emergency = true; } catch (_) {}
+      }
+      return { group: g, collapsed: true, liveRows: [], offlineRows: [], liveCount, emergency };
+    }
     const liveRows = [];
     const offlineRows = [];
-    let emergency = false;
     for (const addr of g.members) {
       const live = liveForms.get(canonicalAddress(addr)) || null;
-      const row = { addr, live, name: rowNameFor(addr, live) };
+      const lastKnown = live ? null : lastKnownForRow(addr);
+      const row = { addr, live, lastKnown, name: rowNameFor(addr, live, lastKnown) };
       if (live) {
         liveRows.push(row);
-        try { if (ctx?.isEmergency?.(live)) emergency = true; } catch (_) {}
+        try { if (!emergency && ctx?.isEmergency?.(live)) emergency = true; } catch (_) {}
       } else offlineRows.push(row);
     }
-    const byName = (a, b) => NAME_COLLATOR.compare(a.name, b.name);
-    liveRows.sort(byName);
-    offlineRows.sort(byName);
-    return { group: g, liveRows, offlineRows, emergency };
+    return { group: g, collapsed: false, liveRows, offlineRows, liveCount: liveRows.length, emergency };
   });
 
-  const sigParts = [`v${groupsVersion}`, `t${Math.floor(now / 15000)}`,
+  // No time bucket here: ages tick in place via the 1 s [data-ts] updater, so
+  // identical data must not rebuild the whole sidebar (and destroy focus).
+  const sigParts = [`v${groupsVersion}`, `m${masterOn ? 1 : 0}`,
     `c${[...collapsedGroupIds].join(',')}`, `a${[...showAllGroupIds].join(',')}`];
   for (const pg of perGroup) {
     const g = pg.group;
-    sigParts.push(`${g.id}|${g.name}|${g.color || ''}|${g.notify ? 1 : 0}|${g.members.length}`);
+    sigParts.push(`${g.id}|${g.name}|${g.color || ''}|${g.notify ? 1 : 0}|${g.members.length}|${pg.liveCount}|${pg.emergency ? 1 : 0}`);
+    if (pg.collapsed) continue;
     for (const r of [...pg.liveRows, ...pg.offlineRows]) {
       const live = r.live;
-      sigParts.push(live
-        ? `${r.addr}|${r.name}|${ctx?.getDisplayStatus?.(live) || ''}|${live.altitude ?? ''}|${ctx?.displaySeenMs?.(live) || live.receivedAtMs || ''}|${rosterMemberColor(r.addr)}`
-        : `${r.addr}|${r.name}|-`);
+      if (live) {
+        sigParts.push(`${r.addr}|${r.name}|${ctx?.getDisplayStatus?.(live) || ''}|${live.altitude ?? ''}|${ctx?.displaySeenMs?.(live) || live.receivedAtMs || ''}|${rosterMemberColor(r.addr)}`);
+      } else {
+        const lk = r.lastKnown;
+        const lkA = lk?.aircraft;
+        sigParts.push(`${r.addr}|${r.name}|-|${lk?.seenMs || ''}|${lk?.registration || ''}|${lk?.model || ''}|${lk?.typeName || ''}|${lkA?.altitude ?? ''}|${lkA?.streamName || ''}`);
+      }
     }
   }
   sigParts.push(`arch${archivedCollapsed ? 1 : 0}|` + archivedGroups.map(g => `${g.id}|${g.name}|${g.members.length}|${g.color || ''}|${g.notify ? 1 : 0}`).join(';'));
@@ -1128,40 +1221,46 @@ export function renderGroupSections(nowMs) {
   if (sig === sectionsSig) return;
   sectionsSig = sig;
 
-  let masterOn = false;
-  try { masterOn = ctx?.notifyGroupsEnabled?.() === true; } catch (_) { masterOn = false; }
+  // Sort only when something actually changed; the 1 s ticker must stay cheap.
+  const byName = (a, b) => NAME_COLLATOR.compare(a.name, b.name);
+  for (const pg of perGroup) {
+    if (pg.collapsed) continue;
+    pg.liveRows.sort(byName);
+    pg.offlineRows.sort(byName);
+  }
 
   listEl.innerHTML = perGroup.map(pg => {
     const g = pg.group;
-    const collapsed = collapsedGroupIds.has(g.id);
+    const collapsed = pg.collapsed;
     const showAll = showAllGroupIds.has(g.id);
     const bellTitle = g.notify
       ? (masterOn ? 'Notifications on for this group' : 'Groups preference off — bell still armed')
       : 'Notify for this group';
-    let shownRows = [...pg.liveRows, ...pg.offlineRows];
+    let shownRows = collapsed ? [] : [...pg.liveRows, ...pg.offlineRows];
     let hiddenCount = 0;
-    if (!showAll && shownRows.length > SIDEBAR_ROW_CAP) {
+    if (!collapsed && !showAll && shownRows.length > SIDEBAR_ROW_CAP) {
       hiddenCount = shownRows.length - SIDEBAR_ROW_CAP;
       shownRows = shownRows.slice(0, SIDEBAR_ROW_CAP);
     }
+    const panelHtml = collapsed ? '' : `<div class="aircraft-list alerts-list groups-list" role="listbox" aria-label="${esc(g.name)}">`
+      + shownRows.map(r => buildGroupRowHtml(g, r.addr, now, r.live, r.lastKnown)).join('')
+      + `</div>`
+      + (hiddenCount ? `<button type="button" class="comp-btn group-show-all" data-group-show-all="${esc(g.id)}">Show all (${g.members.length})</button>` : '');
     return `<div class="group-section" data-group-section="${esc(g.id)}">`
       + `<div class="section-head section-head-toggle group-head${collapsed ? ' collapsed' : ''}">`
-      + `<button type="button" class="section-toggle-btn group-toggle" data-group-toggle="${esc(g.id)}" aria-expanded="${String(!collapsed)}" aria-controls="group-panel-${esc(g.id)}">`
-      + `<span class="group-title"><input type="color" class="comp-stripe-picker group-color-picker${g.color ? '' : ' is-random'}" data-group-color="${esc(g.id)}" value="${g.color ? esc(g.color) : '#38bdf8'}" title="${g.color ? 'Group fleet colour — click to change' : 'Random colours — click to paint the group one colour'}" aria-label="${esc(g.name)} fleet colour">`
+      + `<input type="color" class="comp-stripe-picker group-color-picker${g.color ? '' : ' is-random'}" data-group-color="${esc(g.id)}" value="${g.color ? esc(g.color) : '#38bdf8'}" title="${g.color ? 'Group fleet colour — click to change' : 'Random colours — click to paint the group one colour'}" aria-label="${esc(g.name)} fleet colour">`
       + (g.color ? `<span class="comp-stripe-reset group-color-reset" role="button" tabindex="0" data-group-color-reset="${esc(g.id)}" aria-label="Restore random colours for ${esc(g.name)}" title="Restore random colours">↺</span>` : '')
-      + `<span class="group-name">${esc(g.name)}</span>`
+      + `<button type="button" class="section-toggle-btn group-toggle" data-group-toggle="${esc(g.id)}" aria-expanded="${String(!collapsed)}" aria-controls="group-panel-${esc(g.id)}">`
+      + `<span class="group-title"><span class="group-name">${esc(g.name)}</span>`
       + (pg.emergency ? '<span class="group-emergency-dot" title="Emergency member live" aria-label="Emergency member live"></span>' : '')
       + `</span>`
-      + `<span class="section-meta"><span class="muted">${pg.liveRows.length}/${g.members.length}</span><span class="section-caret" aria-hidden="true">▾</span></span>`
+      + `<span class="section-meta"><span class="muted">${pg.liveCount}/${g.members.length}</span><span class="section-caret" aria-hidden="true">▾</span></span>`
       + `</button>`
       + `<span class="group-bell${g.notify ? ' active' : ''}" role="button" tabindex="0" data-group-bell="${esc(g.id)}" aria-pressed="${String(g.notify)}" aria-label="Notifications for ${esc(g.name)}" title="${esc(bellTitle)}">🔔</span>`
       + `<span class="group-menu-btn" role="button" tabindex="0" data-group-menu="${esc(g.id)}" aria-label="Manage ${esc(g.name)}" title="Manage group">⋯</span>`
       + `</div>`
       + `<div class="group-panel alerts-panel" id="group-panel-${esc(g.id)}" ${collapsed ? 'hidden' : ''}>`
-      + `<div class="aircraft-list alerts-list groups-list" role="listbox" aria-label="${esc(g.name)}">`
-      + shownRows.map(r => buildGroupRowHtml(g, r.addr, now, r.live)).join('')
-      + `</div>`
-      + (hiddenCount ? `<button type="button" class="comp-btn group-show-all" data-group-show-all="${esc(g.id)}">Show all (${g.members.length})</button>` : '')
+      + panelHtml
       + `</div></div>`;
   }).join('') + (archivedGroups.length ? `<div class="group-section group-archived-section">
       <div class="section-head section-head-toggle group-head${archivedCollapsed ? ' collapsed' : ''}">
@@ -1187,16 +1286,22 @@ async function handleBellClick(id) {
 }
 
 function openGroupRow(addr) {
+  if (ctx?.replayActive?.()) {
+    try { ctx?.showToast?.('Exit replay to open an aircraft on the map.', 2200); } catch (_) {}
+    return;
+  }
   let live = null;
   try { live = ctx?.findAircraftByAddress?.(addr); } catch (_) { live = null; }
-  if (live) {
+  if (live && !live.__lastKnown) {
     try { ctx?.revealMapForListAction?.(); } catch (_) {}
-    try { ctx?.openAircraftOnMap?.(addr, live); } catch (_) {}
+    // Live Flymaster/alias members may be stored under a synthetic key: open
+    // the resolved live address so marker/popup lookups hit the real marker.
+    try { ctx?.openAircraftOnMap?.(live.address || addr, live); } catch (_) {}
     return;
   }
   try {
     if (typeof ctx?.openLastKnownGroupMember === 'function') {
-      ctx.openLastKnownGroupMember(addr);
+      void Promise.resolve(ctx.openLastKnownGroupMember(addr)).catch(() => {});
       return;
     }
   } catch (_) {}
@@ -1265,6 +1370,17 @@ function registerSectionsDom() {
         else if (interactive.dataset.groupMenu) openGroupManageMenu(interactive, interactive.dataset.groupMenu);
         else if (interactive.dataset.groupColorReset) setGroupColor(interactive.dataset.groupColorReset, null);
         try { ctx?.render?.(); } catch (_) {}
+        return;
+      }
+      if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        const row = event.target.closest?.('[data-group-addr]');
+        if (!row) return;
+        const panel = row.closest('.group-panel');
+        if (!panel) return;
+        const rows = [...panel.querySelectorAll('[data-group-addr]')];
+        const idx = rows.indexOf(row);
+        const next = rows[idx + (event.key === 'ArrowDown' ? 1 : -1)];
+        if (next) { event.preventDefault(); next.focus(); }
         return;
       }
       if (event.key !== 'Enter' && event.key !== ' ') return;

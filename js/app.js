@@ -572,6 +572,7 @@ initPrefs({
   set notifyGroupsEnabled(v) { notifyGroupsEnabled = v; },
   ensureNotifyPermission: (...a) => ensureNotifyPermission(...a),
   rebuildGroupFilterOptions: (...a) => rebuildGroupFilterOptions(...a),
+  renderGroupSections: () => renderGroupSections(serverNow()),
   clearGroupNotify: (...a) => clearAllGroupNotify(...a),
   get alertsEnabled() { return alertsEnabled; },
   set alertsEnabled(v) { alertsEnabled = v; },
@@ -2112,6 +2113,7 @@ initLiveMarkers({
   sync3DTracks: (...a) => sync3DTracks(...a),
   showToast: (...a) => showToast(...a),
   clearLastKnownAlertVisuals: (...a) => clearLastKnownAlertVisuals(...a),
+  openLastKnownAlertPopup2D: (...a) => openLastKnownAlertPopup2D(...a),
   get lastKnownAlert3DData() { return lastKnownAlert3DData; },
   set lastKnownAlert3DData(v) { lastKnownAlert3DData = v; },
   get lastKnownAlertPopupHtml() { return lastKnownAlertPopupHtml; },
@@ -4991,6 +4993,7 @@ initAlerts({
   selectedTracks: () => selectedTracks,
   toggleSelection: (...a) => toggleSelection(...a),
   clearLastKnownAlertVisuals: (...a) => clearLastKnownAlertVisuals(...a),
+  openLastKnownAlertPopup2D: (...a) => openLastKnownAlertPopup2D(...a),
   openAircraftOnMap: (...a) => openAircraftOnMap(...a),
   alerts24hHistory: () => alerts24hHistory,
   serverNow: (...a) => serverNow(...a),
@@ -5103,6 +5106,7 @@ initGroups({
   lastKnownForAddress: (...a) => lastKnownForAddress(...a),
   showToast: (...a) => showToast(...a),
   render: (...a) => render(...a),
+  replayActive: () => replayActive,
   copyTextToClipboard: (...a) => copyTextToClipboard(...a),
   downloadBlob: (...a) => downloadBlob(...a),
   ensureNotifyPermission: (...a) => ensureNotifyPermission(...a),
@@ -5111,6 +5115,7 @@ initGroups({
   onGroupNotifyEnabled: () => { notifyGroupsEnabled = true; syncNotifyState(); },
   onGroupsChanged: () => {
     rebuildGroupFilterOptions();
+    reconcileGroupFilterState();
     syncShareGroupOptionsUi();
     renderGroupSections(serverNow());
   },
@@ -5154,9 +5159,19 @@ const STATION_RANGE_MIN_KM = 1;
 const ddbCache = new Map();
 const aprsCache = new Map();
 const lastKnownCache = new Map();
+// Session-local cache for on-demand group-member last-known lookups. Kept
+// separate from lastKnownCache because live-data materializes every
+// lastKnownCache entry into `aircraft`, while a group member clicked offline
+// should stay an Offline row until it actually goes live.
+const lastKnownLookupCache = new Map();
+const lastKnownLookupPending = new Map();
+const LAST_KNOWN_LOOKUP_MISS_TTL_MS = 30000;
+const LAST_KNOWN_LOOKUP_TTL_MS = 60000;
 const telemetryCache = new Map();
 const parsedLineCache = new Map();
 const nameCache = new Map();
+let nameCacheVersion = 0;
+let ddbCacheVersion = 0;
 try {
   const savedNames = JSON.parse(localStorage.getItem(NAME_CACHE_STORAGE_KEY) || '{}');
   if (savedNames && typeof savedNames === 'object' && !Array.isArray(savedNames)) {
@@ -5186,6 +5201,7 @@ function setDdbCacheEntry(id, info) {
   if (prev && ['callsign', 'registration', 'model', 'ddbAircraftType']
     .every(field => String(prev[field] ?? '') === normalized[field])) return false;
   ddbCache.set(key, normalized);
+  ddbCacheVersion += 1;
   return true;
 }
 
@@ -5206,6 +5222,7 @@ try {
 } catch (e) {}
 
 function saveNameCache() {
+  nameCacheVersion += 1;
   try {
     const entries = [...nameCache.entries()]
       .filter(([id, name]) => id && cleanName(name))
@@ -6464,8 +6481,31 @@ let lastKnownAlertMarker2D = null;
 let lastKnownAlert3DKey = 'alert:last';
 let lastKnownAlert3DData = null;
 let lastKnownAlertPopupHtml = '';
+let lastKnownAlertMapPopup2D = null;
+let lastKnownAlertOwnedAddress = null;
+
+function openLastKnownAlertPopup2D(a, html) {
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon) || !html || !map) return null;
+  if (lastKnownAlertMapPopup2D) {
+    try { if (lastKnownAlertMapPopup2D.isOpen?.()) map.closePopup(lastKnownAlertMapPopup2D); } catch (_) {}
+    lastKnownAlertMapPopup2D = null;
+  }
+  try {
+    const p = L.popup({ ...POPUP_OPTIONS, maxWidth: 360 })
+      .setLatLng([a.lat, a.lon])
+      .setContent(html);
+    p.openOn(map);
+    lastKnownAlertMapPopup2D = p;
+    return p;
+  } catch (_) { return null; }
+}
 
 function clearLastKnownAlertVisuals() {
+  if (lastKnownAlertMapPopup2D) {
+    try { if (lastKnownAlertMapPopup2D.isOpen?.()) map.closePopup(lastKnownAlertMapPopup2D); } catch (_) {}
+    try { map.removeLayer(lastKnownAlertMapPopup2D); } catch (_) {}
+    lastKnownAlertMapPopup2D = null;
+  }
   if (lastKnownAlertMarker2D) {
     try { map.removeLayer(lastKnownAlertMarker2D); } catch (_) {}
     lastKnownAlertMarker2D = null;
@@ -6478,8 +6518,9 @@ function clearLastKnownAlertVisuals() {
   // the pin after a clear, and close any open alert popup.
   lastKnownAlert3DData = null;
   lastKnownAlertPopupHtml = '';
+  lastKnownAlertOwnedAddress = null;
   for (const [k, st] of [...map3dDomPopupState.entries()]) {
-    if (String(k).startsWith('alert:')) {
+    if (String(k).startsWith('alert:') || String(k).startsWith('group:')) {
       try { if (st.popup?.isOpen()) st.popup.remove(); } catch (_) {}
       map3dDomPopupState.delete(k);
     }
@@ -6498,6 +6539,7 @@ function upsertLastKnownAlert3D() {
     selected: true,
     s3dType: getResolvedType(a),
     isWalkingMarker: walkingMarkerEligible(a),
+    offlineLastKnown: true,
     iconSig: `alert-last:${a.lat.toFixed(5)},${a.lon.toFixed(5)},${a.altitude ?? ''}`,
     onClick: () => openAlertPopup3D(lastKnownAlert3DKey, lastKnownAlertPopupHtml, lastKnownAlert3DData)
   });
@@ -6548,32 +6590,157 @@ function alertAircraftForItem(item, key, altM, lastSeenMs) {
   return a;
 }
 
+function lastKnownRecordForAddress(address) {
+  const rawKey = String(address || '').toLowerCase();
+  const key = canonicalAddress(rawKey);
+  if (!key) return null;
+  return lastKnownCache.get(key) || lastKnownCache.get(rawKey)
+    || lastKnownLookupCache.get(key) || lastKnownLookupCache.get(rawKey) || null;
+}
+
+const lastKnownMemo = new WeakMap();
+
 function lastKnownForAddress(address) {
   const rawKey = String(address || '').toLowerCase();
   const key = canonicalAddress(rawKey);
   if (!key) return null;
-  const cached = lastKnownCache.get(key) || lastKnownCache.get(rawKey);
+  const cached = lastKnownRecordForAddress(address);
   if (!cached?.raw) return null;
+  const memo = lastKnownMemo.get(cached);
+  if (memo && memo.cachedKey === key && memo.nameVer === nameCacheVersion && memo.ddbVer === ddbCacheVersion) {
+    return memo.result;
+  }
   let a = null;
   try { a = parseAprsLineCached(cached.raw, cached.timestamp); } catch (_) { a = null; }
+  if (a) {
+    // Parser output has no name/DDB enrichment yet (that normally happens in
+    // rebuildAircraftArray); apply the same caches here so offline rows and
+    // their popup show registration/model/name when known.
+    for (const k of [key, a.address, a.ddbId, a.liveLabel, a.liveLabel?.toLowerCase(), a.id]) {
+      if (k && nameCache.has(k)) { a.streamName = nameCache.get(k); break; }
+    }
+    if (!a.streamName) {
+      try { a.streamName = extractStreamName(String(cached.raw || '')) || ''; } catch (_) {}
+    }
+    if (!a.streamName && cached.name) a.streamName = String(cached.name);
+    const details = a.ddbId ? ddbCache.get(String(a.ddbId).toLowerCase()) : null;
+    if (details) {
+      if (details.callsign) a.callsign = details.callsign;
+      if (details.registration) a.registration = details.registration;
+      if (details.model) a.model = details.model;
+      if (details.ddbAircraftType !== '') a.ddbAircraftType = details.ddbAircraftType;
+    }
+  }
   const seenMs = Number(cached.receipt || cached.timestamp || 0) || null;
-  const reg = a ? (displayRegistration(a) || '') : '';
-  const model = a ? (displayModel(a) || '') : '';
-  const type = a ? typeName(a) : '';
-  return { raw: String(cached.raw || ''), seenMs, aircraft: a, registration: reg, model, typeName: type };
+  const reg = a ? (displayRegistration(a) || '') : String(cached.registration || '');
+  const model = a ? (displayModel(a) || '') : String(cached.model || '');
+  const type = a ? typeName(a) : String(cached.aircraft_type || '');
+  const result = { raw: String(cached.raw || ''), seenMs, aircraft: a, registration: reg, model, typeName: type };
+  lastKnownMemo.set(cached, { cachedKey: key, nameVer: nameCacheVersion, ddbVer: ddbCacheVersion, result });
+  return result;
 }
 
-function openLastKnownGroupMember(address) {
+async function fetchLastKnownForAddress(address) {
+  const rawKey = String(address || '').toLowerCase();
+  const key = canonicalAddress(rawKey);
+  if (!key) return null;
+  const cached = lastKnownLookupCache.get(key) || lastKnownLookupCache.get(rawKey);
+  const now = Date.now();
+  if (cached) {
+    if (cached.raw && now - (Number(cached.fetchedAt) || 0) < LAST_KNOWN_LOOKUP_TTL_MS) return lastKnownForAddress(key);
+    if (cached.missing && now - (Number(cached.at) || 0) < LAST_KNOWN_LOOKUP_MISS_TTL_MS) return null;
+  }
+  if (lastKnownLookupPending.has(key)) return lastKnownLookupPending.get(key);
+  // The info=1 endpoint only accepts [a-z0-9_-]{1,20}; skip Bircom/colon or
+  // over-long IDs and negative-cache them instead of retrying a 400 per click.
+  if (!/^[a-z0-9_-]{1,20}$/.test(key)) {
+    lastKnownLookupCache.set(key, { missing: true, at: Date.now() });
+    return null;
+  }
+  const staleFallback = () => (cached?.raw ? lastKnownForAddress(key) : null);
+  const p = (async () => {
+    try {
+      const res = await proxyFetch(`ogn-proxy.php?info=1&id=${encodeURIComponent(key)}`, { cache: 'no-store' });
+      if (!res?.ok) {
+        const stale = staleFallback();
+        if (stale) return stale;
+        lastKnownLookupCache.set(key, { missing: true, at: Date.now() });
+        return null;
+      }
+      const data = await res.json().catch(() => null);
+      if (!data?.found || !data?.raw) {
+        lastKnownLookupCache.set(key, { missing: true, at: Date.now() });
+        return null;
+      }
+      const tsMs = (Number(data.timestamp) || 0) * 1000;
+      if (!Number.isFinite(tsMs) || tsMs <= 0) {
+        lastKnownLookupCache.set(key, { missing: true, at: Date.now() });
+        return null;
+      }
+      const receiptMs = Number(data.received) > 0 ? Number(data.received) * 1000 : tsMs;
+      const canonicalId = canonicalAddress(data.id || key);
+      lastKnownLookupCache.set(key, {
+        raw: data.raw,
+        hex_id: data.hex_id || canonicalId,
+        received_at: HMS_FORMAT.format(receiptMs),
+        timestamp: tsMs,
+        receipt: receiptMs,
+        name: data.name || '',
+        registration: data.registration || '',
+        model: data.model || '',
+        aircraft_type: data.aircraft_type || '',
+        fetchedAt: Date.now()
+      });
+      if (data.name && canonicalId) { nameCache.set(canonicalId, String(data.name)); saveNameCache(); }
+      const ddbId = String(data.ddb_id || '').toLowerCase();
+      if (ddbId && setDdbCacheEntry(ddbId, {
+        callsign: data.callsign || '',
+        registration: data.registration || '',
+        model: data.model || '',
+        ddbAircraftType: data.aircraft_type || ''
+      })) saveDdbCache();
+      return lastKnownForAddress(key);
+    } catch (_) {
+      const stale = staleFallback();
+      if (stale) return stale;
+      lastKnownLookupCache.set(key, { missing: true, at: Date.now() });
+      return null;
+    } finally {
+      lastKnownLookupPending.delete(key);
+    }
+  })();
+  lastKnownLookupPending.set(key, p);
+  return p;
+}
+
+let lastKnownOpenSeq = 0;
+
+async function openLastKnownGroupMember(address) {
   const rawKey = String(address || '').toLowerCase();
   const key = canonicalAddress(rawKey);
   if (!key) return;
-  const live = findAircraftByAddress(key);
-  if (live && Number.isFinite(live.lat) && Number.isFinite(live.lon)) {
-    revealMapForListAction();
-    openAircraftOnMap(key, live);
+  const seq = ++lastKnownOpenSeq;
+  if (replayActive) {
+    showToast('Exit replay to open an aircraft on the map.', 2200);
     return;
   }
-  const known = lastKnownForAddress(key);
+  const live = findAircraftByAddress(key);
+  if (live && !live.__lastKnown && Number.isFinite(live.lat) && Number.isFinite(live.lon)) {
+    revealMapForListAction();
+    openAircraftOnMap(live.address || key, live);
+    return;
+  }
+  let known = lastKnownForAddress(key);
+  if (!known && live?.__lastKnown && Number.isFinite(live.lat) && Number.isFinite(live.lon)) {
+    known = {
+      raw: String(live.aprsPacket || ''),
+      seenMs: Number(live.receiptAtMs || live.receivedAtMs) || null,
+      aircraft: live,
+      registration: displayRegistration(live) || '',
+      model: displayModel(live) || '',
+      typeName: typeName(live) || ''
+    };
+  }
   let a = known?.aircraft || null;
   let raw = known?.raw || '';
   let seenMs = known?.seenMs || null;
@@ -6586,9 +6753,29 @@ function openLastKnownGroupMember(address) {
     }
   }
   if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) {
+    showToast('Looking up last known position…', 1400);
+    const fetched = await fetchLastKnownForAddress(key);
+    if (seq !== lastKnownOpenSeq) return;
+    if (replayActive) {
+      showToast('Exit replay to open an aircraft on the map.', 2200);
+      return;
+    }
+    if (fetched) {
+      if (fetched.aircraft && Number.isFinite(fetched.aircraft.lat) && Number.isFinite(fetched.aircraft.lon)) {
+        a = fetched.aircraft;
+        raw = fetched.raw || '';
+        seenMs = fetched.seenMs || seenMs;
+      }
+      // Update the now-cached offline row metadata without materializing a
+      // synthetic aircraft/marker (lastKnownLookupCache stays separate).
+      try { render(); } catch (_) {}
+    }
+  }
+  if (!a || !Number.isFinite(a.lat) || !Number.isFinite(a.lon)) {
     showToast('No last known position available.', 2600);
     return;
   }
+  const markerKey = canonicalAddress(a.address || live?.address || key);
   const name = displayName(a) || nameCache.get(canonicalAddress(key)) || key.toUpperCase();
   const nowMs = serverNow();
   const lastSeenMs = seenMs || a.receivedAtMs || a.lastSeen || nowMs;
@@ -6599,7 +6786,21 @@ function openLastKnownGroupMember(address) {
   const mapsUrl = `https://www.google.com/maps?q=${encodeURIComponent(latStr + ',' + lonStr)}`;
   const altM = Number.isFinite(a.altitude) ? a.altitude : null;
   const posText = altM != null ? `${latStr},${lonStr},${fmtAltCompact(altM)}` : `${latStr},${lonStr}`;
-  const popupA = { ...a, address: key, name, lat: a.lat, lon: a.lon, altitude: altM, receivedAtMs: lastSeenMs, aprsPacket: raw || a.aprsPacket || '' };
+  // A materialized __lastKnown/cached aircraft already owns a live marker in
+  // the marker layer (and sync3DLive owns its 3D marker). Do not add a second
+  // alert pin for it; only lookup-only offline members get our own marker.
+  const ownedByLiveLayer = !!live;
+  const popupA = {
+    ...a,
+    address: markerKey,
+    name,
+    lat: a.lat,
+    lon: a.lon,
+    altitude: altM,
+    receivedAtMs: lastSeenMs,
+    aprsPacket: raw || a.aprsPacket || '',
+    ...(ownedByLiveLayer ? {} : { __offlineLastKnown: true })
+  };
   const html = `
         <div class="popup-title">${esc(name)}</div>
         <div class="popup-grid">
@@ -6609,19 +6810,21 @@ function openLastKnownGroupMember(address) {
           <div class="popup-value popup-full"><span>Position</span><br><a href="${mapsUrl}" target="_blank" rel="noopener noreferrer" style="color:var(--accent);font-weight:700;text-decoration:underline">${esc(posText)}</a></div>
         </div>
         ${raw ? `<div class="popup-raw">${esc(raw)}</div>` : ''}`;
-  clearLastKnownAlertVisuals();
   revealMapForListAction();
-  showLastKnownAlertMarker(popupA, html);
+  showLastKnownAlertMarker(popupA, html, {
+    add2D: !ownedByLiveLayer,
+    add3D: !ownedByLiveLayer,
+  });
+  lastKnownAlertOwnedAddress = ownedByLiveLayer ? null : markerKey;
   if (map3dReady && map3dActive) {
-    openAircraftOnMap(key, popupA, ALERT_FOCUS_ZOOM, false);
-    openAlertPopup3D(`group:${key}`, html, popupA);
+    openAircraftOnMap(markerKey, popupA, ALERT_FOCUS_ZOOM, false);
+    openAlertPopup3D(lastKnownAlert3DKey, html, popupA);
   } else {
-    map.setView([a.lat, a.lon], Math.max(map.getZoom(), ALERT_FOCUS_ZOOM));
+    map.setView([a.lat, a.lon], Math.max(map.getZoom(), ALERT_FOCUS_ZOOM), { animate: false });
+    try { render(); } catch (_) {}
     requestAnimationFrame(() => {
-      L.popup({ ...POPUP_OPTIONS, maxWidth: 360 })
-        .setLatLng([a.lat, a.lon])
-        .setContent(html)
-        .openOn(map);
+      if (seq !== lastKnownOpenSeq) return;
+      openLastKnownAlertPopup2D(popupA, html);
     });
   }
 }
@@ -7984,6 +8187,33 @@ function showAllTypes() {
   showToast('Showing all aircraft types');
 }
 
+// After a group is archived/deleted, remove its filter value from savedTypes
+// and reconcile the All checkbox. RebuildGroupFilterOptions drops the removed
+// checkbox, so without this the filter could come back after a reload/unarchive.
+function reconcileGroupFilterState() {
+  try {
+    const box = $('type');
+    if (!box) return;
+    const boxes = [...box.querySelectorAll('input[type="checkbox"]')];
+    let changed = false;
+    const validGroup = new Set(boxes.filter(b => String(b.value).startsWith('group:')).map(b => b.value));
+    if (Array.isArray(savedTypes)) {
+      const kept = savedTypes.filter(v => !String(v).startsWith('group:') || validGroup.has(v));
+      if (kept.length !== savedTypes.length) { savedTypes = kept; changed = true; }
+    }
+    const allBox = boxes.find(b => b.value === 'all');
+    const anyChecked = boxes.some(b => b.value !== 'all' && b.checked);
+    if (allBox && !anyChecked) {
+      if (!allBox.checked) { allBox.checked = true; changed = true; }
+      if (!Array.isArray(savedTypes) || savedTypes.length === 0) { savedTypes = ['all']; changed = true; }
+    } else if (allBox && allBox.checked && anyChecked) {
+      allBox.checked = false; changed = true;
+    }
+    updateFilterBadge();
+    if (changed) saveMenuPrefs();
+  } catch (_) {}
+}
+
 function matchesSelectedTypes(a, selectedTypes) {
   if (!selectedTypes) return true;
   const rType = getResolvedType(a);
@@ -8384,6 +8614,17 @@ function renderNow() {
     if (!syncVisible.some(x => x.address === a.address)) syncVisible.push(a);
   }
   sync3DLive(syncVisible);
+  // A lookup-only offline group pin must not linger once that member appears
+  // as a real live marker (2D or 3D).
+  if (lastKnownAlertOwnedAddress) {
+    const ownedLive = findAircraftByAddress(lastKnownAlertOwnedAddress);
+    if (ownedLive && !ownedLive.__lastKnown && Number.isFinite(ownedLive.lat)) {
+      const ownedKey = canonicalAddress(ownedLive.address || lastKnownAlertOwnedAddress);
+      if (markers.has(ownedKey) || (map3dReady && map3dActive && map3dDomMarkers.has('live:' + ownedKey))) {
+        clearLastKnownAlertVisuals();
+      }
+    }
+  }
   // Task bulk spots: 2D state/count refresh (comp.js); 3D counts ride the
   // bulk-gated task sync (spot sig inside skips unchanged redraws). Optional
   // chaining: a stale cached comp.js (SW mismatch) must degrade, not throw
@@ -10506,8 +10747,11 @@ function syncShareGroupOptionsUi() {
 function syncShareAllUi() {
   const all = $('shareOptAll');
   if (!all) return;
-  const boxes = SHARE_OPT_IDS.map(id => $(id)).filter(Boolean);
-  all.checked = boxes.length > 0 && boxes.every(b => !(b.id === 'shareOptGroups' && b.indeterminate) && b.checked);
+  // Groups are opt-in and may be hidden entirely when there are no shareable
+  // groups: keep them out of the All-settings rollup so All reflects the
+  // standard options and never force-shares a roster.
+  const boxes = SHARE_OPT_IDS.filter(id => id !== 'shareOptGroups').map(id => $(id)).filter(Boolean);
+  all.checked = boxes.length > 0 && boxes.every(b => b.checked);
 }
 // --- Shared-link settings prompt ---
 // Layers/track/cine from a shared link are deferred: if they differ from the
@@ -10553,16 +10797,22 @@ function applyAppSettings(s) {
     const boxes = [...$('type').querySelectorAll('input[type="checkbox"]')];
     const valid = new Set(boxes.map(b => b.value));
     const list = s.tps.map(String);
-    const wanted = list.filter(v => v !== 'all' && valid.has(v));
+    const wanted = list.filter(v => v !== 'all' && valid.has(v) && !String(v).startsWith('group:'));
     const useAll = list.includes('all');
+    // Shared tps never carries group:<id> values: keep the recipient's local
+    // group filters instead of wiping them when accepting a shared link.
+    const checkedGroups = boxes
+      .filter(b => String(b.value).startsWith('group:') && b.checked)
+      .map(b => b.value);
     // An unrecognized-only tps list carries no usable filter: keep the
     // recipient's current type selection instead of silently resetting to all.
     if (useAll || wanted.length) {
       boxes.forEach(b => {
-        if (b.value === 'all') b.checked = useAll;
+        if (String(b.value).startsWith('group:')) return;
+        if (b.value === 'all') b.checked = useAll && checkedGroups.length === 0;
         else b.checked = !useAll && wanted.includes(b.value);
       });
-      savedTypes = useAll ? ['all'] : wanted;
+      savedTypes = useAll && checkedGroups.length === 0 ? ['all'] : [...wanted, ...checkedGroups];
       try { redrawAllTracks(); } catch (_) {}
       needMeta = true;
     }
@@ -10738,7 +10988,8 @@ function applyPendingShareSettings(keys) {
     }
     if (trackChanged) { syncTrackLayersOnMap(); syncTrackModeButtons(); }
     if (keys.has('groups') && Array.isArray(p.groups)) {
-      const res = importSharedGroups(p.groups);
+      // Shared links never arm the recipient's notification bells.
+      const res = importSharedGroups(p.groups, { adoptNotify: false });
       if (res.added || res.merged) showToast(`Groups imported: ${res.added} added, ${res.merged} merged${res.skipped ? ` (${res.skipped} skipped — limits)` : ''}`);
     }
     try { updateUrlHash(true); } catch (_) {}
@@ -10874,11 +11125,11 @@ $('shareOptGroups')?.addEventListener('change', () => {
 $('shareOptAll')?.addEventListener('change', () => {
   const on = !!$('shareOptAll')?.checked;
   for (const id of SHARE_OPT_IDS) {
+    if (id === 'shareOptGroups') continue; // groups are opt-in, never toggled by All
     const el = $(id);
     if (el) el.checked = on;
   }
-  shareGroupSelection = on ? new Set(groupsList().filter(g => !g.archived).map(g => g.id)) : new Set();
-  syncShareGroupOptionsUi();
+  syncShareAllUi();
   readShareOptionsFromUi();
   updateUrlHash(true);
   syncShareUrlPreview();
@@ -10991,7 +11242,10 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
       else delete filtered.settings;
     }
     filtered.v = 1;
-    if (groupsInShare && JSON.stringify(filtered).length > 260000) throw new Error('groups_too_large');
+    if (groupsInShare) {
+      const payloadBytes = new TextEncoder().encode(JSON.stringify(filtered)).length;
+      if (payloadBytes > 260000) throw new Error('groups_too_large');
+    }
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
     syncShareUrlPreview();
@@ -11790,7 +12044,7 @@ setInterval(() => {
   radioMaybeRefresh();
   // Keep the cinematic tour alive across reloads / task activation.
   if (!replayActive && cinematicMode && !followedAddress && (activeTask?.() || cineSelectionPoolActive()) && !document.hidden) ensureLiveFollowSmoothRaf();
-  if (document.hidden || replayActive) return;
+  if (document.hidden) return;
   const now = serverNow();
   document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #groupSections .age[data-ts]').forEach(el => {
     const ts = Number(el.dataset.ts);
@@ -11798,8 +12052,10 @@ setInterval(() => {
     const text = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));
     el.textContent = el.hasAttribute('data-compact-age') ? text.replace(' ago', '') : text;
   });
-  if (!$('alerts24hSummary').hidden) render24hAlertsSummary(now);
+  // Keep group ages/offline rows ticking even while replay is active.
   renderGroupSections(now);
+  if (replayActive) return;
+  if (!$('alerts24hSummary').hidden) render24hAlertsSummary(now);
   updateStatusUpdated();
   renderFeedStatusBanner();
   maybeRefreshWindAloft();
