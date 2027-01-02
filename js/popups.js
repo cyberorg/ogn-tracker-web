@@ -74,6 +74,11 @@ function s3dBind2DPopupHandlers(popupEl, key, address) {
         ctx.syncReplayFollowLabel();
         return;
       }
+      if (act === 'group') {
+        if (!addr) return;
+        ctx.openGroupPicker?.(btn, addr);
+        return;
+      }
       if (act === 'track') {
         if (!addr) return;
         ctx.toggleSelection(addr, false);
@@ -384,19 +389,20 @@ function popup(a) {
     ? `<details class="popup-details" data-popup-details="1"><summary>Details & raw packet</summary><div class="popup-grid">${detailRows}</div>${rawSection}</details>`
     : '';
   const isBircom = ctx.getResolvedType(a) === ctx.BIRCOM_TYPE();
-  const isStarred = ctx.buddies().has(a.address);
+  const inGroup = !!ctx.inAnyGroup?.(a.address);
+  const groupNames = inGroup ? (ctx.groupNamesFor?.(a.address) || []) : [];
   // Popup actions for every aircraft popup (not just live competition
-  // participants): add/remove Starred. The button uses the popup's generic
+  // participants): open the group picker. The button uses the popup's generic
   // button styling; the active state is the standard button.active look.
-  const starBtnHtml = `<button type="button"${isStarred ? ' class="active"' : ''} data-act="buddy" data-addr="${ctx.esc(a.address)}" title="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-label="${isStarred ? 'Remove from' : 'Add to'} Starred" aria-pressed="${isStarred}">${isStarred ? '★' : '☆'}</button>`;
+  const groupBtnHtml = `<button type="button"${inGroup ? ' class="active"' : ''} data-act="group" data-addr="${ctx.esc(a.address)}" title="${inGroup ? `Groups: ${ctx.esc(groupNames.join(', '))}` : 'Add to a group'}" aria-label="${inGroup ? `Groups: ${ctx.esc(groupNames.join(', '))}` : 'Add to a group'}" aria-pressed="${inGroup}">👥${inGroup ? ` ${groupNames.length}` : ''}</button>`;
   const actionButtons = isStation
     ? `<button type="button" data-act="share" data-addr="${ctx.esc(a.address)}">🔗 Link</button>`
     : isBircom
-      ? `${starBtnHtml}<button type="button" data-act="replay" data-addr="${ctx.esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      ? `${groupBtnHtml}<button type="button" data-act="replay" data-addr="${ctx.esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="bircom" data-addr="${ctx.esc(a.address)}" data-nodeid="${ctx.esc(String(a.bircomNodeId || a.address.replace(/^bircom:/,'')))}">↗ Bircom</button>
       <button type="button" data-act="sar" data-addr="${ctx.esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${ctx.esc(a.address)}">🔗 Link</button>`
-      : `${starBtnHtml}<button type="button" data-act="replay" data-addr="${ctx.esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
+      : `${groupBtnHtml}<button type="button" data-act="replay" data-addr="${ctx.esc(a.address)}" title="Replay this aircraft over the last 24 hours">⏱ Replay</button>
       <button type="button" data-act="sar" data-addr="${ctx.esc(a.address)}">📋 SAR</button>
       <button type="button" data-act="share" data-addr="${ctx.esc(a.address)}">🔗 Link</button>
       <button type="button" data-act="igc" data-addr="${ctx.esc(a.address)}">⬇ IGC</button>`;
@@ -424,6 +430,7 @@ function popup(a) {
   return `<div class="popup-title"><span class="popup-name">${compInfo?.rank ? `#${compInfo.rank} ` : ''}${ctx.esc(ctx.displayName(a))}</span>${statusText ? `<span class="popup-status" style="color:${ctx.statusColor(a, statusText)}" title="${ctx.esc(statusText)}">${ctx.esc(statusText)}</span>` : ''}${inferredText ? `<span class="popup-status inferred" title="Inferred from recent fixes, speed, and terrain">${ctx.esc(inferredText)}</span>` : ''}${compInfo?.offline ? `<span class="popup-status">Last known</span>` : ''}</div>
     ${compInfo?.taskName ? `<div class="popup-comp-task">${ctx.esc(compInfo.taskName)}</div>` : ''}
     <div class="popup-actions">${actionButtons}</div>
+    ${groupNames.length ? `<div class="popup-groups">👥 ${ctx.esc(groupNames.join(', '))}</div>` : ''}
     ${compInfo?.html || ''}
     <div class="popup-grid">${telemetryRows}</div>
     ${baroBlock}

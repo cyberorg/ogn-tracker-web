@@ -6158,7 +6158,7 @@ if (isset($_GET['share_put'])) {
         exit;
     }
     $raw = file_get_contents('php://input');
-    if (!is_string($raw) || $raw === '' || strlen($raw) > 65536) {
+    if (!is_string($raw) || $raw === '' || strlen($raw) > 262144) {
         http_response_code(400);
         echo json_encode(['error' => 'invalid_body']);
         exit;
@@ -6168,15 +6168,57 @@ if (isset($_GET['share_put'])) {
     $state = $body['state'] ?? ($body['payload'] ?? null);
     if (!is_array($state)) { http_response_code(400); echo json_encode(['error' => 'invalid_state']); exit; }
     // Only allow the expected share-state shape/keys.
-    $allowed = ['v','lat','lon','zoom','addr','view','replay','cine','layers','track','comp','radio','settings'];
+    $allowed = ['v','lat','lon','zoom','addr','view','replay','cine','layers','track','comp','radio','settings','groups'];
     $clean = [];
     foreach ($allowed as $k) {
         if (array_key_exists($k, $state)) $clean[$k] = $state[$k];
     }
+    // Groups travel only in short links: deep-validate before storing so a
+    // crafted payload cannot smuggle arbitrary shapes into recipients' apps.
+    if (array_key_exists('groups', $state)) {
+        $rawGroups = $state['groups'];
+        $invalidGroups = !is_array($rawGroups) || count($rawGroups) > 100; // matches JS MAX_GROUPS
+        $cleanGroups = [];
+        if (!$invalidGroups) {
+            foreach ($rawGroups as $g) {
+                if (!is_array($g) || !isset($g['name']) || !is_string($g['name'])) { $invalidGroups = true; break; }
+                $gName = trim($g['name']);
+                $gNameLen = function_exists('mb_strlen') ? mb_strlen($gName) : strlen($gName);
+                if ($gNameLen < 1 || $gNameLen > 40) { $invalidGroups = true; break; }
+                $gColor = null;
+                if (array_key_exists('color', $g) && $g['color'] !== null) {
+                    if (!is_string($g['color']) || !preg_match('/^#[0-9a-f]{6}$/i', $g['color'])) { $invalidGroups = true; break; }
+                    $gColor = strtolower($g['color']);
+                }
+                if (array_key_exists('notify', $g) && !is_bool($g['notify'])) { $invalidGroups = true; break; }
+                $gMembers = $g['members'] ?? null;
+                if (!is_array($gMembers) || count($gMembers) > 5000) { $invalidGroups = true; break; } // matches JS MAX_MEMBERS_PER_GROUP
+                $seenMembers = [];
+                $cleanMembers = [];
+                foreach ($gMembers as $m) {
+                    if (!is_string($m)) { $invalidGroups = true; break 2; }
+                    $m = strtolower(trim($m));
+                    if ($m === '' || strlen($m) > 64 || preg_match('/[\s,"]/', $m)) { $invalidGroups = true; break 2; }
+                    // Mirror JS canonicalAddress(): OGN relay aliases collapse
+                    // to the 6-hex device id; everything else stays whole.
+                    if (!preg_match('/^[0-9a-f]+$/', $m) && preg_match('/^[a-z]{2,5}([0-9a-f]{6})$/', $m, $mm)) $m = $mm[1];
+                    if (!isset($seenMembers[$m])) { $seenMembers[$m] = true; $cleanMembers[] = $m; }
+                }
+                $cleanGroups[] = [
+                    'name' => $gName,
+                    'color' => $gColor,
+                    'notify' => !empty($g['notify']),
+                    'members' => $cleanMembers,
+                ];
+            }
+        }
+        if ($invalidGroups) { http_response_code(400); echo json_encode(['error' => 'invalid_groups']); exit; }
+        $clean['groups'] = $cleanGroups;
+    }
     if (empty($clean)) { http_response_code(400); echo json_encode(['error' => 'empty_state']); exit; }
     $clean['v'] = 1;
     $payloadJson = json_encode($clean, JSON_UNESCAPED_SLASHES);
-    if (!is_string($payloadJson) || strlen($payloadJson) > 65536) {
+    if (!is_string($payloadJson) || strlen($payloadJson) > 262144) {
         http_response_code(400); echo json_encode(['error' => 'state_too_large']); exit;
     }
     $requested = isset($body['id']) ? (string)$body['id'] : '';

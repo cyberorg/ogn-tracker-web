@@ -11,7 +11,9 @@ import { initS3dTracks, s3dLineFeature, fillTrackAltitudes, s3dSimplifyPoints, t
 import { initMarkers, markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon, LABEL_GRID_PX, labelRafId, labelForceUpdate, lastLabelKey, labelRectCacheKey, labelRectCache, labelGridCells, labelGridAdd, labelGridQuery, markerLabelKey, scheduleMarkerLabelUpdate, updateMarkerLabels, markerRectsOverlap } from './markers.js';
 import { initCinematic, cineUpdate, cineNoteSubjectLoss, cineTourSubject, cineFormationActive, cineButtonState, cineKeyCommand, cineResetDirector, cineStopLoop, setCinePanTestMode, cineTerrainReady, cineTargetZoomFor, cineDiag, setCineSelectionSubjects, cineSelectionPoolActive, cineCurrentPace, cineSlowmoFactor, buildCineStoryboard, cineStoryboardFor, cineStoryboardAt, cineSetStoryboardFor, cineSeekToStoryboard } from './cine.js';
 import { haversineKm, bearingDeg, distMeters, s3dWrapLon, thermalNormLon } from './geo.js';
-import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus, reanchorPanelPos, reanchorAxis } from './utils.js';
+import { esc, NAME_COLLATOR, HMS_FORMAT, cleanName, extractStreamName, cleanAlertStatus, reanchorPanelPos, reanchorAxis, aircraftHexId, canonicalAddress, deviceGroupKey } from './utils.js';
+import { TRACK_COLORS, customAircraftColors, saveCustomAircraftColors, clearCustomAircraftColor, aircraftColorOverride, stableRosterColor, rosterMemberColor, compParticipantColor, isInAnyGroup, inMultipleGroups, rosterKeepsAlive, notifyGroupMatch, parseOnlyRosterValues, passesOnlyRosters, compFleetColor as getCompFleetColor, setCompFleetColor, initRoster } from './roster.js';
+import { initGroups, renderGroupSections, rebuildGroupFilterOptions, openGroupPicker, openNewGroupPopover, groupsList, groupNamesFor, groupMemberAddresses, hasShareableGroups, buildShareGroups, importSharedGroups, groupsShareDiffLabel, clearAllGroupNotify } from './groups.js';
 import { initWindFlow, syncWindFlow } from './wind-flow.js';
 import { terrainLayer, satelliteLayer, satelliteLabelsLayer, osmLayer, MAP3D_BASE_STYLES, decorateSatelliteStyle, ESRI_SAT_TEMPLATE, registerEsriSatProtocol } from './basemaps.js';
 import { initOverlays, cloudLayer, radarLayer, syncClouds3D, syncRadar3D, getCloudFrameTimeMs, getRadarFrameTimeMs } from './overlays.js';
@@ -77,7 +79,7 @@ const {
 
 // Wire G for cross-module access
 (() => {
-  const defs = ["$","applyReplayBarPosition","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_DRIVE_PEAK_MIN_SPEED_KMH","AGL_DRIVE_STOP_HOLD_S","DRIVE_GROUP_RADIUS_M","DRIVE_GROUP_SPEED_TOLERANCE_KMH","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","BUDDIES_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","WATCH_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_BLEND_FULL_ZOOM","GLOBE_BLEND_MERCATOR_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","PROXY_TIMEOUT_MS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_watchHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","activeTaskBounds","addBuddy","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","stationaryDisplayPosFor","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buddies","buddiesCollapsed","buildAlertRowHtml","buildBuddyRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraTerrainObstructed","canShowIosInstall","carMarkerEligible","walkingMarkerEligible","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cineDiag","cineSeekToStoryboard","cineSlowmoFactor","cineTrace","cinematicMode","setCinematicEnabled","jumpToChaseStartFraming","applyChaseEntryFraming","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compNameForAddress","compReplayClear","compReplayRosterIds","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","drivingMarkerGroups","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","enrichedCourseAt","enrichedFocusPoints","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","evaluateCompetitionReplay","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusReplayAircraft","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initWatchHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","displayFreezeSamples","displayFreezeAnchor","lastAltCache","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLiveFetchError","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeBuddyAddress","normalizeDdbInfo","notifyPinnedEnabled","notifyStarredEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openBuddyFromSummary","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","proxyFetch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refreshReplaySelectedTrackLayers","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeBuddy","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderBuddiesSummary","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderProfile","renderTrackProfile","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCompWindow","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayColorFor","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetFpvCameraState","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreWatchHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","collapseStationaryRunsForDisplay","rowSignature","s3dAirspaceTerrainFloor","s3dDensifyVolumeRing","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCorridorDebugState","s3dCorridorReadyThrough","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dMarkLines","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRemoveDomMarker","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpdateReplayStripTip","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveBuddies","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DTask","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","syncMap3dGroundClamp","sync3DReplayFieldPositions","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncBuddyNames","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncWatchHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnselectAllButton","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleBuddy","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","s3dTrackGapPxFor","setS3dMarkerSize","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windFlowLayer","windFlowHighSpec","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache"];
+  const defs = ["$","applyReplayBarPosition","AGL_AIRBORNE_MIN_AGL_M","AGL_AIRBORNE_MIN_ALT_SPREAD_M","AGL_AIRBORNE_MIN_CLIMB_MPS","AGL_AIRBORNE_MIN_SPEED_KMH","AGL_DEM_ERROR_TTL_MS","AGL_DEM_TILE_LIMIT","AGL_DEM_TILE_SIZE","AGL_DEM_ZOOM","AGL_DRIVE_PEAK_MIN_SPEED_KMH","AGL_DRIVE_STOP_HOLD_S","DRIVE_GROUP_RADIUS_M","DRIVE_GROUP_SPEED_TOLERANCE_KMH","AGL_STATIONARY_CACHE_TTL_MS","AGL_STATIONARY_JITTER_M","AGL_STATIONARY_MAX_SPEED_KMH","AGL_STATIONARY_MIN_POINTS","AGL_STATIONARY_MIN_SPAN_S","AGL_STATIONARY_WINDOW_S","AGL_WALK_ALT_SPREAD_M","AGL_WALK_MAX_AGL_M","AGL_WALK_MAX_CLIMB_MPS","AGL_WALK_MAX_SPEED_KMH","AIRSPACE_CLASS_GROUPS","AIRSPACE_DEFAULT_PREFS","AIRSPACE_GROUP_BY_CLASS","AIRSPACE_PREFS_STORAGE_KEY","AIRSPACE_STORAGE_KEY","ALERTS_24H_STORAGE_KEY","ALERT_24H_TTL_MS","ALERT_FOCUS_ZOOM","AUTO_COMPASS_LOW_ZOOM","BASE_LAYER_KEYS","BASE_TO_3D","BIR","BIRCOM_COLOR","BIRCOM_STATION_IDS","BIRCOM_TYPE","BOOKMARKS_STORAGE_KEY","CHIP_COLLAPSE_ICON_DOWN","CHIP_INFO_ICON","Compass3DControl","DDB_CACHE_MAX","DDB_CACHE_STORAGE_KEY","FANET_STATUS","FOLLOW_EDGE_MARGIN","FOLLOW_FRAME_MAX_ZOOM_2D","FOLLOW_FRAME_MIN_ZOOM_2D","FOLLOW_FRAME_RATIO","FOLLOW_MODE_ICON_F","FOLLOW_START_ZOOM","FPV_EYE_ABOVE_M","WATCH_HUD_POS_KEY","FPV_LOOK_AHEAD_M","FPV_MAX_PITCH","FPV_MIN_PITCH","FPV_PITCH","FPV_ZOOM","FULLSCREEN_ICON","FullscreenControl","GLOBE_BLEND_FULL_ZOOM","GLOBE_BLEND_MERCATOR_ZOOM","HASH_VIEW_TOKENS","HEADER_AUTO_CLOSE_MS","HIDE_TRACKS_ICON","ICONS","IGC_CRC32_TABLE","LABEL_GRID_PX","LAST_KNOWN_TTL_MS","LIST_ANIM_MS","LIST_HISTORY_STATE_KEY","LIST_TOP_SHOW_PX","LIVE_BBOX_PAD_FRACTION","LIVE_BBOX_PAD_MAX_LAT_DEG","LIVE_BBOX_PAD_MAX_LON_DEG","LIVE_BBOX_PAD_MIN_DEG","LIVE_SEEN_FRESH_MS","LIVE_TRACK_MAX_POINTS","LocateControl","MAP3D_BASE_STYLES","MAP3D_DEM_URL","MAP_ATTRIBUTION_HTML","MAX_VALID_TEMP_C","MEASURE_CLEAR_HTML","MENU_HOVER_CLOSE_DELAY_MS","MENU_HOVER_OPEN_DELAY_MS","MENU_PREFS_STORAGE_KEY","MIN_VALID_TEMP_C","MapUnselectAllControl","NAME_CACHE_MAX","NAME_CACHE_STORAGE_KEY","OFFLINE_THRESHOLD_SEC","OGN_TYPES","OUTSIDE_SWIPE_PX","OVERLAY_KEYS","OVERLAY_Z_BASE","PINNED_STORAGE_KEY","POPUP_OPTIONS","PROXY_TIMEOUT_MS","REPLAY_CHASE_OVER_TERRAIN_PITCH","REPLAY_CHASE_PITCH","REPLAY_CHASE_START_ZOOM","REPLAY_CHASE_TERRAIN_CLEARANCE_M","REPLAY_CHASE_TERRAIN_SAMPLES","REPLAY_LEAD_FRACTION","REPLAY_MAX_INTERP_SPEED_MS","REPLAY_MOVE_DISTANCE_M","REPLAY_MOVE_MIN_LEGS","REPLAY_MOVE_SPEED_MS","REPLAY_RANGE_LABELS","REPLAY_RANGE_MINUTES","REPLAY_RANGE_TITLES","REPLAY_SLICE_MIN_INTERVAL_MS","REPLAY_SPEED_STEPS","REPLAY_TRACK_GAP_S","RESTORE_FULLSCREEN_ICON","ResetCameraControl","S3D_AIRSPACE","S3D_ARROWHEADS","S3D_ARROW_HEIGHT","S3D_ARROW_LEN","S3D_ARROW_PX","S3D_ARROW_WIDTH","S3D_BULK","S3D_BULK_CLUSTER_MAX_ZOOM","S3D_BULK_EXIT_ZOOM","S3D_BULK_MAX_ZOOM","S3D_CURTAINS","S3D_DEM","S3D_DRONE_PX","S3D_EMPTY_FC","S3D_FULL_MARKER_MIN_ZOOM","S3D_GLIDER_PX","S3D_GLOBE_SKY","S3D_GLOBE_SKY_CLEAR","S3D_GROUND_CACHE_MAX","S3D_HANG_GLIDER_PX","S3D_HELICOPTER_PX","S3D_JET_PX","S3D_LABEL_DEFER_MS","S3D_LABEL_GRID_PX","S3D_MARKERS","S3D_MARKER_CLEARANCE_M","S3D_MARKER_CULL_MARGIN_PX","S3D_PARAGLIDER_PX","S3D_POWERED_PX","S3D_PROGRESS_PX","S3D_REPLAY_PROGRESS","S3D_REPLAY_TRACK","S3D_SKY","S3D_SKY_CLEAR","S3D_STATION_PX","S3D_STATION_RANGE","S3D_STATION_TYPE","S3D_TERRAIN_NULL_TTL_MS","S3D_TERRAIN_REFRESH_DEBOUNCE_MS","S3D_TERRAIN_SAMPLE_MAX_M","S3D_TERRAIN_SAMPLE_MIN_M","S3D_TERRAIN_SINGLE_SAMPLE_MAX_ZOOM","S3D_THERMALS","S3D_TRACKS","S3D_TRACK_CORNER_TRIM_MAX_M","S3D_TRACK_CORNER_TRIM_MIN_M","S3D_TRACK_CORNER_TRIM_PX","S3D_TRACK_MARKER_GAP_PX","S3D_TRACK_PX","S3D_TRACK_SPLINE_MAX_DEVIATION_M","S3D_WIND","SAVED_AIRSPACES_STORAGE_KEY","SELECT_FOCUS_ZOOM","SELECT_FOCUS_ZOOM_3D","SHOW_TRACKS_ICON","SOUNDING_CEILING_TIP","SOUNDING_CLOUD_TIP","SOUNDING_WIND_TIP","SQUAWK_ALERTS","STATION_RANGE_MIN_KM","STATION_SEEN_FRESH_MS","SUPPRESS_OUTSIDE_CLICK_MS","THEME","TRACK_COLORS","TYPE_COLORS","UNSELECT_ALL_ICON","VIEW3D_TO_BASE","VIEW_MODES","ViewModeControl","WIDE_VIEW_AREA","WIND_ALOFT_ICON","WIND_CHIP_POS_STORAGE_KEY","WIND_LOCAL_RELIEF_M","WIND_TERRAIN_SAMPLE_KM","WX_CACHE_TTL_MS","WX_FIELDS","WX_FIELD_TTL_MS","WindAloftChipLauncherControl","_ensure3DMapPromise","_watchHudLastMs","_s3dModels","_s3dModelsPromise","_setViewModeBusy","activeFollowAddress","activeTrackAddress","activeTaskBounds","addMeasurePoint","addTrackLayerIfVisible","adjustReplaySpeed","ageWeatherCacheEntry","aglActivityFromLiveHistory","aglActivityFromSamples","aglActivityFromSelectedTrack","aglDemTiles","aglEnsureStationary","aglGroundElevation","aglGroundElevationAsync","aglLoadTile","aglMedian","aglPruneTileCache","aglStationaryCache","aglStationaryFromPoints","aglTerrariumHeight","aglTileCoord","aircraft","aircraftForCopyShortcut","aircraftHexId","aircraftIsStationary","stationaryDisplayPosFor","aircraftListDocTop","aircraftListEl","aircraftSearchText","aircraftSearchTokens","airspaceAltMeters","airspaceClassEnabled","airspaceClassRaw","airspaceFeatureColor","airspaceFeatureVisible","airspaceFeaturesAtLatLng","airspaceFilteredGeoJSON","airspaceGroupColor","airspaceGroupId","airspaceLayer","airspacePopupHtml","airspacePrefs","airspaceStyleFeature","airspaceVisibleFeatureCollection","alerts24hHistory","alertsCollapsed","alertsEnabled","align3DFollowedMarker","altUnit","appRoot","apply3DProjectionAndSky","applyCachedAircraftMeta","applyFpvCamera","applyHashJump","applyHashView","applyMenuDefaults","applyPending3DFocus","applySavedLayers","applySavedMenuPrefs","applyUnitPreset","applyWindAloftChipPosition","applyingSavedLayers","approximateAglFor","aprsCache","arm3DCameraStop","armLeafletCameraStop","atmosphereEnabled","atmosphereLayer","attribTouchY","autoGlobeActive","baroEnabled","barogramChart","barogramScrubIndex","baseMaps","bearingDeg","beginReplayManualPan","bindDesktopMenuHover","bindReplaySpeedHold","bircomLastFetchAt","bircomNodeIdFromAddress","bircomNodes","bircomToAircraft","bookmarkItems","bookmarks","boundsMovedSignificantly","bringToFront","btnInstallApp","btnShortcuts","buildAlertRowHtml","buildIgcText","buildIgcZip","buildRowHtml","buildSarText","buildTrackLayer","buildTrackQuery","camDebugLast","cameraTerrainObstructed","canShowIosInstall","carMarkerEligible","walkingMarkerEligible","cancelHeaderAutoClose","canonicalAddress","centerFocusedPopupInView","centerOnFollowed","centerPopupInView","chaseCirclingUntilMs","chaseLastCam","chaseSmoothedBearing","chaseSmoothedBearingAtMs","chaseUserAdjusted","chaseUserPitch","chaseUserPitchSet","chaseUserZoom","checkPinnedNotifications","chromeBackSwipe","cineDiag","cineSeekToStoryboard","cineSlowmoFactor","cineTrace","cinematicMode","setCinematicEnabled","jumpToChaseStartFraming","applyChaseEntryFraming","cleanAlertStatus","cleanName","clear3DReplayFollowMarkers","clearAllTracks","clearHashSelectionBypass","clearListHint","clearListModeAnimTimer","clearMeasure","clearOutsideClickSuppression","clearReplayFollowOffset","clearSearch24h","climbUnit","closeAllCustomSelects","closeFilterPanel","closeInstallAppModal","closeSearchPanel","closeShortcuts","closeToolbarMenu","clusterGroup","collectorPaused","compactMenuQuery","compactReplayUi","compNameForAddress","compReplayClear","compReplayRosterIds","compass3DControl","consume3DActivationZoom","consume3DCameraStop","consumeLeafletCameraStop","consumePending3DFocus","copyTextToClipboard","coverageLayer","currentBounds","currentLayerSelection","currentViewArea","ddbCache","deriveAirspaceName","describeAlertOutcome","desktopMenuHover","deviceGroupKey","displayModel","displayName","displayRegistration","displayStreamName","distMeters","downloadBlob","downloadIgc","drivingMarkerGroups","effectiveSearch24hResults","emergencyBannerDismissedSig","emergencyGroup","endReplayManualPan","enhanceSelect","enrichedCourseAt","enrichedFocusPoints","ensure3DMap","ensureFollowTrackSelected","ensureLiveFollowSmoothRaf","ensureMarkerSmoothRaf","ensureMeasure3DElements","ensureNotifyPermission","ensureS3DModels","evaluateCompetitionReplay","ensureSearchResultMarker","ensureWindAloftChip","enterListMode","esc","exitListMode","exitMapFullscreen","extractStreamName","feedDataUpdatedMs","fetchBircomNodes","fetchBircomTrackPoints","fetchFullTrackPoints","fetchLive","fetchSearch24h","fetchThermals","fetchWindAloftGrid","fetching","fillTrackAltitudes","filtered","findAircraftByAddress","finishChromeBackSwipe","finishListBackSwipe","finishMarkerBookkeeping","finishOutsideSwipe","fitToResults","fmtAge","fmtAlt","fmtAltCompact","fmtAltValue","fmtClimb","fmtDistanceKm","fmtTemp","fmtWindSpeed","focusAltitude","focusClimbRate","focusCourseRaw","focusFollowedOnMap","focusLatLng","focusListRow","focusNearMapEdge","focusOutsideViewport","focusReplayAircraft","focusSelectedAircraftOnMap","focusSpeedMs","follow3DAlignAddress","follow3DAlignSteps","follow3DAlignTimer","followCameraModeState","followCenteringPaused","followChaseActive","followChaseBasePitch","followChaseOverTerrain","followChasePitchEaseUntil","followChasePitchTarget","followFpvActive","followFramingRadiusM","followFramingZoom2D","followFramingZoom3D","followPreferredZoom2D","followPreferredZoom3D","followUnfollowNext","followedAddress","forgetPopupForMarker","formatSnrHtml","formatWeatherHtml","fpvCameraMode","fpvLookOffset","fpvPitchForFocus","fpvSmoothedPitch","fpvStandardCameraForEye","getCurrentTypesArray","getCurrentViewToken","getDisplayStatus","getInferredStatus","getLoadedAirspaceClasses","getResolvedType","getSelectedTypes","getShareUrl","getStationKeys","getStationReceptionStats","goToSavedLocation","handleReplayScrub","hasViewportSearchMatches","hashLookupMessageUntilMs","hashMessagePopup","haversineKm","headerAutoCloseTimer","hoveredPopupBaro","igcAlignMode","igcCrc32","igcPad","igcTracks","inPinnedChrome","inferActivityFor","initAirspaceSettingsUI","initWatchHudDrag","initialCenter","installAppClose","installAppControl","installAppModal","isActiveSelectionMarker","isAviationPreset","isBircomAddress","isDefaultPrefsState","isEditableTarget","isEmergency","isFanet","isFollowedMapMarker","isInCurrentViewport","isIosDevice","isLiveHudActive","isMapTouchNode","isMetricPreset","isSpiderfied","isStandalonePwa","isThermalLayer","isTrackVisible","isUsPreset","isUserInteractingWithList","jumpToAlertAddress","keepOpenPopupAboveBar","keepPopupAboveBottomBar","knownIds","labelForceUpdate","labelGridAdd","labelGridCells","labelGridQuery","labelRafId","labelRectCache","labelRectCacheKey","lastAglPosCache","displayFreezeSamples","displayFreezeAnchor","lastAltCache","lastClimbCache","lastFetchAttemptAtMs","lastFetchOkAtMs","lastKnownCache","lastLiveFetchError","lastLabelKey","lastMetaBounds","lastNameUpdated","lastPinnedStatus","lastPopupMaxH","lastReplayScrubValue","lastReplaySliceFetchAtMs","lastReplaySliceMinute","lastSoundingData","lastStatusKind","lastStatusText","layersControl","layersControlEl","layersToggle","listBackSwipe","listForTopBtn","listHintExpanded","listHistoryActive","listHistoryIgnorePop","listMode","listModeAnimTimer","listModeDocTop","listModeExitGuard","listSort","liveFailures","liveFetchBounds","liveFollowDisplayPos","liveFollowExtrapMaxAgeMs","liveFollowSmooth","liveFollowSmoothRaf","liveFollowTurnRateCap","liveMarkerIconSig","livePollIntervalMs","liveSeenDotClass","liveSeenDotFreshMs","liveSeenDotHtml","loadAirspacePrefs","loadHashAircraft","loadTrack","locationTzCache","lowZoomNorthPitchApplied","makeViewBounds","map","map3d","map3dActive","map3dBaseKey","map3dDomMarkers","map3dDomPopupState","map3dPaused","map3dReady","mapAttributionEl","mapAttributionInner","mapFilterControl","mapFilterPanel","mapFilterToggle","mapFullscreenControl","mapIsFullscreen","mapMoving","mapMultiTouchActive","mapTouchTarget","mapUnselectAllControl","markerColorStyle","markerIcon","markerLabelKey","markerRectsOverlap","markerSmoothRaf","markers","matchesAircraftSearch","matchesSelectedTypes","maybePrefetchSoundingForPopup","maybeRefreshWindAloft","maybeResetNorthPitchForLowZoom","measure3dDots","measure3dDrag","measure3dLayer","measure3dLine","measureAltitudeDelta","measureElevationAt","measureIcon","measureLayer","measureLine","measureMarkers","measureMode","measurePoints","menuDefaultsApplied","mergeWeather","moveTimer","nameCache","needMeta","nextLivePollAtMs","normalizeAirspaceGeoJson","normalizeBircomTrackPoints","normalizeDdbInfo","notifyPinnedEnabled","nudgeMeasurePoint","oneTimeSearchBypass","openAircraftOnMap","openFilterPanel","openPopups","openSearchPanel","openShortcuts","openToolbarMenu","osmLayer","outsideSwipe","overlayMaps","overlayZSeq","padViewBounds","panPopupInView","parseAirspaceAltToken","parseAprsLine","parseAprsLineCached","parseAprsWeather","parseEmergencyStatus","parseFanetStatus","parseHashViewToken","parseOpenAirToGeoJson","parsedLineCache","pauseFollowCentering","pending3DCameraStops","pending3DFocusAddress","pending3DFocusZoom","pendingLeafletCameraStops","persistWindAloftChipPosition","pickTrackColor","pinnedAircraft","playBeep","pointOutsideFollowBand","pointOutsideViewport","popup","popupMoveSnapshot","popupRow","popupRowHtml","popupSafeBottom","popupSourceStillAlive","positionMeasure3D","preventMapPageZoomTouch","proxyFetch","pushListHistoryEntry","raisePopupPane","rawAglFor","readCachedWeather","rebuildAircraftArray","recenterBtnSig","record24hAlerts","redrawAllTracks","refreshReplaySelectedTrackLayers","refresh3DPopup","refresh3DPopupForAddress","refreshAglPopupsForAddress","refreshAglPopupsForTile","refreshAirspaceDisplay","refreshMarkerPopup","refreshOpenPopupForAddress","refreshOpenSoundingPopups","removeTrack","render","render24hAlertsSummary","renderAircraftList","renderAirspaceClassList","renderAirspaceLayer","renderBookmarks","renderEmergencyBanner","renderFeedStatusBanner","renderMeasure","renderProfile","renderTrackProfile","renderSavedAirspaces","renderScheduled","reorderBottomLeftControls","reorderBottomRightControls","replayActive","replayBarCollapsed","replayCompWindow","replayCameraCenterNow","replayCameraModeState","replayChaseActive","replayChaseBasePitch","replayChaseCameraPose","replayChaseOverTerrain","replayChasePitchEaseUntil","replayChasePitchTarget","replayChaseTerrainObstructed","replayDirection","replayDropTargets","replayFocusCourse","replayFocusGroup","replayFocusMarker","replayFollowAddress","replayFollowOffset","replayFpvActive","replayGroup","replayLastPanAtMs","replayLastTickMs","replayLeadCameraCenter","replayLeadCenter","replayLeadScreenTarget","replayOnlyFocus","replayPanEndTimer","replayPanGestureActive","replayPanStartTarget","replayPoints","replayColorFor","replayProgressCutoff","replayProgressGroup","replayProgressKey","replayRafId","replayRangeIndex","replayRangeIndexForActiveWindow","replayRenderSegments","replaySliceAbort","replaySliceSeq","replaySmoothedLeadCenter","replaySource","replaySpanMs","replaySpeed","replaySpeedValue","replayTimeMode","replayTimeReadoutSig","replayTrackAbort","replayTrackBaseGroup","replayTrackGroup","replayTrackLineAtMs","replayTrackLineSig","replayTrackPoints","replayTrackPromise","replayTrackSegments","replayTrackSeq","replayTsMs","replayUnfollowNext","replayWindowStartMs","resetFilters","resetFpvCameraState","resetLiveFollowSmooth","resize3D","resolveCssColor","restoreWatchHudPos","restoreLeafletZoomFor3DActivation","retireListHistoryEntry","revealAircraftList","revealMapForListAction","rootEl","roundedTrackPoints","collapseStationaryRunsForDisplay","rowSignature","s3dAirspaceTerrainFloor","s3dDensifyVolumeRing","s3dApplyVarioVertexColors","s3dArrowLayer","s3dBind2DPopupHandlers","s3dBuildAirspaceVolumes","s3dBuildMarkerTemplate","s3dBulkClearLabels","s3dBulkFallback","s3dBulkLabelEls","s3dBulkLabelPane","s3dBulkLabelRaf","s3dBulkLastList","s3dBulkModeActive","s3dBulkReset","s3dBulkScheduleLabels","s3dBulkScheduleVerify","s3dBulkSig","s3dBulkUpdateLabels","s3dBulkVerifyRetries","s3dBulkVerifyTimer","s3dBulkZoomActive","s3dCameraCenterForPoint","s3dCameraMoving","s3dClearAirspaceGroup","s3dClearCssColorCache","s3dClearDomMarkers","s3dCloseOffscreenPopups","s3dCollisionStamp","s3dColorSchemeQuery","s3dCorridorDebugState","s3dCorridorReadyThrough","s3dCreateArrowLayer","s3dCreateMarkerInstance","s3dCreatePopupController","s3dCssVarCache","s3dCurveDeviationM","s3dCurveFromPoints","s3dCurvePoints","s3dDeferredSyncTimer","s3dDisposeObject","s3dDomMarkerSyncRaf","s3dFeatureCollection","s3dGetMainProjectionMatrix","s3dGridAdd","s3dGridQuery","s3dGroundElevationCache","s3dInvalidateTerrainCaches","s3dIsBulkPriority","s3dIsDemErrorEvent","s3dLabelGridCells","s3dLastMainMatrix","s3dLineFeature","s3dLineRadius","s3dMarkTerrainDegraded","s3dMarkTerrainRecovered","s3dMarkerColor","s3dMarkerGeoJsonSig","s3dMarkerGeometry","s3dMarkerPxForType","s3dMarkLines","s3dOpenPopupForKey","s3dPointSegmentDistance","s3dPolylineCurve","s3dPopupPane","s3dPositionPopup","s3dProject3DPoint","s3dProjectGroundPoint","s3dProjectMercatorWithMatrix","s3dProjectedPointVisible","s3dProjectionFrame","s3dQueryTerrainElevation","s3dRefreshBulkLayerColors","s3dRefreshMarkerStyle","s3dRefreshThemeColors","s3dRemoveDomMarker","s3dRenderAltitude","s3dReplaceThreeLines","s3dReplayCameraCenter","s3dReplayCenterRatio","s3dReplayCenterSig","s3dReplaySmoothAlt","s3dReplaySmoothSig","s3dRepositionOpenPopups","s3dResizeThreeLines","s3dResolveColor","s3dRoundedCornerCurve","s3dRunDeferredLabelSync","s3dScheduleDeferredLabelSync","s3dScheduleLabelUpdate","s3dScheduleMarkerMotion","s3dScheduleTerrainRefresh","s3dScheduleTerrainRefreshDebounced","s3dScheduleTerrainRetry","s3dSetCachedScreenProjection","s3dSetCameraMoving","s3dSetData","s3dSimplifyPoints","s3dStyleSwapSeq","s3dSyncMarkerGeometry","s3dSyncThreeLines","s3dSyncThreeProgress","s3dTemplateKey","s3dTerrainDegraded","s3dTerrainElevationCache","s3dTerrainErrorNotifiedAtMs","s3dTerrainMaxM","s3dTerrainRefreshRaf","s3dTerrainRefreshTimer","s3dTerrainRetryTimer","s3dTerrainSampleRadiusM","s3dTerrainSingleSample","s3dTerrainVersion","s3dTerrainZoomBucket","s3dThree","s3dThreeSegmentSignature","s3dTrackLineFeature","s3dTrackLineFeatures","s3dTrackPointCoords","s3dUnbindPopupDetails","s3dUnproject3DPoint","s3dUnprojectAtElevation","s3dUpdateDomLabelsCollision","s3dUpdateDomMarkerPosition","s3dUpdateDomMarkerPositions","s3dUpdateHaloScale","s3dUpdateReplayStripTip","s3dUpsertDomMarker","s3dVarioTrackColors","s3dViewportSize","s3dWrapLon","sanitizeWeather","satelliteLabelsLayer","satelliteLayer","save24hAlerts","saveAirspacePrefs","saveBookmarks","saveDdbCache","saveMenuPrefs","saveNameCache","savePinnedAircraft","saveSavedAirspaces","savedAirspaces","savedBaroEnabled","savedBaseLayer","savedLocationCycleIndex","savedMarkerWindow","savedOverlays","savedTrackWindow","savedTypes","savedVarioTrackMode","savedViewMode","scaleControl","scaleControlImperial","scheduleHeaderAutoClose","scheduleMarkerLabelUpdate","scheduleRender","scheduleReplayPanEnd","scrollAircraftListToTop","scrollListTopBtn","search24hResults","search24hSeq","searchPanel","searchResultGroup","searchResultMarkers","searchTimer","searchToggle","selectAircraftFromList","selectMeasurePoint","selectedMeasureIndex","selectedStationVisuals","selectedTracks","selectedTypeLabels","serverClockOffsetMs","serverNow","set3DBaseStyle","set3DMapPaused","setBaroEnabled","setDdbCacheEntry","setHeaderCollapsed","setMeasureMode","setMeasurePopupDetached","setStatus","setTrackColorMode","setViewMode","setWindAloftChipCollapsed","setup3DLayers","shortcutsControl","shortcutsModal","shouldShowLiveHud","showAllTypes","showHashLookupMessage","showMessagePopup","showSearchResultPopup","showToast","signalBarsHtml","siteHeader","smoothFpvPitch","soundingContextForAircraft","soundingDataIsFresh","soundingPointKey","soundingPointParams","soundingPopupFetchSeq","soundingPopupPendingKey","soundingWindArrow","speedUnit","splitTrackSegments","start3DFollowAlign","startMeasure3DDrag","stationRangeLayer","stationRangePaneName","stationRangePointKm","stationRangeSegments","stationRangeSig","stationRangeSignature","stationRangeVisuals","stationStatsCache","statusColor","stepLiveFollowSmooth","stop3DFollowAlign","stopLiveFollowSmoothRaf","suppressFollowZoomSaveUntil","suppressNextOutsideClick","suppressOutsideClick","suppressOutsideClickTimer","sync3DAirspace","sync3DTask","sync3DBulk","sync3DFromLeaflet","sync3DLive","sync3DMapVisibility","syncMap3dGroundClamp","sync3DReplayFieldPositions","sync3DReplayFocus","sync3DReplayMode","sync3DReplayPoints","sync3DReplayProgress","sync3DReplayTrack","sync3DSatLabels","sync3DThermals","sync3DThermalsFromActive","sync3DTracks","sync3DWindAloft","syncAirspaceSettingsUI","syncAll3DData","syncAutoGlobeProjection","syncBaroButton","syncBottomBarOffset","syncChaseTerrainPitch","syncClearAirspaceButton","syncClearTracksButton","syncWatchHud","syncHeaderUi","syncInstallAppButton","syncLeafletFrom3D","syncListFilterPill","syncListMode","syncLiveMarkers","syncMapFullscreenUi","syncMapMultiTouch","syncMarkerPopupHandlersForMeasure","syncMeasure3DDots","syncMeasureCursor","syncMeasureSelection","syncNotifyButtons","syncNotifyState","syncRaisedPopupPane","syncRecenterButton","syncReplayChaseTerrainPitch","syncReplaySpeedUi","syncScaleControl","syncScrollListTopBtn","syncStationRange3D","syncStationRangeLayer","syncStickyTop","syncTrackLayersOnMap","syncTrackModeButtons","syncUnselectAllButton","syncUnitButtons","syncVarioLegend","syncViewModeControl","syncWindAloftChipLauncher","telemetryCache","tempUnit","terrainLayer","thermal1hLayer","thermalLayer","thermalNormLon","thermalParamsForBounds","toggle3DView","toggleFollow","toggleFollowFromList","toggleMapFullscreen","togglePin","toggleSelection","toggleShortcuts","toggleToolbarMenu","toggleTrackVisibility","toolbarMenuControl","toolbarMenuPanel","toolbarMenuToggle","trackCornerTrimMeters","trackMetersPerPixel","trackPaneName","trackReqSeq","trackWindowCutoffSec","tracksVisible","triggerOutsideSwipe","s3dTrackGapPxFor","setS3dMarkerSize","typeHiddenViewportCount","typeName","typeStripeColor","unclusterFollowedMarker","updateCoverageLayer","updateFilterBadge","updateListHint","updateMapAttribution","updateMarkerLabels","updateMeasureReadout","updatePopupBarogram","updateSavedLocationCycleButton","updateSearchUi","updateStatusUpdated","updateUrlHash","updateWeatherCache","updateWindAloftChip","updateWindAloftLayer","useImperialDistanceUnits","userLocationMarker","varioColor","varioPolylineRuns","varioSegmentColor","varioTrackMode","view3DModeControl","viewMode3D","viewModeSwitchPending","viewModeSwitchTimer","visibleBottomBarEl","wasDisconnected","weatherSeenFields","weatherSeenMap","weatherWithSeen","windAloftAggregateCells","windAloftBoundsArea","windAloftBoundsContainsPoint","windAloftBoundsIntersects","windAloftBuildInfoHtml","windAloftBuildReadingsHtml","windAloftBuildSurfaceHtml","windAloftCellStyle","windAloftChipActionsHtml","windAloftChipCollapsed","windAloftChipDrag","windAloftChipEventsBound","windAloftChipIconHtml","windAloftChipInfoOpen","windAloftChipLastData","windAloftChipLauncherControl","windAloftChipMapWrap","windAloftChipPos","windAloftChipStationFallback","windAloftCircleRing","windAloftGridData","windAloftGridFetchAt","windAloftGridPending","windAloftGridPromise","windAloftGridStepForZoom","windAloftHasCenterCell","windAloftLastPointRadius","windAloftLayer","windFlowLayer","windFlowHighSpec","windAloftOutlinePaneName","windAloftOverlayEnabled","windAloftRegionCenter","windAloftRegionHash","windAloftRegionLabel","windAloftRenderKey","windAloftSoundingKeyForView","windAloftSpoke","windAloftTerrainCache","windAloftTerrainForPoint","wrapWindAloftChipScroll","wxCache","notifyGroupsEnabled","renderGroupSections","rebuildGroupFilterOptions","openGroupPicker","openNewGroupPopover","groupsList","groupNamesFor","groupMemberAddresses","hasShareableGroups","buildShareGroups","importSharedGroups","groupsShareDiffLabel","rosterMemberColor","stableRosterColor","rosterKeepsAlive","notifyGroupMatch","parseOnlyRosterValues","passesOnlyRosters","isInAnyGroup","inMultipleGroups","initRoster","initGroups"];
   for (const k of defs) {
     if (k in G) continue;
     try {
@@ -92,7 +94,6 @@ const {
 const compactMenuQuery = window.matchMedia('(max-width:800px)');
 const BIR = [32.037, 76.708];
 const PINNED_STORAGE_KEY = 'ogn_pinned_aircraft';
-const BUDDIES_STORAGE_KEY = 'ogn_buddies';
 const MENU_PREFS_STORAGE_KEY = 'ogn_menu_prefs';
 const ALERTS_24H_STORAGE_KEY = 'ogn_alerts_24h';
 const NAME_CACHE_STORAGE_KEY = 'ogn_name_cache';
@@ -128,97 +129,10 @@ const WIND_ALOFT_ICON =
 const OFFLINE_THRESHOLD_SEC = 180;
 const MIN_VALID_TEMP_C = -50;
 const MAX_VALID_TEMP_C = 55;
-const TRACK_COLORS = ['#38bdf8','#f97316','#a855f7','#22c55e','#f43f5e','#eab308','#ec4899','#14b8a6','#818cf8','#84cc16'];
-// Competition colours (Jan 2027 user decision): every member gets their OWN
-// stable random palette colour by default (like replay aircraft). Assignment is
-// first-free from TRACK_COLORS and persisted per pilot so colours survive
-// reloads and tasks. The header picker can optionally set one fleet-wide
-// override; an explicit per-pilot pick (ogn_aircraft_colors_v1) always wins.
-const COMP_FLEET_COLOR_KEY = 'ogn_comp_fleet_color';
-let compFleetColor = (() => {
-  try {
-    const saved = localStorage.getItem(COMP_FLEET_COLOR_KEY) || '';
-    return /^#[0-9a-f]{6}$/i.test(saved) ? saved.toLowerCase() : null;
-  } catch (_) { return null; }
-})();
-const COMP_AUTO_COLORS_KEY = 'ogn_comp_auto_colors_v1';
-const COMP_AUTO_COLORS_MAX = 400;
-const compAutoColors = new Map();
-try {
-  const savedAuto = JSON.parse(localStorage.getItem(COMP_AUTO_COLORS_KEY) || '{}');
-  if (savedAuto && typeof savedAuto === 'object') {
-    for (const [k, v] of Object.entries(savedAuto)) {
-      if (/^#[0-9a-f]{6}$/i.test(v)) compAutoColors.set(canonicalAddress(k), String(v).toLowerCase());
-    }
-  }
-} catch (_) {}
-function saveCompAutoColors() {
-  try {
-    // Bound storage: drop the oldest assignments (Map keeps insertion order).
-    while (compAutoColors.size > COMP_AUTO_COLORS_MAX) {
-      const oldest = compAutoColors.keys().next().value;
-      if (oldest == null) break;
-      compAutoColors.delete(oldest);
-    }
-    localStorage.setItem(COMP_AUTO_COLORS_KEY, JSON.stringify(Object.fromEntries(compAutoColors)));
-  } catch (_) {}
-}
-// Coalesce persistence of newly assigned pilot colours: a first competition
-// render can assign hundreds of pilots in one synchronous pass, and writing
-// localStorage per pilot caused avoidable main-thread jank.
-let compAutoColorsSaveScheduled = false;
-function scheduleCompAutoColorsSave() {
-  if (compAutoColorsSaveScheduled) return;
-  compAutoColorsSaveScheduled = true;
-  const flush = () => { compAutoColorsSaveScheduled = false; saveCompAutoColors(); };
-  if (typeof queueMicrotask === 'function') queueMicrotask(flush);
-  else setTimeout(flush, 0);
-}
-// Stable per-pilot random colour: first unused palette colour, else rotating.
-function compColorFor(addr) {
-  const key = canonicalAddress(addr);
-  if (!key) return TRACK_COLORS[0];
-  let c = compAutoColors.get(key);
-  if (!c) {
-    const used = new Set(compAutoColors.values());
-    c = TRACK_COLORS.find(col => !used.has(col)) || TRACK_COLORS[compAutoColors.size % TRACK_COLORS.length];
-    compAutoColors.set(key, c);
-    scheduleCompAutoColorsSave();
-  }
-  return c;
-}
-// Effective hex colour for a competition pilot's marker/card/dot. Explicit
-// per-pilot choice > fleet override > selected-track colour > stable random.
-function compMemberColor(addr) {
-  const key = canonicalAddress(addr);
-  if (!key) return TRACK_COLORS[0];
-  if (!autoSelectedTracks.has(key) && customAircraftColors.has(key)) return customAircraftColors.get(key);
-  if (compFleetColor) return compFleetColor;
-  const trackColor = selectedTracks.get(key)?.color;
-  if (trackColor) return trackColor;
-  return compColorFor(key);
-}
-// Per-aircraft colour overrides, persisted so a chosen colour survives reloads.
-const CUSTOM_AIRCRAFT_COLORS_KEY = 'ogn_aircraft_colors_v1';
-const customAircraftColors = new Map();
-try {
-  const savedCustom = JSON.parse(localStorage.getItem(CUSTOM_AIRCRAFT_COLORS_KEY) || '{}');
-  if (savedCustom && typeof savedCustom === 'object') {
-    for (const [key, value] of Object.entries(savedCustom)) {
-      if (/^#[0-9a-f]{6}$/i.test(value)) customAircraftColors.set(canonicalAddress(key), value);
-    }
-  }
-} catch (_) {}
-function saveCustomAircraftColors() {
-  try { localStorage.setItem(CUSTOM_AIRCRAFT_COLORS_KEY, JSON.stringify(Object.fromEntries(customAircraftColors))); } catch (_) {}
-}
-// Auto-selected tracks keep their random palette colour; an explicit choice
-// (manual selection or a stored override) wins everywhere, including replay.
-function aircraftColorOverride(addr) {
-  if (!addr) return null;
-  const key = canonicalAddress(addr);
-  return autoSelectedTracks.has(key) ? null : (customAircraftColors.get(key) || null);
-}
+// Roster colours/state live in roster.js (shared with competitions); the
+// comp delegates keep every existing comp colour call site unchanged.
+const compColorFor = addr => stableRosterColor(addr);
+const compMemberColor = addr => compParticipantColor(addr); // comp-context colour (fleet applies to any participant row)
 const LIVE_TRACK_MAX_POINTS = 1500; // matches the backend's non-full track thinning target
 
 const $ = id => document.getElementById(id);
@@ -416,7 +330,7 @@ let tempUnit = 'c';
 let climbUnit = 'mps';
 let alertsEnabled = false;
 let notifyPinnedEnabled = false;
-let notifyStarredEnabled = false;
+let notifyGroupsEnabled = false;
 let lastSoundingData = null;
 // 0 = latest trailing-hour profile; >0 = epoch-second window end chosen with
 // the chip's ‹ › stepper (15-minute steps within the worker's 1 h window).
@@ -523,8 +437,9 @@ try {
   // Older versions only had one pinned-alerts toggle; migrate it to Pinned notify.
   if (typeof prefs.notifyPinnedEnabled === 'boolean') notifyPinnedEnabled = prefs.notifyPinnedEnabled;
   else if (typeof prefs.alertsEnabled === 'boolean') notifyPinnedEnabled = prefs.alertsEnabled;
-  if (typeof prefs.notifyStarredEnabled === 'boolean') notifyStarredEnabled = prefs.notifyStarredEnabled;
-  alertsEnabled = notifyPinnedEnabled || notifyStarredEnabled;
+  if (typeof prefs.notifyGroupsEnabled === 'boolean') notifyGroupsEnabled = prefs.notifyGroupsEnabled;
+  else if (typeof prefs.notifyStarredEnabled === 'boolean') notifyGroupsEnabled = prefs.notifyStarredEnabled; // legacy key (migration read only)
+  alertsEnabled = notifyPinnedEnabled || notifyGroupsEnabled;
   if (Array.isArray(prefs.types) && prefs.types.length > 0) savedTypes = prefs.types;
   if (typeof prefs.markerWindow === 'string' && prefs.markerWindow) savedMarkerWindow = prefs.markerWindow;
   if (typeof prefs.trackWindow === 'string' && prefs.trackWindow) {
@@ -653,8 +568,11 @@ initPrefs({
   set labelsMode(v) { labelsMode = v; },
   get notifyPinnedEnabled() { return notifyPinnedEnabled; },
   set notifyPinnedEnabled(v) { notifyPinnedEnabled = v; },
-  get notifyStarredEnabled() { return notifyStarredEnabled; },
-  set notifyStarredEnabled(v) { notifyStarredEnabled = v; },
+  get notifyGroupsEnabled() { return notifyGroupsEnabled; },
+  set notifyGroupsEnabled(v) { notifyGroupsEnabled = v; },
+  ensureNotifyPermission: (...a) => ensureNotifyPermission(...a),
+  rebuildGroupFilterOptions: (...a) => rebuildGroupFilterOptions(...a),
+  clearGroupNotify: (...a) => clearAllGroupNotify(...a),
   get alertsEnabled() { return alertsEnabled; },
   set alertsEnabled(v) { alertsEnabled = v; },
   currentLayerSelection: (...a) => currentLayerSelection(...a),
@@ -819,6 +737,7 @@ let pendingShareSettings = null; // shared-link layers/track/cine awaiting recip
 let shareSettingsPromptEl = null;
 let pendingHashShortId = null;
 let shareOptions = loadShareOptions();
+let shareGroupSelection = null; // null = all non-archived groups; Set of ids once the picker is touched
 const HASH_VIEW_TOKENS = {
   osm: { mode: '2d', base: 'osm' },
   terrain: { mode: '2d', base: 'terrain' },
@@ -1289,8 +1208,7 @@ initTracks({
   isBircomAddress: (...a) => isBircomAddress(...a),
   refreshMarkerPopup: (...a) => refreshMarkerPopup(...a),
   refresh3DPopupForAddress: (...a) => refresh3DPopupForAddress(...a),
-  buddies: () => buddies,
-  saveBuddies: (...a) => saveBuddies(...a),
+  inAnyGroup: (...a) => isInAnyGroup(...a),
   render: (...a) => render(...a),
   customAircraftColors: () => customAircraftColors,
   saveCustomAircraftColors: (...a) => saveCustomAircraftColors(...a),
@@ -1329,6 +1247,7 @@ initPopups({
   setReplayMode: (...a) => setReplayMode(...a),
   syncReplayFollowLabel: (...a) => syncReplayFollowLabel(...a),
   toggleSelection: (...a) => toggleSelection(...a),
+  openGroupPicker: (...a) => openGroupPicker(...a),
   findAircraftByAddress: (...a) => findAircraftByAddress(...a),
   getShareUrl: (...a) => getShareUrl(...a),
   getCurrentViewToken: (...a) => getCurrentViewToken(...a),
@@ -1376,7 +1295,8 @@ initPopups({
   displayModel: (...a) => displayModel(...a),
   esc: (...a) => esc(...a),
   BIRCOM_TYPE: () => BIRCOM_TYPE,
-  buddies: () => buddies,
+  inAnyGroup: (...a) => isInAnyGroup(...a),
+  groupNamesFor: (...a) => groupNamesFor(...a),
   fmtAltValue: (...a) => fmtAltValue(...a),
   fmtClimb: (...a) => fmtClimb(...a),
   fmtWindSpeed: (...a) => fmtWindSpeed(...a),
@@ -1544,7 +1464,9 @@ initMarkers({
   compIsRetrieve: (...a) => compIsRetrieve(...a),
   DRIVE_GROUP_RADIUS_M: () => DRIVE_GROUP_RADIUS_M,
   DRIVE_GROUP_SPEED_TOLERANCE_KMH: () => DRIVE_GROUP_SPEED_TOLERANCE_KMH,
-  buddies: () => buddies,
+  inAnyGroup: (...a) => isInAnyGroup(...a),
+  inMultipleGroups: (...a) => inMultipleGroups(...a),
+  rosterMemberColor: (...a) => rosterMemberColor(...a),
   ICONS: () => ICONS,
 });
 initS3dMap({
@@ -1853,7 +1775,25 @@ initS3dMarkers({
   walkingMarkerEligible: (...a) => walkingMarkerEligible(...a),
   syncAll3DData: (...a) => syncAll3DData(...a),
   sync3DBulk: (...a) => sync3DBulk(...a),
-  buddies: () => buddies,
+  inAnyGroup: (...a) => isInAnyGroup(...a),
+  inMultipleGroups: (...a) => inMultipleGroups(...a),
+  // Bulk-mode priority only while a roster restriction is active (the user
+  // explicitly focused those groups); otherwise group members cluster normally.
+  groupBulkPriority: addr => rosterFilterActive && isInAnyGroup(addr),
+  // Safety-net addresses for sync3DLive: only members of roster-checked
+  // groups that pass the active restriction (never every group member).
+  groupMemberAddresses: () => {
+    try {
+      if (!rosterFilterActive) return [];
+      const active = parseOnlyRosterValues(
+        [...document.querySelectorAll('#type input[type="checkbox"]:checked')].map(b => b.value));
+      if (!active.groupIds.size) return [];
+      return groupsList()
+        .filter(g => !g.archived && active.groupIds.has(g.id))
+        .flatMap(g => g.members)
+        .filter(addr => passesOnlyRosters(addr, active));
+    } catch (_) { return []; }
+  },
   pinnedAircraft: () => pinnedAircraft,
   get s3dBulkFallback() { return s3dBulkFallback; },
   set s3dBulkFallback(v) { s3dBulkFallback = v; },
@@ -3155,7 +3095,8 @@ initS3dArrowLayer({
   THEME: () => THEME,
   canonicalAddress: (...a) => canonicalAddress(...a),
   selectedTracks: () => selectedTracks,
-  buddies: () => buddies,
+  inAnyGroup: (...a) => isInAnyGroup(...a),
+  rosterMemberColor: (...a) => rosterMemberColor(...a),
   pinnedAircraft: () => pinnedAircraft,
   followedAddress: () => followedAddress,
   isLiveHudActive: (...a) => isLiveHudActive(...a),
@@ -5080,8 +5021,8 @@ initAlerts({
   alertsEnabled: () => alertsEnabled,
   notifyPinnedEnabled: () => notifyPinnedEnabled,
   pinnedAircraft: () => pinnedAircraft,
-  notifyStarredEnabled: () => notifyStarredEnabled,
-  buddies: () => buddies,
+  notifyGroupsEnabled: () => notifyGroupsEnabled,
+  notifyGroupMatch: (...a) => notifyGroupMatch(...a),
   lastPinnedStatus: () => lastPinnedStatus,
   getDisplayStatus: (...a) => getDisplayStatus(...a),
   isEmergency: (...a) => isEmergency(...a),
@@ -5119,96 +5060,85 @@ const autoSelectedTracks = new Set();
 // Reload already-selected tracks when a different competition task becomes active.
 let lastCompTrackKey = '';
 let autoSelectionInProgress = false;
-const buddies = new Map();
-// Starred aircraft are saved only when the star button is pressed. Restoring them
-// re-creates the star (colour + name) without selecting a track: the star owns the
-// marker halo and track-dot colour, selection stays a separate manual toggle.
-try {
-  const savedBuddies = JSON.parse(localStorage.getItem(BUDDIES_STORAGE_KEY) || '[]');
-  if (Array.isArray(savedBuddies)) {
-    const seen = new Set();
-    for (const item of savedBuddies) {
-      const address = typeof item?.address === 'string' ? canonicalAddress(item.address) : '';
-      if (!address || seen.has(address)) continue;
-      seen.add(address);
-      const color = /^#[0-9a-f]{6}$/i.test(String(item?.color || '')) ? String(item.color) : THEME.accent;
-      const name = typeof item?.name === 'string' && item.name.trim()
-        ? item.name.trim().slice(0, 64)
-        : address.toUpperCase();
-      buddies.set(address, { color, name });
-    }
+// Shared roster helper (roster.js) + aircraft groups (groups.js). Groups
+// replaced the flat favourites list: membership is by canonical address, an
+// aircraft may be in many groups, and membership alone never selects,
+// focuses or halos it. Legacy ogn_buddies migrates once into a legacy
+// group inside initGroups.
+initRoster({
+  selectedTracks: () => selectedTracks,
+  autoSelectedTracks: () => autoSelectedTracks,
+  compIsMember: addr => compPilotIsInList(addr),
+  // All address forms of the live aircraft for a device (CRC hex address,
+  // Flymaster liveLabel, ddb id) so group members stored under any form match.
+  liveAddressForms: addr => {
+    try {
+      const a = findAircraftByAddress(addr);
+      if (!a) return [canonicalAddress(addr)];
+      const forms = new Set();
+      for (const f of [a.address, a.liveLabel, a.ddbId, a.id]) if (f) forms.add(canonicalAddress(f));
+      return [...forms].filter(Boolean);
+    } catch (_) { return [canonicalAddress(addr)]; }
+  },
+});
+initGroups({
+  $: (...a) => $(...a),
+  aircraftList: () => aircraft,
+  hasCustomAircraftColor: addr => customAircraftColors.has(canonicalAddress(addr)),
+  clearCustomAircraftColor: (...a) => clearCustomAircraftColor(...a),
+  findAircraftByAddress: (...a) => findAircraftByAddress(...a),
+  displayName: (...a) => displayName(...a),
+  nameForAddress: addr => nameCache.get(canonicalAddress(addr)) || '',
+  displayRegistration: (...a) => displayRegistration(...a),
+  displayModel: (...a) => displayModel(...a),
+  typeName: (...a) => typeName(...a),
+  getDisplayStatus: (...a) => getDisplayStatus(...a),
+  isEmergency: (...a) => isEmergency(...a),
+  fmtAlt: (...a) => fmtAlt(...a),
+  fmtAge: (...a) => fmtAge(...a),
+  displaySeenMs: (...a) => displaySeenMs(...a),
+  revealMapForListAction: (...a) => revealMapForListAction(...a),
+  openAircraftOnMap: (...a) => openAircraftOnMap(...a),
+  showToast: (...a) => showToast(...a),
+  render: (...a) => render(...a),
+  copyTextToClipboard: (...a) => copyTextToClipboard(...a),
+  downloadBlob: (...a) => downloadBlob(...a),
+  ensureNotifyPermission: (...a) => ensureNotifyPermission(...a),
+  notifyGroupsEnabled: () => notifyGroupsEnabled,
+  legacyNotifyGroupsEnabled: () => notifyGroupsEnabled,
+  onGroupNotifyEnabled: () => { notifyGroupsEnabled = true; syncNotifyState(); },
+  onGroupsChanged: () => {
+    rebuildGroupFilterOptions();
+    syncShareGroupOptionsUi();
+    renderGroupSections(serverNow());
+  },
+  afterGroupMembershipChange: addr => { try { refreshMarkerPopup(addr); } catch (_) {} },
+  selectedTracks: () => selectedTracks,
+  compParticipantAddresses: () => competitionRankedAddresses(100000),
+  resolveAddressToken: token => resolveGroupAddressToken(token),
+  confirmDialog: async message => window.confirm(message),
+});
+
+// Name-shaped paste tokens resolve against live aircraft, then 24h search
+// results, then the name cache. Id-shaped tokens never reach here unresolved
+// (membersFromPaste keeps them whole); this only maps names/callsigns.
+function resolveGroupAddressToken(token) {
+  const t = String(token || '').trim();
+  if (!t) return null;
+  const folded = t.toLowerCase();
+  // Exact matches only: a substring match could silently add the wrong pilot.
+  const byName = list => {
+    let found = list.find(a => displayName(a).toLowerCase() === folded) || null;
+    if (!found) found = list.find(a => String(a.callsign || '').toLowerCase() === folded) || null;
+    return found?.address || null;
+  };
+  const live = byName(aircraft) || byName(search24hResults);
+  if (live) return live;
+  // nameCache maps address -> name; reverse it for an exact name match.
+  for (const [addr, name] of nameCache.entries()) {
+    if (String(name || '').toLowerCase() === folded) return addr;
   }
-} catch (e) {}
-
-function normalizeBuddyAddress(address) {
-  const clean = typeof address === 'string' ? canonicalAddress(address) : '';
-  return clean || null;
-}
-
-function saveBuddies() {
-  const list = [];
-  for (const [address, buddy] of buddies) {
-    const live = findAircraftByAddress(address);
-    if (live) buddy.name = displayName(live);
-    list.push({
-      address,
-      color: /^#[0-9a-f]{6}$/i.test(String(buddy.color || '')) ? String(buddy.color) : THEME.accent,
-      name: buddy.name || address.toUpperCase()
-    });
-  }
-  try { localStorage.setItem(BUDDIES_STORAGE_KEY, JSON.stringify(list)); } catch (e) {}
-}
-
-function syncBuddyNames() {
-  let changed = false;
-  for (const [address, buddy] of buddies) {
-    const live = findAircraftByAddress(address);
-    if (!live) continue;
-    const name = displayName(live);
-    if (buddy.name !== name) {
-      buddy.name = name;
-      changed = true;
-    }
-  }
-  return changed;
-}
-
-function addBuddy(address, color = null) {
-  const key = normalizeBuddyAddress(address);
-  if (!key) return false;
-  const target = findAircraftByAddress(key);
-  const track = selectedTracks.get(key);
-  const existing = buddies.get(key);
-  const savedColor = existing && /^#[0-9a-f]{6}$/i.test(String(existing.color || '')) ? String(existing.color) : null;
-  const chosen = /^#[0-9a-f]{6}$/i.test(String(color || ''))
-    ? String(color)
-    : savedColor || (/^#[0-9a-f]{6}$/i.test(String(track?.color || '')) ? String(track.color) : pickTrackColor());
-  if (!existing) {
-    buddies.set(key, { color: chosen, name: target ? displayName(target) : key.toUpperCase() });
-  } else if (!savedColor) {
-    existing.color = chosen;
-  }
-  saveBuddies();
-  updateListHint();
-  render();
-  requestAnimationFrame(() => focusListRow(key));
-  return true;
-}
-
-function removeBuddy(address) {
-  const key = normalizeBuddyAddress(address);
-  if (!key || !buddies.has(key)) return false;
-  buddies.delete(key);
-  saveBuddies();
-  render();
-  requestAnimationFrame(() => focusListRow(key));
-  return true;
-}
-
-function toggleBuddy(address) {
-  const key = normalizeBuddyAddress(address);
-  if (!key) return false;
-  return buddies.has(key) ? removeBuddy(key) : addBuddy(key);
+  return null;
 }
 
 syncClearTracksButton();
@@ -5469,6 +5399,7 @@ initNavigation({
     } catch (_) { return null; }
   },
   getRadioShareState: () => { try { return getRadioShareState(); } catch (_) { return null; } },
+  getShareGroupsBlock: () => { try { return buildShareGroups(null); } catch (_) { return null; } },
   getShareSettingsBlock: () => { try { return captureAppSettings(); } catch (_) { return null; } },
 });
 
@@ -6718,7 +6649,7 @@ function toggleSelection(address, openOnMap = false, fallbackAircraft = null) {
     // markers/cards so the track line matches the aircraft; other selections
     // use the rotating palette.
     const initialColor = saved
-      || ((typeof compPilotIsInList === 'function' && compPilotIsInList(address)) ? compColorFor(address) : pickTrackColor());
+      || (((typeof compPilotIsInList === 'function' && compPilotIsInList(address)) || isInAnyGroup(address)) ? rosterMemberColor(address) : pickTrackColor());
     selectedTracks.set(address, { color: initialColor, layer: null, points: [], reqId: 0 });
     activeTrackAddress = address;
     updateUrlHash();
@@ -7294,6 +7225,9 @@ function typeStripeColor(a) {
   // fleet override / explicit per-pilot pick) — on list rows, 2D/3D markers,
   // 3D models and popups.
   if (a?.address && typeof compPilotIsInList === 'function' && compPilotIsInList(a.address)) return compMemberColor(a.address);
+  // Group members get the roster colour (custom > comp fleet > first coloured
+  // group > track > stable). Membership alone never selects/focuses them.
+  if (a?.address && isInAnyGroup(a.address)) return rosterMemberColor(a.address);
   if (a?.bircomStation || (a?.bircom && BIRCOM_STATION_IDS.has(String(a.bircomNodeId || a.address || '').replace(/^bircom:/i, '')))) return BIRCOM_COLOR;
   return TYPE_COLORS[getResolvedType(a)] || TYPE_COLORS[0];
 }
@@ -7373,78 +7307,7 @@ try {
   else if (savedAlertsCollapsed === '1') alertsCollapsed = true;
 } catch (e) {}
 
-let buddiesCollapsed = true;
-try {
-  const savedBuddiesCollapsed = localStorage.getItem('ogn_buddies_collapsed');
-  if (savedBuddiesCollapsed === '0') buddiesCollapsed = false;
-  else if (savedBuddiesCollapsed === '1') buddiesCollapsed = true;
-} catch (e) {}
-
 let alertsSummarySig = '';
-
-function buildBuddyRowHtml(address, entry, nowMs) {
-  const live = findAircraftByAddress(address);
-  const name = live ? displayName(live) : (entry.name || address.toUpperCase());
-  const color = /^#[0-9a-f]{6}$/i.test(String(entry.color || '')) ? String(entry.color) : THEME.accent;
-  const statusText = live ? getDisplayStatus(live) : '';
-  const statusHtml = statusText ? `<br><span style="color:var(--accent);font-weight:600">${esc(statusText)}</span>` : '';
-  const meta = live
-    ? esc([displayRegistration(live), displayModel(live), typeName(live)].filter(Boolean).join(' · '))
-    : esc(entry.name ? 'Starred · not live in current view' : address.toUpperCase());
-  const seenMs = live ? (displaySeenMs(live) || live.receivedAtMs) : null;
-  const ageSec = live ? Math.max(0, Math.floor((nowMs - seenMs) / 1000)) : null;
-  const alt = live && Number.isFinite(live.altitude) ? fmtAlt(live.altitude) : '—';
-  const age = ageSec == null ? 'saved' : fmtAge(ageSec);
-  const ageAttrs = seenMs != null ? ` data-ts="${seenMs}"` : '';
-  return `<div class="aircraft selected focused buddy" data-buddy-addr="${esc(address)}" data-key="${esc(address)}" tabindex="0" role="option" aria-selected="true" aria-label="${esc(name)}">
-    <div class="stripe" style="background:${color}" title="Starred"></div>
-    <div><div class="callsign"><span class="track-dot" style="background:${color}" title="Starred track"></span>${esc(name)}</div>
-      <div class="meta">${meta}${statusHtml}</div></div>
-    <div class="alt buddy-alt"><span>${esc(alt)}</span><div class="age-row"><span class="age"${ageAttrs}>${esc(age)}</span></div><button type="button" class="buddy-remove" data-remove-buddy="${esc(address)}" title="Remove ${esc(name)} from Starred" aria-label="Remove ${esc(name)} from Starred">×</button></div>
-  </div>`;
-}
-
-let buddiesSummarySig = '';
-function renderBuddiesSummary(nowMs) {
-  const box = $('buddiesSummary');
-  const head = $('buddiesSectionHead');
-  const toggle = $('buddiesToggle');
-  const countEl = $('buddiesCount');
-  if (!box) return;
-  if (syncBuddyNames()) saveBuddies();
-
-  if (!buddies.size) {
-    buddiesSummarySig = '';
-    box.hidden = true;
-    box.innerHTML = '';
-    if (head) head.hidden = true;
-    if (countEl) countEl.textContent = '0';
-    return;
-  }
-
-  const rows = [...buddies.entries()]
-    .map(([address, entry]) => ({ address, entry, name: entry.name || address.toUpperCase() }))
-    .sort((a, b) => NAME_COLLATOR.compare(a.name, b.name));
-  // Same guard as the alerts summary: ages tick in place, the rest is stable
-  // between polls (15 s time bucket for anything time-derived).
-  const sig = `${Math.floor(nowMs / 15000)}|${buddiesCollapsed ? 1 : 0}|` + rows.map(r => {
-    const live = findAircraftByAddress(r.address);
-    return `${r.address}|${r.entry.name || ''}|${r.entry.color || ''}|` + (live
-      ? `${displayName(live)}|${getDisplayStatus(live)}|${displayRegistration(live)}|${displayModel(live)}|${live.altitude ?? ''}|${displaySeenMs(live) || live.receivedAtMs}`
-      : '-');
-  }).join(';');
-  if (sig === buddiesSummarySig) return;
-  buddiesSummarySig = sig;
-
-  if (head) {
-    head.hidden = false;
-    head.classList.toggle('collapsed', buddiesCollapsed);
-  }
-  if (toggle) toggle.setAttribute('aria-expanded', String(!buddiesCollapsed));
-  if (countEl) countEl.textContent = String(buddies.size);
-  box.hidden = buddiesCollapsed;
-  box.innerHTML = `<div class="aircraft-list alerts-list buddies-list" role="listbox" aria-label="Starred">${rows.map(r => buildBuddyRowHtml(r.address, r.entry, nowMs)).join('')}</div>`;
-}
 
 function formatWeatherHtml(wx, compact = false) {
   const clean = sanitizeWeather(wx);
@@ -7659,7 +7522,7 @@ initLiveData({
   followedAddress: () => followedAddress,
   canonicalAddress: (...a) => canonicalAddress(...a),
   selectedTracks: () => selectedTracks,
-  buddies: () => buddies,
+  rosterKeepsAlive: (...a) => rosterKeepsAlive(...a),
   pinnedAircraft: () => pinnedAircraft,
   knownIds: () => knownIds,
   extractStreamName: (...a) => extractStreamName(...a),
@@ -8006,12 +7869,9 @@ function getSelectedTypes() {
   const boxes = [...$('type').querySelectorAll('input[type="checkbox"]')];
   const allBox = boxes.find(b => b.value === 'all');
   if (!allBox || allBox.checked) return null;
-  // 'comp' is an AND restriction (see compOnlyFilterActive), not a type.
-  const chosen = new Set(boxes.filter(b => b.value !== 'all' && b.value !== 'comp' && b.checked).map(b => b.value));
+  // 'comp' and 'group:<id>' are AND roster restrictions, not types.
+  const chosen = new Set(boxes.filter(b => b.value !== 'all' && b.value !== 'comp' && !b.value.startsWith('group:') && b.checked).map(b => b.value));
   return chosen.size > 0 ? chosen : null;
-}
-function compOnlyFilterActive() {
-  return !!$('type')?.querySelector('input[type="checkbox"][value="comp"]')?.checked;
 }
 
 
@@ -8062,9 +7922,13 @@ function clearHashSelectionBypass() {
   hashSelectAddress = null;
 }
 
+let rosterFilterActive = false; // cached by filtered() for hot 3D priority checks
 function filtered() {
   const q = $('search').value.trim().toLowerCase();
   const selectedTypes = getSelectedTypes();
+  const onlyRosters = parseOnlyRosterValues(
+    [...$('type').querySelectorAll('input[type="checkbox"]:checked')].map(b => b.value));
+  rosterFilterActive = !!(onlyRosters.comp || onlyRosters.groupIds.size);
   const hashBypass = pendingHashSelect && !q ? pendingHashSelect : null;
   const searchBypass = q ? null : oneTimeSearchBypass;
   return aircraft.filter(a => {
@@ -8073,39 +7937,18 @@ function filtered() {
     // An explicit search should find the aircraft even when its type is
     // unchecked in the preference filter; emergencies always stay visible.
     if (isEmergency(a) || q) return true;
-    // Competition list filter: opt-in roster-only restriction (replaces the
-    // removed automatic feeder-source marker filter).
-    if (compOnlyFilterActive() && !compPilotIsInList(a.address)) return false;
+    // Roster-only restriction: checked groups union together and AND with
+    // the competition restriction (passesOnlyRosters); types AND below.
+    if (!passesOnlyRosters(a.address, onlyRosters)) return false;
     return matchesSelectedTypes(a, selectedTypes);
   });
 }
 
 
 
-// Live packets and the 24h search can describe the same device under different
-// relay IDs (FNT<hex> vs the callsign). Group by 24-bit hex when available so
-// the list and marker layer show one aircraft per device.
-// 24-bit device hex from an address. OGN addresses may carry a callsign or
-// relay prefix in front of the hex (pgp66e4f5, FNT66E4F5), so accept a 2-5
-// letter prefix - but never truncate a longer pure-hex id (aabbccdd is its own
-// device, not bbccdd).
-function aircraftHexId(value) {
-  const s = String(value || '').trim().toLowerCase();
-  if (/^[0-9a-f]{6}$/.test(s)) return s;
-  if (/^[0-9a-f]+$/.test(s)) return '';
-  const match = s.match(/^[a-z]{2,5}([0-9a-f]{6})$/);
-  return match ? match[1] : '';
-}
-
-function canonicalAddress(address) {
-  return aircraftHexId(address) || String(address || '').trim().toLowerCase();
-}
-
-function deviceGroupKey(a) {
-  const hex = aircraftHexId(a?.ddbId) || aircraftHexId(a?.hexId) || aircraftHexId(a?.address) || aircraftHexId(a?.id);
-  return hex ? 'hex:' + hex : 'id:' + canonicalAddress(a?.address || a?.id);
-}
-
+// aircraftHexId/canonicalAddress/deviceGroupKey live in utils.js (imported
+// above): OGN collapses to 6 hex, everything else is kept whole lowercased
+// (bircom:<id>, fly7197_746823x) so long ids round-trip as group members.
 
 // Per-tick memo: one render tick asks for the same addresses repeatedly (list
 // rows, comp cards, selected set) and each uncached call is up to four linear
@@ -8165,7 +8008,10 @@ initAircraftList({
   getStationReceptionStats: (...a) => getStationReceptionStats(...a),
   typeName: (...a) => typeName(...a),
   pinnedAircraft: () => pinnedAircraft,
-  buddies: () => buddies,
+  inAnyGroup: (...a) => isInAnyGroup(...a),
+  inMultipleGroups: (...a) => inMultipleGroups(...a),
+  groupNamesFor: (...a) => groupNamesFor(...a),
+  rosterMemberColor: (...a) => rosterMemberColor(...a),
   compPilotIsInList: (...a) => compPilotIsInList(...a),
   compIsRetrieve: (...a) => compIsRetrieve(...a),
   activeTask: (...a) => activeTask(...a),
@@ -8202,7 +8048,7 @@ initAircraftList({
   toggleFollowFromList: (...a) => toggleFollowFromList(...a),
   toggleCompetitionPilot: (...a) => toggleCompetitionPilot(...a),
   toggleCompetitionRetrieve: (...a) => toggleCompetitionRetrieve(...a),
-  toggleBuddy: (...a) => toggleBuddy(...a),
+  openGroupPicker: (...a) => openGroupPicker(...a),
   selectAircraftFromList: (...a) => selectAircraftFromList(...a),
   findAircraftByAddress: (...a) => findAircraftByAddress(...a),
   copySarInfo: (...a) => copySarInfo(...a),
@@ -8261,6 +8107,24 @@ function updateListHint(visible = null, bounds = null, candidates = null) {
   if (hiddenByTypes) {
     const labels = selectedTypeLabels().join(' & ');
     parts.push(`Showing ${labels} only — ${hiddenByTypes} in view hidden by type filters.`);
+  }
+  if (!q) {
+    try {
+      const onlyRosters = parseOnlyRosterValues(
+        [...$('type').querySelectorAll('input[type="checkbox"]:checked')].map(b => b.value));
+      if (onlyRosters.comp || onlyRosters.groupIds.size) {
+        const hiddenRoster = (candidates || aircraft).reduce((n, a) => {
+          if (isEmergency(a) || !isInCurrentViewport(a.lat, a.lon, b, a.altitude)) return n;
+          return passesOnlyRosters(a.address, onlyRosters) ? n : n + 1;
+        }, 0);
+        if (hiddenRoster) {
+          const labels = [];
+          if (onlyRosters.comp) labels.push('Competition');
+          for (const id of onlyRosters.groupIds) { const g = groupsList().find(x => x.id === id); if (g) labels.push(g.name); }
+          parts.push(`Showing ${labels.join(' & ')} only — ${hiddenRoster} in view hidden by roster filters.`);
+        }
+      }
+    } catch (_) {}
   }
   if (q) parts.push(`Filtering by "${q}". Tracks are kept; hidden tracks may not be in list.`);
   const search24hCount = q ? effectiveSearch24hResults().length : 0;
@@ -8411,7 +8275,7 @@ function renderNow() {
   evaluateCompetitionStarts(aircraft, now);
 
   render24hAlertsSummary(now);
-  renderBuddiesSummary(now);
+  renderGroupSections(now);
   updateListHint(visible, bounds, aircraft);
   renderEmergencyBanner(visible);
 
@@ -8461,44 +8325,6 @@ $('alerts24hSummary').addEventListener('click', e => {
   if (addr) jumpToAlertAddress(addr);
 });
 
-$('buddiesToggle').addEventListener('click', () => {
-  buddiesCollapsed = !buddiesCollapsed;
-  try { localStorage.setItem('ogn_buddies_collapsed', buddiesCollapsed ? '1' : '0'); } catch (e) {}
-  renderBuddiesSummary(serverNow());
-});
-
-function openBuddyFromSummary(address) {
-  if (!address) return;
-  const live = findAircraftByAddress(address);
-  if (!live) {
-    showToast('Added to Starred; not live in the current view.', 2600);
-    return;
-  }
-  revealMapForListAction();
-  openAircraftOnMap(address, live);
-}
-
-$('buddiesSummary').addEventListener('click', e => {
-  const remove = e.target.closest('[data-remove-buddy]');
-  if (remove) {
-    e.stopPropagation();
-    removeBuddy(remove.dataset.removeBuddy);
-    return;
-  }
-  const row = e.target.closest('[data-buddy-addr]');
-  if (row) openBuddyFromSummary(row.dataset.buddyAddr);
-});
-
-$('buddiesSummary').addEventListener('keydown', e => {
-  if (e.key !== 'Enter' && e.key !== ' ') return;
-  const remove = e.target.closest('[data-remove-buddy]');
-  if (remove) return; // native button click handles it
-  const row = e.target.closest('[data-buddy-addr]');
-  if (!row) return;
-  e.preventDefault();
-  openBuddyFromSummary(row.dataset.buddyAddr);
-});
-
 // One entry point for selecting a line from the aircraft list or the wind chip.
 // The list adds a bypass while searching; the chip also bypasses type filters so
 // a station named in the readings can always be selected directly.
@@ -8520,8 +8346,8 @@ function syncCompStripePicker() {
   const picker = $('compStripePicker');
   const reset = $('compStripeReset');
   if (!picker) return;
-  if (compFleetColor) {
-    picker.value = compFleetColor;
+  if (getCompFleetColor()) {
+    picker.value = getCompFleetColor();
     picker.classList.remove('is-random');
     picker.title = 'Competition fleet colour override — click to change';
     picker.setAttribute('aria-label', 'Competition fleet colour');
@@ -8539,8 +8365,7 @@ function onCompStripeChange(e) {
   if (!input) return;
   const color = String(input.value || '').toLowerCase();
   if (!/^#[0-9a-f]{6}$/.test(color)) return;
-  compFleetColor = color;
-  try { localStorage.setItem(COMP_FLEET_COLOR_KEY, color); } catch (_) {}
+  setCompFleetColor(color);
   syncCompStripePicker();
   render();
 }
@@ -8548,9 +8373,8 @@ function onCompStripeReset(e) {
   if (e?.type === 'keydown' && e.key !== 'Enter' && e.key !== ' ' && e.key !== 'Spacebar') return;
   e?.preventDefault?.();
   e?.stopPropagation?.();
-  if (!compFleetColor) return;
-  compFleetColor = null;
-  try { localStorage.removeItem(COMP_FLEET_COLOR_KEY); } catch (_) {}
+  if (!getCompFleetColor()) return;
+  setCompFleetColor(null);
   syncCompStripePicker();
   render();
 }
@@ -8600,10 +8424,9 @@ document.addEventListener('click', e => {
     syncReplayFollowLabel();
     return;
   }
-  if (act === 'buddy') {
+  if (act === 'group') {
     if (!addr) return;
-    toggleBuddy(addr);
-    refreshMarkerPopup(addr);
+    openGroupPicker(btn, addr);
     return;
   }
   const a = aircraft.find(x => x.address === addr);
@@ -9564,8 +9387,8 @@ $('type').addEventListener('change', e => {
     if (allBox && !boxes.some(b => b.value !== 'all' && b.checked)) allBox.checked = true;
   }
   saveMenuPrefs();
-  // Starred aircraft stay selected until they are manually removed, so changing
-  // the type filter must not drop their tracks or remove them from Starred.
+  // Manually selected aircraft stay selected until manually removed, so changing
+  // the type filter must not drop their tracks; group membership is unaffected.
   render();
 });
 
@@ -9637,8 +9460,8 @@ $('unitClimbBtn').addEventListener('click', () => {
 
 $('markerWindow').addEventListener('change', () => {
   saveMenuPrefs();
-  // Starred aircraft persist across display-window changes; refresh their tracks
-  // instead of clearing the Starred list.
+  // Group members persist across display-window changes; refresh their tracks
+  // instead of clearing group membership.
   for (const addr of selectedTracks.keys()) loadTrack(addr);
   needMeta = true;
   fetchLive(true);
@@ -9792,7 +9615,7 @@ applyMenuDefaults();
 
 const scrollListTopBtn = $('scrollListTopBtn');
 const listForTopBtn = $('aircraftList');
-// Emergency/Starred/Competition/Aircraft share one scroll area; the up-arrow
+// Emergency/Groups/Competition/Aircraft share one scroll area; the up-arrow
 // follows that container, not #aircraftList itself.
 const listScrollerEl = document.querySelector('.sidebar-sections');
 const LIST_TOP_SHOW_PX = 140;
@@ -10544,6 +10367,8 @@ function syncShareOptionsUi() {
   set('shareOptRadio', o.radio);
   set('shareOptTypes', o.types);
   set('shareOptSettings', o.settings);
+  set('shareOptGroups', o.groups);
+  syncShareGroupOptionsUi();
   syncShareAllUi();
 }
 function readShareOptionsFromUi() {
@@ -10558,15 +10383,40 @@ function readShareOptionsFromUi() {
     radio: !!$('shareOptRadio')?.checked,
     types: !!$('shareOptTypes')?.checked,
     settings: !!$('shareOptSettings')?.checked,
+    groups: !!$('shareOptGroups')?.checked,
   });
   return shareOptions;
 }
-const SHARE_OPT_IDS = ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio','shareOptTypes','shareOptSettings'];
+const SHARE_OPT_IDS = ['shareOptPosition','shareOptAircraft','shareOptReplay','shareOptCine','shareOptLayers','shareOptTrack','shareOptComp','shareOptRadio','shareOptTypes','shareOptSettings','shareOptGroups'];
+function currentShareGroupSelectionIds() {
+  const box = $('shareOptGroupList');
+  const rows = box ? [...box.querySelectorAll('[data-share-group]')] : [];
+  if (rows.length) return rows.filter(b => b.checked).map(b => b.dataset.shareGroup);
+  if (shareGroupSelection) return [...shareGroupSelection];
+  return groupsList().filter(g => !g.archived).map(g => g.id);
+}
+function syncShareGroupOptionsUi() {
+  const box = $('shareOptGroupList');
+  if (!box) return;
+  const visible = groupsList().filter(g => !g.archived);
+  // No explicit selection yet: rows follow the stored Groups option (opt-in
+  // default off), not "all groups".
+  const isChecked = g => shareGroupSelection ? shareGroupSelection.has(g.id) : shareOptions.groups === true;
+  box.innerHTML = visible.length
+    ? visible.map(g => `<label class="share-opt share-opt-group-row"><input type="checkbox" data-share-group="${esc(g.id)}"${isChecked(g) ? ' checked' : ''}><span>${esc(g.name)} (${g.members.length})</span></label>`).join('')
+    : '<div class="muted share-opt-group-note">No groups yet.</div>';
+  const master = $('shareOptGroups');
+  if (master) {
+    const selectedCount = visible.filter(isChecked).length;
+    master.checked = selectedCount > 0;
+    master.indeterminate = selectedCount > 0 && selectedCount < visible.length;
+  }
+}
 function syncShareAllUi() {
   const all = $('shareOptAll');
   if (!all) return;
   const boxes = SHARE_OPT_IDS.map(id => $(id)).filter(Boolean);
-  all.checked = boxes.length > 0 && boxes.every(b => b.checked);
+  all.checked = boxes.length > 0 && boxes.every(b => !(b.id === 'shareOptGroups' && b.indeterminate) && b.checked);
 }
 // --- Shared-link settings prompt ---
 // Layers/track/cine from a shared link are deferred: if they differ from the
@@ -10577,7 +10427,7 @@ function captureAppSettings() {
   return {
     u: { a: altUnit, s: speedUnit, t: tempUnit, c: climbUnit },
     mw: String(mw),
-    tps: getCurrentTypesArray(),
+    tps: getCurrentTypesArray().filter(v => !String(v).startsWith('group:')), // groups travel only in short links, never tps
     lb: String(labelsMode || 'declutter'),
     ls: String(listSort || 'name'),
     rt: String(replayTimeMode || 'browser'),
@@ -10592,7 +10442,7 @@ function captureAppSettings() {
     ms: String(s3dMarkerSize || '1'),
     lz: Number(s3dLabelSize || 1),
     np: !!notifyPinnedEnabled,
-    ns: !!notifyStarredEnabled,
+    ns: !!notifyGroupsEnabled,
   };
 }
 function applyAppSettings(s) {
@@ -10648,7 +10498,7 @@ function applyAppSettings(s) {
   if (s.ms === 'true' || ['S','M','L'].includes(s.ms) || (Number.isFinite(Number(s.ms)) && Number(s.ms) > 0)) setS3dMarkerSize(String(s.ms));
   if (Number.isFinite(Number(s.lz))) setS3dLabelSize(Number(s.lz));
   if (typeof s.np === 'boolean') notifyPinnedEnabled = s.np;
-  if (typeof s.ns === 'boolean') notifyStarredEnabled = s.ns;
+  if (typeof s.ns === 'boolean') notifyGroupsEnabled = s.ns;
   try { syncUnitButtons(); } catch (_) {}
   try { syncNotifyState(); } catch (_) {}
   try { syncReplayLabelsToggle(); } catch (_) {}
@@ -10674,6 +10524,7 @@ function captureShareSettings(src) {
   if (src?.track && typeof src.track === 'object') out.track = { ...src.track };
   if (src?.cine && typeof src.cine === 'object') out.cine = { on: !!src.cine.on };
   if (src?.settings && typeof src.settings === 'object' && !Array.isArray(src.settings)) out.settings = { ...src.settings };
+  if (Array.isArray(src?.groups)) out.groups = src.groups;
   return Object.keys(out).length ? out : null;
 }
 function currentShareSettings() {
@@ -10726,6 +10577,10 @@ function shareSettingsDiffs(p) {
     if (JSON.stringify(aRest) !== JSON.stringify(bRest)) {
       diffs.push({ key: 'settings', label: 'App settings: units, windows, labels, 3D & alerts' });
     }
+  }
+  if (Array.isArray(p.groups) && p.groups.length) {
+    const label = groupsShareDiffLabel(p.groups);
+    if (label) diffs.push({ key: 'groups', label });
   }
   return diffs;
 }
@@ -10791,6 +10646,10 @@ function applyPendingShareSettings(keys) {
       trackChanged = true;
     }
     if (trackChanged) { syncTrackLayersOnMap(); syncTrackModeButtons(); }
+    if (keys.has('groups') && Array.isArray(p.groups)) {
+      const res = importSharedGroups(p.groups);
+      if (res.added || res.merged) showToast(`Groups imported: ${res.added} added, ${res.merged} merged${res.skipped ? ` (${res.skipped} skipped — limits)` : ''}`);
+    }
     try { updateUrlHash(true); } catch (_) {}
   } catch (_) {}
 }
@@ -10860,6 +10719,7 @@ function activeShareOptions() {
     radio: radioPlaying,
     types: !!shareOptions.types,
     settings: !!shareOptions.settings,
+    groups: !!shareOptions.groups && hasShareableGroups() && currentShareGroupSelectionIds().length > 0,
   });
 }
 function openShareViewModal() {
@@ -10898,12 +10758,36 @@ for (const id of SHARE_OPT_IDS) {
     syncShareUrlPreview();
   });
 }
+$('shareOptGroupList')?.addEventListener('change', () => {
+  shareGroupSelection = new Set(currentShareGroupSelectionIds());
+  const rows = [...$('shareOptGroupList').querySelectorAll('[data-share-group]')];
+  const master = $('shareOptGroups');
+  if (master) {
+    const anyChecked = rows.some(b => b.checked);
+    master.checked = anyChecked;
+    master.indeterminate = anyChecked && !rows.every(b => b.checked);
+  }
+  readShareOptionsFromUi();
+  syncShareAllUi();
+  updateUrlHash(true);
+  syncShareUrlPreview();
+});
+$('shareOptGroups')?.addEventListener('change', () => {
+  const on = !!$('shareOptGroups')?.checked;
+  shareGroupSelection = on ? new Set(groupsList().filter(g => !g.archived).map(g => g.id)) : new Set();
+  syncShareGroupOptionsUi();
+  readShareOptionsFromUi();
+  syncShareAllUi();
+  syncShareUrlPreview();
+});
 $('shareOptAll')?.addEventListener('change', () => {
   const on = !!$('shareOptAll')?.checked;
   for (const id of SHARE_OPT_IDS) {
     const el = $(id);
     if (el) el.checked = on;
   }
+  shareGroupSelection = on ? new Set(groupsList().filter(g => !g.archived).map(g => g.id)) : new Set();
+  syncShareGroupOptionsUi();
   readShareOptionsFromUi();
   updateUrlHash(true);
   syncShareUrlPreview();
@@ -10992,6 +10876,7 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
   readShareOptionsFromUi();
   const status = $('shareCopyStatus');
   const customId = String($('shareShortCode')?.value || '').trim();
+  let groupsInShare = 0;
   if (status) status.textContent = 'Creating short link…';
   try {
     const state = buildShareState();
@@ -11006,11 +10891,16 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     if (!opts.track) delete filtered.track;
     if (!opts.comp) delete filtered.comp;
     if (!opts.radio) delete filtered.radio;
+    const shareGroupIds = currentShareGroupSelectionIds();
+    if (!opts.groups || !shareGroupIds.length) delete filtered.groups;
+    else filtered.groups = buildShareGroups(shareGroupIds);
+    groupsInShare = Array.isArray(filtered.groups) ? filtered.groups.length : 0;
     if (!opts.settings) {
       if (opts.types && Array.isArray(filtered.settings?.tps)) filtered.settings = { tps: filtered.settings.tps };
       else delete filtered.settings;
     }
     filtered.v = 1;
+    if (groupsInShare && JSON.stringify(filtered).length > 260000) throw new Error('groups_too_large');
     const data = await createShareShortlink(filtered, customId);
     const shortUrl = `${location.origin}${location.pathname}#c=${encodeURIComponent(data.id)}`;
     syncShareUrlPreview();
@@ -11022,8 +10912,11 @@ $('btnShareCopy')?.addEventListener('click', async (event) => {
     const url = buildShareUrl(normalizeShareOptions(shareOptions));
     syncShareUrlPreview(url);
     const ok = await copyTextToClipboard(url, 'Link copied', { silent: true });
-    if (status) status.textContent = ok ? 'Shortlink failed; copied long link.' : 'Copy failed.';
-    if (ok) showToast('Shortlink failed; copied long link');
+    const failMsg = err?.message === 'groups_too_large'
+      ? 'Groups too large for a short link — copied link without groups; export groups as JSON instead'
+      : groupsInShare ? 'Shortlink failed — copied link without groups' : 'Shortlink failed; copied long link';
+    if (status) status.textContent = ok ? failMsg : 'Copy failed.';
+    if (ok) showToast(failMsg);
   }
 });
 $('profileToggle')?.addEventListener('click', (e) => {
@@ -11537,18 +11430,7 @@ document.addEventListener('pointerdown', () => {
 $('btnResetDefaults').addEventListener('click', () => resetFilters(true));
 
 
-$('btnNotifyPinned').addEventListener('click', async () => {
-  if (!notifyPinnedEnabled) await ensureNotifyPermission();
-  notifyPinnedEnabled = !notifyPinnedEnabled;
-  syncNotifyState();
-});
-
-$('btnNotifyStarred').addEventListener('click', async () => {
-  if (!notifyStarredEnabled) await ensureNotifyPermission();
-  notifyStarredEnabled = !notifyStarredEnabled;
-  syncNotifyState();
-});
-
+// Notify preference buttons are wired in prefs.js initPrefs (syncNotifyState lives there).
 
 $('locate').addEventListener('click', () => {
   const btn = $('locate');
@@ -11598,7 +11480,7 @@ $('locate').addEventListener('click', () => {
 });
 
 render24hAlertsSummary(serverNow());
-renderBuddiesSummary(serverNow());
+renderGroupSections(serverNow());
 for (const addr of selectedTracks.keys()) loadTrack(addr);
 syncUnitButtons();
 {
@@ -11819,14 +11701,14 @@ setInterval(() => {
   if (!replayActive && cinematicMode && !followedAddress && (activeTask?.() || cineSelectionPoolActive()) && !document.hidden) ensureLiveFollowSmoothRaf();
   if (document.hidden || replayActive) return;
   const now = serverNow();
-  document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #buddiesSummary .age[data-ts]').forEach(el => {
+  document.querySelectorAll('#aircraftList .age[data-ts], #compLiveSummary .age[data-ts], #alerts24hSummary .age[data-ts], #groupSections .age[data-ts]').forEach(el => {
     const ts = Number(el.dataset.ts);
     if (!ts) return;
     const text = fmtAge(Math.max(0, Math.floor((now - ts) / 1000)));
     el.textContent = el.hasAttribute('data-compact-age') ? text.replace(' ago', '') : text;
   });
   if (!$('alerts24hSummary').hidden) render24hAlertsSummary(now);
-  if (!$('buddiesSummary').hidden) renderBuddiesSummary(now);
+  renderGroupSections(now);
   updateStatusUpdated();
   renderFeedStatusBanner();
   maybeRefreshWindAloft();

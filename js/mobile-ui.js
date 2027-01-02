@@ -267,7 +267,7 @@ document.addEventListener('click', (e) => {
 // its up arrow is part of the pinned chrome alongside the sidebar chrome.
 function inPinnedChrome(el) {
   if (!el) return false;
-  // Alerts/Starred/Competition live inside one scroll container: a downward
+  // Alerts/Groups/Competition live inside one scroll container: a downward
   // pull there must scroll that container first (see listBackSwipe below),
   // not exit the list panel.
   if (el.closest('.sidebar-sections')) return false;

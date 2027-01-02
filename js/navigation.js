@@ -5,7 +5,7 @@
 let ctx = null;
 
 const SHARE_OPTS_KEY = 'ogn_share_opts';
-const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, types: true, settings: false };
+const SHARE_DEFAULTS = { position: true, aircraft: true, replay: true, cine: true, layers: true, track: true, radio: true, comp: true, types: true, settings: false, groups: false }; // groups opt-in: rosters never ride a short link unasked
 // Stable overlay key order for compact encoding (must match app OVERLAY_KEYS).
 const SHARE_OVERLAY_KEYS = ['atmosphere', 'thermals1h', 'thermals', 'coverage', 'windAloft', 'windFlow', 'airspace', 'task', 'satelliteLabels', 'clouds', 'radar', 'profile', 'trackProfile', 'radio'];
 const SHARE_BASES = ['terrain', 'satellite', 'osm'];
@@ -335,6 +335,10 @@ function buildShareState() {
   const comp = (typeof ctx.getCompShareState === 'function') ? ctx.getCompShareState() : null;
   const radio = (typeof ctx.getRadioShareState === 'function') ? ctx.getRadioShareState() : null;
   const settings = (typeof ctx.getShareSettingsBlock === 'function') ? ctx.getShareSettingsBlock() : null;
+  // Groups ride ONLY the server shortlink payload: encodeShareState and
+  // buildExtendedHash deliberately ignore this key, so long links and the
+  // live address-bar hash never contain group/member data.
+  const groups = (typeof ctx.getShareGroupsBlock === 'function') ? ctx.getShareGroupsBlock() : null;
   return {
     lat: c.lat, lon: c.lng, zoom: ctx.map().getZoom(),
     addr, view,
@@ -344,7 +348,8 @@ function buildShareState() {
     track,
     comp,
     radio,
-    settings
+    settings,
+    groups: Array.isArray(groups) && groups.length ? groups : null
   };
 }
 

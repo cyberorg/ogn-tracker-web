@@ -88,4 +88,22 @@ function roundTrip(state, opts = SHARE_DEFAULTS) {
   assert.deepEqual(parsed.settings, { tps: ['glider', 'pg'] });
 }
 
+{
+  // Groups travel ONLY in server short links: the compact (#s=) and extended
+  // hash encoders must never contain group/member data, even when the state
+  // carries a groups block (buildShareState includes it for share_put).
+  assert.equal(SHARE_DEFAULTS.groups, false, 'groups are opt-in for short links');
+  const state = {
+    lat: 1, lon: 2, zoom: 5, view: 'osm',
+    groups: [{ name: 'Race Team', color: '#abcdef', notify: true, members: ['aa0001', 'bircom:node42'] }],
+  };
+  const compact = encodeShareState(state, SHARE_DEFAULTS);
+  assert.equal(decodeShareState(compact).groups, undefined, 'compact hash carries no groups');
+  assert.equal(compact.includes('aa0001'), false);
+  const extended = buildExtendedHash(state, SHARE_DEFAULTS);
+  assert.equal(extended.includes('aa0001'), false, 'extended hash carries no group members');
+  assert.equal(extended.includes('Race'), false, 'extended hash carries no group names');
+  assert.equal(parseExtendedHash(extended).groups, undefined);
+}
+
 console.log('unit-share-hash: ok');

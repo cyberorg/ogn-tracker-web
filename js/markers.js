@@ -281,7 +281,7 @@ function walkingMarkerEligible(a) {
 // Collapse eligible devices that share a place (and roughly a speed) —
 // e.g. several trackers in the same vehicle — onto one representative car
 // marker with a count badge. Priority aircraft (selected/followed/pinned/
-// buddy/emergency/HUD: s3dIsBulkPriority) are never grouped, so they
+// group/emergency/HUD: s3dIsBulkPriority) are never grouped, so they
 // always keep an individual marker; grouped members stay in the list and
 // ungroup as soon as one becomes priority. Returns { reps, members }:
 // reps maps representative address -> group size, members is the set of
@@ -399,12 +399,13 @@ function allMarkerGroups(list) {
 }
 
 function liveMarkerIconSig(a, focused = false) {
-  const trackColor = ctx.selectedTracks().get(a.address)?.color || ctx.buddies().get(a.address)?.color || '';
+  const trackColor = ctx.selectedTracks().get(a.address)?.color
+    || (ctx.inAnyGroup?.(a.address) ? ctx.rosterMemberColor?.(a.address) : '') || '';
   const selected = ctx.selectedTracks().has(a.address) ? 1 : 0;
-  const starred = ctx.buddies().has(a.address) ? 1 : 0;
+  const multiGroup = ctx.inMultipleGroups?.(a.address) ? 1 : 0;
   // typeStripeColor covers competition per-pilot/fleet colours (not in
   // trackColor) so a comp colour change rebuilds the 2D marker icon.
-  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${starred}_${ctx.displayName(a)}_${liveSeenDotClass(a)}_${ctx.typeStripeColor(a)}`;
+  const base = `${ctx.getResolvedType(a)}_${ctx.getDisplayStatus(a)}_${ctx.getInferredStatus(a)}_${a.course ?? ''}_${ctx.isEmergency(a) ? 1 : 0}_${trackColor}_${selected}_${multiGroup}_${ctx.displayName(a)}_${liveSeenDotClass(a)}_${ctx.typeStripeColor(a)}`;
   if (!focused) return base;
   const hudText = ctx.shouldShowLiveHud(a) ? ctx.liveFocusHudText(a) : 'none';
   return `${base}_focus_${hudText}`;
@@ -458,12 +459,14 @@ function markerIcon(a, opts = {}) {
   const emergClass = ctx.isEmergency(a) ? ' emergency' : '';
   const focused = ctx.isLiveHudActive(a.address);
   const showHud = focused && ctx.shouldShowLiveHud(a);
-  // Starred is a marker style of its own (halo + saved colour), not a
-  // selection: it never implies a track, HUD or list selection.
+  // Group membership colours the marker but is NOT a selection: no halo, no
+  // track/HUD implication. Only manual selection/focus gets the halo. The
+  // multi-group '+' badge rides alongside the device-count badge.
   const selected = ctx.selectedTracks().has(a.address);
-  const starred = ctx.buddies().has(a.address);
+  const multiGroup = !!ctx.inMultipleGroups?.(a.address);
   const markerColor = ctx.resolveCssColor(isRetrieve ? '#f59e0b' : ctx.typeStripeColor(a), ctx.THEME().accent);
-  const trackColor = ctx.selectedTracks().get(a.address)?.color || ctx.buddies().get(a.address)?.color || ctx.THEME().accent;
+  const trackColor = ctx.selectedTracks().get(a.address)?.color
+    || (ctx.inAnyGroup?.(a.address) ? ctx.rosterMemberColor?.(a.address) : '') || ctx.THEME().accent;
   const trackColorHex = ctx.resolveCssColor(trackColor, ctx.THEME().accent);
   const name = ctx.esc(ctx.displayName(a));
   const nameHtml = `<div class="glider-label has-seen-dot" title="${name}"><span class="label-name">${isRetrieve ? '🚐 ' : ''}${name}</span>${liveSeenDotHtml(a)}</div>`;
@@ -488,9 +491,12 @@ function markerIcon(a, opts = {}) {
   // Grouped marker (car or pilot): badge shows how many device IDs share it.
   const groupCount = Number(opts?.count) || 1;
   const countBadgeHtml = groupCount > 1 ? `<span class="car-count-badge">${groupCount}</span>` : '';
+  // Always rendered; CSS shows it only under a .multi-group ancestor (3D
+  // toggles the class on the outer element without rebuilding the icon).
+  const multiBadgeHtml = '<span class="multi-group-badge" aria-hidden="true">+</span>';
   return L.divIcon({
-    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
-    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${starred ? ' starred' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${countBadgeHtml}${nameHtml}${showHud ? ctx.focusHudHtml(ctx.liveFocusHudText(a)) : ''}</div>`
+    className: `glider-icon${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}`, iconSize: [30, 30], iconAnchor: [15, 15], popupAnchor: [0, -24],
+    html: `<div class="glider-wrap${emergClass}${focused ? ' focused' : ''}${selected ? ' selected' : ''}${multiGroup ? ' multi-group' : ''}" style="${markerColorStyle(markerColor, trackColorHex)}"><svg viewBox="0 0 24 24" style="transform:${svgTransform}${pictoTransform ? ';transition:none' : ''}" aria-hidden="true"><path d="${svgPath}"/></svg>${multiBadgeHtml}${countBadgeHtml}${nameHtml}${showHud ? ctx.focusHudHtml(ctx.liveFocusHudText(a)) : ''}</div>`
   });
 }
 export { markerColorStyle, displaySeenMs, LIVE_SEEN_FRESH_MS, STATION_SEEN_FRESH_MS, liveSeenDotFreshMs, liveSeenDotClass, liveSeenDotHtml, carMarkerEligible, walkingMarkerEligible, drivingMarkerGroups, PILOT_GROUP_RADIUS_M, PILOT_GROUP_MAX_DEVICES, pilotGroupRepByName, pilotMarkerGroups, allMarkerGroups, liveMarkerIconSig, groundPictogramTransform, markerIcon };
@@ -929,7 +935,8 @@ function selectedTypeLabels() {
   return [...liveCtx.$('type').querySelectorAll('input[type="checkbox"]')]
     .filter(b => b.value !== 'all' && b.checked)
     .map(b => {
-      const text = b.closest('label')?.querySelector('span')?.textContent || b.value;
+      const labelEl = b.closest('label');
+      const text = [...(labelEl?.querySelectorAll('span') || [])].map(sp => sp.textContent.trim()).find(Boolean) || b.value;
       return String(text).trim();
     })
     .filter(Boolean);

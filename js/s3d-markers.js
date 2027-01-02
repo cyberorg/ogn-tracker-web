@@ -53,7 +53,6 @@ function s3dUpdateMarkerFx(item, px, py, pos = null) {
   }
   const priority = item.el.classList.contains('selected') ||
     item.el.classList.contains('focused') ||
-    item.el.classList.contains('starred') ||
     ctx.isEmergency(item.popupData || {});
   if (!(priority && ctx.s3dAltitudeLine())) {
     line.style.display = 'none';
@@ -552,7 +551,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
   let item = ctx.map3dDomMarkers().get(key);
   if (!item) {
     const el = document.createElement('div');
-    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.starred ? ' starred' : ''}`;
+    el.className = `ogn-3d-dom-marker${opts.focused ? ' focused' : ''}${opts.selected ? ' selected' : ''}${opts.multiGroup ? ' multi-group' : ''}`;
     el.dataset.s3dKey = key;
     el.innerHTML = iconHtml;
     el.insertAdjacentHTML('beforeend', '<div class="s3d-alt-line"></div>');
@@ -611,7 +610,7 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
       el, key, lat, lon, alt, html: iconHtml || '', _iconSig: opts.iconSig || '',
       popupData, onClick: opts.onClick, s3dType: opts.s3dType ?? null, s3dShowName: false, _isCarMarker: !!opts.isCarMarker, _isWalkingMarker: !!opts.isWalkingMarker,
       replaySig: opts.replaySig || '', _carSpiderOffset: opts.carSpiderOffset || null,
-      haloed: !!(opts.selected || opts.focused || opts.starred), _haloScale: 1
+      haloed: !!(opts.selected || opts.focused), _haloScale: 1
     };
 
     el.classList.toggle('s3d-car-marker', !!opts.isCarMarker);
@@ -655,8 +654,11 @@ function s3dUpsertDomMarker(key, lat, lon, alt, iconHtml, popupData, opts = {}) 
     }
     if (opts.focused != null) item.el.classList.toggle('focused', !!opts.focused);
     if (opts.selected != null) item.el.classList.toggle('selected', !!opts.selected);
-    if (opts.starred != null) item.el.classList.toggle('starred', !!opts.starred);
-    item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused') || item.el.classList.contains('starred');
+    if (opts.multiGroup != null) {
+      item.el.classList.toggle('multi-group', !!opts.multiGroup);
+      item.el.querySelector('.glider-wrap')?.classList.toggle('multi-group', !!opts.multiGroup);
+    }
+    item.haloed = item.el.classList.contains('selected') || item.el.classList.contains('focused');
     ctx.s3dTriggerJustSelectedFx(item);
   }
   const isLive = typeof key === 'string' && key.startsWith('live:');
@@ -1215,8 +1217,9 @@ function sync3DLive(aircraftList) {
     // marker; the rest go into the clustered native source below.
     const focused = ctx.isLiveHudActive(a.address);
     const selected = ctx.selectedTracks().has(a.address);
-    // Starred keeps its own halo/colour class without counting as selected.
-    const starred = ctx.buddies().has(a.address);
+    // Group membership colours the marker (via markerIcon) but never halos
+    // or selects it; the '+' badge shows for multi-group aircraft.
+    const multiGroup = !!ctx.inMultipleGroups?.(a.address);
     const groupCount = carGroups.reps.get(a.address) || 1;
     const iconSig = `${ctx.liveMarkerIconSig(a, focused)}_cargrp${groupCount}`;
     const existing = ctx.map3dDomMarkers().get(key);
@@ -1233,7 +1236,7 @@ function sync3DLive(aircraftList) {
       a.altitude, iconHtml, a, {
       focused,
       selected,
-      starred,
+      multiGroup,
       iconSig,
       // Car markers gate off the WebGL model in the arrow layer (see the
       // isRetrieveMarker gate there) so the DOM car SVG is the 3D marker.
@@ -1270,7 +1273,7 @@ function sync3DLive(aircraftList) {
     try { upsertLiveAircraft(a); }
     catch (err) { console.warn('sync3DLive: marker upsert failed for', a?.address, err); }
   }
-  // Safety net: priority aircraft (selected/followed/buddy/pinned) must always
+  // Safety net: priority aircraft (selected/followed/group/pinned) must always
   // own a DOM marker, even when a caller passed a stale or filtered list —
   // syncAll3DData and the bulk-transition handler feed sync3DLive filtered()
   // lists that lack the "selected aircraft stay in the sync" guarantee render()
@@ -1280,7 +1283,7 @@ function sync3DLive(aircraftList) {
   for (const addr of ctx.selectedTracks().keys()) priorityAddrs.add(addr);
   if (ctx.followedAddress()) priorityAddrs.add(ctx.canonicalAddress(ctx.followedAddress()));
   try { for (const addr of ctx.pinnedAircraft()) priorityAddrs.add(addr); } catch (_) {}
-  try { for (const addr of ctx.buddies().keys?.() || []) priorityAddrs.add(addr); } catch (_) {}
+  try { for (const addr of ctx.groupMemberAddresses?.() || []) priorityAddrs.add(addr); } catch (_) {}
   for (const addr of priorityAddrs) {
     const key = `live:${addr}`;
     if (seen.has(key)) continue;
@@ -1327,7 +1330,7 @@ function s3dIsBulkPriority(a) {
   if (!address) return false;
   return ctx.isEmergency(a) ||
     ctx.selectedTracks().has(address) ||
-    ctx.buddies().has(address) ||
+    (ctx.groupBulkPriority?.(address) ?? ctx.inAnyGroup?.(address)) ||
     ctx.pinnedAircraft().has(address) ||
     ctx.followedAddress() === address ||
     ctx.isLiveHudActive(address) ||

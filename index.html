@@ -223,7 +223,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
             <span class="group-label"><span class="notify-bell" aria-hidden="true">🔔</span> Notify</span>
             <div class="preset-row notify-actions" role="group" aria-label="Notify for">
               <button type="button" class="menu-compact-btn" id="btnNotifyPinned" title="Toggle notifications for pinned aircraft" aria-pressed="false">Pinned</button>
-              <button type="button" class="menu-compact-btn" id="btnNotifyStarred" title="Toggle notifications for starred aircraft" aria-pressed="false">Starred</button>
+              <button type="button" class="menu-compact-btn" id="btnNotifyGroups" title="Toggle notifications for aircraft in groups" aria-pressed="false">Groups</button>
             </div>
           </div>
         </div>
@@ -258,6 +258,9 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
               <label class="share-opt"><input type="checkbox" id="shareOptLayers" checked><span>Map layers</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptTrack" checked><span>Track preference</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptComp" checked><span>Active competition</span></label>
+              <label class="share-opt"><input type="checkbox" id="shareOptGroups" checked><span>Groups (short link only)</span></label>
+              <div id="shareOptGroupList" class="share-opt-group-list" role="group" aria-label="Shared groups"></div>
+              <div class="muted share-opt-group-note">Groups travel only in the short link.</div>
               <label class="share-opt"><input type="checkbox" id="shareOptRadio" checked><span>Radio station</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptTypes" checked><span>Aircraft type filter</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptSettings" checked><span>App settings (units, windows, labels, 3D, alerts)</span></label>
@@ -616,13 +619,15 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
         </button>
       </div>
       <div id="alerts24hSummary" class="alerts-panel" aria-label="Emergency alerts in the last 24 hours" hidden></div>
-      <div class="section-head section-head-toggle" id="buddiesSectionHead" hidden>
-        <button type="button" class="section-toggle-btn" id="buddiesToggle" aria-expanded="true" aria-controls="buddiesSummary">
-          <span>Starred</span>
-          <span class="section-meta"><span class="muted" id="buddiesCount">0</span><span class="section-caret" aria-hidden="true">▾</span></span>
-        </button>
+      <div id="groupSections" class="group-sections" aria-label="Groups" hidden>
+        <div class="group-sections-head">
+          <button type="button" id="btnNewGroup" class="comp-btn group-head-btn" title="Create a group from selected tracks, a competition, or pasted IDs/names">+ New group</button>
+          <button type="button" id="btnExportGroupsJson" class="comp-btn group-head-btn" title="Download all groups as JSON">Export all JSON</button>
+          <button type="button" id="btnImportGroupsJson" class="comp-btn group-head-btn" title="Import groups from a JSON file">Import JSON</button>
+        </div>
+        <div id="groupList"></div>
       </div>
-      <div id="buddiesSummary" class="alerts-panel buddies-panel" aria-label="Starred" hidden></div>
+      <input type="file" id="groupJsonInput" accept=".json,application/json" hidden>
       <div class="section-head section-head-toggle" id="compSectionHead" hidden>
         <button type="button" class="section-toggle-btn" id="compListToggle" aria-expanded="false" aria-controls="compLiveSummary">
           <span class="section-title" id="compListTitle">Competition</span>
@@ -670,6 +675,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
           <label class="type-option"><input type="checkbox" value="fanet"><span>FANET</span></label>
           <label class="type-option"><input type="checkbox" value="other"><span>Other</span></label>
           <label class="type-option"><input type="checkbox" value="comp"><span>Competition</span></label>
+          <span id="groupFilterOptions"></span>
           <label class="type-option"><input type="checkbox" value="station"><span>Stations</span></label>
           <label class="type-option type-all"><input type="checkbox" value="all"><span>All</span></label>
         </div>

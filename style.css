@@ -371,7 +371,7 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
   html.sidebar-hidden .sidebar{display:none}
 }
 .map-wrap:is(:fullscreen,.map-fullscreen) .sidebar-collapse-btn{display:none!important}
-/* All four sidebar sections (Emergency, Starred, Competition and the main
+/* All sidebar sections (Emergency, Groups, Competition and the main
    Aircraft list) share one scroll area. The auxiliary sections collapse
    independently; the aircraft list is the default visible section, so a long
    auxiliary section can never squeeze it out of the sidebar. */
@@ -453,8 +453,8 @@ body.replay-labels-hidden .glider-icon:not(.selected):not(.focused) .glider-labe
 .alerts-list{max-height:none;overflow:visible;border-top:1px solid var(--alert-line);border-bottom:1px solid var(--alert-line);flex:0 0 auto}
 .alerts-list .aircraft{border-top-color:var(--alert-line)}
 .alerts-list .aircraft:first-child{border-top:0}
-.buddies-list{border-top-color:#23423a;border-bottom-color:#23423a}
-.buddies-list .aircraft{border-top-color:#23423a}
+.groups-list{border-top-color:#23423a;border-bottom-color:#23423a}
+.groups-list .aircraft{border-top-color:#23423a}
 .competition-list{border-top:1px solid #2a4658;border-bottom:1px solid #2a4658}
 .competition-list .aircraft{border-top-color:#2a4658}
 .competition-list .aircraft:first-child{border-top:0}
@@ -492,17 +492,17 @@ input.comp-stripe-picker.is-random::-moz-color-swatch{background:conic-gradient(
 .aircraft:hover .pin-btn,.pin-btn.pinned,.pin-btn:focus-visible{opacity:1}
 .pin-btn:hover{background:var(--line);color:var(--text);border-color:#3a5264}
 .pin-btn.pinned{color:var(--red);filter:none}
-/* Follow/Star popup actions use the generic popup button styling below. */
-.buddy-btn{background:transparent;border:1px solid transparent;padding:2px 6px;border-radius:5px;font-size:15px;line-height:1;color:var(--muted);opacity:.7;cursor:pointer;flex:none;min-width:32px;min-height:32px;filter:none}
-.aircraft:hover .buddy-btn,.buddy-btn.active,.buddy-btn:focus-visible{opacity:1}
-.buddy-btn:hover{background:var(--line);color:var(--text);border-color:#3a5264}
-.buddy-btn.active{color:#9df3da;border-color:var(--accent);background:#164838;font-weight:700;box-shadow:inset 0 0 0 1px #2d7a63}
+/* Follow/Group popup actions use the generic popup button styling below. */
+.roster-toggle-btn{background:transparent;border:1px solid transparent;padding:2px 6px;border-radius:5px;font-size:15px;line-height:1;color:var(--muted);opacity:.7;cursor:pointer;flex:none;min-width:32px;min-height:32px;filter:none}
+.aircraft:hover .roster-toggle-btn,.roster-toggle-btn.active,.roster-toggle-btn:focus-visible{opacity:1}
+.roster-toggle-btn:hover{background:var(--line);color:var(--text);border-color:#3a5264}
+.roster-toggle-btn.active{color:#9df3da;border-color:var(--accent);background:#164838;font-weight:700;box-shadow:inset 0 0 0 1px #2d7a63}
 .comp-retrieve-btn.active{color:#f59e0b;border-color:#f59e0b;background:#3a2a10;box-shadow:inset 0 0 0 1px #6b4e12}
-.buddy-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
-.buddy-alt{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
-.buddy-remove{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;min-height:32px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);font-size:16px;line-height:1}
-.buddy-remove:hover{background:var(--danger-bg);color:var(--danger-text);border-color:var(--red)}
-.buddy-remove:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.roster-toggle-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.group-alt{display:flex;flex-direction:column;align-items:flex-end;gap:2px}
+.group-remove{display:inline-grid;place-items:center;width:32px;height:32px;min-width:32px;min-height:32px;padding:0;border:1px solid transparent;border-radius:5px;background:transparent;color:var(--muted);font-size:16px;line-height:1}
+.group-remove:hover{background:var(--danger-bg);color:var(--danger-text);border-color:var(--red)}
+.group-remove:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
 .meta{color:var(--muted);font-size:11px;margin-top:3px;min-width:0}
 .inferred-status{color:var(--muted-light);font-size:10px;font-weight:600;white-space:nowrap}
 .wx-line{display:block;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;margin-top:2px;color:var(--muted-light)}
@@ -536,6 +536,7 @@ input.comp-stripe-picker.is-random::-moz-color-swatch{background:conic-gradient(
 .popup-comp{display:grid;grid-template-columns:1fr 1fr;gap:6px 12px;font-size:11px;margin-top:10px}
 .popup-comp .popup-full{grid-column:1/-1}
 .popup-comp-task{color:var(--muted);font-size:11px;margin:-2px 0 4px}
+.popup-groups{color:var(--muted);font-size:11px;margin:0 0 6px}
 .popup-baro{margin-top:10px;padding:7px 8px;background:var(--bg);border:1px solid var(--line);border-radius:7px}
 .popup-baro .baro-head{margin-bottom:3px;font-size:10px;color:var(--muted)}
 .popup-baro .baro-head strong{font-weight:700;white-space:normal}
@@ -573,7 +574,7 @@ input.comp-stripe-picker.is-random::-moz-color-swatch{background:conic-gradient(
 .replay-icon.no-replay-fix,.ogn-3d-dom-marker.no-replay-fix{opacity:.45;--halo-ring:#9aabba55!important;--halo-glow:#9aabbaaa!important}
 /* Selected/followed aircraft: halo in the marker/track colour + always-on name and metric HUD. */
 .glider-wrap.focused{border-color:var(--marker-color);background:#2a1530e8;box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
-.glider-wrap.selected,.glider-wrap.starred{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
+.glider-wrap.selected{border-color:var(--marker-color);box-shadow:0 0 0 3px var(--halo-ring),0 0 14px var(--halo-glow),0 2px 8px #0008}
 /* Between recorded fixes the replay position is interpolated but still
    colour-matched to the track dot; only no-fix positions go grey (see the
    .no-replay-fix rule above). The vars live on the marker element itself —
@@ -582,8 +583,8 @@ input.comp-stripe-picker.is-random::-moz-color-swatch{background:conic-gradient(
 .glider-wrap.focused svg{fill:var(--marker-color)}
 .leaflet-marker-icon.glider-icon.focused,.leaflet-marker-icon.replay-icon.focused{z-index:9999!important}
 .glider-icon.focused .glider-label,.ogn-3d-dom-marker.focused .glider-label,.ogn-3d-dom-marker.s3d-replay-point .glider-label{opacity:1;visibility:visible}
-.ogn-3d-dom-marker.focused .glider-wrap,.ogn-3d-dom-marker.selected .glider-wrap,.ogn-3d-dom-marker.starred .glider-wrap{border:0!important;box-shadow:none!important}
-.ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after,.ogn-3d-dom-marker.starred::after{opacity:1}
+.ogn-3d-dom-marker.focused .glider-wrap,.ogn-3d-dom-marker.selected .glider-wrap{border:0!important;box-shadow:none!important}
+.ogn-3d-dom-marker.focused::after,.ogn-3d-dom-marker.selected::after{opacity:1}
 .focus-hud .hud-line{font-variant-numeric:tabular-nums}
 .ogn-3d-dom-marker.s3d-model-visible .glider-wrap{background:transparent;border-color:transparent;box-shadow:none}
 .ogn-3d-dom-marker.s3d-model-visible{pointer-events:none}
@@ -611,6 +612,56 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 .ogn-cluster{background:transparent;border:0}.ogn-cluster div{width:34px;height:34px;border-radius:50%;background:#10212dee;border:2px solid var(--yellow);color:var(--text);font:700 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 2px 10px #000a}
 .ogn-cluster-car{background:transparent;border:0}.ogn-cluster-car-inner{position:relative;width:34px;height:34px;display:grid;place-items:center}.ogn-cluster-car-inner svg{width:30px;height:30px;fill:var(--yellow);stroke:#10212d;stroke-width:.7;filter:drop-shadow(0 2px 6px #000a)}
 .car-count-badge{position:absolute;left:50%;top:50%;transform:translate(3px,-15px);min-width:16px;height:16px;padding:0 4px;border-radius:999px;background:var(--yellow);color:#14181f;font:700 10px/16px system-ui,sans-serif;text-align:center;border:1px solid #10212d;box-shadow:0 1px 4px #000a;pointer-events:none;z-index:3;box-sizing:border-box}
+/* Multi-group '+' badge: top-left of the marker wrap, opposite the device-count badge. */
+.multi-group-badge{display:none;position:absolute;left:0;top:0;transform:translate(-4px,-4px);width:14px;height:14px;border-radius:50%;background:#14181f;color:#fff;font:700 10px/14px system-ui,sans-serif;text-align:center;border:1px solid #10212d;z-index:3;pointer-events:none;box-sizing:border-box}
+.glider-wrap.multi-group .multi-group-badge,.ogn-3d-dom-marker.multi-group .multi-group-badge{display:block}
+/* Aircraft groups (sidebar sections, picker, manage menu) */
+.group-sections[hidden]{display:none}
+.group-sections-head{display:flex;gap:6px;flex-wrap:wrap;padding:10px 14px 4px}
+.group-head-btn{flex:1 1 auto}
+.group-section{border-top:1px solid #23423a}
+.group-head{display:flex;align-items:center;gap:2px;padding:0 8px 0 0}
+.group-head .section-toggle-btn{flex:1;width:auto}
+.group-title{display:inline-flex;align-items:center;gap:4px;min-width:0}
+.group-name{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-emergency-dot{flex:none;width:8px;height:8px;border-radius:50%;background:var(--red);box-shadow:0 0 6px var(--red)}
+.group-bell,.group-menu-btn{flex:none;display:inline-grid;place-items:center;width:32px;height:32px;border-radius:6px;color:var(--muted);cursor:pointer;user-select:none;font-size:14px;line-height:1}
+.group-bell:hover,.group-menu-btn:hover{background:var(--hover);color:var(--text)}
+.group-bell.active{color:#fbbf24;background:#3a2f10}
+.group-bell:focus-visible,.group-menu-btn:focus-visible{outline:2px solid var(--focus);outline-offset:1px}
+.group-color-reset{margin-left:0}
+.group-panel{padding:2px 0 6px}
+.group-panel[hidden]{display:none}
+.group-show-all,.group-show-offline{margin:6px 14px 2px}
+.group-filter-dot{flex:none;width:9px;height:9px;border-radius:50%;box-shadow:0 0 0 1px #0008}
+#groupFilterOptions{display:contents}
+.group-popover{width:288px;max-width:calc(100vw - 16px);max-height:min(70vh,520px);overflow-y:auto;padding:10px;background:#17232ff7;border:1px solid var(--focus);border-radius:9px;box-shadow:0 6px 20px #000b;color:var(--text);font-size:13px}
+.group-popover-title{font-weight:700;margin-bottom:8px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-picker-rows{display:flex;flex-direction:column;gap:2px;margin-bottom:8px}
+.group-picker-row{display:flex;align-items:center;gap:8px;padding:5px 6px;border-radius:6px;cursor:pointer}
+.group-picker-row:hover{background:var(--hover)}
+.group-picker-row input{flex:none;width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer}
+.group-picker-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-picker-new{display:flex;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:8px}
+.group-picker-new input[type="text"],.group-bulk-name{flex:1;min-width:0;width:100%;padding:7px 9px;font-size:16px}
+.group-bulk-paste{width:100%;box-sizing:border-box;margin:8px 0;padding:7px 9px;font-size:13px}
+.group-bulk-seeds{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:8px}
+.group-bulk-report{font-size:11px;min-height:14px;margin-bottom:6px}
+.group-menu-actions{display:flex;flex-direction:column;gap:2px}
+.group-menu-item{display:flex;width:100%;align-items:center;padding:7px 9px;border:0;border-radius:6px;background:transparent;color:var(--text);font:inherit;font-size:13px;line-height:1.2;text-align:left;cursor:pointer;white-space:nowrap}
+.group-menu-item:hover{background:var(--hover)}
+.group-menu-danger{color:var(--danger-text,#fca5a5)}
+.group-menu-sub{border-top:1px solid var(--line);margin-top:6px;padding-top:6px;display:flex;flex-direction:column;gap:2px}
+.group-menu-sub[hidden]{display:none}
+.share-opt-group-list{display:flex;flex-direction:column;gap:2px;margin:2px 0 2px 26px}
+.share-opt-group-row{font-size:12px}
+.share-opt-group-note{font-size:11px;margin:2px 0 4px 26px}
+.group-archived-panel{padding:4px 0 8px}
+.group-archived-row{display:flex;align-items:center;gap:8px;padding:5px 14px 5px 18px}
+.group-archived-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-head-btn:disabled{opacity:.45;cursor:default}
+
+
 .task-bulk-spot-icon{background:transparent;border:0}.task-bulk-spot{width:34px;height:34px;border-radius:50%;border:2px solid #0b121a;font:700 13px/30px system-ui,sans-serif;text-align:center;box-shadow:0 2px 10px #000a;pointer-events:none}
 .leaflet-control-attribution{font-size:10px!important;background:var(--control-bg)!important;color:var(--muted)!important;padding:2px 6px!important;border-radius:6px 0 0 0}
 .leaflet-control-attribution a{color:var(--accent)!important}
@@ -670,8 +721,8 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 .ogn-3d-dom-marker:not(.s3d-model-visible) .glider-wrap>svg{display:inline!important}
 /* No WebGL 3D layer (three.js unavailable): show the DOM icon instead of an invisible hit-target */
 #map3d.no-3d-webgl .ogn-3d-dom-marker .glider-wrap>svg,#map3d.no-3d-webgl .ogn-3d-dom-marker .replay-dot{display:inline!important}
-/* Halo (::after on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused/starred */
-#map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.starred::after{opacity:1}
+/* Halo (::after on the marker, not the separate ogn-3d-marker-ground spot) only on selected/focused */
+#map3d.no-3d-webgl .ogn-3d-dom-marker.focused::after,#map3d.no-3d-webgl .ogn-3d-dom-marker.selected::after{opacity:1}
 /* All 3D name tags are vertical above the marker (uniform with 2D/replay):
    name reads bottom-to-top, accent bar on top, bottom pointer triangle down
    at the aircraft (generic .glider-label rules). The metric HUD mirrors it
@@ -1312,7 +1363,7 @@ html.list-mode .list-back-to-map{display:grid}
   header{display:none!important}
   .map-wrap{height:calc(100dvh - 26px)}
   .aircraft{padding:7px 5px;gap:8px}
-  .pin-btn,.buddy-btn,.buddy-remove{min-width:32px;min-height:32px}
+  .pin-btn,.roster-toggle-btn,.group-remove{min-width:32px;min-height:32px}
   .footer{height:24px;padding:0 8px;line-height:24px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 @media(max-width:480px){.aircraft-list{grid-template-columns:1fr}.toolbar button{padding:6px 8px;font-size:12px}.replay-bar{--ctl-h:34px;--ctl-gap:3px;gap:3px;padding:6px;padding-right:42px;padding-bottom:6px}#replayTime,#replayClearFollow{font-size:10px}}

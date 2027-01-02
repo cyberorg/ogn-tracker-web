@@ -25,6 +25,8 @@ const FILES = [
   'js/geo.js',
   'js/utils.js',
   'js/wind-flow.js',
+  'js/roster.js',
+  'js/groups.js',
   'js/basemaps.js',
   'js/overlays.js',
   'js/map-controls.js',

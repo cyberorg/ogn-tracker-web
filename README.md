@@ -20,9 +20,9 @@ This codebase is **fully vibe-coded using Gemini and Opencode**.
 - **Check wind at different altitudes.** Wind aloft shows wind speed and direction higher up — super handy when you’re planning a flight, choosing a launch time, or just curious what the air is doing up there. Zoom in (11+) with the **Wind Flow** layer on to watch surface wind stream across the valley as animated particles.
 - **Look at thermals and airspace.** Turn on thermal and airspace layers to get more context on the map.
 - **Review flights.** Follow a track, see how a flight climbed or sank, and export a flight log if you want to keep it.
-- **Save places and aircraft.** Save your favourite locations and star aircraft you want to keep an eye on.
+- **Save places and aircraft.** Save your favourite locations and organise pilots into colour-coded groups you can filter by, watch, and share.
 - **Use it on your phone.** The map works well on mobile, and you can add it to your home screen for a quick app-like experience. On Android, tap **Install**; on iPhone/iPad, use **Add to Home Screen**.
-- **Share what you’re looking at.** The link keeps your map view and selected aircraft, so it’s easy to send to someone else.
+- **Share what you’re looking at.** The link keeps your map view and selected aircraft, so it’s easy to send to someone else. Groups travel inside short links (or as a JSON file you can export/import) — never in long links.
 - **Run competitions.** Import an XCTrack task, watch live standings (GOAL → ESS → furthest distance covered), share/publish the task, and optionally feed Flymaster or Airtribune targets into the same board.
 
 ---

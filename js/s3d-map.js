@@ -2202,7 +2202,6 @@ function s3dCreateArrowLayer() {
         const hasPriority = [...arrowCtx.map3dDomMarkers().values()].some(it =>
           it.el && (it.el.classList.contains('selected') ||
             it.el.classList.contains('focused') ||
-            it.el.classList.contains('starred') ||
             arrowCtx.isEmergency(it.popupData || {})));
         if (!hasPriority) {
           for (const m of this.models.values()) m.visible = false;
@@ -2292,7 +2291,7 @@ function s3dCreateArrowLayer() {
         const emphasized = !!item.el?.classList?.contains('selected') ||
           !!item.el?.classList?.contains('focused') ||
           (liveAddr && (arrowCtx.selectedTracks().has(liveAddr) ||
-            arrowCtx.buddies().has(liveAddr) ||
+            arrowCtx.inAnyGroup?.(liveAddr) ||
             arrowCtx.pinnedAircraft().has(liveAddr) ||
             arrowCtx.followedAddress() === liveAddr ||
             arrowCtx.isLiveHudActive(liveAddr)));
@@ -2301,14 +2300,16 @@ function s3dCreateArrowLayer() {
         // projection is stale so the focused aircraft never loses its model.
         if (item.onScreen === false && !emphasized) continue;
         // Focused gliders, paragliders and hang gliders use their track-dot
-        // colour so the 3D wing/body matches the list/track marker. Starred
-        // aircraft without a selected track fall back to the star colour.
+        // colour so the 3D wing/body matches the list/track marker. Group
+        // aircraft without a selected track fall back to the roster colour.
         // Emergency aircraft are the exception: they keep the red from
         // --marker-color.
         const trackDotType = type === 1 || type === 6 || type === 7 || type === 20;
         if (trackDotType && emphasized && liveAddr && !arrowCtx.isEmergency(item.popupData || {})) {
-          const track = arrowCtx.selectedTracks().get(liveAddr) || arrowCtx.buddies().get(liveAddr);
-          if (track && track.color) color = arrowCtx.s3dResolveColor(track.color, color);
+          const track = arrowCtx.selectedTracks().get(liveAddr);
+          const trackColor = track?.color
+            || (arrowCtx.inAnyGroup?.(liveAddr) ? arrowCtx.rosterMemberColor?.(liveAddr) : '');
+          if (trackColor) color = arrowCtx.s3dResolveColor(trackColor, color);
         }
         // Gate: unselected aircraft get no WebGL model below the zoom gate,
         // and stationary (landed) aircraft get none at any zoom — the DOM

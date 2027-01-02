@@ -31,7 +31,10 @@ function rowSignature(a) {
     rType, f.emergency ? 1 : 0, a.altitude ?? '', a.speed ?? '', a.climb ?? '', a.snr ?? '',
     f.status, f.statusColor, f.inferred,
     track ? track.color : '', ctx.pinnedAircraft().has(a.address) ? 1 : 0,
-    ctx.buddies().has(a.address) ? 1 : 0,
+    ctx.inAnyGroup?.(a.address) ? 1 : 0,
+    ctx.inMultipleGroups?.(a.address) ? 1 : 0,
+    (ctx.groupNamesFor?.(a.address) || []).join('|'),
+    ctx.rosterMemberColor?.(a.address) || '',
     ctx.compPilotIsInList(a.address) ? 1 : 0,
     ctx.compIsRetrieve(a.address) ? 1 : 0,
     (!!ctx.activeTask() && ctx.aircraftInActiveTaskArea(a)) ? 1 : 0,
@@ -54,17 +57,18 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const trackEntryKey = ctx.selectedTracks().has(a.address) ? a.address
     : (a.liveLabel && ctx.selectedTracks().has(ctx.canonicalAddress(a.liveLabel)) ? ctx.canonicalAddress(a.liveLabel) : a.address);
   const trackEntry = ctx.selectedTracks().get(trackEntryKey);
-  // The row dot also surfaces a starred aircraft's colour when it has no
-  // selected track: starring is independent of selection (no track, no HUD).
-  const buddyEntry = ctx.buddies().get(a.address);
-  const dotEntry = trackEntry || buddyEntry;
+  // The row dot also surfaces a group member's roster colour when it has no
+  // selected track: membership is independent of selection (no track, no HUD).
+  const inGroup = !!ctx.inAnyGroup?.(a.address);
+  const groupNames = inGroup ? (ctx.groupNamesFor?.(a.address) || []) : [];
+  const groupEntry = !trackEntry && inGroup ? { color: ctx.rosterMemberColor?.(a.address) } : null;
+  const dotEntry = trackEntry || groupEntry;
   const dotKey = trackEntry ? trackEntryKey : a.address;
   const isSelected = trackEntry ? ' selected' : '';
   const focusedClass = ctx.isLiveHudActive(a.address) ? ' focused' : '';
   const isPinned = ctx.pinnedAircraft().has(a.address);
   const pinnedClass = isPinned ? ' pinned' : '';
-  const isBuddy = ctx.buddies().has(a.address);
-  const buddyClass = isBuddy ? ' active' : '';
+  const groupClass = inGroup ? ' active' : '';
   const emergClass = f.emergency ? ' emergency' : '';
   const rType = ctx.getResolvedType(a);
   const statusText = f.status;
@@ -85,26 +89,26 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
   const inferredHtml = inferredText ? `<span class="inferred-status" title="Inferred from recent fixes, speed, and terrain">· ${ctx.esc(inferredText)}</span>` : '';
   const inCompArea = !!ctx.activeTask() && ctx.aircraftInActiveTaskArea(a);
   const inCompList = ctx.compPilotIsInList(a.address);
-  // Competition pilots without a selected track/star still get a colour dot so
+  // Competition pilots without a selected track/group still get a colour dot so
   // the per-pilot random default can be overridden (stations and retrieve
   // vehicles keep fixed type/amber colours and are excluded).
   const compDotColor = !dotEntry && inCompList && rType !== 15 && !ctx.compIsRetrieve(a.address)
     ? (ctx.compMemberColor?.(a.address) || null) : null;
   const dotColor = dotEntry ? dotEntry.color : compDotColor;
-  const dotTarget = trackEntry ? 'aircraft and track' : (buddyEntry ? 'starred marker' : 'competition pilot');
+  const dotTarget = trackEntry ? 'aircraft and track' : (groupEntry ? 'group marker' : 'competition pilot');
   const trackDotHtml = (dotEntry || compDotColor)
     ? `<input type="color" class="track-dot track-color-input" data-track-color="${ctx.esc(dotKey)}" value="${ctx.esc(dotColor)}" title="Change ${dotTarget} colour" aria-label="Change colour for ${nameText}">`
     : '';
   // Members keep an active flag wherever they are; non-members only get the
   // "add" affordance while inside the task area.
   const showCompBtn = (inCompList || inCompArea) && rType !== 15;
-  const compBtnHtml = showCompBtn ? `<button type="button" class="buddy-btn${inCompList ? ' active' : ''}" data-comp-add="${ctx.esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
+  const compBtnHtml = showCompBtn ? `<button type="button" class="roster-toggle-btn${inCompList ? ' active' : ''}" data-comp-add="${ctx.esc(a.address)}" title="${inCompList ? 'Remove from competition list' : 'Add to competition list'}" aria-label="${inCompList ? 'Remove' : 'Add'} ${nameText} ${inCompList ? 'from' : 'to'} competition list" aria-pressed="${inCompList}">🏁</button>` : '';
   // Retrieval vehicle toggle next to the flag for anything inside the task area.
   const isRetrieve = ctx.compIsRetrieve(a.address);
   const retrieveBtnHtml = inCompArea && rType !== 15
-    ? `<button type="button" class="buddy-btn comp-retrieve-btn${isRetrieve ? ' active' : ''}" data-comp-retrieve="${ctx.esc(a.address)}" title="${isRetrieve ? 'Remove retrieve vehicle' : 'Mark as retrieve vehicle'}" aria-label="${isRetrieve ? 'Unmark' : 'Mark'} ${nameText} ${isRetrieve ? 'as' : 'for'} retrieve" aria-pressed="${isRetrieve}">🚐</button>`
+    ? `<button type="button" class="roster-toggle-btn comp-retrieve-btn${isRetrieve ? ' active' : ''}" data-comp-retrieve="${ctx.esc(a.address)}" title="${isRetrieve ? 'Remove retrieve vehicle' : 'Mark as retrieve vehicle'}" aria-label="${isRetrieve ? 'Unmark' : 'Mark'} ${nameText} ${isRetrieve ? 'as' : 'for'} retrieve" aria-pressed="${isRetrieve}">🚐</button>`
     : '';
-  const buddyBtnHtml = `<button type="button" class="buddy-btn${buddyClass}" data-buddy="${ctx.esc(a.address)}" title="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-label="${isBuddy ? 'Remove' : 'Add'} ${nameText} ${isBuddy ? 'from' : 'to'} Starred" aria-pressed="${isBuddy ? 'true' : 'false'}">${isBuddy ? '★' : '☆'}</button>${compBtnHtml}${retrieveBtnHtml}`;
+  const groupBtnHtml = `<button type="button" class="roster-toggle-btn${groupClass}" data-group="${ctx.esc(a.address)}" title="${inGroup ? `Groups: ${ctx.esc(groupNames.join(', '))}` : `Add ${nameText} to a group`}" aria-label="${inGroup ? `Groups for ${nameText}: ${ctx.esc(groupNames.join(', '))}` : `Add ${nameText} to a group`}" aria-pressed="${inGroup ? 'true' : 'false'}">${'👥'}</button>${compBtnHtml}${retrieveBtnHtml}`;
 
   let rightColHtml = `${ctx.fmtAlt(a.altitude)}<div class="age-row">${ctx.signalBarsHtml(a.snr)}<span class="age" data-ts="${seenMs}"${ageAttrs}>${ageText}</span>${afterAgeHtml}</div>`;
   let altClass = 'alt';
@@ -119,7 +123,7 @@ function buildRowHtml(a, now, extraMetaHtml = '', beforeNameHtml = '', rowOpts =
 
   const label = `${f.name} ${statusText ? '- ' + statusText : ''}${inferredText ? '- ' + inferredText : ''}`.trim();
   return `<div class="aircraft${emergClass}${pinnedClass}${isSelected}${focusedClass}" data-key="${ctx.esc(a.address)}" tabindex="0" role="option" aria-selected="${trackEntry ? 'true' : 'false'}" aria-label="${ctx.esc(label)}">
-    <div class="stripe" style="background:${stripeColor}" title="${ctx.esc(ctx.typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${ctx.esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${buddyBtnHtml}</div>
+    <div class="stripe" style="background:${stripeColor}" title="${ctx.esc(ctx.typeName(a))}"></div><div><div class="callsign">${trackDotHtml}${beforeNameHtml}${nameText}<button type="button" class="pin-btn${pinnedClass}" data-pin="${ctx.esc(a.address)}" title="${isPinned ? 'Unpin' : 'Pin to top'}" aria-label="${isPinned ? 'Unpin' : 'Pin to top'} ${nameText}" aria-pressed="${isPinned ? 'true' : 'false'}">📌</button>${groupBtnHtml}</div>
     <div class="meta">${ctx.esc([f.registration, f.model, ctx.typeName(a)].filter(Boolean).join(' · '))}${statusHtml}${inferredHtml}${metricsHtml}${wxListHtml}${extraMetaHtml || ''}</div></div>
     <div class="${altClass}">${rightColHtml}</div>
   </div>`;
@@ -333,10 +337,10 @@ function onAircraftRowClick(e) {
     ctx.toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, e.target.closest('.aircraft')?.__compTaskId || undefined);
     return;
   }
-  const buddyBtn = e.target.closest('.buddy-btn');
-  if (buddyBtn) {
+  const groupBtn = e.target.closest('[data-group]');
+  if (groupBtn) {
     e.stopPropagation();
-    ctx.toggleBuddy(buddyBtn.dataset.buddy);
+    ctx.openGroupPicker?.(groupBtn, groupBtn.dataset.group);
     return;
   }
   const row = e.target.closest('.aircraft');
@@ -371,10 +375,11 @@ function onAircraftRowKeydown(e) {
       ctx.toggleCompetitionRetrieve(retrieveBtn.dataset.compRetrieve, row.__compTaskId || undefined);
       return;
     }
-    const buddyBtn = e.target.closest('.buddy-btn');
-    if (buddyBtn) {
+    const groupBtn = e.target.closest('[data-group]');
+    if (groupBtn) {
       e.preventDefault();
-      ctx.toggleBuddy(buddyBtn.dataset.buddy);
+      e.stopPropagation();
+      ctx.openGroupPicker?.(groupBtn, groupBtn.dataset.group);
       return;
     }
     e.preventDefault();
@@ -393,7 +398,7 @@ function onAircraftRowKeydown(e) {
   } else if (row.contains(e.target) && (e.key === 'b' || e.key === 'B')) {
     e.preventDefault();
     e.stopPropagation();
-    ctx.toggleBuddy(row.dataset.key);
+    ctx.openGroupPicker?.(row, row.dataset.key);
   } else if (row.contains(e.target) && (e.key === 'c' || e.key === 'C')) {
     e.preventDefault();
     e.stopPropagation();

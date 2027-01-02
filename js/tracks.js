@@ -676,17 +676,9 @@ function onTrackColorChange(e) {
   if (!/^#[0-9a-f]{6}$/.test(color)) return;
   const entry = ctx.selectedTracks().get(addr);
   if (!entry) {
-    // Starred-only row: the dot edits the star's saved colour, not a track.
-    const buddy = ctx.buddies().get(addr);
-    if (buddy) {
-      buddy.color = color;
-      ctx.saveBuddies();
-      ctx.render();
-      return;
-    }
-    // Competition-only pilot (no selected track / star): persist a per-pilot
-    // colour override; typeStripeColor/compMemberColor picks it up on render.
-    if (ctx.compPilotIsInList?.(addr)) {
+    // Competition/group-only pilot (no selected track): persist a per-pilot
+    // colour override; typeStripeColor/rosterMemberColor picks it up on render.
+    if (ctx.compPilotIsInList?.(addr) || ctx.inAnyGroup?.(addr)) {
       ctx.customAircraftColors().set(addr, color);
       ctx.saveCustomAircraftColors();
       ctx.render();

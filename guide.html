@@ -254,7 +254,7 @@ footer .wrap{display:flex;gap:18px;flex-wrap:wrap;justify-content:space-between}
       <div class="copy">
         <h3>Every dot is a real aircraft</h3>
         <span class="where">Just open <b>live.paratracker.in</b> — it's already on</span><span class="level level-basics">Basics</span>
-        <p>Paragliders, hang gliders, sailplanes, powered aircraft, balloons and even receiver stations on the ground, each in its own colour. Tap any dot for its name, altitude, climb rate, speed and how fresh the fix is. Beside the map, the list scrolls through Emergency/Alerts, your Starred pilots and the Competition field above the full Aircrafts/Stations list — with sort, search and a type filter in its head, so you can scan without zooming.</p>
+        <p>Paragliders, hang gliders, sailplanes, powered aircraft, balloons and even receiver stations on the ground, each in its own colour. Tap any dot for its name, altitude, climb rate, speed and how fresh the fix is. Beside the map, the list scrolls through Emergency/Alerts, your Groups and the Competition field above the full Aircrafts/Stations list — with sort, search and a type filter in its head, so you can scan without zooming.</p>
         <ul class="checks">
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>Colour tells you the type at a glance — paragliders in vermillion, and a whole competition field in one shared colour</span></li>
           <li><svg viewBox="0 0 16 16" width="16" height="16" aria-hidden="true"><path fill="var(--accent)" d="M6.5 12.5 2 8l1.5-1.5 3 3L13 3l1.5 1.5z"/></svg><span>A dot that hasn't reported for a while fades — old dots are old news</span></li>
@@ -668,7 +668,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
   <div class="wrap">
     <p class="chapter-kicker">Chapter 6 · make it yours · ~3 min</p>
     <h2>Set it once, never think about it again</h2>
-    <p class="intro">Paratracker keeps almost nothing on a server — your places, your units, your airspaces and your starred pilots live on your own device and come back exactly as you left them.</p>
+    <p class="intro">Paratracker keeps almost nothing on a server — your places, your units, your airspaces and your pilot groups live on your own device and come back exactly as you left them. Groups can also be exported as a JSON file, or shared inside a short link.</p>
 
     <div class="rule-band">
       <h3>Three menus, and you're home</h3>
@@ -690,7 +690,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
     </div>
 
     <figure class="shot" style="margin-top:30px">
-      <img src="guide/screenshots/04-preferences.png" alt="The gear preferences panel: Units (collapsed), Track on/off with Flat and Vario plus Ground Track, Popup baro, Halo, a 3D marker size slider set to L (1.0×) and a Label size slider at 1.0×, Altitude line, High contrast, Aircraft labels as three icons (none, decluttered, all), Active and Track windows, Locations, Airspaces, Notify for Pinned and Starred, and Defaults" width="780" height="1688" loading="lazy">
+      <img src="guide/screenshots/04-preferences.png" alt="The gear preferences panel: Units (collapsed), Track on/off with Flat and Vario plus Ground Track, Popup baro, Halo, a 3D marker size slider set to L (1.0×) and a Label size slider at 1.0×, Altitude line, High contrast, Aircraft labels as three icons (none, decluttered, all), Active and Track windows, Locations, Airspaces, Notify for Pinned and Groups, and Defaults" width="780" height="1688" loading="lazy">
       <figcaption>The gear panel: everything personal, nothing scary. Look for: the 3D marker size and Label size sliders — and the three label icons under Aircraft labels (none, decluttered, or all).</figcaption>
     </figure>
     <div class="tip" style="margin-top:16px"><b>Worth knowing:</b> the gear also holds the two time windows — <strong>Active</strong> sets how recent a fix must be for an aircraft to appear at all, <strong>Track</strong> sets how much history each trail draws. Short windows keep the map clean; long ones tell the whole day's story. The same panel carries the 3D marker size slider (from True scale through L at 1.0× up to 3×) and a label-size slider (1.0×–4.0×), halo rings, altitude lines and the three-way Aircraft labels control (none, decluttered, or every label).</div>
@@ -704,9 +704,9 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 3l2.7 5.6 6.1.8-4.5 4.2 1.1 6-5.4-3-5.4 3 1.1-6L3.2 9.4l6.1-.8z"/></svg>
-        <h3>Star &amp; notify</h3>
-        <p>Star or pin your regulars and get a notification when a FANET status call — distress, need medical help, need a ride — or an emergency alert involves them. Turn the alerts on in the gear panel first.</p>
-        <span class="where">List row or popup → <b>☆ / 📌</b> · gear → <b>Notify</b></span><span class="level level-up">Level up</span>
+        <h3>Groups &amp; notify</h3>
+        <p>Put your regulars in named groups — tap the 👥 on a list row or in a popup to add an aircraft to one or more groups, or create a new group there and then. A pilot in several groups wears a small + badge; groups appear in the sidebar with their own colour and live count, and in the list filter (“only these groups” works like the Competition filter). Joining a group never selects or centres on anyone — only your own tap does. Ring the 🔔 bell on a group (and turn on Notify → Groups in the gear panel) to get a notification when a FANET status call — distress, need medical help, need a ride — or an emergency alert involves a member.</p>
+        <span class="where">List row or popup 👥 → <b>Groups</b> · gear → <b>Notify → Groups</b></span><span class="level level-up">Level up</span>
       </div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M4 12v7a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-7M12 3v12m0 0 4-4m-4 4-4-4"/></svg>
@@ -717,7 +717,7 @@ Tracker: https://live.paratracker.in/#46.9480,7.4474,12,ravigurung</div>
       <div class="card">
         <svg class="card-icon" viewBox="0 0 24 24" fill="none" stroke-width="2" aria-hidden="true"><path d="M12 5a7 7 0 0 1 7 7m0 0-3-3m3 3 3-3M12 19a7 7 0 0 1-7-7m0 0 3 3m-3-3-3 3"/></svg>
         <h3>Share a view</h3>
-        <p>The link remembers the map, the zoom, the selected pilot — and, while replaying a server flight, the exact moment and camera. <strong>Share view/settings</strong> in the ☰ menu opens a panel where you tick exactly what the link carries: position &amp; view, selected aircraft, replay moment, cine mode, map layers, track preference, the active competition, a playing radio station, the aircraft type filter, or full app settings. Paste a link someone sent you into <strong>Open a shared link</strong> and that view (and, if included, those settings) applies on your device. Prefer words to a long URL? Add an optional short code like <em>bir2026</em> — the short link resolves for 30 days, and the copy button beside it grabs it in one tap. Send it to the group; they land exactly where you are looking. (Imported IGC replays stay on your device and can't travel in a link.)</p>
+        <p>The link remembers the map, the zoom, the selected pilot — and, while replaying a server flight, the exact moment and camera. <strong>Share view/settings</strong> in the ☰ menu opens a panel where you tick exactly what the link carries: position &amp; view, selected aircraft, replay moment, cine mode, map layers, track preference, the active competition, a playing radio station, the aircraft type filter, or full app settings. Pilot groups travel only inside the short link (tick <strong>Groups</strong> and pick which ones) — they never ride in the long address-bar link, and if the short link can't be created you'll be warned rather than silently getting a group-less copy. Paste a link someone sent you into <strong>Open a shared link</strong> and that view (and, if included, those settings) applies on your device. Prefer words to a long URL? Add an optional short code like <em>bir2026</em> — the short link resolves for 30 days, and the copy button beside it grabs it in one tap. Send it to the group; they land exactly where you are looking. (Imported IGC replays stay on your device and can't travel in a link.)</p>
         <span class="where">☰ menu → <b>Share view/settings</b> — or copy the <b>address bar</b></span><span class="level level-basics">Basics</span>
         <figure class="shot" style="margin-top:14px">
           <img src="guide/screenshots/36-share-panel.png" alt="The share view/settings panel over the menu: an Open-a-shared-link box, checkboxes for what the link carries (Position & view, Selected aircraft, Replay moment, Cine mode, Map layers, Track preference, Active competition, Radio station, Aircraft type filter, App settings), an optional short-code field with a copy button, and the live preview link at the bottom" width="780" height="1688" loading="lazy">

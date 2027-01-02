@@ -1,6 +1,27 @@
 // Pure text/format helpers shared by app.js and the checks harness.
 // Node-importable: no DOM, no app state.
 
+// 24-bit device hex from an address. OGN addresses may carry a callsign or
+// relay prefix in front of the hex (pgp66e4f5, FNT66E4F5), so accept a 2-5
+// letter prefix - but never truncate a longer pure-hex id (aabbccdd is its own
+// device, not bbccdd).
+export function aircraftHexId(value) {
+  const s = String(value || '').trim().toLowerCase();
+  if (/^[0-9a-f]{6}$/.test(s)) return s;
+  if (/^[0-9a-f]+$/.test(s)) return '';
+  const match = s.match(/^[a-z]{2,5}([0-9a-f]{6})$/);
+  return match ? match[1] : '';
+}
+
+export function canonicalAddress(address) {
+  return aircraftHexId(address) || String(address || '').trim().toLowerCase();
+}
+
+export function deviceGroupKey(a) {
+  const hex = aircraftHexId(a?.ddbId) || aircraftHexId(a?.hexId) || aircraftHexId(a?.address) || aircraftHexId(a?.id);
+  return hex ? 'hex:' + hex : 'id:' + canonicalAddress(a?.address || a?.id);
+}
+
 export const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 
 // One collator for the hot name/type sorts: localeCompare with an options

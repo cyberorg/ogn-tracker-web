@@ -1,4 +1,4 @@
-// Emergency banner, 24h alert history, pinned/starred notifications and the
+// Emergency banner, 24h alert history, pinned/group notifications and the
 // alert address jump. Extracted from app.js Dec 21 2026. Live state stays in
 // app.js and is reached through ctx accessors.
 
@@ -217,7 +217,7 @@ function render24hAlertsSummary(nowMs) {
 function checkPinnedNotifications() {
   if (!ctx.alertsEnabled()) return;
   const isNotifyTarget = id => (ctx.notifyPinnedEnabled() && ctx.pinnedAircraft().has(id)) ||
-    (ctx.notifyStarredEnabled() && ctx.buddies().has(id));
+    (ctx.notifyGroupsEnabled() && ctx.notifyGroupMatch(id));
   for (const id of ctx.lastPinnedStatus().keys()) {
     if (!isNotifyTarget(id)) ctx.lastPinnedStatus().delete(id);
   }

@@ -21,16 +21,16 @@ function isDefaultPrefsState() {
     isMetricPreset();
 }
 function syncNotifyButtons() {
-  ['Pinned', 'Starred'].forEach(name => {
+  ['Pinned', 'Groups'].forEach(name => {
     const btn = ctx.$(`btnNotify${name}`);
     if (!btn) return;
-    const enabled = name === 'Pinned' ? ctx.notifyPinnedEnabled : ctx.notifyStarredEnabled;
+    const enabled = name === 'Pinned' ? ctx.notifyPinnedEnabled : ctx.notifyGroupsEnabled;
     btn.classList.toggle('active', enabled);
     btn.setAttribute('aria-pressed', String(enabled));
   });
 }
 function syncNotifyState() {
-  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyStarredEnabled;
+  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyGroupsEnabled;
   syncNotifyButtons();
   saveMenuPrefs();
 }
@@ -43,7 +43,7 @@ function saveMenuPrefs() {
   ctx.savedTrackWindow = ctx.$('trackWindow').value;
   ctx.savedVarioTrackMode = ctx.varioTrackMode;
   ctx.savedBaroEnabled = ctx.baroEnabled;
-  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyStarredEnabled;
+  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyGroupsEnabled;
   try {
     localStorage.setItem(ctx.MENU_PREFS_STORAGE_KEY(), JSON.stringify({
       ['altUnit']: ctx.altUnit,
@@ -52,7 +52,7 @@ function saveMenuPrefs() {
       ['climbUnit']: ctx.climbUnit,
       ['alertsEnabled']: ctx.alertsEnabled,
       ['notifyPinnedEnabled']: ctx.notifyPinnedEnabled,
-      ['notifyStarredEnabled']: ctx.notifyStarredEnabled,
+      ['notifyGroupsEnabled']: ctx.notifyGroupsEnabled,
       types: ctx.savedTypes,
       markerWindow: ctx.savedMarkerWindow,
       trackWindow: ctx.savedTrackWindow,
@@ -84,6 +84,8 @@ function saveMenuPrefs() {
   ctx.updateFilterBadge();
 }
 function applySavedMenuPrefs() {
+  // Dynamic group filter boxes must exist before saved values are validated.
+  try { ctx.rebuildGroupFilterOptions?.(); } catch (_) {}
   const boxes = [...ctx.$('type').querySelectorAll('input[type="checkbox"]')];
   const validValues = new Set(boxes.map(b => b.value));
   const targetTypes = ctx.savedTypes.filter(v => validValues.has(v));
@@ -103,7 +105,7 @@ function applySavedMenuPrefs() {
     ctx.$('listSort').value = ctx.listSort;
   }
 
-  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyStarredEnabled;
+  ctx.alertsEnabled = ctx.notifyPinnedEnabled || ctx.notifyGroupsEnabled;
   syncNotifyButtons();
   ctx.varioTrackMode = ctx.savedVarioTrackMode;
   syncTrackModeButtons();
@@ -137,7 +139,8 @@ function resetFilters(restoreDefaults = false) {
     // entry points; these are the remaining menu/session preferences.
     ctx.alertsEnabled = false;
     ctx.notifyPinnedEnabled = false;
-    ctx.notifyStarredEnabled = false;
+    ctx.notifyGroupsEnabled = false;
+    try { ctx.clearGroupNotify?.(); } catch (_) {} // defaults restore also disarms every group bell
     ctx.savedViewMode = '2d';
     ctx.savedBaseLayer = 'terrain';
     ctx.savedOverlays = ['atmosphere'];
@@ -332,6 +335,21 @@ function applyMenuDefaults() {
 
 export function initPrefs(c) {
   ctx = c;
+  // Notify preference buttons (moved from app.js): enabling either requests
+  // permission first; the Groups button is the master gate for group bells.
+  const wireNotifyButton = (id, get, set) => {
+    const btn = (() => { try { return ctx.$(id); } catch (_) { return null; } })();
+    if (!btn) return;
+    btn.addEventListener('click', async () => {
+      if (!get()) {
+        try { await ctx.ensureNotifyPermission?.(); } catch (_) {}
+      }
+      set(!get());
+      syncNotifyState();
+    });
+  };
+  wireNotifyButton('btnNotifyPinned', () => ctx.notifyPinnedEnabled, v => { ctx.notifyPinnedEnabled = v; });
+  wireNotifyButton('btnNotifyGroups', () => ctx.notifyGroupsEnabled, v => { ctx.notifyGroupsEnabled = v; });
 }
 
 export { isDefaultPrefsState, syncNotifyButtons, syncNotifyState, saveMenuPrefs, applySavedMenuPrefs, resetFilters, isMetricPreset, isAviationPreset, isUsPreset, syncTrackLayersOnMap, toggleTrackVisibility, syncUnitButtons, applyUnitPreset, applySavedLayers, syncVarioLegend, syncTrackModeButtons, setTrackColorMode, syncBaroButton, setBaroEnabled, applyMenuDefaults };

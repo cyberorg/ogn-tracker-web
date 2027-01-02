@@ -67,7 +67,7 @@ function rebuildAircraftArray() {
     a.aprsReceivedAt = cached.received_at;
     a.receiptAtMs = Number(cached.receipt) > 0 ? Number(cached.receipt) : a.receivedAtMs;
     // One device can arrive under several relay callsigns. Use the 24-bit hex
-    // as its address so tracks, selection, Starred and share links stay stable.
+    // as its address so tracks, selection, groups and share links stay stable.
     const hexId = ctx.aircraftHexId(cached.hex_id) || ctx.aircraftHexId(a.ddbId) || ctx.aircraftHexId(a.address);
     if (hexId) {
       a.hexId = hexId;
@@ -285,12 +285,12 @@ function rebuildAircraftArray() {
   // isInCurrentViewport (projection + earth-curve horizon) test to them.
   try {
     const bircomBounds = ctx.currentBounds();
-    // Starred/selected/followed/pinned nodes stay in the data layer even
+    // Group/selected/followed/pinned nodes stay in the data layer even
     // off-viewport (the list filter hides them itself); culling them here
-    // would make starred nodes vanish when panning away.
+    // would make those nodes vanish when panning away.
     const bircomExempt = (addr) => {
       try {
-        return ctx.buddies().has(addr) || ctx.selectedTracks().has(addr) || ctx.pinnedAircraft().has(addr) || ctx.followedAddress() === addr;
+        return ctx.rosterKeepsAlive(addr) || ctx.selectedTracks().has(addr) || ctx.pinnedAircraft().has(addr) || ctx.followedAddress() === addr;
       } catch (_) { return false; }
     };
     for (const a of (ctx.bircomNodes() || [])) {
@@ -456,7 +456,7 @@ async function fetchLive(force = false) {
       // covers them, so a selected/followed glider does not disappear (and fall
       // back to a generic marker) when the user zooms in.
       const keep = !!hex && (ctx.selectedTracks().has(hex) ||
-        ctx.buddies().has(hex) || ctx.pinnedAircraft().has(hex) || followedKey === hex || ctx.compPilotIsInList(hex));
+        ctx.rosterKeepsAlive(hex) || ctx.pinnedAircraft().has(hex) || followedKey === hex);
       if (!keep) ctx.aprsCache().delete(existingId);
     }
     // Index cached packets by device hex: a relay alias switch (FNT -> FLR)

@@ -850,7 +850,7 @@ try {
 } catch (_) {}
 // Per-competition collapsed sections inside the outer Competition section
 // (user decision Dec 13 2026): each saved competition's group collapses
-// independently; ALL start collapsed by default (like Emergency/Starred),
+// independently; ALL start collapsed by default (like Emergency/Groups),
 // toggles persist per entry id.
 const COMP_GROUP_COLLAPSED_KEY = 'ogn_competition_group_collapsed_v1';
 let compGroupCollapsed = (() => {
@@ -3578,8 +3578,8 @@ function renderCompPilots() {
     const nm = compDisplayName(m);
     return `<div class="comp-pilot-row"><span class="comp-pilot-name">${ctx.esc(nm)}</span>`
       + `<span class="comp-muted">${ctx.esc(p.status || 'armed')}${km}</span>`
-      + `<button type="button" class="buddy-btn${inList ? ' active' : ''}" data-pilot-flag="${ctx.esc(m.address)}" title="Toggle competition membership" aria-label="Toggle competition membership for ${ctx.esc(nm)}">🏁</button>`
-      + `<button type="button" class="buddy-btn comp-retrieve-btn${isRet ? ' active' : ''}" data-pilot-retrieve="${ctx.esc(m.address)}" title="Retrieve vehicle" aria-label="Toggle retrieve vehicle for ${ctx.esc(nm)}">🚐</button></div>`;
+      + `<button type="button" class="roster-toggle-btn${inList ? ' active' : ''}" data-pilot-flag="${ctx.esc(m.address)}" title="Toggle competition membership" aria-label="Toggle competition membership for ${ctx.esc(nm)}">🏁</button>`
+      + `<button type="button" class="roster-toggle-btn comp-retrieve-btn${isRet ? ' active' : ''}" data-pilot-retrieve="${ctx.esc(m.address)}" title="Retrieve vehicle" aria-label="Toggle retrieve vehicle for ${ctx.esc(nm)}">🚐</button></div>`;
   }).join('') || '<span class="airspace-empty">No pilots match.</span>');
 }
 // Same camera-move deferral as app.js render(): the live summary rebuild is
@@ -6978,6 +6978,7 @@ export async function loadSharedCompetitionById(id, opts = {}) {
     renderSavedTasks();
     renderTaskSummary();
     if (comp.results) renderCachedCompetitionResults(comp.results);
+    renderCompetitionParticipants();
     const b = taskBounds(task);
     if (b?.isValid()) ctx.map.fitBounds(b.pad(0.15), { maxZoom: 13 });
     ctx.showToast(`Loaded competition "${task.name}"`, 2600);
