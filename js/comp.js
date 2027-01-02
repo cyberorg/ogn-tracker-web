@@ -1972,6 +1972,7 @@ function resetCompetitionParticipants(taskId) {
   resetCompStoreScope('live', id);
   resetCompStoreScope('replay', id);
   if (!id) { liveCompStore.prevSightings.clear(); replayCompStore.prevSightings.clear(); }
+  compLiveSummarySig = '';
   renderCompetitionParticipants();
 }
 function resetReplayCompetitionParticipants(taskId) {
@@ -2061,7 +2062,11 @@ function evaluateTask(entry, list, nowMs, opts = {}) {
         const stepSpd = Number.isFinite(stepM) && Number.isFinite(stepDt) && stepDt > 0 && stepDt <= 120 ? stepM / stepDt : 0;
         const minAltL = Number(cur._minAlt);
         const altGain = Number.isFinite(minAltL) && Number.isFinite(Number(a.altitude)) ? Number(a.altitude) - minAltL : Infinity;
-        if (altGain > 50 && stepSpd > 1.5) {
+        // Require the untagged TPs to already be within the graze window at
+        // this entry. Otherwise a start-field pass on a task with SSS/ESS/GOAL
+        // at the same point captures stale ESS/goal times before the course is
+        // flown, and a later graze completion promotes with those old times.
+        if (altGain > 50 && stepSpd > 1.5 && taskGrazePromotionOk(task, reached, cur._tpGrazeMin)) {
           cur._lateGoalMs = seenMs;
           cur._lateEssMs = cur._lateEssSeenMs;
         }
@@ -6145,7 +6150,15 @@ function renderCompLiveSummary() {
   // Dirty-signature gate (CPU): skip expensive rebuild when visible state unchanged.
   {
     const followed = ctx.followedAddress?.() || '';
-    const sidebarMeta = sidebarEntries.map(e => `${e.id}:${compReplayReady(e)?1:0}:${JSON.stringify(overridesFor(e.id))}`).join(',');
+    // Participant count + cached-results identity stay in the signature even
+  // when final results freeze the per-pilot details below: load/reset/seed
+  // must still invalidate an empty first render (e.g. resetCompetitionParticipants
+  // before seedCompetitionParticipants populates the server results).
+  const sidebarMeta = sidebarEntries.map(e => {
+    const cr = e.cachedResults || null;
+    const resKey = cr ? `${cr.final ? 'F' : 'L'}:${cr.results_hash || ''}:${cr.built_at || 0}` : '';
+    return `${e.id}:${compReplayReady(e)?1:0}:${JSON.stringify(overridesFor(e.id))}:${participantsFor(e.id, 'live').size}:${resKey}`;
+  }).join(',');
     let sig = `${primaryEntry?.id||''}|${compSearchQuery}|${JSON.stringify(compGroupCollapsed)}|${followed}|${activeTaskId||''}|${task?.name||''}|${task?.scoringKm||0}|${task ? taskEssGoalSliceKm(task) : 0}|${finalSig}|${sidebarMeta}`;
     if (!finalSig) {
       for (const entry of sidebarEntries) {

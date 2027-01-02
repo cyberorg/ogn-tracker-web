@@ -98,7 +98,12 @@ function scoreClientTrack(task, samples, address = '', rosterSet = null, snapCtx
         const stepDt = prevSample ? (nowMs - Number(prevSample.receivedAtMs)) / 1000 : NaN;
         const stepSpd = Number.isFinite(stepM) && Number.isFinite(stepDt) && stepDt > 0 && stepDt <= 120 ? stepM / stepDt : 0;
         const altGain = Number.isFinite(Number(st.minAlt)) && Number.isFinite(Number(a.altitude)) ? Number(a.altitude) - Number(st.minAlt) : Infinity;
-        if (altGain > 50 && stepSpd > 1.5) { st.lateGoalMs = nowMs; st.lateEssMs = st.lateEssSeenMs; }
+        // Require untagged TPs already within the graze window at this entry:
+        // rejects a start-field pass when SSS/ESS/GOAL share a point (mirrors
+        // comp.js + builder).
+        if (altGain > 50 && stepSpd > 1.5 && taskGrazePromotionOk(task, st.tpIndexReached || 0, st.tpGrazeMin)) {
+          st.lateGoalMs = nowMs; st.lateEssMs = st.lateEssSeenMs;
+        }
       }
     }
   };
@@ -400,6 +405,10 @@ const INVARIANTS = {
     stallinside:  { status: 'started', tp: 2 },
     grazeonly:    { status: 'started', tp: 1 },
   },
+  fieldgoal: {
+    noreturn: { status: 'landed', tp: 1 },
+    legit:    { status: 'goal', tp: 4, minFinishedMs: 1796650200000 + 3600000 },
+  },
   rosteronly: {
     'fly7197_111x': { status: 'goal', tp: 4 },
     'fly7198_222x': null,
@@ -478,6 +487,11 @@ for (const taskKey of Object.keys(fx.tasks)) {
       check(`${taskKey}/${addr}: client invariant ${inv.status}/tp${inv.tp}`,
         jStatus === inv.status && j?.tpIndexReached === inv.tp,
         `js=${jStatus ?? 'absent'}/tp${j?.tpIndexReached ?? '-'}`);
+      if (inv.minFinishedMs != null) {
+        check(`${taskKey}/${addr}: client finishedAtMs >= ${inv.minFinishedMs}`,
+          Number(j?.finishedAtMs) >= inv.minFinishedMs,
+          `finished=${fmtMs(Number(j?.finishedAtMs))}`);
+      }
     }
     // parity
     check(`${taskKey}/${addr}: presence parity`, (jStatus === null) === (pStatus === null),

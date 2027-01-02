@@ -4202,6 +4202,16 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                     if (count($gatesMs) <= 1) return false;
                     return $gateIndexFor($ms) > $gateIndexFor((int)$startedAt);
                 };
+                // Mirrors taskGrazePromotionOk in comp-scoring.js: every
+                // still-sequentially-untagged TP must be within the graze
+                // window before a late ESS/goal entry can count.
+                $grazePromotionOk = static function(int $reachedIdx) use (&$grazeMin, $sssIndex, $goalIndex): bool {
+                    for ($gi = $sssIndex + 1; $gi <= $goalIndex; $gi++) {
+                        if ($gi <= $reachedIdx) continue;
+                        if (!isset($grazeMin[$gi]) || $grazeMin[$gi] > TP_GRAZE_TOLERANCE_M) return false;
+                    }
+                    return true;
+                };
                 $name = $aid;
                 foreach ($dev['ids'] as $pid) { if (!empty($fmNames[$pid])) { $name = $fmNames[$pid]; break; } }
                 if ($name === $aid) {
@@ -4381,21 +4391,19 @@ if (isset($_GET['competitions']) || isset($_GET['competition_id']) || isset($_GE
                                 // gained over the running minimum + moving
                                 // step. Ground wander never promotes.
                                 && $minAlt !== null && ($altVal - $minAlt) > 50.0
-                                && $lastPt !== null && $stepSec > 0 && $stepSec <= 120 && ($stepM / $stepSec) > 1.5) {
+                                && $lastPt !== null && $stepSec > 0 && $stepSec <= 120 && ($stepM / $stepSec) > 1.5
+                                // Require untagged TPs already within the graze
+                                // window (rejects a start-field pass when
+                                // SSS/ESS/GOAL share a point before the course).
+                                && $grazePromotionOk($reached)) {
                                 $lateGoalTs = $ts; $lateEssTs = $lateEssSeenTs;
                             }
                         }
-                        if ($lateGoalTs !== null && $reached < $goalIndex) {
-                            $grazeOk = true;
-                            for ($gi = $reached + 1; $gi <= $goalIndex; $gi++) {
-                                if (!isset($grazeMin[$gi]) || $grazeMin[$gi] > TP_GRAZE_TOLERANCE_M) { $grazeOk = false; break; }
-                            }
-                            if ($grazeOk) {
-                                if (!isset($tpHits[$essIndex])) $tpHits[$essIndex] = $lateEssTs;
-                                if (!isset($tpHits[$goalIndex])) $tpHits[$goalIndex] = $lateGoalTs;
-                                $reached = $goalIndex;
-                                if ($goalIndex > $bestReached) $bestReached = $goalIndex;
-                            }
+                        if ($lateGoalTs !== null && $reached < $goalIndex && $grazePromotionOk($reached)) {
+                            if (!isset($tpHits[$essIndex])) $tpHits[$essIndex] = $lateEssTs;
+                            if (!isset($tpHits[$goalIndex])) $tpHits[$goalIndex] = $lateGoalTs;
+                            $reached = $goalIndex;
+                            if ($goalIndex > $bestReached) $bestReached = $goalIndex;
                         }
                     }
                     if ($startedAt !== null && $landedTs === null) {
