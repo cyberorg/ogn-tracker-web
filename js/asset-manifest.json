@@ -12,10 +12,10 @@
     "js/aircraft-list.js": "da235c5289",
     "js/airspace.js": "a04bb6987e",
     "js/alerts.js": "f6fb4ccc43",
-    "js/app.js": "9483746857",
+    "js/app.js": "3e3b15186e",
     "js/basemaps.js": "8249f4c271",
     "js/bookmarks.js": "a1f66aed66",
-    "js/build-id.js": "324f536194",
+    "js/build-id.js": "0a29c26a9f",
     "js/camera.js": "840d68eb6b",
     "js/cine.js": "a84bbf094c",
     "js/comp-scoring.js": "c400a1a5fe",
@@ -23,7 +23,7 @@
     "js/export.js": "a5a0060e18",
     "js/geo.js": "04fdf91823",
     "js/globals.js": "d78b85a73c",
-    "js/groups.js": "f4631ff6a9",
+    "js/groups.js": "837a6dbbc9",
     "js/hud.js": "83436f207c",
     "js/igc-store.js": "6031df3c02",
     "js/leaflet-heat.js": "4c3e2a895c",
@@ -58,6 +58,6 @@
     "js/weather.js": "254883fd28",
     "js/wind-flow.js": "2c8aa35c5d",
     "manifest.json": "ede0adf732",
-    "style.css": "84893e0621"
+    "style.css": "61fbc684f7"
   }
 }

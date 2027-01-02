@@ -258,9 +258,11 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
               <label class="share-opt"><input type="checkbox" id="shareOptLayers" checked><span>Map layers</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptTrack" checked><span>Track preference</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptComp" checked><span>Active competition</span></label>
-              <label class="share-opt"><input type="checkbox" id="shareOptGroups" checked><span>Groups (short link only)</span></label>
-              <div id="shareOptGroupList" class="share-opt-group-list" role="group" aria-label="Shared groups"></div>
-              <div class="muted share-opt-group-note">Groups travel only in the short link.</div>
+              <div id="shareGroupOptions" hidden>
+                <label class="share-opt"><input type="checkbox" id="shareOptGroups" checked><span>Groups (short link only)</span></label>
+                <div id="shareOptGroupList" class="share-opt-group-list" role="group" aria-label="Shared groups"></div>
+                <div class="muted share-opt-group-note">Groups travel only in the short link.</div>
+              </div>
               <label class="share-opt"><input type="checkbox" id="shareOptRadio" checked><span>Radio station</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptTypes" checked><span>Aircraft type filter</span></label>
               <label class="share-opt"><input type="checkbox" id="shareOptSettings" checked><span>App settings (units, windows, labels, 3D, alerts)</span></label>
@@ -622,7 +624,7 @@ echo json_encode((object)$__brand, JSON_UNESCAPED_UNICODE | JSON_HEX_TAG);
       <div id="groupSections" class="group-sections" aria-label="Groups" hidden>
         <div class="group-sections-head">
           <button type="button" id="btnNewGroup" class="comp-btn group-head-btn" title="Create a group from selected tracks, a competition, or pasted IDs/names">+ New group</button>
-          <button type="button" id="btnExportGroupsJson" class="comp-btn group-head-btn" title="Download all groups as JSON">Export all JSON</button>
+          <button type="button" id="btnExportGroupsJson" class="comp-btn group-head-btn" title="Download all groups as JSON">Export</button>
           <button type="button" id="btnImportGroupsJson" class="comp-btn group-head-btn" title="Import groups from a JSON file">Import JSON</button>
         </div>
         <div id="groupList"></div>

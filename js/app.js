@@ -10399,12 +10399,15 @@ function syncShareGroupOptionsUi() {
   const box = $('shareOptGroupList');
   if (!box) return;
   const visible = groupsList().filter(g => !g.archived);
+  // Nothing group-related in the share panel when there is nothing to share.
+  const wrap = $('shareGroupOptions');
+  if (wrap) wrap.hidden = !visible.length;
   // No explicit selection yet: rows follow the stored Groups option (opt-in
   // default off), not "all groups".
   const isChecked = g => shareGroupSelection ? shareGroupSelection.has(g.id) : shareOptions.groups === true;
   box.innerHTML = visible.length
     ? visible.map(g => `<label class="share-opt share-opt-group-row"><input type="checkbox" data-share-group="${esc(g.id)}"${isChecked(g) ? ' checked' : ''}><span>${esc(g.name)} (${g.members.length})</span></label>`).join('')
-    : '<div class="muted share-opt-group-note">No groups yet.</div>';
+    : '';
   const master = $('shareOptGroups');
   if (master) {
     const selectedCount = visible.filter(isChecked).length;

@@ -642,6 +642,7 @@ body.s3d-halo-off .ogn-3d-dom-marker::after{opacity:0!important;animation:none!i
 .group-picker-row:hover{background:var(--hover)}
 .group-picker-row input{flex:none;width:15px;height:15px;margin:0;accent-color:var(--accent);cursor:pointer}
 .group-picker-name{flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.group-export-actions .comp-btn{flex:1}
 .group-picker-new{display:flex;gap:6px;align-items:center;border-top:1px solid var(--line);padding-top:8px}
 .group-picker-new input[type="text"],.group-bulk-name{flex:1;min-width:0;width:100%;padding:7px 9px;font-size:16px}
 .group-bulk-paste{width:100%;box-sizing:border-box;margin:8px 0;padding:7px 9px;font-size:13px}

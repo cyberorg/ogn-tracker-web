@@ -615,6 +615,55 @@ export function exportGroupJsonFile(ids, filename) {
   } catch (_) {}
 }
 
+function groupsExportFilename(selected) {
+  const d = new Date();
+  const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
+  return selected ? `paratracker-groups-selected-${stamp}.json` : `paratracker-groups-${stamp}.json`;
+}
+
+// Export chooser (shown when there is more than one group): checkboxes start
+// all-ticked; "Export all" ignores the ticks, "Export selected" takes them.
+export function openGroupExportPopover(anchorEl) {
+  if (typeof document === 'undefined') return;
+  const el = document.createElement('div');
+  el.className = 'group-popover group-export-popover';
+  el.setAttribute('role', 'dialog');
+  el.setAttribute('aria-label', 'Export groups');
+  el.innerHTML = `<div class="group-popover-title">Export groups</div>`
+    + `<div class="group-picker-rows">`
+    + groups.map(g => `<label class="group-picker-row"><input type="checkbox" data-group-export-check="${esc(g.id)}" checked>`
+      + `<span class="group-filter-dot" style="background:${g.color ? esc(g.color) : 'var(--muted)'}" aria-hidden="true"></span>`
+      + `<span class="group-picker-name">${esc(g.name)}${g.archived ? ' <span class="muted">(archived)</span>' : ''}</span>`
+      + `<span class="muted">${g.members.length}</span></label>`).join('')
+    + `</div>`
+    + `<div class="group-picker-new group-export-actions">`
+    + `<button type="button" class="comp-btn" data-export-all>Export all</button>`
+    + `<button type="button" class="comp-btn" data-export-selected>Export selected</button></div>`;
+  showGroupPopover(el, anchorEl);
+  const selectedBtn = el.querySelector('[data-export-selected]');
+  const syncSelectedBtn = () => {
+    const n = el.querySelectorAll('[data-group-export-check]:checked').length;
+    if (selectedBtn) {
+      selectedBtn.disabled = n === 0;
+      selectedBtn.textContent = `Export selected (${n})`;
+    }
+  };
+  el.addEventListener('change', event => {
+    if (event.target.closest?.('[data-group-export-check]')) syncSelectedBtn();
+  });
+  syncSelectedBtn();
+  el.querySelector('[data-export-all]')?.addEventListener('click', () => {
+    closeGroupPopovers();
+    exportGroupJsonFile(null, groupsExportFilename(false));
+  });
+  selectedBtn?.addEventListener('click', () => {
+    const ids = [...el.querySelectorAll('[data-group-export-check]:checked')].map(cb => cb.dataset.groupExportCheck);
+    if (!ids.length) { ctx?.showToast?.('No groups selected'); return; }
+    closeGroupPopovers();
+    exportGroupJsonFile(ids, groupsExportFilename(ids.length < groups.length));
+  });
+}
+
 export async function importGroupsJsonFile(file) {
   if (!file) return null;
   if (Number(file.size) > 1_000_000) {
@@ -1248,10 +1297,9 @@ function registerSectionsDom() {
     if (exportBtn && !exportBtn.dataset.groupsWired) {
       exportBtn.dataset.groupsWired = '1';
       exportBtn.addEventListener('click', () => {
-        const d = new Date();
-        const stamp = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, '0')}${String(d.getDate()).padStart(2, '0')}`;
         if (!groups.length) { ctx?.showToast?.('No groups to export'); return; }
-        exportGroupJsonFile(null, `paratracker-groups-${stamp}.json`);
+        if (groups.length > 1) openGroupExportPopover(exportBtn);
+        else exportGroupJsonFile(null, groupsExportFilename(false));
       });
     }
     const importBtn = ctx?.$?.('btnImportGroupsJson');
