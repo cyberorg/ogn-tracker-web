@@ -850,6 +850,14 @@ a.leaflet-control-layers-toggle{display:flex;align-items:center;justify-content:
 .map-wrap:is(:fullscreen,.map-fullscreen){padding:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px)}
 .map-wrap:is(:fullscreen,.map-fullscreen) #map3d{inset:env(safe-area-inset-top,0px) env(safe-area-inset-right,0px) env(safe-area-inset-bottom,0px) env(safe-area-inset-left,0px);width:auto;height:auto}
 .map-wrap.map-fullscreen{height:auto}
+/* Fullscreen map is a fixed overlay: lock root scroll so iOS Safari's floating
+   address bar cannot expand/collapse and resize the map, and move the covered
+   sidebar out of flow so its 1 s/3 s live renders (ages, groups, aircraft list)
+   cannot change the document height behind the fullscreen map. Keep the
+   sidebar laid out (visibility:hidden, not display:none) so its internal
+   scroll position survives entering/exiting fullscreen. */
+html.map-fs-open,html.map-fs-open body{overflow:hidden;overscroll-behavior:none}
+html.map-fs-open .sidebar{position:fixed;visibility:hidden;pointer-events:none}
 .map-wrap:is(:fullscreen,.map-fullscreen) .map-filter-control{top:calc(var(--edge-gutter) + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}
 .map-wrap:is(:fullscreen,.map-fullscreen) .map-top-stack{top:calc(var(--edge-gutter) + env(safe-area-inset-top,0px))}
 .map-wrap:is(:fullscreen,.map-fullscreen) .comp-task-timer{top:calc(var(--edge-gutter) + 94px + env(safe-area-inset-top,0px));left:calc(var(--edge-gutter) + env(safe-area-inset-left,0px))}

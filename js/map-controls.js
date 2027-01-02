@@ -172,9 +172,14 @@ export function toggleFullscreenControls() {
 }
 
 export function syncMapFullscreenUi() {
+  const active = mapIsFullscreen();
+  // iOS Safari's floating address bar expands/collapses with page scroll and
+  // resizes the fixed fullscreen overlay; lock root scroll (and take the
+  // covered sidebar out of flow in CSS) so the map height stays stable while
+  // the sidebar keeps re-rendering live rows behind the overlay.
+  document.documentElement.classList.toggle('map-fs-open', active);
   const button = mapFullscreenControl?._button;
   if (!button) return;
-  const active = mapIsFullscreen();
   if (!active) document.getElementById('mapWrap')?.classList.remove('fs-controls-shown');
   button.innerHTML = active ? RESTORE_FULLSCREEN_ICON : FULLSCREEN_ICON;
   button.setAttribute('aria-label', active ? 'Restore map' : 'Maximize map');

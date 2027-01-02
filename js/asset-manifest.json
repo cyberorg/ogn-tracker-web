@@ -15,7 +15,7 @@
     "js/app.js": "b78268a626",
     "js/basemaps.js": "8249f4c271",
     "js/bookmarks.js": "a1f66aed66",
-    "js/build-id.js": "321d42b917",
+    "js/build-id.js": "410626ecbe",
     "js/camera.js": "840d68eb6b",
     "js/cine.js": "a84bbf094c",
     "js/comp-scoring.js": "c400a1a5fe",
@@ -29,7 +29,7 @@
     "js/leaflet-heat.js": "4c3e2a895c",
     "js/live-data.js": "da85efbd0f",
     "js/live-transport.js": "7880e70d1c",
-    "js/map-controls.js": "3710806e03",
+    "js/map-controls.js": "7950ee0552",
     "js/markers.js": "fb6fcde7da",
     "js/measure.js": "5c66656eb8",
     "js/mediabunny-1.66.8.js": "e3792bdb58",
@@ -58,6 +58,6 @@
     "js/weather.js": "254883fd28",
     "js/wind-flow.js": "2c8aa35c5d",
     "manifest.json": "ede0adf732",
-    "style.css": "76a275b022"
+    "style.css": "5c969b12df"
   }
 }
