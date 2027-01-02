@@ -6087,11 +6087,11 @@ function renderCompLiveSummary() {
   const finalSig = (primaryEntry?.cachedResults?.final)
     ? `${primaryEntry.serverId || primaryEntry.id}|${primaryEntry.cachedResults?.results_hash || primaryEntry.cachedResults?.built_at || 1}`
     : '';
-  // CPU: skip heavy rows/DOM rebuild while hidden (collapsed section, desktop
-  // sidebar hidden, or mobile aircraft list not open).
+  // CPU: skip heavy rows/DOM rebuild while hidden (collapsed section, or the
+  // desktop sidebar hidden). Mobile non-list-mode is still the normal scroll
+  // layout (sidebar below map), so don't force-hide an explicitly expanded list.
   const root = document.documentElement;
-  const compactListClosed = !!(window.matchMedia && window.matchMedia('(max-width: 800px)').matches && !root.classList.contains('list-mode'));
-  const standingsUiHidden = compListCollapsed || root.classList.contains('sidebar-hidden') || compactListClosed;
+  const standingsUiHidden = compListCollapsed || root.classList.contains('sidebar-hidden');
   if (standingsUiHidden) {
     if (title) title.textContent = task?.name ? `Competition · ${task.name}` : 'Competition';
     if (count) {
